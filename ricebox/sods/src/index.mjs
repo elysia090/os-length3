@@ -110,7 +110,7 @@ function feedSource(ingress,{source,namespace,bias,explicit}){
 // Fixed images keep one relocatable object and at most one compiled entry
 // module. Each launch installs its functions in that owner's table; neither
 // instruction dispatch nor a guest callback goes through this adapter.
-function entryObject(e, residentEntries = false) {
+function entryObject(e, residentEntries = false, ownedEntries = false) {
   if (!e.sods_entry_packet) return;
   const length = e.sods_entry_packet(1) >>> 0;
   if (!length && residentEntries) return;
@@ -119,9 +119,12 @@ function entryObject(e, residentEntries = false) {
   const view = new DataView(packet.buffer);
   const n = view.getUint32(0, true), end = 16 + view.getUint32(4, true);
   const at = end + 4 * view.getUint32(8, true) + view.getUint32(12, true);
+  if (ownedEntries && (end !== 16 || at > length || (n === 0) !== (at === length)))
+    throw new Error('invalid owned entry packet');
   let module;
   return {
     link(owner) {
+      if (ownedEntries && owner !== e) throw new Error('entry belongs to a different owner');
       const table = owner.__indirect_function_table;
       const base = table.grow(n);
       if (n) {
@@ -130,7 +133,7 @@ function entryObject(e, residentEntries = false) {
           memory: owner.memory, read: owner.sods_region_read, table, base
         }});
       }
-      transfer(owner, packet.subarray(16, end));
+      if (!ownedEntries) transfer(owner, packet.subarray(16, end));
       if (owner.sods_entry_bind(base) !== 1) throw new Error('invalid initial entry binding');
     },
     wrap(compiler, wire, bias, explicit) {
@@ -218,8 +221,10 @@ export async function createElfRunner(compilerBytes) {
     const output=observeOutput(write);
     const e=residentExports(module,output.write);
     feedSource(e,parsed);
-    const residentEntries = typeof e.sods_resident_entry_enable === 'function';
-    if (residentEntries && e.sods_resident_entry_enable() !== 1)
+    const ownedEntries = typeof e.sods_negotiate_direct_entry_v1 === 'function';
+    const enableEntry = ownedEntries ? e.sods_negotiate_direct_entry_v1 : e.sods_resident_entry_enable;
+    const residentEntries = typeof enableEntry === 'function';
+    if (residentEntries && enableEntry() !== 1)
       throw new RangeError('unsupported program input');
     if(e.sods_prepare_direct(parsed.bias,parsed.explicit)!==1)
       throw new RangeError('unsupported program input');
@@ -229,7 +234,7 @@ export async function createElfRunner(compilerBytes) {
     const profile=preparationProfile(e.sods_program_contract?.());
     const learning=profile===undefined?undefined:learningCache(makeDirectory,profile);
     const state={learning};
-    entryObject(e,residentEntries)?.link(e);
+    entryObject(e,residentEntries,ownedEntries)?.link(e);
     const process=attach(e,{
       realtimeMilliseconds,privateCatalog:profile==='S20JQ002',directSnapshot:true
     },learning);

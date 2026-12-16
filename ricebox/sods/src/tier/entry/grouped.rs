@@ -5,6 +5,7 @@ use super::*;
 pub(super) struct Group {
     first: usize,
     len: usize,
+    run_count: usize,
     pc: u64,
     register: Register,
     width: Width,
@@ -45,8 +46,12 @@ impl Plan {
         let mut groups = Vec::new();
         let mut run: Option<Group> = None;
         let mut next = None;
-        let close = |run: &mut Option<Group>, groups: &mut Vec<Group>| {
+        let mut previous = None;
+        let mut extending_run = false;
+        let mut repeated_runs = 0;
+        let close = |run: &mut Option<Group>, groups: &mut Vec<Group>, repeated_runs| {
             if let Some(mut chain) = run.take().filter(|r| r.len > 2) {
+                if !chain.saves_bytes(repeated_runs) { chain.run_count = chain.len; }
                 // Two real bodies: full and cut. Keep a group only when
                 // replacing more bodies than we install in its slot range.
                 chain.slot = groups.last().map_or(chain.first as u32, |prev| {
@@ -57,6 +62,7 @@ impl Plan {
         };
         for (&pc, record) in graph {
             let hit = ids.get(&pc).copied().zip(shape(record.rule.instruction));
+            let operation = hit.map(|(_, (op, _, _, src))| (op, src));
             if let Some(group) = &mut run
                 && let Some((id, (_, width, dst, _))) = hit
                 && dst == group.register && width == group.width
@@ -65,15 +71,22 @@ impl Plan {
                 && !targets.contains(&pc)
             {
                 group.len += 1;
+                let same = operation == previous;
+                repeated_runs += usize::from(same && !extending_run);
+                extending_run = same;
+                group.run_count += usize::from(!same);
             } else {
-                close(&mut run, &mut groups);
+                close(&mut run, &mut groups, repeated_runs);
+                extending_run = false;
+                repeated_runs = 0;
                 if let Some((id, (_, width, register, _))) = hit {
-                    run = Some(Group {first: id as usize - 1, len: 1, pc, register, width, slot: 0});
+                    run = Some(Group {first: id as usize - 1, len: 1, run_count: 1, pc, register, width, slot: 0});
                 }
             }
+            previous = operation;
             next = pc.checked_add(u64::from(record.rule.length));
         }
-        close(&mut run, &mut groups);
+        close(&mut run, &mut groups, repeated_runs);
         let last = groups.last()?;
         let slots = last.slot + 2 + (ids.len() - (last.first + last.len)) as u32;
         Some(Self {groups, slots})
@@ -146,8 +159,60 @@ fn block(out: &mut Bytes) {
     out.byte(0x40);
 }
 
+// A group already proves one register and width. Adjacent identical
+// operations can share a loop body, not a result: each instruction runs.
+struct Run {
+    end: usize,
+    op: Alu,
+    src: Operand,
+}
+
 impl Group {
+    // Bound both emitted bodies, not the number of guest instructions.
+    // With two signed LEB bytes for an ordinal, a loop costs at most
+    // 5 (initial index) + 2 (loop) + 7 (advance) + 9 (test and end).
+    fn saves_bytes(&self, repeated: usize) -> bool {
+        if repeated == 0 { return false; }
+        const _: () = assert!(LIMIT < 1 << 13);
+        const _: () = assert!(std::mem::offset_of!(GroupFrame, after) < 1 << 7);
+        let loop_bytes = 5 + 2 + 7 + 9;
+        let cut_test = 2 + 2 + 1 + 3; // two locals, eq and br_if
+        let setup = 5 + 2 + 2 + 2; // load after, set it, save/reload start
+        let extra = repeated * (2 * loop_bytes + cut_test) + setup;
+        // The shortest arithmetic is CMP, 15 bytes. A dword masks both
+        // the input and result (i64.const 0xffffffff; i64.and, 7 each).
+        let arithmetic = 15 + if self.width == Width::Dword { 2 * 7 } else { 0 };
+        // Each duplicate removes a cut label (block/end) and at least
+        // one old cut test. Remaining singleton checks use a local instead
+        // of a frame load. Count the possible last singleton conservatively.
+        let duplicates = self.len - self.run_count;
+        let singleton_tests = (self.run_count - repeated).saturating_sub(1);
+        let saved = duplicates * (2 * arithmetic + 3 + 10) + singleton_tests * (5 - 2);
+        // If total body bytes shrink, at most one length prefix can grow.
+        saved > extra + (5 - 1)
+    }
+
+    // Discovery closes the group at a gap, unlowered PC or side entry, so
+    // its operations are consecutive in PC order. No second index is needed.
+    fn runs<'a>(&'a self, graph: &'a BTreeMap<u64, RuleRecord>) -> impl Iterator<Item = Run> + 'a {
+        let mut ops = graph.range(self.pc..).take(self.len).map(|(_, record)| {
+            let (op, _, _, src) = shape(record.rule.instruction).expect("group arithmetic");
+            (op, src)
+        }).peekable();
+        let mut end = 0;
+        std::iter::from_fn(move || {
+            let (op, src) = ops.next()?;
+            end += 1;
+            if self.run_count < self.len {
+                while ops.next_if_eq(&(op, src)).is_some() { end += 1; }
+            }
+            Some(Run { end, op, src })
+        })
+    }
+
     pub(super) fn emit(&self, target: &mut Bytes, graph: &BTreeMap<u64, RuleRecord>) {
+        // Without a shared label every cut ordinal remains a constant.
+        let packed = self.run_count < self.len;
         for cut in [false, true] {
             let mut body = Bytes::default();
             body.0.extend_from_slice(&[5, 17, 0x7e, 1, 0x7f, 7, 0x7e, 4, 0x7f, 1, 0x7e]);
@@ -157,27 +222,71 @@ impl Group {
             if cut {
                 block(&mut body); // invalid ordinal: return the untouched grant
                 block(&mut body); // precise cut: publish only its scratch result
-                for _ in 0..self.len { block(&mut body); }
+                for _ in 0..self.run_count { block(&mut body); }
+                if packed {
+                    frame_load(&mut body, std::mem::offset_of!(GroupFrame, after), false);
+                    body.set(LEFT);
+                }
                 frame_load(&mut body, std::mem::offset_of!(GroupFrame, start), false);
+                if packed {
+                    body.set(INDEX);
+                    body.local(INDEX);
+                }
                 body.op(0x0e);
                 body.u(self.len as u64);
-                for depth in 0..self.len { body.u(depth as u64); }
-                body.u(self.len as u64 + 1);
+                if packed {
+                    // Every ordinal selects its run. INDEX retains the exact
+                    // offset even when several starts have the same label.
+                    let mut first = 0;
+                    for (depth, run) in self.runs(graph).enumerate() {
+                        for _ in first..run.end { body.u(depth as u64); }
+                        first = run.end;
+                    }
+                } else {
+                    for depth in 0..self.len { body.u(depth as u64); }
+                }
+                body.u(self.run_count as u64 + 1);
             }
-            let mut pc = self.pc;
-            for i in 0..self.len {
+            let mut first = 0;
+            for (i, run) in self.runs(graph).enumerate() {
+                let repeated = run.end - first > 1;
+                if repeated && (!cut || i != 0) {
+                    // Fallthrough starts at the beginning. A direct cut jumps
+                    // past this assignment and preserves its starting ordinal.
+                    body.i32(first as i32);
+                    body.set(INDEX);
+                }
                 if cut { body.op(0x0b); }
-                let record = graph[&pc];
-                let (op, w, dst, src) = shape(record.rule.instruction).expect("group arithmetic");
-                arithmetic(&mut body, op, w, Operand::Register(dst), src, 0);
-                pc += u64::from(record.rule.length);
-                if cut && i + 1 != self.len {
-                    frame_load(&mut body, std::mem::offset_of!(GroupFrame, after), false);
-                    body.i32(i as i32 + 1);
+                if repeated { body.0.extend_from_slice(&[0x03, 0x40]); } // loop
+                arithmetic(&mut body, run.op, self.width, Operand::Register(self.register), run.src, 0);
+                if repeated {
+                    body.local(INDEX);
+                    body.i32(1);
+                    body.op(0x6a);
+                    body.set(INDEX);
+                }
+                if cut && (repeated || run.end != self.len) {
+                    if packed {
+                        body.local(LEFT);
+                    } else {
+                        frame_load(&mut body, std::mem::offset_of!(GroupFrame, after), false);
+                    }
+                    if repeated {
+                        body.local(INDEX);
+                    } else {
+                        body.i32(run.end as i32);
+                    }
                     body.op(0x46);
                     body.op(0x0d);
-                    body.u((self.len - i - 1) as u64);
+                    body.u((self.run_count - i - 1 + usize::from(repeated)) as u64);
                 }
+                if repeated {
+                    body.local(INDEX);
+                    body.i32(run.end as i32);
+                    body.op(0x49); // i32.lt_u
+                    body.0.extend_from_slice(&[0x0d, 0, 0x0b]); // br_if loop; end
+                }
+                first = run.end;
             }
             if cut { body.op(0x0b); }
             frame_store(&mut body, std::mem::offset_of!(GroupFrame, value), reg);

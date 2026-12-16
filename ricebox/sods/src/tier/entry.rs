@@ -125,14 +125,35 @@ fn index(value: u32) -> [u8; 5] {
 }
 impl Object {
     pub fn discover(memory: &Memory, entry: u64) -> Self {
-        Self::discover_entries(memory, entry, false)
+        Self::discover_entries(memory, entry, false, None)
     }
 
+    #[cfg(target_arch = "wasm32")]
     pub fn discover_hosted(memory: &Memory, entry: u64) -> Self {
-        Self::discover_entries(memory, entry, true)
+        Self::discover_entries(memory, entry, true, None)
     }
 
-    fn discover_entries(memory: &Memory, entry: u64, allow_word_fold: bool) -> Self {
+    #[cfg(target_arch = "wasm32")]
+    pub(crate) fn prepare_owned(
+        memory: &Memory,
+        pc: u64,
+    ) -> (Vec<u8>, Box<PreparedBinding>, [u32; 7]) {
+        let mut binding = Binding::default();
+        let object = Self::discover_entries(memory, pc, true, Some(&mut binding));
+        let [starts, fetched, decoded, emitted, edges, code_bytes] = binding.metrics;
+        let work = [
+            starts, fetched, decoded, emitted, edges, code_bytes, binding.frontier.len() as u32,
+        ];
+        let pending = Box::new(PreparedBinding(Pending::Owned { pc, binding }));
+        (object.packet(), pending, work)
+    }
+
+    fn discover_entries(
+        memory: &Memory,
+        entry: u64,
+        allow_word_fold: bool,
+        mut owned: Option<&mut Binding>,
+    ) -> Self {
         let image = memory.address_view();
         let mut seen = BTreeSet::from([entry]);
         let mut todo = VecDeque::from([entry]);
@@ -212,13 +233,31 @@ impl Object {
         let mut records = Vec::new();
         let mut edges = 0;
         let mut room = latch::MAX_EXTRA;
+        if let Some(binding) = owned.as_deref_mut() {
+            binding.entries.reserve_exact(ids.len());
+            binding.exits.reserve_exact(graph.len() - ids.len());
+        }
         for (&pc, &record) in &graph {
-            let encoded = learning::record_bytes(&record);
-            records.extend_from_slice(&pc.to_le_bytes());
-            records.push(u8::from(ids.contains_key(&pc)));
-            put(&mut records, encoded.len() as u32);
-            records.extend_from_slice(&encoded);
-            let Some(&id) = ids.get(&pc) else { continue; };
+            let id = ids.get(&pc).copied();
+            if let Some(binding) = owned.as_deref_mut() {
+                // The wire reader also derives flags from the semantic rule.
+                let record = RuleRecord {
+                    rule: crate::rule::Rule::new(record.rule.instruction, record.rule.length),
+                    bytes: record.bytes,
+                };
+                if id.is_some() {
+                    binding.entries.push((pc, record));
+                } else {
+                    binding.exits.push(record);
+                }
+            } else {
+                let encoded = learning::record_bytes(&record);
+                records.extend_from_slice(&pc.to_le_bytes());
+                records.push(u8::from(id.is_some()));
+                put(&mut records, encoded.len() as u32);
+                records.extend_from_slice(&encoded);
+            }
+            let Some(id) = id else { continue; };
             #[cfg(target_arch = "wasm32")]
             if let Some((g, is_head)) = grouping.as_ref().and_then(|p| p.group(id as usize - 1)) {
                 if is_head { g.emit(&mut code, &graph); }
@@ -287,14 +326,24 @@ impl Object {
             code.0.extend_from_slice(&b.0);
         }
         out.code = code.0;
-        for n in [
+        let metrics = [
             graph.len() as u32,
             work.fetched as u32,
             work.decoded as u32,
             out.count,
             edges,
             out.code.len() as u32,
-        ] {
+        ];
+        if let Some(binding) = owned {
+            binding.metrics = metrics;
+            binding.frontier = frontier.into_iter().collect();
+            #[cfg(target_arch = "wasm32")]
+            {
+                binding.grouped = grouping;
+            }
+            return out;
+        }
+        for n in metrics {
             put(&mut out.records, n);
         }
         put(&mut out.records, frontier.len() as u32);
@@ -371,7 +420,10 @@ impl Object {
     pub(crate) fn into_owner_packet(mut self) -> (Vec<u8>, Option<Box<PreparedBinding>>) {
         let packet = self.packet();
         let prepared = self.grouped.take().map(|plan| {
-            Box::new(PreparedBinding {plan, records: RecordWitness(self.records)})
+            Box::new(PreparedBinding(Pending::Wire {
+                plan,
+                records: RecordWitness(self.records),
+            }))
         });
         (packet, prepared)
     }
@@ -547,11 +599,22 @@ impl RecordWitness {
 }
 
 #[cfg(target_arch = "wasm32")]
-pub(crate) struct PreparedBinding {
-    plan: GroupedPlan,
-    records: RecordWitness,
+pub(crate) struct PreparedBinding(Pending);
+
+#[cfg(target_arch = "wasm32")]
+impl PreparedBinding {
+    pub(crate) fn owns_records(&self) -> bool {
+        matches!(&self.0, Pending::Owned { .. })
+    }
 }
 
+#[cfg(target_arch = "wasm32")]
+enum Pending {
+    Wire { plan: GroupedPlan, records: RecordWitness },
+    Owned { pc: u64, binding: Binding },
+}
+
+#[derive(Default)]
 pub(crate) struct Binding {
     first: u32,
     #[cfg(target_arch = "wasm32")]
@@ -594,12 +657,29 @@ impl Binding {
         first: u32,
         mut input: &[u8],
         #[cfg(target_arch = "wasm32")] prepared: &mut Option<Box<PreparedBinding>>,
+        #[cfg(target_arch = "wasm32")] owner_pc: u64,
+        #[cfg(target_arch = "wasm32")] owner_memory: &Memory,
     ) -> Option<Self> {
         #[cfg(target_arch = "wasm32")]
-        if let Some(peer) = prepared.as_deref()
-            && !peer.records.matches(input)
-        {
-            return None;
+        if let Some(peer) = prepared.as_deref() {
+            match &peer.0 {
+                Pending::Owned { pc, binding } => {
+                    if !input.is_empty() || *pc != owner_pc || owner_memory.is_external() {
+                        return None;
+                    }
+                    first.checked_add(binding.metrics[3])?;
+                    // The pending entry and peer came from this Engine's one
+                    // discovery. No caller input can replace its records.
+                    // Activation and execution still check the real code bytes.
+                    let PreparedBinding(Pending::Owned { mut binding, .. }) = *prepared.take()? else {
+                        unreachable!()
+                    };
+                    binding.first = first;
+                    return Some(binding);
+                }
+                Pending::Wire { records, .. } if !records.matches(input) => return None,
+                Pending::Wire { .. } => {}
+            }
         }
         let mut metrics = [0; 6];
         for n in &mut metrics {
@@ -635,16 +715,20 @@ impl Binding {
         first.checked_add(metrics[3])?;
         let matching = entries.len() == metrics[3] as usize;
         #[cfg(target_arch = "wasm32")]
-        let matching = prepared
-            .as_deref()
-            .map_or(matching, |p| p.plan.matches(&entries, metrics[3]));
+        let matching = match prepared.as_deref().map(|p| &p.0) {
+            Some(Pending::Wire { plan, .. }) => plan.matches(&entries, metrics[3]),
+            _ => matching,
+        };
         if !input.is_empty() || !matching {
             return None;
         }
         Some(Self {
             first,
             #[cfg(target_arch = "wasm32")]
-            grouped: prepared.take().map(|peer| peer.plan),
+            grouped: prepared.take().map(|peer| match peer.0 {
+                Pending::Wire { plan, .. } => plan,
+                Pending::Owned { .. } => unreachable!(),
+            }),
             resident: None,
             continuation: None,
             entries,

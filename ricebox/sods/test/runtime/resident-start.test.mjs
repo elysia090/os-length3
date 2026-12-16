@@ -163,7 +163,8 @@ test('without negotiated resident entries the same Wasm exposes the older linked
     if (imports?.entry) linked.push(bytes);
     const result = new Original(bytes, imports);
     if (result.exports.sods_resident_entry_enable)
-      return { exports: {...result.exports, sods_resident_entry_enable: undefined} };
+      return { exports: {...result.exports,
+        sods_resident_entry_enable: undefined, sods_negotiate_direct_entry_v1: undefined} };
     return result;
   });
   const linux = spawnSync(demo.file, [], {env:{}});

@@ -22,60 +22,85 @@ const writeAndExit = [
 
 function entries(buffer) {
   const word = at => buffer.getUint32(at, true);
-  const physical = word(0);
-  const recordsEnd = 16 + word(4);
-  const starts = word(16);
-  let at = 44 + 8 * word(40);
-  let logical = 0;
-  for (let i = 0; i < starts; i++) {
-    logical += buffer.getUint8(at + 8);
-    at += 13 + word(at + 9);
+  const physical = word(0), records = word(4);
+  const recordsEnd = 16 + records;
+  const rawEnd = recordsEnd + 4 * word(8) + word(12);
+  const copy = (a, b) => Buffer.from(new Uint8Array(buffer.buffer, buffer.byteOffset + a, b - a));
+  let logical;
+  if (records !== 0) {
+    const starts = word(16);
+    let at = 44 + 8 * word(40);
+    logical = 0;
+    for (let i = 0; i < starts; i++) {
+      logical += buffer.getUint8(at + 8);
+      at += 13 + word(at + 9);
+    }
+    assert.equal(at, recordsEnd);
   }
-  assert.equal(at, recordsEnd);
-  return {physical, logical};
+  return {physical, logical, records, raw:copy(recordsEnd, rawEnd),
+    peer:copy(rawEnd, buffer.byteLength)};
 }
 
-async function observed(launch, fixture, grant, retry = false) {
+async function observed(launch, fixture, grant, {owned = true, retry = false} = {}) {
   const Native = WebAssembly.Instance;
-  let packet, cut, originalRecords, retried = false;
+  let packet, cut, originalRecords, planned, attached, retried = false;
+  let binding = false, bindBytes = 0, bindInputs = 0;
   const output = [];
+  const work = e => Array.from({length:7}, (_, i) => e.sods_entry_work(i) >>> 0);
   WebAssembly.Instance = new Proxy(Native, {construct(target, args) {
     const instance = Reflect.construct(target, args);
     const e = instance.exports;
     if (!e.sods_prepare_direct) return instance;
     return {exports:{...e,
+      sods_negotiate_direct_entry_v1: owned ? e.sods_negotiate_direct_entry_v1 : undefined,
+      sods_input(length) {
+        if (binding) {
+          bindBytes += length;
+          bindInputs++;
+        }
+        return e.sods_input(length);
+      },
       sods_entry_packet(which) {
         const size = e.sods_entry_packet(which) >>> 0;
         if (which === 1 && size) {
           const at = e.sods_entry_packet(0) >>> 0;
           const view = new DataView(e.memory.buffer, at, size);
           packet = entries(view);
-          if (retry) {
+          planned = work(e);
+          if (retry && !owned) {
             originalRecords = new Uint8Array(e.memory.buffer, at + 16, view.getUint32(4, true)).slice();
           }
         }
+        if (which === 2) binding = true;
         return size;
       },
       sods_entry_bind(first) {
+        binding = false;
         if (retry) {
-          assert.ok(originalRecords?.length);
-          // An unrepresentable table range rejects this attempt, not the
-          // still-uninstalled owner record. Retry with the original input.
+          // An unrepresentable table range rejects the attempt, not the
+          // owner's pending entry. The legacy call consumes the input bytes.
           assert.equal(e.sods_entry_bind(0xffffffff), 0);
-          const at = e.sods_input(originalRecords.length) >>> 0;
-          assert.notEqual(at, 0);
-          new Uint8Array(e.memory.buffer, at, originalRecords.length).set(originalRecords);
+          if (!owned) {
+            assert.ok(originalRecords?.length);
+            const at = e.sods_input(originalRecords.length) >>> 0;
+            assert.notEqual(at, 0);
+            new Uint8Array(e.memory.buffer, at, originalRecords.length).set(originalRecords);
+          }
           retried = true;
         }
-        return e.sods_entry_bind(first);
+        const result = e.sods_entry_bind(first);
+        assert.equal(result, 1);
+        attached = work(e);
+        return result;
       },
       sods_entry_work(i) {
         return i === 0 && grant !== undefined ? grant : e.sods_entry_work(i);
       },
       sods_run_snapshot(budget, cooperative, writer) {
         const stop = e.sods_run_snapshot(budget, cooperative, writer);
-        cut ??= {budget, stop, pc:e.sods_pc(), retired:e.sods_work(0), flags:e.sods_flags(),
-          result:e.sods_register(12)};
+        cut ??= {budget, stop, pc:e.sods_pc(), retired:e.sods_work(0), units:e.sods_work(10),
+          flags:e.sods_flags(), fault:e.sods_fault_address(),
+          gpr:Array.from({length:16}, (_, i) => e.sods_register(i))};
         return stop;
       },
     }};
@@ -90,10 +115,25 @@ async function observed(launch, fixture, grant, retry = false) {
     assert.deepEqual(Buffer.concat(output), fixture.native.stdout);
     assert.ok(packet && cut);
     assert.equal(retried, retry);
-    return {packet, cut};
+    return {packet, cut, planned, attached, bindBytes, bindInputs};
   } finally {
     WebAssembly.Instance = Native;
   }
+}
+
+function sameOwnerRecords(wire, owned) {
+  assert.equal(owned.packet.records, 0);
+  assert.equal(owned.bindBytes, 0);
+  assert.equal(owned.bindInputs, 0);
+  assert.ok(wire.packet.records > 0);
+  assert.equal(wire.bindInputs, 1);
+  assert.equal(wire.bindBytes, wire.packet.records);
+  assert.equal(owned.packet.physical, wire.packet.physical);
+  assert.deepEqual(owned.packet.raw, wire.packet.raw);
+  assert.deepEqual(owned.packet.peer, wire.packet.peer);
+  assert.deepEqual(owned.planned, wire.planned);
+  assert.deepEqual(owned.attached, wire.attached);
+  assert.deepEqual(owned.cut, wire.cut);
 }
 
 test('Direct groups live arithmetic and resumes at every checked budget cut', async () => {
@@ -110,14 +150,18 @@ test('Direct groups live arithmetic and resumes at every checked budget cut', as
     [7, 'compare', 5n, 0x04n],
     [8, 'after_compare', 5n, 0x44n],
   ]) {
-    const {packet, cut} = await observed(launch, fixture, grant, grant === 1);
+    const retry = grant === 1;
+    const wire = await observed(launch, fixture, grant, {owned:false, retry});
+    const owned = await observed(launch, fixture, grant, {retry});
+    sameOwnerRecords(wire, owned);
+    const {cut} = owned;
     // Seven logical instructions have two generated functions.
-    assert.equal(packet.logical - packet.physical, 7 - 2);
+    assert.equal(wire.packet.logical - owned.packet.physical, 7 - 2);
     assert.equal(cut.budget, grant);
     assert.equal(cut.stop, 0);
     assert.equal(cut.retired, BigInt(grant));
     assert.equal(cut.pc, fixture.symbols.get(label));
-    assert.equal(cut.result, result);
+    assert.equal(cut.gpr[12], result);
     assert.equal(cut.flags & 0x8d5n, flags);
   }
 });
@@ -129,6 +173,22 @@ test('a reachable side entrance ends the Direct arithmetic group', async () => {
     'join:', 'cmp $4,%r12d', writeAndExit,
   ].join('\n'));
   assert.equal(fixture.native.status, 37);
-  const {packet} = await observed(await openDirect(module), fixture);
-  assert.equal(packet.logical, packet.physical);
+  const launch = await openDirect(module);
+  const wire = await observed(launch, fixture, undefined, {owned:false});
+  const owned = await observed(launch, fixture);
+  sameOwnerRecords(wire, owned);
+  assert.equal(wire.packet.logical, owned.packet.physical);
+});
+
+test('Direct keeps owner-local exits when the peer has no functions', async () => {
+  const fixture = await assemble([
+    'cmc', 'xor %r12d,%r12d', 'cmp $0,%r12d', writeAndExit,
+  ].join('\n'));
+  assert.equal(fixture.native.status, 37);
+  const launch = await openDirect(module);
+  const wire = await observed(launch, fixture, 1, {owned:false});
+  const owned = await observed(launch, fixture, 1);
+  sameOwnerRecords(wire, owned);
+  assert.equal(owned.packet.physical, 0);
+  assert.equal(owned.packet.peer.length, 0);
 });
