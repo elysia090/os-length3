@@ -79,17 +79,22 @@ function advance(s, ops, offsets) {
   s.retired++;
 }
 
-function checkCuts({raw,ops,offsets}, carryChain=false) {
+function checkCuts({raw,ops,offsets}, carryChain=false, polynomial=false) {
   const memory = new WebAssembly.Memory({initial:1, maximum:1});
   const {run} = new WebAssembly.Instance(new WebAssembly.Module(raw), {engine:{memory}}).exports;
   assert.deepEqual(instructions(raw).tables, [ops.length]);
   const ins = instructions(raw).operations;
   const independent = !carryChain && !ops.slice(0,-2).some(line => line.includes('%rcx'));
   assert.equal(ins.filter(i => i.op === 0x03).length, 2, 'whole laps and the guest backedge');
-  // Only an independent counter may use one quotient and one bulk fuel debit.
-  assert.equal(ins.filter(i => i.op === 0x6e).length, Number(independent));
-  assert.equal(ins.filter(i => i.op === 0x6c).length, Number(independent));
-  if (!independent) assert(!ins.some(i => i.op === 0x7e), 'counter dependence forbids affine powers');
+  // A read-only counter needs a certificate before one trip quotient and debit.
+  const polynomialBranch = ins.some((op, i) => op.op === 0x56 &&
+    ins[i-1]?.op === 0x42 && ins[i-2]?.op === 0x20 &&
+    ins[i-2]?.immediate === 26 && ins[i+1]?.op === 0x04);
+  assert.equal(polynomialBranch, polynomial, 'the certified polynomial branch must be emitted');
+  const counted = independent || polynomial;
+  assert.equal(ins.filter(i => i.op === 0x6e).length, Number(counted));
+  assert.equal(ins.filter(i => i.op === 0x6c).length, Number(counted));
+  if (!counted) assert(!ins.some(i => i.op === 0x7e), 'unproved loops keep real laps');
   const frame = 64, cpu = 256, ram = Buffer.from(memory.buffer);
   assert.equal(run(-1,0), 0, 'zero grant reads no frame');
   const values = [0n,1n,2n,high-1n,high,max,15n,16n,3n,4n,5n,6n,7n,8n];
@@ -127,13 +132,15 @@ function checkCuts({raw,ops,offsets}, carryChain=false) {
 
 test('full and short JNZ grants preserve last carry, aliases and relocated exits', async () => {
   for (const body of [
-    ring, ['sub $-1,%r11','sub %rcx,%r10'], ['add %rcx,%rcx'],
+    ring, ['add %rcx,%rcx'],
     ['sub %r10,%rcx'], ['add $1,%rcx'],
-    Array.from({length:62}, (_,i) => i%2 ? 'sub %rax,%r11' : 'add %r11,%r10'),
+
   ]) checkCuts(await capture(body));
+  checkCuts(await capture(['sub $-1,%r11','sub %rcx,%r10']), false, true);
+  checkCuts(await capture(Array.from({length:62}, (_,i) => i%2 ? 'sub %rax,%r11' : 'add %r11,%r10')), false, true);
 });
 
-test('only a proved independent countdown prepays full laps', async () => {
+test('uncertified countdowns do not prepay full laps', async () => {
   for (const [first,options,counted] of [
     ['add $1,%rax',{},true], ['adc $1,%rax'], ['sbb $1,%rax'], ['inc %rax',{},true],
     ['add %ebx,%eax',{dec:'dec %ecx'}], ['add $1,%rcx',{jump:'jz',count:0}],

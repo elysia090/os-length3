@@ -105,6 +105,23 @@ An early comparison of a countdown register can bound the initial hot
 work estimate; it does not skip the comparison in the generated loop.
 
 
+Hot register-only ADD/SUB loops can read the countdown register provided
+that only the final DEC writes it. For the homogeneous one-lap transform T,
+the compiler applies D = T - I to each relevant basis column at most four
+times, using wrapping u64 arithmetic and the actual instruction order. A
+zero fourth difference certifies an exact cubic or lower polynomial for any
+number k of complete prefix laps. More than 64 nonzero terms or a failed
+certificate keeps the prior matrix-power or direct path. The initial entry
+object never emits the polynomial. The short-grant cutoff is a heuristic.
+
+The counter stays separate when unread. When a Qword operand reads the
+counter of a DEC32 loop, a long grant executes the first lap literally to
+observe the original high bits and any initial wrap. The remaining prefix
+stops before the counter reaches zero. Binomial weights use an exact unsigned
+halving and the inverse of three modulo 2^64. Wasm stages all polynomial
+outputs before writing any register. The last real ADD/SUB supplies CF, DEC
+supplies the other status flags, and the ordinary cursor handles partial laps.
+
 Register-only packed 32-bit addition and subtraction can keep XMM lanes
 in Wasm locals through full laps. The body executes every lane operation,
 then preserves the exact PC, flags, counter and registers at a grant

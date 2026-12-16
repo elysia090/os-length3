@@ -1,6 +1,7 @@
-//! A register recurrence followed by DEC and JNZ. Only an independent
-//! counter allows the DEC and fuel checks to move to the boundaries.
+//! A register recurrence followed by DEC and JNZ. Count complete laps only
+//! when the body leaves the counter intact. Reads need its per-lap value.
 use super::*;
+mod newton;
 
 pub(in crate::tier) struct DecLatch<'a> {
     body: &'a [Operation],
@@ -244,14 +245,19 @@ impl<'a> DecLatch<'a> {
 
     #[cfg(any(test, target_arch = "wasm32"))]
     pub(super) fn handoff_minimum(&self) -> Option<HandoffCountdown> {
-        if !self.independent {
-            return None;
-        }
-        let affine = AffineLap::from_lap(self)?;
+        // Keep the old admission floor for existing linked plans. Only a
+        // certified polynomial may extend this to a new register shape.
+        let compile_threshold = if self.independent
+            && let Some(affine) = AffineLap::from_lap(self)
+        {
+            affine.power_policy(self.cost(), self.arithmetic().count() + 1).1
+        } else {
+            newton::handoff_floor(self)?
+        };
         Some(HandoffCountdown {
             register: (self.counter - REGS) as u8,
             width: self.width,
-            compile_threshold: affine.power_policy(self.cost(), self.arithmetic().count() + 1).1,
+            compile_threshold,
             exit_compare: None,
         })
     }
@@ -310,6 +316,9 @@ impl<'a> DecLatch<'a> {
         b.byte(0x40);
         for _ in 0..group {
             self.payload(b, false);
+            if !self.independent {
+                self.decrement(b);
+            }
         }
         b.local(REMAINING);
         b.i32(1);
@@ -354,14 +363,32 @@ impl<'a> DecLatch<'a> {
             }
         }
 
-        // Exactly one real producer survives to supply CF. Its temporaries
-        // stay live through both debits, even on a one-lap grant.
-        self.payload(b, true);
+        self.finish_counted(b, trips);
+    }
+
+    fn decrement(&self, b: &mut Bytes) {
         b.local(self.counter);
-        b.local(trips);
+        b.i64(1);
         b.op(0x7d);
         self.truncate(b);
         b.set(self.counter);
+    }
+
+    fn finish_counted(&self, b: &mut Bytes, trips: u32) {
+        let n = self.cost();
+        // Exactly one real producer survives to supply CF. Its temporaries
+        // stay live through both debits, even on a one-lap grant.
+        self.payload(b, true);
+        if self.independent {
+            b.local(self.counter);
+            b.local(trips);
+            b.op(0x7d);
+            self.truncate(b);
+            b.set(self.counter);
+        } else {
+            // Both prefix paths have already advanced the observed counter.
+            self.decrement(b);
+        }
         b.local(LEFT);
         b.local(trips);
         b.op(0xa7);
@@ -378,6 +405,12 @@ impl<'a> DecLatch<'a> {
     // Startup entry objects have a shared Wasm byte budget. Emit powers
     // only for the dynamic region that has already reached Hot.
     fn emit_laps(&self, b: &mut Bytes, hot: bool) {
+        let immediate = self.independent && self.body.is_empty()
+            && matches!(self.producer.src, Operand::Immediate(_));
+        if hot && !immediate && let Some(trips) = newton::emit(self, b) {
+            self.finish_counted(b, trips);
+            return;
+        }
         if self.independent {
             self.independent_laps(b, hot);
             return;
@@ -388,11 +421,7 @@ impl<'a> DecLatch<'a> {
         // A/B/RESULT keep the final ADD/SUB operands and result, even
         // when its destination or either input aliases the DEC register.
         self.payload(b, true);
-        b.local(self.counter);
-        b.i64(1);
-        b.op(0x7d);
-        self.truncate(b);
-        b.set(self.counter);
+        self.decrement(b);
         debit(b, n);
         b.local(self.counter);
         b.op(0x50);
