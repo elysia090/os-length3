@@ -2,8 +2,9 @@
 //! The recognized loop has no host calls or hidden address components.
 use crate::{
     region::{ExitKind, Operation, Target},
-    x86::{Address, Alu, Instruction, Operand, Register, Width},
+    x86::{Instruction, Operand, Register, Width},
 };
+use super::{word_advance, word_base, word_countdown, word_load};
 
 /// The three effects between the load and DEC, in actual guest order.
 #[derive(Clone, Copy)]
@@ -25,11 +26,6 @@ pub(crate) struct WordCopy {
     pub offsets: [u8; 7],
 }
 
-fn pointer(a: Address, displacement: i32) -> Option<u8> {
-    (a.index.is_none() && a.displacement == displacement && !a.rip && !a.narrow && !a.fs)
-        .then_some(a.base?)
-}
-
 // A pointer may advance exactly once, and only after its address has
 // been consumed. The load has already consumed the source; the destination
 // is not eligible until the store. The two advances need not be adjacent.
@@ -38,23 +34,19 @@ fn schedule(source: u8, scratch: Register, ops: [&Operation; 3]) -> Option<(u8, 
     let mut destination = None;
     let mut updated = 0u16;
     for (step, op) in transfer.iter_mut().zip(ops) {
-        let (r, writes_flags) = match op.rule.instruction {
-            Instruction::Mov(Width::Qword, Operand::Memory(write), Operand::Register(value))
-                if destination.is_none() && value == scratch => {
-                    destination = Some(pointer(write, 0)?);
-                    continue;
-                }
-            Instruction::Alu(Alu::Add, Width::Qword, Operand::Register(r), Operand::Immediate(8)) =>
-                (r, true),
-            Instruction::Lea(Width::Qword, r, a) if pointer(a, 8)? == r.index => (r, false),
-            _ => return None,
-        };
-        let bit = 1u16.checked_shl(u32::from(r.index))?;
-        if r.high || updated & bit != 0 || (r.index != source && Some(r.index) != destination) {
+        if let Instruction::Mov(Width::Qword, Operand::Memory(write), Operand::Register(value)) = op.rule.instruction
+            && destination.is_none() && value == scratch
+        {
+            destination = Some(word_base(write, 0)?);
+            continue;
+        }
+        let (register, writes_flags) = word_advance(op.rule.instruction)?;
+        let bit = 1u16.checked_shl(u32::from(register))?;
+        if updated & bit != 0 || (register != source && Some(register) != destination) {
             return None;
         }
         updated |= bit;
-        *step = Transfer::Advance { register: r.index, writes_flags };
+        *step = Transfer::Advance { register, writes_flags };
     }
     Some((destination?, transfer))
 }
@@ -62,18 +54,11 @@ fn schedule(source: u8, scratch: Register, ops: [&Operation; 3]) -> Option<(u8, 
 impl WordCopy {
     pub(crate) fn recognize(ops: &[Operation]) -> Option<Self> {
         let [load, a, b, c, dec, branch] = ops else { return None };
-        let Instruction::Mov(Width::Qword, Operand::Register(tmp), Operand::Memory(read)) =
-            load.rule.instruction else { return None };
-        let Instruction::Alu(Alu::Dec, width @ (Width::Dword | Width::Qword),
-            Operand::Register(count), Operand::Immediate(1)) = dec.rule.instruction else { return None };
-        let Instruction::Branch(5, displacement) = branch.rule.instruction else { return None };
-        let source = pointer(read, 0)?;
+        let (tmp, source) = word_load(load.rule.instruction)?;
+        let (counter, width, displacement) = word_countdown(dec.rule.instruction, branch.rule.instruction)?;
         let (destination, transfer) = schedule(source, tmp, [a, b, c])?;
-        if tmp.high || count.high {
-            return None;
-        }
         let mut seen = 0u16;
-        for reg in [source, destination, tmp.index, count.index] {
+        for reg in [source, destination, tmp.index, counter] {
             if reg >= 16 || seen & (1 << reg) != 0 {
                 return None;
             }
@@ -104,7 +89,7 @@ impl WordCopy {
         }
         Some(Self {
             source, destination, scratch: tmp.index, transfer,
-            counter: count.index, width, offsets,
+            counter, width, offsets,
         })
     }
 }

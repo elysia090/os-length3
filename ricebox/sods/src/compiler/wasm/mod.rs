@@ -27,7 +27,7 @@ pub(crate) mod template;
 use crate::{
     cpu::{AF, ARITHMETIC, CF, OF, PF, SF, ZF},
     region::{Exit, ExitKind, Plan, Target},
-    x86::{Alu, Instruction, Operand, Register, Width},
+    x86::{Address, Alu, Instruction, Operand, Register, Width},
 };
 const REGS: u32 = 2;
 const FLAGS: u32 = 18;
@@ -519,6 +519,34 @@ pub(crate) enum SpanKernel {
     WordFold(word_fold::WordFold),
     WordCopy(word_copy::WordCopy),
     FloatTape(fp_tape::Shape),
+}
+
+// Decode the forms common to word loops, not their alias or exit proofs.
+fn word_base(a: Address, displacement: i32) -> Option<u8> {
+    (a.index.is_none() && a.displacement == displacement && !a.rip && !a.narrow && !a.fs)
+        .then_some(a.base?)
+}
+
+fn word_load(i: Instruction) -> Option<(Register, u8)> {
+    let Instruction::Mov(Width::Qword, Operand::Register(r), Operand::Memory(a)) = i else { return None };
+    (!r.high).then_some((r, word_base(a, 0)?))
+}
+
+fn word_advance(i: Instruction) -> Option<(u8, bool)> {
+    match i {
+        Instruction::Alu(Alu::Add, Width::Qword, Operand::Register(r), Operand::Immediate(8))
+            if !r.high => Some((r.index, true)),
+        Instruction::Lea(Width::Qword, r, a) if !r.high && word_base(a, 8)? == r.index =>
+            Some((r.index, false)),
+        _ => None,
+    }
+}
+
+fn word_countdown(dec: Instruction, branch: Instruction) -> Option<(u8, Width, i64)> {
+    let Instruction::Alu(Alu::Dec, w @ (Width::Dword | Width::Qword),
+        Operand::Register(r), Operand::Immediate(1)) = dec else { return None };
+    let Instruction::Branch(5, displacement) = branch else { return None };
+    (!r.high).then_some((r.index, w, displacement))
 }
 
 pub(crate) fn owner_local_instruction(instruction: Instruction) -> bool {
