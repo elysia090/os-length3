@@ -5,7 +5,7 @@ use std::{env,fs,num::NonZeroU64};
 use sods_verifieder::{
     compiler::{compile,elf::Image,x86},
     execution::{initial_stack::{AuxInputs,Request},linux_thread::{SyscallStop,Tid,UserTask},memory::Memory,
-        counted_read as run_counted,ordered_records as run_records,repeated as run_rep,read_series as run_series,read_window as run_window,scatter as run_scatter,write_series as run_writes,x86::{FrontierStop,bind,grant_frontier}},
+        counted_read as run_counted,ordered_records as run_records,repeated as run_rep,read_series as run_series,read_window as run_window,scatter as run_scatter,write_series as run_writes,x86::{FrontierStop,XmmBank,XmmValue,bind,grant_frontier}},
     verifieder::{counted_read as check_counted,ordered_records as check_records,repeated as check_rep,elf::verify_entry,frontier,read_series as check_series,read_window as check_window,scatter as check_scatter,write_series as check_writes,x86::verify_image},
 };
 
@@ -547,6 +547,31 @@ fn main() -> Result<(),Box<dyn std::error::Error>> {
         assert_eq!(state.rip,0x513e6f);
         assert_eq!(grant_current(&image,memory,state,&mut totals)?.retired,1);
         assert_eq!(state.rip,0x513e71);
+    }
+    if guest.state().rip==0x513e71 {
+        let start=guest.state().clone();
+        let limit=x86::word_cut::Limits{spans:8,terms:512};
+        let bytes=image.executable(start.rip,9).map_err(|e|format!("vector bytes: {e:?}"))?;
+        let artifact=x86::word_cut::compile(bytes.bytes(),start.rip,limit)
+            .map_err(|e|format!("vector source: {e:?}"))?;
+        let checked=sods_verifieder::verifieder::word_cut::verify(&image,start.rip,9,&artifact,limit)
+            .map_err(|e|format!("vector permit: {e:?}"))?;
+        // The example supplies availability, not values of any incoming
+        // XMM words. Unobserved lanes retain their exact symbolic origins.
+        assert!(guest.attach_xmm(XmmBank::unobserved()));
+        let cut=guest.grant_words(&checked,u64::MAX).map_err(|e|format!("vector cut: {e:?}"))?;
+        totals.account(cut.used,cut.retired);
+        assert_eq!((cut.used,cut.retired,cut.state.rip,cut.work.wasm_calls),(2,2,0x513e7a,1));
+        assert_eq!((cut.state.gpr,cut.state.rflags),(start.gpr,start.rflags));
+        for i in 0..x86::XMM_WORDS {
+            let expected=if i<2 {XmmValue::Known(start.gpr[3])}else{XmmValue::Origin(i as u8)};
+            assert_eq!(guest.xmm().word(i),Some(expected));
+        }
+        println!("AUTHORIZED BANK pc={:#x} next={:#x} xmm0={:#x}/{:#x} retired={} kernelCalls={} liveTerms={}",
+            start.rip,cut.state.rip,start.gpr[3],start.gpr[3],cut.retired,cut.work.wasm_calls,cut.work.wasm_terms);
+        let (memory,state)=guest.live_mut().unwrap();
+        assert_eq!(grant_current(&image,memory,state,&mut totals)?.retired,1);
+        assert_eq!(state.rip,0x513e7c);
     }
     let state=guest.state();
     let next=image.executable(state.rip,7).map_err(|e|format!("next scope: {e:?}"))?;

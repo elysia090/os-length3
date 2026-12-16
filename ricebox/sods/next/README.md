@@ -95,9 +95,10 @@ claiming every 32-bit expression is affine as a complete 64-bit value.
   memory and control effects, reaches the long-mode RET at `0x513d01`.
   Its [checked loaded successor](LOADED_TARGET.md) allows the example to
   reach the [first funded Linux request](LINUX_THREAD.md) at `0x5192d5`.
-  The owner acknowledges the actual FS-base update once and continues
-  to the vector-bank boundary at `0x513e71`. The final
-  `totalUsed=50299 totalRetired=50299` comes from exact per-grant
+  The owner acknowledges the actual FS-base update once. Its
+  [checked XMM bank](XMM_BANK.md) then publishes the two real vector
+  transfers and continues to the byte-store frontier at `0x513e7c`.
+  The final `totalUsed=50302 totalRetired=50302` comes from exact per-grant
   `GRANT_ACCOUNT` lines. No Bash I/O or exit is claimed.
 - [Proof replay](proof/README.md) and [admission gate](ADMISSION.md)
   distinguish machine-checked normalized cuts from native differential

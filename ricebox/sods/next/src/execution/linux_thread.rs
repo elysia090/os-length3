@@ -118,7 +118,8 @@ use crate::{
     model::Cursor,
     verifieder::frontier::Checked,
 };
-use super::{Execution,ExecutionError,Scope,Stop,Ticket,Work,memory::Memory,x86::State};
+use super::{Execution,ExecutionError,Scope,Stop,Ticket,Work,memory::Memory,
+    x86::{Cut,State,WordBindError,XmmBank,bind_word_with_xmm}};
 
 /// Signed Linux x86-64 syscall number and exact captured argument words.
 /// The sole authentication is the existing Execution request ticket.
@@ -172,18 +173,41 @@ struct Pending {
 pub struct UserTask<'a> {
     memory:Memory<'a>,
     state:State,
+    xmm:XmmBank,
     thread:Thread,
     pending:Option<Pending>,
 }
 
 impl<'a> UserTask<'a> {
     pub fn from_live(memory:Memory<'a>,state:State,tid:Tid)->Self {
-        Self{memory,state,thread:Thread::new(tid),pending:None}
+        Self{memory,state,xmm:XmmBank::Unavailable,thread:Thread::new(tid),pending:None}
     }
 
     pub fn state(&self)->&State {&self.state}
     pub fn thread_state(&self)->ThreadState {self.thread.state()}
     pub fn memory(&self)->&Memory<'a> {&self.memory}
+
+    pub fn xmm(&self)->&XmmBank {&self.xmm}
+
+    /// Attach the caller's declared vector resource once, never during
+    /// an outstanding request and never by advertising a CPU feature.
+    pub fn attach_xmm(&mut self,bank:XmmBank)->bool {
+        if self.pending.is_some() || !matches!(self.xmm,XmmBank::Unavailable)
+            || matches!(bank,XmmBank::Unavailable) {return false;}
+        self.xmm=bank;
+        true
+    }
+
+    pub fn grant_words(
+        &mut self,checked:&crate::verifieder::word_cut::Checked<'a>,fund:u64,
+    )->Result<Cut,WordBindError> {
+        if self.pending.is_some() {return Err(WordBindError::RequestPending);}
+        let mut run=bind_word_with_xmm(checked,&self.memory,&self.state,self.xmm.clone())?;
+        let cut=run.grant(fund);
+        self.state=cut.state.clone();
+        self.xmm=run.xmm().clone();
+        Ok(cut)
+    }
 
     pub fn live_mut(&mut self)->Option<(&mut Memory<'a>,&mut State)> {
         self.pending.is_none().then_some((&mut self.memory,&mut self.state))

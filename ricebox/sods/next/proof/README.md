@@ -5,7 +5,7 @@ Lean 4.27, standard library only. From the crate root:
 ```sh
 build="$(mktemp -d)"
 export LEAN_PATH="$build"
-for name in Model Verifieder CheckedCut BitImage FlagsEffect Affine Growth MatrixTransfer WasmTransfer MatrixPayload BitMatrix CutAdmission AdmitCut ReplayBodies ReadSeries WriteSeries ScatterSeries PermissionRun ReadWindow CountedRead OrderedRecords RepeatedStore PaidTail ExprCut MaskProjection LoadedTargetCut OwnerRequest; do
+for name in Model Verifieder CheckedCut BitImage FlagsEffect Affine Growth MatrixTransfer WasmTransfer MatrixPayload BitMatrix CutAdmission AdmitCut ReplayBodies ReadSeries WriteSeries ScatterSeries PermissionRun ReadWindow CountedRead OrderedRecords RepeatedStore PaidTail ExprCut MaskProjection LoadedTargetCut OwnerRequest TypedBank; do
   lean -DwarningAsError=true -o "$build/$name.olean" "proof/$name.lean" || exit
 done
 cargo run --locked --offline --release --example replay_bodies -- "$build/bodies"
@@ -86,6 +86,10 @@ lean -DwarningAsError=true --run proof/ReplayBodies.lean "$build/bodies"
   target acceptance, no successor fetch in the same cut, and witnesses
   against aliasing and early publication. Rust, actual fetch authorities,
   and ISA architectural-fault delivery are separately scoped.
+- **TypedBank:** simultaneous typed copy composition, equality under
+  all concretizations of entry origins, exact knownness and the first
+  funded unavailable-bank boundary. The Rust and actual Wasm checks
+  remain independent evidence.
 - **OwnerRequest:** authentic ticket entitlement, frozen input and
   continuation, exact debit versus retirement, and atomic guest/thread
   publication once. Unresolved and wrong/foreign/stale completions

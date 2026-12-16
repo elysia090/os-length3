@@ -89,6 +89,7 @@ impl Prefixes {
     pub fn rex(self)->bool {self.rex.is_some()}
     pub fn plain(self)->bool { !self.cs && !self.operand16 && self.rex.is_none() }
     pub fn cs(self)->bool {self.cs}
+    pub fn operand16(self)->bool {self.operand16}
     pub fn long_default_control(self)->bool {!self.cs&&!self.operand16}
     pub fn legacy(&mut self) {self.rex=None;}
 

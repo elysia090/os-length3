@@ -4,8 +4,8 @@
 use std::collections::HashMap;
 
 use crate::{compiler::wasm::word,model::circuit::{Op,Span,Term}};
-use super::{ADD_FLAG,Arithmetic,Base,DecodeError,FLAGS_LEFT,FLAGS_RIGHT,FLAGS_WIDTH,Flags,LOGICAL_FLAG,
-    Logic,Meaning,Value,WORDS,WORDS_WITH_FLAGS,decode,profile};
+use super::{ADD_FLAG,Arithmetic,BankSource,Base,DecodeError,FLAGS_LEFT,FLAGS_RIGHT,FLAGS_WIDTH,Flags,LOGICAL_FLAG,
+    Logic,Meaning,SystemEffect,Value,WORDS,WORDS_WITH_FLAGS,XMM_WORDS,decode,profile};
 
 /// Explicit artifact preparation limits. Exceeding one is not an x86 fault.
 #[derive(Clone,Copy,Debug,PartialEq,Eq)]
@@ -25,6 +25,8 @@ pub enum Error {
 pub(crate) struct Derived {
     pub(crate) pcs:Vec<u64>,
     pub(crate) spans:Vec<Span>,
+    pub(crate) first_xmm:Vec<usize>,
+    pub(crate) has_xmm:bool,
 }
 
 /// Prepare every funded interval of a quiet source range, including
@@ -40,7 +42,7 @@ pub(crate) fn derive(bytes:&[u8],base:u64,limits:Limits)->Result<Derived,Error> 
     let mut effects=Vec::new();
     let mut cardinality=0usize;
     while let Some(effect)=decode.read().map_err(Error::Source)? {
-        if !effect.is_quiet() {
+        if !effect.is_quiet() && !matches!(effect.system,Some(SystemEffect::XmmWords(_))) {
             return Err(Error::Source(DecodeError::EffectBoundary{pc:effect.pc}));
         }
         cardinality=cardinality.checked_add(effects.len()+1)
@@ -51,14 +53,22 @@ pub(crate) fn derive(bytes:&[u8],base:u64,limits:Limits)->Result<Derived,Error> 
     if cardinality>limits.terms {return Err(Error::TermLimit);}
     let mut spans=Vec::new();
     spans.try_reserve_exact(cardinality).map_err(|_|Error::SpanLimit)?;
+    let mut first_xmm=vec![effects.len();effects.len()+1];
+    for (i,effect) in effects.iter().enumerate().rev() {
+        first_xmm[i]=if matches!(effect.system,Some(SystemEffect::XmmWords(_))) {i} else {first_xmm[i+1]};
+    }
+    let has_xmm=first_xmm[0]<effects.len();
     let mut charged=0usize;
     for start in 0..effects.len() {
         let mut builder=Builder::default();
-        let mut state=[0;WORDS_WITH_FLAGS];
+        let mut state=vec![0;WORDS_WITH_FLAGS+if has_xmm {XMM_WORDS}else{0}];
         for (i,s) in state[..WORDS].iter_mut().enumerate() {*s=builder.intern(Term::Input(i as u32))?;}
-        state[WORDS..].fill(builder.intern(Term::Constant(0))?);
+        state[WORDS..WORDS_WITH_FLAGS].fill(builder.intern(Term::Constant(0))?);
+        for (i,s) in state[WORDS_WITH_FLAGS..].iter_mut().enumerate() {
+            *s=builder.intern(Term::Input((WORDS+i) as u32))?;
+        }
         for &effect in &effects[start..] {
-            state=builder.substitute(effect,state)?;
+            state=builder.substitute(effect,&state)?;
             let span=builder.live(&state);
             charged=charged.checked_add(span.terms.len()).filter(|&n|n<=limits.terms)
                 .ok_or(Error::TermLimit)?;
@@ -67,7 +77,7 @@ pub(crate) fn derive(bytes:&[u8],base:u64,limits:Limits)->Result<Derived,Error> 
     }
     let mut pcs=effects.iter().map(|m|m.pc).collect::<Vec<_>>();
     pcs.push(end);
-    Ok(Derived{pcs,spans})
+    Ok(Derived{pcs,spans,first_xmm,has_xmm})
 }
 
 #[derive(Default)]
@@ -155,11 +165,20 @@ impl Builder {
         }
     }
 
-    fn substitute(&mut self,m:Meaning,entry:[u32;WORDS_WITH_FLAGS])->Result<[u32;WORDS_WITH_FLAGS],Error> {
-        let mut after=entry;
+    fn substitute(&mut self,m:Meaning,entry:&[u32])->Result<Vec<u32>,Error> {
+        let mut after=entry.to_vec();
+        if let Some(SystemEffect::XmmWords(writes))=m.system {
+            for w in writes {
+                after[WORDS_WITH_FLAGS+w.dst.index()]=match w.source {
+                    BankSource::Gpr(r)=>entry[r.index()],
+                    BankSource::Xmm(r)=>entry[WORDS_WITH_FLAGS+r.index()],
+                    BankSource::Constant(v)=>self.literal(v)?,
+                };
+            }
+        }
         for w in m.writes.into_iter().flatten() {
             let dst=w.register.index();
-            let value=self.value(w.value,&entry,m)?;
+            let value=self.value(w.value,entry,m)?;
             let mask=self.literal(w.width.mask())?;
             let part=self.binary(Op::And,value,mask)?;
             let keep=self.literal(w.width.write_keep_mask())?;
@@ -169,12 +188,12 @@ impl Builder {
         match m.flags {
             Flags::Preserve=>(),
             Flags::Arithmetic{op,width,left,right}=>{
-                after[FLAGS_LEFT]=self.value(left.into(),&entry,m)?;
-                after[FLAGS_RIGHT]=self.value(right.into(),&entry,m)?;
+                after[FLAGS_LEFT]=self.value(left.into(),entry,m)?;
+                after[FLAGS_RIGHT]=self.value(right.into(),entry,m)?;
                 after[FLAGS_WIDTH]=self.literal(width.bits()|if op==Arithmetic::Add {ADD_FLAG} else {0})?;
             }
             Flags::Logic{width,value}=>{
-                after[FLAGS_LEFT]=self.value(value,&entry,m)?;
+                after[FLAGS_LEFT]=self.value(value,entry,m)?;
                 after[FLAGS_RIGHT]=self.literal(0)?;
                 after[FLAGS_WIDTH]=self.literal(LOGICAL_FLAG|width.bits())?;
             }

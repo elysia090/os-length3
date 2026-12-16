@@ -230,6 +230,25 @@ pub enum ControlAccess {
     Msr(RegisterAccess),
 }
 
+pub const XMM_WORDS:usize=32;
+
+/// One of the two visible 64-bit words of a legacy XMM register.
+#[derive(Clone,Copy,Debug,PartialEq,Eq)]
+pub struct XmmWord(u8);
+
+impl XmmWord {
+    pub fn new(register:u8,high:bool)->Option<Self> {
+        (register<16).then_some(Self((register&15)*2+u8::from(high)))
+    }
+    pub fn index(self)->usize {usize::from(self.0)}
+}
+
+#[derive(Clone,Copy,Debug,PartialEq,Eq)]
+pub enum BankSource { Gpr(Gpr), Xmm(XmmWord), Constant(u64) }
+
+#[derive(Clone,Copy,Debug,PartialEq,Eq)]
+pub struct BankWrite {pub dst:XmmWord,pub source:BankSource}
+
 /// State or memory observations that are not ordinary unconditional
 /// register rows. A selector is not a physical address, and a conditional
 /// memory source is not an optional read.
@@ -237,6 +256,8 @@ pub enum ControlAccess {
 pub enum SystemEffect {
     /// User-mode SYSCALL event before privilege/host observation.
     SystemCall64,
+    /// Simultaneous pure word copies in the typed XMM bank.
+    XmmWords([BankWrite;2]),
     RepeatedStore {first:Gpr,count:Gpr,value:Gpr,width:std::num::NonZeroU8},
     LoadTable32 { table: TableRegister, address: Address },
     LoadSegment16 { register: SegmentRegister, selector: Gpr },

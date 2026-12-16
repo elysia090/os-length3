@@ -3,7 +3,7 @@ use std::sync::Arc;
 
 use crate::{
     compiler::x86::{ADD_FLAG, AF, Arithmetic, FRONTIER_ADDRESS, FRONTIER_READ, FRONTIER_VALUE, Image, LOGICAL_FLAG,
-        Width, WORDS, WORDS_WITH_FLAGS, WORDS_WITH_FRONTIER, arithmetic_flags, frontier_words, logical_flags},
+        Width, WORDS, WORDS_WITH_FLAGS, WORDS_WITH_FRONTIER, XMM_WORDS, arithmetic_flags, frontier_words, logical_flags},
     model::Cursor,
     verifieder::{frontier::Checked as Frontier, x86::VerifiedImage},
 };
@@ -31,6 +31,8 @@ pub enum BindError {
 pub enum Boundary {
     Budget,
     ScopeEnd,
+    /// The caller has not supplied a vector bank. Not a guest exception.
+    OutsideXmmBank{rip:u64},
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -222,12 +224,37 @@ pub(super) fn project_flags(entry:u64,snapshot:&[u64])->(u64,u64) {
     }
 }
 
+/// An opaque value has a distinct entry origin, not a guessed numeric
+/// value. It can be transferred through any number of verified copies.
+#[derive(Clone,Copy,Debug,PartialEq,Eq)]
+pub enum XmmValue { Known(u64), Origin(u8) }
+
+/// Availability is supplied by the owner profile, independently of CPU
+/// feature advertisement. Upper lanes beyond XMM are not modeled here.
+#[derive(Clone,Debug,Default,PartialEq,Eq)]
+pub enum XmmBank {
+    #[default]
+    Unavailable,
+    Available([XmmValue;XMM_WORDS]),
+}
+
+impl XmmBank {
+    pub fn unobserved()->Self {
+        Self::Available(std::array::from_fn(|i|XmmValue::Origin(i as u8)))
+    }
+
+    pub fn word(&self,i:usize)->Option<XmmValue> {
+        match self {Self::Unavailable=>None,Self::Available(words)=>words.get(i).copied()}
+    }
+}
+
 /// Consecutive grants choose the still-unpaid interval of the same exact
 /// word cover. The actual checked Wasm body supplies the transfer; an
 /// interval never fetches bytes or replays an earlier paid source cell.
 pub struct WordRun<'c,'a> {
     checked:&'c crate::verifieder::word_cut::Checked<'a>,
     state:State,
+    xmm:XmmBank,
     at:usize,
     total:u128,
     undefined:u64,
@@ -236,6 +263,7 @@ pub struct WordRun<'c,'a> {
 #[derive(Clone,Copy,Debug,PartialEq,Eq)]
 pub enum WordBindError {
     WrongCodeOwner,
+    RequestPending,
     OutsideEntries{rip:u64},
     OutsideDebugProfile{rip:u64},
 }
@@ -243,26 +271,48 @@ pub enum WordBindError {
 pub fn bind_word<'c,'a>(
     checked:&'c crate::verifieder::word_cut::Checked<'a>,owner:&Memory<'a>,state:&State,
 )->Result<WordRun<'c,'a>,WordBindError> {
+    bind_word_with_xmm(checked,owner,state,XmmBank::Unavailable)
+}
+
+pub fn bind_word_with_xmm<'c,'a>(
+    checked:&'c crate::verifieder::word_cut::Checked<'a>,owner:&Memory<'a>,state:&State,xmm:XmmBank,
+)->Result<WordRun<'c,'a>,WordBindError> {
     if !owner.belongs_to(checked.origin) {return Err(WordBindError::WrongCodeOwner);}
     if state.rflags&((1<<8)|(1<<16))!=0 {
         return Err(WordBindError::OutsideDebugProfile{rip:state.rip});
     }
     let at=checked.entries().binary_search(&state.rip)
         .map_err(|_|WordBindError::OutsideEntries{rip:state.rip})?;
-    Ok(WordRun {checked,state:state.clone(),at,total:0,undefined:0})
+    Ok(WordRun {checked,state:state.clone(),xmm,at,total:0,undefined:0})
 }
 
 impl WordRun<'_, '_> {
+    pub fn xmm(&self)->&XmmBank {&self.xmm}
+
     /// O(live nodes + output words); no per-retired-instruction dispatch.
     pub fn grant(&mut self,fund:u64)->Cut {
         let len=self.checked.entries().len();
-        let paid=usize::try_from(fund).unwrap_or(usize::MAX).min(len-self.at);
+        let wanted=self.at+usize::try_from(fund).unwrap_or(usize::MAX).min(len-self.at);
+        let first_xmm=self.checked.first_xmm[self.at];
+        let unavailable=matches!(self.xmm,XmmBank::Unavailable) && first_xmm<wanted;
+        let end=if unavailable {first_xmm}else{wanted};
+        let paid=end-self.at;
         let mut work=Work::default();
         if paid!=0 {
-            let end=self.at+paid;
             let interval=crate::model::circuit::interval_index(len,self.at,end);
-            let result=self.checked.module.apply(interval,&self.state.gpr);
-            let snapshot=&result[WORDS..];
+            let mut input=[0;WORDS+XMM_WORDS];
+            input[..WORDS].copy_from_slice(&self.state.gpr);
+            let copies=self.checked.xmm_copies.as_ref().map(|c|&c[interval]);
+            if let (Some(_),XmmBank::Available(words))=(copies,&self.xmm) {
+                for (out,word) in input[WORDS..].iter_mut().zip(words) {
+                    if let XmmValue::Known(v)=word {*out=*v;}
+                }
+            }
+            // Opaque input placeholders reach no scalar observer and
+            // only direct copy outputs, which publish the exact origin.
+            let width=if copies.is_some() {input.len()}else{WORDS};
+            let result=self.checked.module.apply(interval,&input[..width]);
+            let snapshot=&result[WORDS..WORDS_WITH_FLAGS];
             if snapshot!=[0,0,0] {
                 (self.state.rflags,self.undefined)=project_flags(self.state.rflags,snapshot);
             }
@@ -272,12 +322,23 @@ impl WordRun<'_, '_> {
             work.wasm_calls=1;
             work.wasm_terms=self.checked.module.spans()[interval].terms.len() as u128;
             work.publication_words=WORDS as u128;
+            if let (Some(copies),XmmBank::Available(words))=(copies,&mut self.xmm) {
+                let prior=*words;
+                for (i,word) in words.iter_mut().enumerate() {
+                    *word=match copies[i].map(|src|prior[usize::from(src)]) {
+                        Some(opaque @ XmmValue::Origin(_))=>opaque,
+                        _=>XmmValue::Known(result[WORDS_WITH_FLAGS+i]),
+                    };
+                }
+                work.publication_words+=XMM_WORDS as u128;
+            }
             self.at=end;
             self.total+=paid as u128;
         }
         Cut {
             state:self.state.clone(),used:paid as u64,retired:paid as u64,total_used:self.total,total_retired:self.total,
-            boundary:if self.at==len {Boundary::ScopeEnd} else {Boundary::Budget},
+            boundary:if unavailable {Boundary::OutsideXmmBank{rip:self.state.rip}}
+                else if self.at==len {Boundary::ScopeEnd} else {Boundary::Budget},
             work,undefined_rflags:self.undefined,
         }
     }

@@ -1,6 +1,6 @@
 //! Byte stream to located typed operations. No transfer or state evaluation.
 use super::{
-    meaning::{Address, Arithmetic, Base, ClearedFlag, Condition, ControlAccess, ControlRegister, FlagsStack, Gpr, Instruction, Load, Logic, Meaning, Operand, Operator, RegisterAccess, ReturnFrame, ScaledIndex, SegmentRegister, Select, SelectSource, Store, SystemEffect, TableRegister, Value},
+    meaning::{Address, Arithmetic, BankSource, BankWrite, Base, ClearedFlag, Condition, ControlAccess, ControlRegister, FlagsStack, Gpr, Instruction, Load, Logic, Meaning, Operand, Operator, RegisterAccess, ReturnFrame, ScaledIndex, SegmentRegister, Select, SelectSource, Store, SystemEffect, TableRegister, Value, XmmWord},
     profile::{DecodeError, Outside, Prefixes, Width},
 };
 
@@ -276,6 +276,24 @@ impl<'a> Reader<'a> {
         if locked { return Err(self.unsupported(Outside::PrefixOrOpcode(0xf0))); }
         if op==0x05 && self.mode==Mode::Long && p.plain() {
             return Ok(Instruction::System(SystemEffect::SystemCall64));
+        }
+        if self.mode==Mode::Long && p.operand16() && !p.cs() &&
+            (op==0x6e && p.width()==Width::Qword || op==0x6c && p.bits()&8==0)
+        {
+            let [modrm]=self.take()?;
+            if modrm>>6!=3 {return Err(self.unsupported(Outside::NarrowEffect));}
+            let dst=(modrm>>3)&7|if p.r(){8}else{0};
+            let src=modrm&7|if p.b(){8}else{0};
+            let low=XmmWord::new(dst,false).unwrap();
+            let high=XmmWord::new(dst,true).unwrap();
+            let [lo,hi]=if op==0x6e {
+                [BankSource::Gpr(Gpr::from_bits(src&7,p.b())),BankSource::Constant(0)]
+            } else {
+                [BankSource::Xmm(low),BankSource::Xmm(XmmWord::new(src,false).unwrap())]
+            };
+            return Ok(Instruction::System(SystemEffect::XmmWords([
+                BankWrite{dst:low,source:lo},BankWrite{dst:high,source:hi},
+            ])));
         }
         if self.mode == Mode::Protected32 && p.plain() && matches!(op, 0x20|0x22|0x30|0x32) {
             let access = if matches!(op,0x20|0x32) { RegisterAccess::Read } else { RegisterAccess::Write };
