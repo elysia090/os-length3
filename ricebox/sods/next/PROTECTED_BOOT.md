@@ -270,30 +270,69 @@ publishing these prepared marks. That is a refusal outside the
 successful-fetch contract, not a delivered hardware page fault
 or a claim about A/D side effects during a fault.
 
-The compatibility profile binds only the shared quiet source
-transfers. At the decoded `RETF` it reports an explicit compatibility
-effect boundary: no stack/descriptor reads via the older unpaged
-path and no change to CS, ESP, or EIP from that instruction. The next
-installation needs exact SS-relative frame and GDTR-relative
-descriptor reads via the live paged address space, full write
-authority if the descriptor A bit changes, and one checked cut
-that may select CS.L=1 and a new RIP. Paged ordinary data effects,
-guest fault delivery, LLDT/LTR, and 64-bit evaluation are not
-implemented here.
-[Intel SDM, IA-32e initialization and consistency checks](https://cdrdv2-public.intel.com/874240/325462-090-sdm-vol-1-2abcd-3abcd-4.pdf#page=3512);
-[Intel SDM, paging and accessed/dirty bits](https://cdrdv2-public.intel.com/843856/253668-sdm-vol-3a-dec-24.pdf#page=147).
+The compatibility profile uses the shared quiet source and the same
+typed far-return observation, now with paged operand authority.
+A bare same-CPL RETF consumes two four-byte stack slots from the
+old 32-bit SS/ESP view. It builds the target from the low dword and
+selector from the low half of the second slot; the high half is not
+an input to the result. The full eight-byte footprint and the six
+meaningful bytes must visit the same pages. This admits an actual
+two-page frame without requiring a page that would be read only for
+selector padding: the published manual describes a full dword
+selector pop, while Intel's instruction-model preview separates
+the 16-bit read from the four-byte advance. No differing access
+on a padding-only page is claimed here.
+[Intel SDM, same-privilege IA-32e RET](https://cdrdv2-public.intel.com/874240/325462-090-sdm-vol-1-2abcd-3abcd-4.pdf#page=1861);
+[Intel RET instruction model](https://intel.github.io/SDM/instruction/RET.html).
 
-In the synthetic handoff, grants using both kinds of nonidentity
-leaves must run the mapped MOV rather than the HLT at the same-valued
-physical PC, then stop at the mapped RETF. Another fixture keeps its
-next page absent: the first window retires its bytes without
-examining that page, and the next grant names its missing PTE.
-The control exercise reaches 16 retirements under 17 initial grant
-sizes, with the same CR0/CR3/CR4/EFER state and no table access until
-the first paged grant. Raw CR transfers check 192 encoding/direction/
-GPR combinations. Neither synthetic test bypasses or replaces the
-CPUID in the signed input. The actual signed run still stops at
-retirement 51, EIP `0x01b5ef09`, before the first CPUID.
+The GDT slot is an aligned eight-byte linear span under the
+existing GDTR limit. The selected descriptor must be non-null GDT,
+present, a readable nonconforming ring0 code segment, and have
+L=1/D=0. The admitted profile also keeps the flat descriptor
+base and limit of the boot tuple. If its A bit is clear, the
+whole descriptor write is separately authorized under the same
+paged owner: at CPL0 with WP=1 every visited R/W bit must allow
+the write. Only descriptor A changes; its mapping's leaf D is set.
+If A was already set, no write permission, descriptor write,
+or D update is needed. All successful walks contribute A, merged
+by physical byte. The prior operands and code do not alias any
+tables sampled by this transaction, and the descriptor write
+cannot modify the current code window. A complete valid result
+publishes cached CS, unsigned target dword, and ESP+8 together.
+It does not fetch the target. Its next funded cut is
+`LongModeNotInstalled`, not a 64-bit decoder or execution success.
+[Intel SDM, paging and accessed/dirty bits](https://cdrdv2-public.intel.com/843856/253668-sdm-vol-3a-dec-24.pdf#page=147);
+[Intel segment-access update model](https://intel.github.io/SDM/definition/Set_Segment_Access_Bit.html).
+
+A failed return admission publishes no staged **operand** A/D
+updates, no descriptor write, and no return register changes.
+The earlier funded quiet prefix and A bits of the successful
+instruction fetch remain. This is not a guarantee about which A
+bits hardware may set on speculative/partially completed walks,
+a first hardware exception when multiple accesses can fail, or
+the hardware's fault delivery, CR2, error code or stack.
+Padding-only pages, unaligned descriptors, invalid or different
+CS modes, LDT, privilege-changing returns, wider/immediate
+forms, instruction/table aliasing, ordinary paged data effects,
+LLDT/LTR, and 64-bit execution are outside this bounded slice.
+
+The unchanged synthetic control test reaches 16 retirements with
+17 initial grant sizes. The paged RETF exercise verifies 27
+combinations of grant, frame placement and descriptor authority,
+plus the 4-GiB low-stack wrap and a 2-MiB fixture with the stock
+stack/GDT positions, RETF byte, frame and descriptor shape. That
+fixture uses an intentionally **different** physical mapping to
+test the walk and merge the stack/GDT marks on one leaf. There are
+nine typed denials and two cross-access alias denials, with
+separate mapping failures and snapshot checks. The cut's 16 read
+bytes are the eight-byte frame footprint and eight-byte descriptor;
+written bytes are eight or zero. The extra table accesses are
+not credited as retired guest work or a speed result.
+
+Neither synthetic path edits nor bypasses the signed image.
+The actual signed run still stops at retirement 51,
+EIP `0x01b5ef09`, before its first CPUID. No CPU identity, CPUID feature
+bit, later kernel execution, or long-mode runner is supplied here.
 
 ## Replay
 
@@ -315,6 +354,7 @@ lean -DwarningAsError=true proof/ProtectedFlags.lean
 lean -DwarningAsError=true proof/CapabilityContract.lean
 lean -DwarningAsError=true proof/ProtectedControl.lean
 lean -DwarningAsError=true proof/ProtectedFetch.lean
+lean -DwarningAsError=true proof/ProtectedFar.lean
 cargo run --release --locked --offline --example stock_boot -- "$DEBIAN_INPUTS"
 ```
 

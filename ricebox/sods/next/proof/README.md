@@ -100,5 +100,12 @@ lean -DwarningAsError=true --run proof/ReplayBodies.lean "$build/bodies"
   CS.L=0/CS.D=1 is compatibility32. The actual translated bytes
   and first denied walk are separately exercised in the owner.
 
+- **ProtectedFar:** both descriptions of the selector pop visit the
+  same pages exactly under the padding guard; modular stack advance
+  and unsigned target projection are distinct. Descriptor A update
+  requires precisely the declared supervisor write rights, changes
+  only A, and staged table marks cannot change disjoint operand
+  samples. This is not a long-mode, Rust, or fault-delivery refinement.
+
 See [ADMISSION.md](../ADMISSION.md) for the real ELF quiet-prefix replay.
 Native CPU and V8 tests are distinct from the kernel-checked claims.

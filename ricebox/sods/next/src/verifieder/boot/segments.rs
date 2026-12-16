@@ -29,14 +29,15 @@ impl Segment {
         Self { selector,base:u32::from_le_bytes([b0,b1,b2,b3]),limit,access,flags }
     }
 
-    fn flat32(self, access: u8) -> bool {
+    fn flat(self, access: u8, code_size:u8) -> bool {
         self.base == 0 && self.limit == u32::MAX && self.access & !ACCESSED == access
-            && self.flags & (DEFAULT32 | LONG) == DEFAULT32
+            && self.flags & (DEFAULT32 | LONG) == code_size
             && self.selector & 7 == 0 && self.selector != 0
     }
 
-    pub(crate) fn flat_data(self) -> bool { self.flat32(PRESENT_RING0_DATA) }
-    pub(crate) fn flat_code(self) -> bool { self.flat32(PRESENT_RING0_CODE) }
+    pub(crate) fn flat_data(self) -> bool { self.flat(PRESENT_RING0_DATA,DEFAULT32) }
+    pub(crate) fn flat_code(self) -> bool { self.flat(PRESENT_RING0_CODE,DEFAULT32) }
+    pub(crate) fn flat_long_code(self) -> bool { self.flat(PRESENT_RING0_CODE,LONG) }
 }
 
 /// Cache authority is separate from the live GDT register and memory.
@@ -66,7 +67,7 @@ pub enum DescriptorError {
 }
 
 #[derive(Clone, Copy)]
-pub(crate) enum SegmentUse { Data, Code }
+pub(crate) enum SegmentUse { Data, Code, LongCode }
 
 /// A non-null ring0 GDT slot, including all eight bytes within the inclusive
 /// table limit. The owner also checks the physical span before obtaining bytes.
@@ -88,7 +89,11 @@ impl GdtSlot {
         -> Result<(Segment,Option<(u32,u8)>),DescriptorError>
     {
         let mut segment = Segment::from_descriptor(self.selector,bytes);
-        let admitted=match purpose { SegmentUse::Data=>segment.flat_data(), SegmentUse::Code=>segment.flat_code() };
+        let admitted=match purpose {
+            SegmentUse::Data=>segment.flat_data(),
+            SegmentUse::Code=>segment.flat_code(),
+            SegmentUse::LongCode=>segment.flat_long_code(),
+        };
         if !admitted { return Err(DescriptorError::Profile); }
         let old = segment.access;
         segment.access |= ACCESSED;

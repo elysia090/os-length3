@@ -65,7 +65,7 @@ fn map(owner:&mut ProtectedOwner<'_>,huge:bool) -> Vec<(u32,u64)> {
 }
 
 #[test]
-fn nonidentity_compatibility_fetch_proves_both_leaf_sizes_and_never_runs_flat_retf() {
+fn nonidentity_compatibility_fetch_never_reads_a_flat_return_frame() {
     for huge in [false,true] {
         for budget in [1,2,8192] {
             let image=setup();
@@ -79,14 +79,17 @@ fn nonidentity_compatibility_fetch_proves_both_leaf_sizes_and_never_runs_flat_re
             for &(at,value) in &entries { assert_eq!(get(&owner,at),value); }
 
             let cut=owner.run(8192);
+            let stop=Stop::PagedReturn(PagedReturnError::Map {access:ReturnAccess::Stack,address:0x40000,
+                reason:PageError::NotPresent {level:PageLevel::Pd,address:u64::from(DIRECTORY)},
+            });
             assert_eq!((cut.eip,cut.used,cut.retired,cut.kernel_calls,cut.read,cut.written,cut.stop),
-                (START+OFFSET+5,1,1,1,0,0,Stop::OutsideCompatibilityEffect {byte:0xcb}));
+                (START+OFFSET+5,2,1,1,0,0,stop));
             let mut expected=ProtectedEntry {eip:cut.eip,..activated};
             expected.gpr[3]=0x12345;
             assert_eq!(owner.state(),expected);
             for &(at,value) in &entries { assert_eq!(get(&owner,at),value|0x20); }
             let again=owner.run(1);
-            assert_eq!((again.eip,again.retired,again.kernel_calls,again.stop),(cut.eip,0,0,cut.stop));
+            assert_eq!((again.eip,again.retired,again.kernel_calls,again.stop),(cut.eip,0,1,cut.stop));
             assert_eq!(owner.state(),expected);
             assert_eq!(owner.private_pages(),before);
         }
@@ -135,4 +138,243 @@ fn the_first_paged_window_never_reads_the_following_one() {
         (START+PAGE,0,0,0,Stop::PageWalk(PageError::NotPresent{
             level:PageLevel::Pt,address:u64::from(TABLE)+8,
         })));
+}
+
+const LOW_TABLE:u32=0x1c000;
+const STACK_LINEAR:u32=0x40000;
+const STACK1:u32=0x800000;
+const STACK2:u32=0x900000;
+const GDTR_LINEAR:u32=0x7000;
+const GDT_PHYSICAL:u32=0xa00000;
+const SELECTOR:u16=0x10;
+const DESCRIPTOR:[u8;8]=[0xff,0xff,0,0,0,0x9a,0xaf,0];
+const TARGET:u32=0x1000200;
+
+fn pte(linear:u32)->u32 { LOW_TABLE+8*((linear>>12)&511) }
+
+fn bind_far(owner:&mut ProtectedOwner<'_>,offset:u32,accessed:bool,writable:bool)->u32 {
+    let stack=STACK_LINEAR+offset;
+    map(owner,false);
+    set(owner,DIRECTORY,u64::from(LOW_TABLE)|7);
+    set(owner,pte(STACK_LINEAR),u64::from(STACK1)|3);
+    set(owner,pte(STACK_LINEAR+PAGE),u64::from(STACK2)|3);
+    set(owner,pte(GDTR_LINEAR),u64::from(GDT_PHYSICAL)|if writable {3} else {1});
+    let mut program=vec![0xbc]; // compatibility MOV ESP,imm32
+    program.extend_from_slice(&stack.to_le_bytes());
+    program.push(0xcb);
+    owner.write(PHYSICAL+OFFSET,&program).unwrap();
+    let mut frame=Vec::from(TARGET.to_le_bytes());
+    frame.extend_from_slice(&SELECTOR.to_le_bytes());
+    frame.extend_from_slice(&[0x77,0xa3]); // Ignored high half of the second slot.
+    let left=(PAGE-offset).min(8) as usize;
+    owner.write(STACK1+offset,&frame[..left]).unwrap();
+    if left<8 {owner.write(STACK2,&frame[left..]).unwrap();}
+    let mut descriptor=DESCRIPTOR;
+    descriptor[5]|=u8::from(accessed);
+    owner.write(GDT_PHYSICAL+u32::from(SELECTOR),&descriptor).unwrap();
+    set(owner,GDT_PHYSICAL+8,0x1122334455667788);
+    set(owner,GDT_PHYSICAL+24,0x8877665544332211);
+    stack
+}
+
+#[test]
+fn paged_far_switch_preserves_the_owner_and_does_not_fetch_the_64bit_target() {
+    use crate::compiler::x86::SegmentRegister::Cs;
+    for (offset,footprint) in [(0xff8,1),(0xffc,2),(0xffe,2)] {
+        for (a,w,wp) in [(false,true,true),(true,false,true),(false,false,false)] {
+            for prefix in [0,1,8192] {
+                let mut image=setup();
+                if !wp {image[5*512+31]&=!1;} // CR0.WP is bit 16 of MOV EAX,imm32.
+                let mut owner=attach(&image);
+                let stack=bind_far(&mut owner,offset,a,w);
+                let old=owner.state().segments.get(Cs).unwrap();
+                // The fixture represents the old cached ring0 CS selector.
+                owner.state.segments.loaded(Cs,boot::Segment {selector:8,..old});
+                if wp {activate(&mut owner,8192);}
+                else {
+                    for _ in 0..4 { assert!(matches!(owner.run(8192).stop,Stop::System|Stop::ModeTransition)); }
+                    assert_eq!(owner.state().cr0,0x80040033);
+                }
+                let before=owner.state();
+                let cut=owner.run(prefix);
+                let taken=if prefix==8192 {cut} else {owner.run(8192)};
+                assert_eq!((taken.eip,taken.used,taken.retired,taken.read,taken.written,taken.stop),
+                    (TARGET,if prefix==1 {1} else {2},if prefix==1 {1} else {2},16,
+                     if a {0} else {8},Stop::ModeTransition));
+                assert_eq!(taken.total_retired,11);
+                let s=owner.state();
+                let cs=s.segments.get(Cs).unwrap();
+                assert_eq!((cs.selector,cs.flags&0x60,cs.access),(SELECTOR,0x20,0x9b));
+                let mut expected=ProtectedEntry {eip:TARGET,..before};
+                expected.gpr[4]=stack+8;
+                expected.segments.loaded(Cs,cs);
+                assert_eq!(s,expected);
+                let mut actual=[0;8];
+                owner.read(GDT_PHYSICAL+u32::from(SELECTOR),&mut actual).unwrap();
+                let mut descriptor=DESCRIPTOR;
+                descriptor[5]=0x9b;
+                assert_eq!(actual,descriptor);
+                assert_eq!(get(&owner,pte(GDTR_LINEAR)) & 0x60,if a {0x20} else {0x60});
+                assert_eq!(get(&owner,pte(STACK_LINEAR))&0x60,0x20);
+                assert_eq!(get(&owner,pte(STACK_LINEAR+PAGE))&0x60,if footprint==2 {0x20} else {0});
+                assert_eq!(get(&owner,DIRECTORY)&0x60,0x20);
+                assert_eq!(get(&owner,GDT_PHYSICAL+8),0x1122334455667788);
+                assert_eq!(get(&owner,GDT_PHYSICAL+24),0x8877665544332211);
+                // The mapping exists, but there is no 64-bit execution.
+                let next=owner.run(8192);
+                assert_eq!((next.eip,next.used,next.retired,next.kernel_calls,next.stop),
+                    (TARGET,0,0,0,Stop::LongModeNotInstalled));
+                assert_eq!(owner.state(),s);
+            }
+        }
+    }
+}
+
+#[test]
+fn denied_far_effect_publishes_no_frame_descriptor_or_data_paging_marks() {
+    use boot::DescriptorError;
+    let image=setup();
+    for case in 0..9 {
+        let mut owner=attach(&image);
+        let stack=bind_far(&mut owner,if case==3 {0xffa} else {0xffc},false,true);
+        activate(&mut owner,8192);
+        let err=match case {
+            0|1=>{
+                let address=if case==0 {stack} else {STACK_LINEAR+PAGE};
+                let at=pte(address);
+                set(&mut owner,at,0);
+                PagedReturnError::Map {access:ReturnAccess::Stack,address,reason:PageError::NotPresent {
+                    level:PageLevel::Pt,address:u64::from(at),
+                }}
+            }
+            2=>{
+                let at=pte(GDTR_LINEAR);
+                set(&mut owner,at,0);
+                PagedReturnError::Map {access:ReturnAccess::Descriptor,address:GDTR_LINEAR+16,
+                    reason:PageError::NotPresent {level:PageLevel::Pt,address:u64::from(at)}}
+            }
+            3=>PagedReturnError::SelectorPaddingPage(stack),
+            4=>{
+                let (base,_)=owner.state.gdtr;
+                owner.state.gdtr=(base,22);
+                PagedReturnError::Descriptor(DescriptorError::Limit)
+            }
+            5=>{
+                let (base,limit)=owner.state.gdtr;
+                owner.state.gdtr=(base+1,limit);
+                PagedReturnError::UnalignedGdtSlot(GDTR_LINEAR+17)
+            }
+            6=>{
+                owner.write(GDT_PHYSICAL+22,&[0xef]).unwrap(); // L=1,D=1
+                PagedReturnError::Descriptor(DescriptorError::Profile)
+            }
+            7|8=>{
+                let (at,level)=if case==7 {(pte(GDTR_LINEAR),PageLevel::Pt)} else {(DIRECTORY,PageLevel::Pd)};
+                let before=get(&owner,at);
+                set(&mut owner,at,before&!2);
+                PagedReturnError::Map {access:ReturnAccess::AccessedBit,address:GDTR_LINEAR+16,
+                    reason:PageError::WriteDenied {level}}
+            }
+            _=>unreachable!(),
+        };
+        let points=[DIRECTORY,pte(STACK_LINEAR),pte(STACK_LINEAR+PAGE),pte(GDTR_LINEAR),GDT_PHYSICAL+16];
+        let before=points.map(|at|get(&owner,at));
+        let mut expected=owner.state();
+        assert_eq!(owner.run(0).kernel_calls,0);
+        let cut=owner.run(8192);
+        expected.eip+=5;
+        expected.gpr[4]=stack;
+        assert_eq!((owner.state(),cut.used,cut.retired,cut.read,cut.written,cut.stop),
+            (expected,2,1,0,0,Stop::PagedReturn(err)),"case {case}");
+        assert_eq!(points.map(|at|get(&owner,at)),before,"data walk marks escaped in case {case}");
+        assert_eq!(get(&owner,TABLE)&0x60,0x20); // already authorized code fetch
+    }
+}
+
+#[test]
+fn high_compatibility_stack_uses_the_old_low_word_and_wraps_esp_without_target_fetch() {
+    let image=setup();
+    let mut owner=attach(&image);
+    bind_far(&mut owner,0xff8,false,true);
+    let high_stack=0xfffffff8u32;
+    let target=0x80203456u32;
+    let pd=0x1d000u32;
+    let pt=0x1e000u32;
+    set(&mut owner,DIRECTORY_PTR+3*8,u64::from(pd)|7);
+    set(&mut owner,pd+511*8,u64::from(pt)|7);
+    set(&mut owner,pt+511*8,u64::from(STACK1)|3);
+    owner.write(PHYSICAL+OFFSET+1,&high_stack.to_le_bytes()).unwrap();
+    owner.write(STACK1+0xff8,&target.to_le_bytes()).unwrap();
+    activate(&mut owner,8192);
+    let ret=owner.run(8192);
+    assert_eq!((ret.eip,ret.retired,ret.stop,owner.state().gpr[4]),(target,2,Stop::ModeTransition,0));
+    assert_eq!(get(&owner,DIRECTORY_PTR+2*8),0); // the target has no translation
+    assert_eq!(owner.run(1).stop,Stop::LongModeNotInstalled);
+    assert_eq!(get(&owner,pt+511*8)&0x60,0x20);
+}
+
+#[test]
+fn staged_aliases_are_named_before_any_data_mark_or_descriptor_write() {
+    for cross in [false,true] {
+        let image=setup();
+        let mut owner=attach(&image);
+        let stack=bind_far(&mut owner,0xff8,false,true);
+        let (desc,err)=if cross {
+            // The new descriptor walk would use the sampled stack page
+            // as a table. Do not reorder its writes past the stack read.
+            owner.state.gdtr.0=0x201000;
+            set(&mut owner,DIRECTORY+8,u64::from(STACK1)|7);
+            set(&mut owner,STACK1+8,u64::from(GDT_PHYSICAL)|3);
+            (GDT_PHYSICAL+16,PagedReturnError::AliasesTable(STACK1))
+        } else {
+            set(&mut owner,pte(GDTR_LINEAR),u64::from(PHYSICAL)|3);
+            owner.write(PHYSICAL+16,&DESCRIPTOR).unwrap();
+            (PHYSICAL+16,PagedReturnError::WritesCode(PHYSICAL))
+        };
+        activate(&mut owner,8192);
+        let mut prior=owner.state();
+        prior.eip+=5;
+        prior.gpr[4]=stack;
+        let ret=owner.run(8192);
+        assert_eq!((ret.used,ret.retired,ret.stop),(2,1,Stop::PagedReturn(err)));
+        assert_eq!(owner.state(),prior);
+        assert_eq!(get(&owner,pte(STACK_LINEAR))&0x60,0);
+        assert_eq!(get(&owner,desc),u64::from_le_bytes(DESCRIPTOR));
+    }
+}
+
+#[test]
+fn stock_shaped_return_joins_stack_and_gdt_marks_on_one_real_two_mib_leaf() {
+    use crate::compiler::x86::SegmentRegister::Cs;
+    let image=setup();
+    let mut owner=attach(&image);
+    let stack=0x01b9aff8u32;
+    let gdtr=0x01b95010u32;
+    let old=owner.state().segments.get(Cs).unwrap();
+    owner.state.segments.loaded(Cs,boot::Segment {selector:8,..old});
+    owner.state.gdtr=(gdtr,0x2f);
+    map(&mut owner,true);
+    let leaf=DIRECTORY+8*((gdtr>>21)&511);
+    let phys=0x800000u32;
+    let relocate=|linear| phys | (linear&0x1fffff);
+    set(&mut owner,leaf,u64::from(phys)|0x183);
+    let mut code=vec![0xbc];
+    code.extend_from_slice(&stack.to_le_bytes());
+    code.push(0xcb);
+    owner.write(PHYSICAL+OFFSET,&code).unwrap();
+    let frame=0x00000010_01000200u64;
+    set(&mut owner,relocate(stack),frame);
+    owner.write(relocate(gdtr+16),&DESCRIPTOR).unwrap();
+    assert_eq!(get(&owner,gdtr+16),0); // unpaged same-valued memory is not the GDT
+    activate(&mut owner,8192);
+    let ret=owner.run(8192);
+    assert_eq!((ret.eip,ret.total_retired,ret.read,ret.written,ret.stop),(TARGET,11,16,8,Stop::ModeTransition));
+    let state=owner.state();
+    assert_eq!(state.gpr[4],stack+8);
+    assert_eq!(state.segments.get(Cs).unwrap().flags&0x60,0x20);
+    assert_eq!(get(&owner,relocate(stack)),frame);
+    assert_eq!(get(&owner,leaf),u64::from(phys)|0x1e3); // only this leaf is dirty
+    assert_eq!(get(&owner,PDE),u64::from(PHYSICAL)|0x1a3);
+    assert_eq!(get(&owner,relocate(gdtr+16)),u64::from_le_bytes(DESCRIPTOR)|(1<<40));
+    assert_eq!(owner.run(1).stop,Stop::LongModeNotInstalled);
 }

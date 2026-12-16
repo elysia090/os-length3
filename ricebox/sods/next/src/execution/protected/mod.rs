@@ -12,7 +12,9 @@ pub enum Fault {
     OutsideRam,
 }
 
+mod far;
 mod interval;
+pub use far::{PagedReturnError,ReturnAccess};
 pub use interval::{Cut, Stop};
 
 /// Fresh sparse RAM: checked immutable boot bytes, implicit zeros, and

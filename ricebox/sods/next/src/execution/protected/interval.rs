@@ -1,6 +1,6 @@
 //! One checked protected32 interval through its first typed effect.
 
-use super::{Fault, ProtectedOwner};
+use super::{far, Fault, PagedReturnError, ProtectedOwner};
 use crate::{
     compiler::{self, x86::{RegisterWrite, ReturnFrame, SegmentRegister, Select, Value, TableRegister, protected::{
         self, After, Effect, Operation, Outside, ReadTarget, WriteSource, DF, DF_SLOT, FLAG_SNAPSHOT, IF, IF_SLOT,
@@ -18,6 +18,8 @@ pub enum Stop {
     PageBoundary,
     PageWalk(PageError),
     ModeTransition,
+    LongModeNotInstalled,
+    PagedReturn(PagedReturnError),
     OutsideCompatibilityEffect { byte:u8 },
     AlgebraBoundary,
     Control,
@@ -120,8 +122,9 @@ impl Scope {
 impl ProtectedOwner<'_> {
     pub fn run(&mut self, budget: u32) -> Cut {
         if budget == 0 { return self.result(0, 0, Stop::Budget, 0, None, Bytes::default()); }
-        let Some((before,code)) = self.current_profile() else {
-            return self.result(0, 0, Stop::OutsideMode, 0, None, Bytes::default());
+        let (before,code)=match self.current_profile() {
+            Ok(profile)=>profile,
+            Err(stop)=>return self.result(0,0,stop,0,None,Bytes::default()),
         };
         let window=match self.window(before,code) {
             Ok(window)=>window,
@@ -147,7 +150,7 @@ impl ProtectedOwner<'_> {
         if quiet != 0 { state.ss_shadow = false; }
         let (retired, stop, bytes) = match end {
             Frontier::Boundary(stop) => (instructions, stop, Bytes::default()),
-            Frontier::Effect { next, action } => match self.observe(&mut state, &word, next, action) {
+            Frontier::Effect { next, action } => match self.observe(&mut state, &word, next, action,window) {
                 Ok((stop, bytes)) => (
                     instructions,
                     if instructions == budget { Stop::Budget } else { stop },
@@ -163,32 +166,34 @@ impl ProtectedOwner<'_> {
         self.result(instructions,retired,stop,calls,Some(basis),bytes)
     }
 
-    fn current_profile(&self) -> Option<(ProtectedEntry,CodeProfile)> {
+    fn current_profile(&self) -> Result<(ProtectedEntry,CodeProfile),Stop> {
         // Cached CS/SS/DS from the handoff are flat and present. A20 is on.
         // No external IRQ/NMI/debug or virtual interrupt source exists here.
         let s = self.state;
-        if !s.segments.get(SegmentRegister::Cs).is_some_and(Segment::flat_code)
+        let cs=s.segments.get(SegmentRegister::Cs).ok_or(Stop::OutsideMode)?;
+        if control::ia32e4(&s) && cs.flat_long_code() {return Err(Stop::LongModeNotInstalled);}
+        if !cs.flat_code()
             || ![SegmentRegister::Ds,SegmentRegister::Es,SegmentRegister::Ss].into_iter()
                 .all(|r| s.segments.get(r).is_some_and(Segment::flat_data))
             || s.rflags & EXCLUDED_FLAGS != 0
-        { return None; }
+        { return Err(Stop::OutsideMode); }
         let code=if control::unpaged(&s) { CodeProfile::Protected32 }
             else if control::ia32e4(&s) { CodeProfile::Compatibility32 }
-            else { return None };
-        Some((s,code))
+            else { return Err(Stop::OutsideMode) };
+        Ok((s,code))
     }
 
     fn window(&mut self,state:ProtectedEntry,code:CodeProfile)->Result<Window,Stop> {
         let end=state.eip.checked_add(PAGE-state.eip%PAGE).ok_or(Stop::OutsideMode)?;
         let physical=if code==CodeProfile::Protected32 { state.eip & !(PAGE-1) } else {
-            let page=paging::fetch_page(state.cr3,u64::from(state.eip),|interval|{
+            let page=paging::access_page(state.cr3,u64::from(state.eip),paging::Access::Fetch,|interval|{
                 let mut bytes=[0;8];
                 self.read_claimed(interval,&mut bytes);
                 bytes
             }).map_err(Stop::PageWalk)?;
             // This owner authorized every entry as ordinary RAM, and no
             // table page aliases this code window. Publish only A, not D.
-            for (at,value) in page.accessed() {
+            for (at,value) in page.marks() {
                 self.write_claimed(at..at+1,&[value]);
             }
             page.physical()
@@ -202,9 +207,9 @@ impl ProtectedOwner<'_> {
         for _ in 0..budget {
             if cursor == end { return (cursor, Frontier::Boundary(Stop::PageBoundary)); }
             match self.fetch(state,cursor,window).and_then(|op|{
-                if window.code==CodeProfile::Compatibility32 && matches!(op.after,After::Effect {..}) {
-                    // In particular RETF's stack and descriptor are linear
-                    // addresses in this mode, not a flat physical frame.
+                if window.code==CodeProfile::Compatibility32 && matches!(op.after,After::Effect {action,..}
+                    if !matches!(action,Effect::Return {frame:ReturnFrame::Far}))
+                {
                     Err(Stop::OutsideCompatibilityEffect {byte:op.opcode})
                 } else { scope.push(op) }
             }) {
@@ -238,7 +243,7 @@ impl ProtectedOwner<'_> {
         }
     }
 
-    fn observe(&mut self, state: &mut ProtectedEntry, word: &[u64; WORDS], mut next: u32, action: Effect)
+    fn observe(&mut self, state: &mut ProtectedEntry, word: &[u64; WORDS], mut next: u32, action: Effect, window:Window)
         -> Result<(Stop, Bytes), Stop>
     {
         let address = word[MEMORY_ADDRESS] as u32;
@@ -305,6 +310,13 @@ impl ProtectedOwner<'_> {
                 self.write(address,&value.to_le_bytes()).map_err(fault)?;
                 if advance { state.gpr[4] = address; }
                 (if control { Stop::Control } else { Stop::Memory }, Bytes { read: 0, written: 4 })
+            }
+            Effect::Return { frame:ReturnFrame::Far } if window.code==CodeProfile::Compatibility32 => {
+                let prepared=far::prepare(self,state,window.physical,address,word[MEMORY_VALUE] as u32)
+                    .map_err(Stop::PagedReturn)?;
+                let (target,written)=prepared.publish(self,state);
+                next=target;
+                (Stop::ModeTransition,Bytes {read:16,written})
             }
             Effect::Return { frame } => {
                 let width=4*frame.words();
