@@ -559,5 +559,5 @@ pub(crate) fn read_bundle(bytes: &[u8]) -> Option<(Vec<RuleRecord>, Vec<(u32, Pl
 }
 
 #[cfg(test)]
-#[path = "../test/unit/learning.rs"]
+#[path = "../../test/unit/learning.rs"]
 mod tests;

@@ -12,14 +12,17 @@ pub mod elf;
 mod execute;
 #[path = "execution/loop_observation/mod.rs"]
 pub mod hot;
+#[path = "support/inline_storage.rs"]
 mod inline;
 #[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
+#[path = "catalog/preparation_records.rs"]
 mod learning;
 pub mod memory;
 mod process;
 pub mod program;
 #[path = "compiler/region.rs"]
 pub mod region;
+#[path = "execution/instruction_rules.rs"]
 pub mod rule;
 #[path = "execution/runtime/mod.rs"]
 pub mod runtime;

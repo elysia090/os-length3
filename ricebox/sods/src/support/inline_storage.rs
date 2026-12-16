@@ -134,5 +134,5 @@ impl<T,const N:usize> Drop for SmallQueue<T,N> {
 }
 
 #[cfg(test)]
-#[path = "../test/unit/inline.rs"]
+#[path = "../../test/unit/inline.rs"]
 mod tests;

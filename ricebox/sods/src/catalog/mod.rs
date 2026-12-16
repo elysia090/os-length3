@@ -501,9 +501,9 @@ impl Owner {
 }
 
 #[cfg(test)]
-#[path = "catalog/index.rs"]
+#[path = "index.rs"]
 mod shared_index;
 
 #[cfg(test)]
-#[path = "../test/unit/catalog/envelope.rs"]
+#[path = "../../test/unit/catalog/envelope.rs"]
 mod envelope_tests;
