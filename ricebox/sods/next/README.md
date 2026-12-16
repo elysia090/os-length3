@@ -72,8 +72,10 @@ claiming every 32-bit expression is affine as a complete 64-bit value.
   The [weighted auxiliary vector cut](SCATTER.md) then reaches
   `0x416a1d` after 275 total retirements. The same stripe and scatter
   representations, with the permission-run bound, reach `0x416a80`
-  after 528 total retirements. These are not a Bash process exit or a
-  first-I/O timing claim.
+  after 528 total retirements. The [checked read window](READ_WINDOW.md)
+  obtains the three live program-header inputs and applies the resulting
+  four-instruction cut once, reaching `0x416ab7` after 535 total retirements.
+  These are not a Bash process exit or a first-I/O timing claim.
 - [Proof replay](proof/README.md) and [admission gate](ADMISSION.md)
   distinguish machine-checked normalized cuts from native differential
   tests and complete-implementation proofs. The x86 decoder, memory map,

@@ -5,8 +5,8 @@ use std::{env,fs,num::NonZeroU64};
 use sods_verifieder::{
     compiler::{compile,elf::Image,x86},
     execution::{initial_stack::{AuxInputs,Request},memory::Memory,
-        read_series as run_series,scatter as run_scatter,write_series as run_writes,x86::{FrontierStop,bind,grant_frontier}},
-    verifieder::{elf::verify_entry,frontier,read_series as check_series,scatter as check_scatter,write_series as check_writes,x86::verify_image},
+        read_series as run_series,read_window as run_window,scatter as run_scatter,write_series as run_writes,x86::{FrontierStop,bind,grant_frontier}},
+    verifieder::{elf::verify_entry,frontier,read_series as check_series,read_window as check_window,scatter as check_scatter,write_series as check_writes,x86::verify_image},
 };
 
 fn main() -> Result<(),Box<dyn std::error::Error>> {
@@ -171,6 +171,23 @@ fn main() -> Result<(),Box<dyn std::error::Error>> {
     if state.rip==0x416a58 {
         run_scatter(&image,&mut memory,&mut state,0x416a60,0x416a80)?;
     }
+    if state.rip==0x416a80 {
+        let first=grant_current(&image,&mut memory,&mut state)?;
+        assert_eq!((first.retired,first.read_bytes),(1,8));
+        run_quiet(&image,&mut state)?;
+        assert_eq!(grant_current(&image,&mut memory,&mut state)?.retired,1);
+        assert_eq!(state.rip,0x416aa5);
+        let first=state.rip;
+        let size=18;
+        let source=image.executable(first,size).map_err(|e|format!("PHDR scope: {e:?}"))?;
+        let candidate=x86::read_window::compile(source.bytes(),first).map_err(|e|format!("PHDR source: {e:?}"))?;
+        let approved=check_window::verify(&image,first,size,&candidate).map_err(|e|format!("PHDR proof: {e:?}"))?;
+        let cut=run_window::grant(&approved,&memory,&mut state,u64::MAX).map_err(|e|format!("PHDR cut: {e:?}"))?;
+        assert_eq!((cut.used,cut.retired,cut.read_attempts,cut.read_bytes,cut.stop),
+            (4,4,3,24,run_window::Stop::ScopeEnd));
+        println!("AUTHORIZED READ WINDOW pc={first:#x} next={:#x} used={} retired={} readAttempts={} readBytes={} kernelCalls={} PHNUM={} PHENT={} PHDR={:#x}",
+            state.rip,cut.used,cut.retired,cut.read_attempts,cut.read_bytes,cut.work.wasm_calls,state.gpr[2],state.gpr[1],state.gpr[0]);
+    }
     let next=image.executable(state.rip,7).map_err(|e|format!("next scope: {e:?}"))?;
     println!("NOT A PROCESS EXIT: next RIP={:#x} raw={:02x?}; entry boundary={stop}",state.rip,next.bytes());
     Ok(())
@@ -253,4 +270,20 @@ fn run_scatter(image:&Image,memory:&mut Memory<'_>,state:&mut sods_verifieder::e
             state.rip,cut.used,cut.retired,cut.complete_records,cut.data.key_reads,cut.data.value_reads,
             cut.write_words,cut.work.wasm_calls);
     Ok(())
+}
+
+fn grant_current(image:&Image,memory:&mut Memory<'_>,state:&mut sods_verifieder::execution::x86::State)
+    ->Result<sods_verifieder::execution::x86::FrontierCut,Box<dyn std::error::Error>>
+{
+    let pc=state.rip;
+    let bytes=image.executable(pc,15).map_err(|e|format!("frontier bytes: {e:?}"))?;
+    let meaning=x86::meaning(bytes.bytes(),pc).map_err(|e|format!("frontier decode: {e:?}"))?;
+    let n=(meaning.next_rip-pc) as usize;
+    let artifact=compile(&x86::frontier_source(meaning).map_err(|e|format!("frontier source: {e:?}"))?)?;
+    let permit=frontier::verify(image,pc,n,meaning,&artifact).map_err(|e|format!("frontier authority: {e:?}"))?;
+    let cut=grant_frontier(&permit,memory,state,1).map_err(|e|format!("frontier execution: {e:?}"))?;
+    assert_eq!((cut.used,cut.retired,cut.stop),(1,1,FrontierStop::Continue));
+    println!("AUTHORIZED EFFECT pc={pc:#x} next={:#x} used={} retired={} readBytes={} kernelCalls={}",
+        state.rip,cut.used,cut.retired,cut.read_bytes,cut.work.wasm_calls);
+    Ok(cut)
 }

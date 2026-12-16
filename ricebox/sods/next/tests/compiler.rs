@@ -635,3 +635,27 @@ fn derived_scatter_arms_and_power_run_actual_checked_v8_body() {
     v8.check(&start,&[&a.jumps[3][5].as_ref().unwrap().matrix],&jump);
     native_ok(v8);
 }
+
+mod read_window_fixture;
+
+#[test]
+fn read_window_materializes_only_the_funded_reply_registers_in_actual_wasm() {
+    use read_window_fixture::{CODE,fixture};
+    use sods_verifieder::{compiler::x86::read_window,verifieder::read_window as verifier};
+    let img=fixture(&CODE);
+    let base=0x401000;
+    let a=read_window::compile(&CODE,base).unwrap();
+    let p=verifier::verify(&img,base,CODE.len(),&a).unwrap();
+    let mut entries=NativeWasm::new(p.wasm_bytes(),23,Algebra::Affine);
+    let mut initial=[0x10203;22];
+    initial[19..].copy_from_slice(&[11,56,0x400040]);
+    for n in 0..=4 {
+        let mut out=initial;
+        for (i,dst) in [2,1,0].into_iter().take(n).enumerate() {out[dst]=initial[19+i];}
+        if n>=4 {out[16]=11;out[17]=0;out[18]=320;}
+        let mut nodes=Vec::new();
+        subrange(&a.trees[0],0,n,&mut nodes);
+        entries.check(&initial,&nodes,&out);
+    }
+    native_ok(entries);
+}

@@ -5,7 +5,7 @@ Lean 4.27, standard library only. From the crate root:
 ```sh
 build="$(mktemp -d)"
 export LEAN_PATH="$build"
-for name in Model Verifieder CheckedCut BitImage FlagsEffect Affine Growth MatrixTransfer WasmTransfer MatrixPayload BitMatrix CutAdmission AdmitCut ReplayBodies ReadSeries WriteSeries ScatterSeries PermissionRun; do
+for name in Model Verifieder CheckedCut BitImage FlagsEffect Affine Growth MatrixTransfer WasmTransfer MatrixPayload BitMatrix CutAdmission AdmitCut ReplayBodies ReadSeries WriteSeries ScatterSeries PermissionRun ReadWindow; do
   lean -DwarningAsError=true -o "$build/$name.olean" "proof/$name.lean" || exit
 done
 cargo run --locked --offline --release --example replay_bodies -- "$build/bodies"
@@ -50,6 +50,13 @@ lean -DwarningAsError=true --run proof/ReplayBodies.lean "$build/bodies"
   one readable permission run and the first rank outside that run.
   Rust differential tests additionally cover extents, skipped gaps and
   the actual dynamic-table authority boundary.
+- **ReadWindow:** for an ordered fixed footprint, sparse acquisition
+  followed by a certified closed prefix equals the reference for every
+  initial state and fuel, including the ordered log, first denial, debit
+  and retirement. The fixed footprint criterion is two-way and the
+  affine obstruction is witnessed by a nonzero reply coefficient. The
+  exact Rust source adapter, permission map and checked Wasm body are
+  separately tested; the Lean model takes the restore proof as input.
 
 See [ADMISSION.md](../ADMISSION.md) for the real ELF quiet-prefix replay.
 Native CPU and V8 tests are distinct from the kernel-checked claims.
