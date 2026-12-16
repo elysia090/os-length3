@@ -285,6 +285,37 @@ fn a_word_copy_must_use_each_pointer_before_its_own_advance() {
 }
 
 #[test]
+fn word_sum_needs_the_loaded_value_and_its_own_full_width_pointer() {
+    use crate::x86::{Address, Alu, Instruction, Operand, Register, Width};
+    let bytes = [
+        0x48, 0x8b, 0x16,       // mov (%rsi), %rdx
+        0x48, 0x8d, 0x76, 0x08, // lea 8(%rsi), %rsi
+        0x48, 0x01, 0xd0,       // add %rdx, %rax
+        0xff, 0xc9, 0x75, 0xf2, // dec %ecx; jnz to the load
+    ];
+    let mut plan = observed_plan(&bytes, 5, false);
+    assert!(matches!(plan.span_kernel(true), Some(SpanKernel::WordFold(_))));
+    assert!(plan.span_kernel(false).is_none());
+    let Instruction::Lea(w, pointer, a) = plan.operations[1].rule.instruction else { unreachable!() };
+    let Instruction::Alu(_, _, acc, word) = plan.operations[2].rule.instruction else { unreachable!() };
+    let s = Register { index: 7, high: false };
+    let mut reject = |phase: usize, instruction| {
+        let original = std::mem::replace(&mut plan.operations[phase].rule.instruction, instruction);
+        assert!(plan.span_kernel(true).is_none());
+        plan.operations[phase].rule.instruction = original;
+    };
+    reject(1, Instruction::Lea(Width::Dword, pointer, a));
+    reject(1, Instruction::Lea(w, pointer, Address { narrow: true, ..a }));
+    reject(1, Instruction::Lea(w, pointer, Address { displacement: 16, ..a }));
+    reject(1, Instruction::Lea(w, pointer, Address { index: Some(s.index), ..a }));
+    reject(1, Instruction::Lea(w, pointer, Address { base: Some(s.index), ..a }));
+    reject(2, Instruction::Alu(Alu::Add, w, acc, Operand::Register(s)));
+    reject(2, Instruction::Alu(Alu::Add, w, Operand::Register(pointer), word));
+    plan.operations[2].taken = plan.operations[4].taken;
+    assert!(plan.span_kernel(true).is_none());
+}
+
+#[test]
 fn scalar_fp_does_not_bypass_direct_negotiation() {
     let bytes = [
         0xf2, 0x0f, 0x58, 0xc1, // addsd %xmm1, %xmm0

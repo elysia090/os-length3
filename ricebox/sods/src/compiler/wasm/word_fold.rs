@@ -1,12 +1,17 @@
-//! A read-only word sum expressed as MOV, ADD, ADD, DEC, JNZ. Identify
-//! registers and actual successors; neither a program name nor its layout
-//! selects this kernel.
+//! A read-only word sum with a pointer advance and a DEC/JNZ latch.
 use crate::{
     region::{Operation, Target},
-    x86::{Address, Alu, Instruction, Operand, Width},
+    x86::{Address, Alu, Instruction, Operand, Register, Width},
 };
 #[cfg(target_arch = "wasm32")]
 use crate::{region::{Exit, ExitKind}, rule::Rule};
+
+#[derive(Clone, Copy)]
+#[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
+pub(crate) enum Step {
+    Accumulate,
+    Advance { writes_flags: bool },
+}
 
 #[derive(Clone, Copy)]
 #[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
@@ -17,6 +22,28 @@ pub(crate) struct WordFold {
     pub(crate) counter: u8,
     pub(crate) width: Width,
     pub(crate) offsets: [u8; 6],
+    pub(crate) steps: [Step; 2],
+}
+
+fn accumulator(op: &Operation, loaded: Register) -> Option<Register> {
+    match op.rule.instruction {
+        Instruction::Alu(Alu::Add, Width::Qword, Operand::Register(dst), Operand::Register(src))
+            if src == loaded && !dst.high => Some(dst),
+        _ => None,
+    }
+}
+
+fn advance(op: &Operation, pointer: u8) -> Option<Step> {
+    let (r, writes_flags) = match op.rule.instruction {
+        Instruction::Alu(Alu::Add, Width::Qword, Operand::Register(r), Operand::Immediate(8)) =>
+            (r, true),
+        Instruction::Lea(Width::Qword, r, Address {
+            base: Some(base), index: None, displacement: 8, rip: false, fs: false, narrow: false,
+            ..
+        }) if base == pointer => (r, false),
+        _ => return None,
+    };
+    (!r.high && r.index == pointer).then_some(Step::Advance { writes_flags })
 }
 
 impl WordFold {
@@ -56,27 +83,29 @@ impl WordFold {
     }
 
     pub(crate) fn recognize(ops: &[Operation]) -> Option<Self> {
-        let [load, sum, advance, dec, branch] = ops.get(..5)? else { return None };
+        let [load, first, second, dec, branch] = ops.get(..5)? else { return None };
         let Instruction::Mov(Width::Qword, Operand::Register(loaded), Operand::Memory(Address {
             base: Some(pointer), index: None, displacement: 0, rip: false, fs: false, narrow: false,
             ..
         })) = load.rule.instruction else { return None };
-        let Instruction::Alu(Alu::Add, Width::Qword, Operand::Register(accumulator), Operand::Register(source)) =
-            sum.rule.instruction else { return None };
-        let Instruction::Alu(Alu::Add, Width::Qword, Operand::Register(cursor), Operand::Immediate(8)) =
-            advance.rule.instruction else { return None };
         let Instruction::Alu(Alu::Dec, width @ (Width::Dword | Width::Qword), Operand::Register(counter), Operand::Immediate(1)) =
             dec.rule.instruction else { return None };
         let Instruction::Branch(5, displacement) = branch.rule.instruction else { return None };
-        if source != loaded || cursor.index != pointer || [loaded, accumulator, cursor, counter]
-            .iter().any(|r| r.high || r.index >= 16)
-        {
+        if loaded.high || counter.high {
             return None;
         }
-        let distinct = [pointer, loaded.index, accumulator.index, counter.index]
-            .into_iter().fold(0u16, |mask, r| mask | (1u16 << r));
-        if distinct.count_ones() != 4 {
-            return None;
+        // Both effects follow the load and only interact through flags.
+        // Keep their actual order so a cut can expose either intermediate.
+        let (sum, steps) = if let Some(sum) = accumulator(first, loaded) {
+            (sum, [Step::Accumulate, advance(second, pointer)?])
+        } else {
+            (accumulator(second, loaded)?, [advance(first, pointer)?, Step::Accumulate])
+        };
+        let mut seen = 0u16;
+        for index in [pointer, loaded.index, sum.index, counter.index] {
+            let bit = 1u16.checked_shl(u32::from(index))?;
+            if seen & bit != 0 { return None; }
+            seen |= bit;
         }
 
         let mut offsets = [0u8; 6];
@@ -106,6 +135,6 @@ impl WordFold {
         if ops[5..].iter().any(|o| matches!(o.rule.instruction, Instruction::Push(..) | Instruction::Pop(..))) {
             return None;
         }
-        Some(Self { pointer, loaded: loaded.index, sum: accumulator.index, counter: counter.index, width, offsets })
+        Some(Self { pointer, loaded: loaded.index, sum: sum.index, counter: counter.index, width, offsets, steps })
     }
 }

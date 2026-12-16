@@ -2,7 +2,7 @@
 //! Full laps publish their exact final flags. A split word or short grant
 //! follows the identical instruction order until the next complete lap.
 use super::{CallFrame, Cpu, Memory};
-use crate::{memory::Fault, tier::word_fold::WordFold, x86::{Alu, Width}};
+use crate::{memory::Fault, tier::word_fold::{Step, WordFold}, x86::{Alu, Width}};
 
 struct Run<'a> {
     cpu: &'a mut Cpu,
@@ -36,11 +36,19 @@ impl Run<'_> {
             return Ok(false);
         };
         self.cpu.registers[self.shape.loaded as usize] = last_word;
-        let sum = &mut self.cpu.registers[self.shape.sum as usize];
-        *sum = sum.wrapping_add(accumulated);
-        // ADD pointer overwrites the accumulator flags. DEC then keeps its CF.
+        let acc = self.shape.sum as usize;
+        let sum = self.cpu.registers[acc];
         let before_last = start.wrapping_add((u64::from(words) - 1) * 8);
-        self.cpu.registers[pointer] = self.cpu.arithmetic(Alu::Add, Width::Qword, before_last, 8);
+        // DEC preserves carry. The last writer is the pointer ADD only
+        // when it follows the sum; LEA never replaces the sum's flags.
+        if matches!(self.shape.steps[1], Step::Advance { writes_flags: true }) {
+            self.cpu.registers[acc] = sum.wrapping_add(accumulated);
+            self.cpu.registers[pointer] = self.cpu.arithmetic(Alu::Add, Width::Qword, before_last, 8);
+        } else {
+            self.cpu.registers[pointer] = before_last.wrapping_add(8);
+            let prior = sum.wrapping_add(accumulated.wrapping_sub(last_word));
+            self.cpu.registers[acc] = self.cpu.arithmetic(Alu::Add, Width::Qword, prior, last_word);
+        }
         let before_dec = count.wrapping_sub(u64::from(words) - 1);
         self.cpu.registers[counter] = self.cpu.arithmetic(Alu::Dec, self.shape.width, before_dec, 1);
         self.left -= 5 * words;
@@ -64,15 +72,22 @@ impl Run<'_> {
                     self.cpu.registers[loaded] = memory.read(self.cpu.registers[pointer], 8)?;
                     1
                 }
-                1 => {
-                    let [a, b] = [self.cpu.registers[acc], self.cpu.registers[loaded]];
-                    self.cpu.registers[acc] = self.cpu.arithmetic(Alu::Add, Width::Qword, a, b);
-                    2
-                }
-                2 => {
-                    self.cpu.registers[pointer] =
-                        self.cpu.arithmetic(Alu::Add, Width::Qword, self.cpu.registers[pointer], 8);
-                    3
+                1 | 2 => {
+                    match self.shape.steps[self.phase - 1] {
+                        Step::Accumulate => {
+                            let [a, b] = [self.cpu.registers[acc], self.cpu.registers[loaded]];
+                            self.cpu.registers[acc] = self.cpu.arithmetic(Alu::Add, Width::Qword, a, b);
+                        }
+                        Step::Advance { writes_flags } => {
+                            let before = self.cpu.registers[pointer];
+                            self.cpu.registers[pointer] = if writes_flags {
+                                self.cpu.arithmetic(Alu::Add, Width::Qword, before, 8)
+                            } else {
+                                before.wrapping_add(8)
+                            };
+                        }
+                    }
+                    self.phase + 1
                 }
                 3 => {
                     self.cpu.registers[counter] =
