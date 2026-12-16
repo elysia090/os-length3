@@ -331,11 +331,7 @@ fn translate_input(bias: u64, explicit: u32, mode: Prepare) -> u32 {
     ENTRY_WORK.set(entry.discovery_work());
     drop(admitted);
     let output = if mode == Prepare::Raw {
-        let Some(result) = BUILDER.with_borrow(|builder| {
-            builder
-                .as_ref()
-                .and_then(|b| b.linked_image(&bytes, bias, &entry).ok())
-        }) else {
+        let Some(result) = link_image(&bytes, bias, &entry) else {
             return 0;
         };
         snapshot[14] = result.len() as u64;
@@ -349,15 +345,8 @@ fn translate_input(bias: u64, explicit: u32, mode: Prepare) -> u32 {
     OUTPUT.with_borrow_mut(|out| *out = output);
     1
 }
-fn wrap(bytes: &[u8], bias: Option<u64>, entry: Object) -> u32 {
-    let Some(out) = BUILDER.with_borrow(|b| {
-        b.as_ref()
-            .and_then(|b| b.linked_image(&bytes, bias, &entry).ok())
-    }) else {
-        return 0;
-    };
-    OUTPUT.with_borrow_mut(|b| *b = out);
-    1
+fn link_image(bytes: &[u8], bias: Option<u64>, entry: &Object) -> Option<Vec<u8>> {
+    BUILDER.with_borrow(|builder| builder.as_ref()?.linked_image(bytes, bias, entry).ok())
 }
 /// The private compact-image linker supplies the previously emitted
 /// relocatable object. It is never interpreted as part of the guest ELF.
@@ -385,7 +374,11 @@ pub extern "C" fn sods_wrap_entry(bias: u64, explicit: u32) -> u32 {
     let Some(entry) = Object::unpack(&packet) else {
         return 0;
     };
-    wrap(&frame, bias, entry)
+    let Some(output) = link_image(&frame, bias, &entry) else {
+        return 0;
+    };
+    OUTPUT.with_borrow_mut(|out| *out = output);
+    1
 }
 #[unsafe(no_mangle)]
 pub extern "C" fn sods_entry_packet(which: u32) -> u32 {
