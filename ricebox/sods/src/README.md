@@ -7,11 +7,11 @@ Start at [`createElfRunner`](index.mjs) for a new process or
 | Step | Code to read | What crosses the boundary |
 | --- | --- | --- |
 | Admit the ELF | [`feedSource`](index.mjs), [source reader](process/elf_source.rs), [ELF validation](process/elf.rs) | File ranges and load segments become an owner-local address space. File offsets are not guest addresses. |
-| Choose an entry | [direct admission](abi/program.rs), [register prefix](tier/entry/resident.rs), [entry graph](tier/entry.rs) | A straight-line register prefix ending at a syscall can run without compiling a separate entry module. |
+| Choose an entry | [direct admission](abi/program.rs), [register prefix](execution/entry/resident.rs), [entry graph](execution/entry/mod.rs) | A straight-line register prefix ending at a syscall can run without compiling a separate entry module. |
 | Start the process | [program ABI](abi/program.rs), [runtime](execution/runtime/mod.rs), [CPU state](cpu/mod.rs) | The owner receives the initial PC, stack, and register state. |
 | Fetch and execute | [memory](memory.rs), [instruction fetch](fetch.rs), [decoder](cpu/decode.rs), [instruction interpreter](execution/interpreter.rs) | Fetch checks executable bytes. A decoded rule is not permission to use those bytes in another process. |
-| Prepare faster code | [control-flow graph](region.rs), [Wasm emitter](tier.rs), [compiled entries](code.rs) | Observed edges become a plan. Its code request is bound only after the owner rechecks the dependencies. |
-| Join a closed lap | [handoff admission](execution/runtime/handoff.rs), [source versions](code/handoff.rs), [linear lap](tier/register_block/handoff_lap.rs), [branching lap](tier/register_block/handoff_diamond.rs), [DEC/JNZ emission](tier/register_block/dec_jnz.rs) | The owner can replace a loop header without removing its other entry addresses. |
+| Prepare faster code | [control-flow graph](compiler/region.rs), [Wasm emitter](compiler/wasm/mod.rs), [compiled entries](code.rs) | Observed edges become a plan. Its code request is bound only after the owner rechecks the dependencies. |
+| Join a closed lap | [handoff admission](execution/runtime/handoff.rs), [source versions](code/handoff.rs), [linear lap](compiler/wasm/register_block/handoff_lap.rs), [branching lap](compiler/wasm/register_block/handoff_diamond.rs), [DEC/JNZ emission](compiler/wasm/register_block/dec_jnz.rs) | The owner can replace a loop header without removing its other entry addresses. |
 | Return or write | [Linux calls](process/syscalls.rs), [file descriptions](process/files.rs), [host transport](abi/transport.rs), [SDK driver](launch.mjs) | Synchronous output commits the accepted byte count, CPU effects, and retirement before an asynchronous host turn. |
 
 ## Who owns what

@@ -15,10 +15,12 @@ mod learning;
 pub mod memory;
 mod process;
 pub mod program;
+#[path = "compiler/region.rs"]
 pub mod region;
 pub mod rule;
 #[path = "execution/runtime/mod.rs"]
 pub mod runtime;
+#[path = "compiler/wasm/mod.rs"]
 pub mod tier;
 
 #[cfg(all(target_arch = "wasm32", feature = "acknowledged-output"))]

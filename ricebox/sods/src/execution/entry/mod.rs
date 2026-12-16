@@ -18,6 +18,7 @@ use std::collections::{BTreeMap, BTreeSet, VecDeque};
 mod register_span;
 #[cfg(target_arch = "wasm32")]
 use register_span::RegisterSpans;
+#[path = "../../compiler/wasm/entry_latch.rs"]
 mod latch;
 mod resident;
 
@@ -1072,5 +1073,5 @@ impl Binding {
 }
 
 #[cfg(test)]
-#[path = "../../test/unit/tier/entry-binding.rs"]
+#[path = "../../../test/unit/tier/entry-binding.rs"]
 mod binding_tests;

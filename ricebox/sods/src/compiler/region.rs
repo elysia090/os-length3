@@ -765,5 +765,5 @@ impl Graph {
 }
 
 #[cfg(test)]
-#[path = "../test/unit/region.rs"]
+#[path = "../../test/unit/region.rs"]
 mod tests;

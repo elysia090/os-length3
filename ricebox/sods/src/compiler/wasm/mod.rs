@@ -7,6 +7,7 @@ pub(crate) mod word_fold;
 pub(crate) mod word_copy;
 pub(crate) mod fp_tape;
 #[cfg_attr(not(target_arch="wasm32"), allow(dead_code))]
+#[path = "../../execution/entry/mod.rs"]
 pub(crate) mod entry;
 mod direct_dag;
 mod frame;
@@ -936,9 +937,9 @@ impl Plan {
 }
 
 #[cfg(test)]
-#[path = "../test/unit/tier/register_loop.rs"]
+#[path = "../../../test/unit/tier/register_loop.rs"]
 mod register_loop;
 
 #[cfg(test)]
-#[path = "../test/unit/tier/frame.rs"]
+#[path = "../../../test/unit/tier/frame.rs"]
 mod frame_encoding;

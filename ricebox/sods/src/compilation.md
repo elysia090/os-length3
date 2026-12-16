@@ -8,14 +8,14 @@ directly if all its executable bytes fit in one page. This path needs no
 separate entry module. After a syscall completes, the owner can prepare
 another such sequence from the actual continuation PC.
 
-The [resident prefix](tier/entry/resident.rs) groups consecutive instructions
+The [resident prefix](execution/entry/resident.rs) groups consecutive instructions
 only when their bytes match. Each grant rechecks the executable bytes and
 starts at a real instruction boundary. A budget can end inside a group.
 Repeated independent overwrites need only the final value, with the actual
 next PC for a RIP-relative address. Dependent arithmetic still executes
 in order, including carries. The CPU handles the syscall separately.
 
-For other direct entries, the [entry graph](tier/entry.rs) visits up to 4,096 possible
+For other direct entries, the [entry graph](execution/entry/mod.rs) visits up to 4,096 possible
 instruction starts, once per PC in the placed image. It interns identical
 typed prefixes without merging their PCs. Sequential successors and both
 direct branch destinations are queued independently, even inside another
