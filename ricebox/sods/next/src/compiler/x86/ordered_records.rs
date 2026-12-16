@@ -122,7 +122,7 @@ pub(crate) fn normalize(bytes:&[u8],lo:u64,head:u64)->Result<Normalized,Error> {
                     pending.push((if invert {target} else {m.next_rip},path,Target::Recur(0)));
                 } else {return Err(Error::Condition{pc});}
             }
-            Flow::Return{..}=>return Err(Error::Shape{pc}),
+            Flow::IndirectNear(_)|Flow::Return{..}=>return Err(Error::Shape{pc}),
         }
     }
     let [Some(miss),Some(hit),Some(terminal)]=arms else {return Err(Error::Shape{pc:head});};

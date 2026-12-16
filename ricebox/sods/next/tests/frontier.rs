@@ -512,3 +512,89 @@ fn write_series_broad_candidate_rejects_wrong_geometry_and_capacity_is_atomic() 
     assert_eq!(state,before);
     assert_eq!(memory.dirty_pages(),0);
 }
+
+#[test]
+fn indirect_target_is_projected_from_the_live_operand_without_destination_fetch() {
+    for (wire,register) in [(&[0xff,0xe0][..],Some(0)),(&[0x41,0xff,0xe4],Some(12)),(&[0xff,0x27],None)] {
+        let image=fixture(wire);
+        let jump=checked(&image,wire.len());
+        assert_eq!(jump.meaning().successor(0),None);
+        let mut mem=Memory::prepare(&image,request(),2).unwrap();
+        let data=STACK.start+0x300;
+        let mut live=mem.initial_state();
+        live.rflags=0xad7;
+        live.gpr[7]=data;
+        live.gpr[4]=u64::MAX;
+        for target in [0x408110,0x500101,ENTRY] {
+            let mut x=live.clone();
+            if let Some(reg)=register {x.gpr[reg]=target;}
+            else {mem.write_exact(data,&target.to_le_bytes()).unwrap();}
+            let before=x.clone();
+            let c=grant_frontier(&jump,&mut mem,&mut x,0).unwrap();
+            assert_eq!((c.used,c.retired,c.read_bytes,c.work.wasm_calls),(0,0,0,0));
+            assert_eq!(x,before);
+            let c=grant_frontier(&jump,&mut mem,&mut x,1).unwrap();
+            assert_eq!((c.used,c.retired,c.read_bytes,c.written_bytes,c.stop),
+                (1,1,if register.is_some(){0}else{8},0,FrontierStop::Continue));
+            assert_eq!(x,sods_verifieder::execution::x86::State{rip:target,..before});
+        }
+        let mut x=live.clone();
+        if let Some(reg)=register {x.gpr[reg]=1<<63;}
+        else {mem.write_exact(data,&(1u64<<63).to_le_bytes()).unwrap();}
+        let before=x.clone();
+        assert_eq!(grant_frontier(&jump,&mut mem,&mut x,1),
+            Err(FrontierGrantError::OutsideControlTarget{rip:1<<63}));
+        assert_eq!(x,before);
+        if register.is_none() {
+            x.gpr[7]=STACK.end-4;
+            let before=x.clone();
+            let fault=grant_frontier(&jump,&mut mem,&mut x,1).unwrap();
+            assert_eq!((fault.stop,fault.used,fault.retired,fault.read_bytes),
+                (FrontierStop::Memory(Fault{address:STACK.end,access:Access::Read,cause:FaultCause::Unmapped}),1,0,0));
+            assert_eq!(x,before);
+        }
+    }
+}
+
+#[test]
+fn stack_source_and_update_observe_one_prestate_even_when_they_alias() {
+    let code=[0x54,0x5c,0x41,0x50,0x41,0x59]; // PUSH RSP; POP RSP; PUSH R8; POP R9
+    let image=fixture(&code);
+    let checked_at=|off:usize,size:usize|{
+        let pc=ENTRY+off as u64;
+        let m=x86::meaning(&code[off..off+size],pc).unwrap();
+        let artifact=compile(&x86::frontier_source(m).unwrap()).unwrap();
+        frontier::verify(&image,pc,size,m,&artifact).unwrap()
+    };
+    let mut mem=Memory::prepare(&image,request(),2).unwrap();
+    let mut state=mem.initial_state();
+    let base=STACK.start+0x400;
+    state.gpr[4]=base;
+    state.gpr[8]=0xfedcba98_76543210;
+    state.rflags=0xad7;
+    let push=checked_at(0,1);
+    let pop=checked_at(1,1);
+    let push8=checked_at(2,2);
+    let pop9=checked_at(4,2);
+    let before=state.clone();
+    let once=grant_frontier(&push,&mut mem,&mut state,1).unwrap();
+    assert_eq!((once.used,once.retired,once.written_bytes,state.gpr[4]),(1,1,8,base-8));
+    assert_eq!(u64::from_le_bytes(mem.read::<8>(base-8).unwrap()),base);
+    let new=base+0x27;
+    mem.write_exact(base-8,&new.to_le_bytes()).unwrap();
+    let twice=grant_frontier(&pop,&mut mem,&mut state,1).unwrap();
+    assert_eq!((twice.used,twice.retired,twice.read_bytes,state.gpr[4]),(1,1,8,new));
+    let p8=grant_frontier(&push8,&mut mem,&mut state,1).unwrap();
+    assert_eq!((p8.written_bytes,state.gpr[4]),(8,new-8));
+    assert_eq!(u64::from_le_bytes(mem.read::<8>(new-8).unwrap()),before.gpr[8]);
+    let p9=grant_frontier(&pop9,&mut mem,&mut state,1).unwrap();
+    assert_eq!((p9.read_bytes,state.gpr[4],state.gpr[9]),(8,new,before.gpr[8]));
+    assert_eq!((state.rip,state.rflags),(ENTRY+6,before.rflags));
+    let mut x=before;
+    x.rip=ENTRY+1;x.gpr[4]=STACK.end-4;
+    let before=x.clone();
+    let fault=grant_frontier(&pop,&mut mem,&mut x,1).unwrap();
+    assert_eq!((fault.stop,fault.used,fault.retired),
+        (FrontierStop::Memory(Fault{address:STACK.end,access:Access::Read,cause:FaultCause::Unmapped}),1,0));
+    assert_eq!(x,before);
+}

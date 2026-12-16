@@ -5,8 +5,8 @@ use std::{env,fs,num::NonZeroU64};
 use sods_verifieder::{
     compiler::{compile,elf::Image,x86},
     execution::{initial_stack::{AuxInputs,Request},memory::Memory,
-        counted_read as run_counted,ordered_records as run_records,read_series as run_series,read_window as run_window,scatter as run_scatter,write_series as run_writes,x86::{FrontierStop,bind,grant_frontier}},
-    verifieder::{counted_read as check_counted,ordered_records as check_records,elf::verify_entry,frontier,read_series as check_series,read_window as check_window,scatter as check_scatter,write_series as check_writes,x86::verify_image},
+        counted_read as run_counted,ordered_records as run_records,repeated as run_rep,read_series as run_series,read_window as run_window,scatter as run_scatter,write_series as run_writes,x86::{FrontierStop,bind,grant_frontier}},
+    verifieder::{counted_read as check_counted,ordered_records as check_records,repeated as check_rep,elf::verify_entry,frontier,read_series as check_series,read_window as check_window,scatter as check_scatter,write_series as check_writes,x86::verify_image},
 };
 
 fn main() -> Result<(),Box<dyn std::error::Error>> {
@@ -262,6 +262,71 @@ fn main() -> Result<(),Box<dyn std::error::Error>> {
         println!("AUTHORIZED ORDERED RECORDS pc={pc:#x} next={:#x} used={} retired={} complete={} ownerReads={} paidStores={} uniqueStoreWords={} kernelCalls={} liveBefore={table:#x} debtAfter={}",
             state.rip,cut.used,cut.retired,cut.records,cut.reads,cut.writes,cut.unique_writes,cut.work.wasm_calls,state.gpr[0]);
     }
+    if state.rip==0x416b6f {
+        let cut=read_window(&image,&memory,&mut state,22)?;
+        assert_eq!((cut.retired,cut.read_attempts,cut.read_bytes,state.rip),(4,2,16,0x416b85));
+        assert_eq!(grant_current(&image,&mut memory,&mut state)?.retired,1);
+        assert_eq!(state.rip,0x416bad);
+        run_quiet(&image,&mut state)?;
+        assert_eq!(grant_current(&image,&mut memory,&mut state)?.retired,1);
+        assert_eq!(state.rip,0x416bce); // actual RELR absence
+        run_quiet(&image,&mut state)?;
+        assert_eq!(state.rip,0x416be2);
+        assert_eq!(grant_current(&image,&mut memory,&mut state)?.retired,1);
+        assert_eq!(state.rip,0x416be4); // actual register-target jump
+        let p=read_window(&image,&memory,&mut state,30)?;
+        assert_eq!((p.retired,p.read_attempts,p.read_bytes,state.rip),(6,1,4,0x416c02));
+        println!("AUTHORIZED ABI WINDOW next={:#x} retired={} ownerReads={} argc={}",
+            state.rip,p.retired,p.read_attempts,state.gpr[6]);
+        assert_eq!(grant_current(&image,&mut memory,&mut state)?.retired,1);
+        assert_eq!(state.rip,0x4faebc);
+        for (pc,after) in [(0x4faebc,0x4faec3),(0x4faec3,0x4faed0)] {
+            assert_eq!(state.rip,pc);
+            assert_eq!(grant_current(&image,&mut memory,&mut state)?.written_bytes,8);
+            run_quiet(&image,&mut state)?;
+            assert_eq!(state.rip,after);
+        }
+        assert_eq!(grant_current(&image,&mut memory,&mut state)?.read_bytes,8);
+        assert_eq!(grant_current(&image,&mut memory,&mut state)?.written_bytes,8);
+        assert_eq!(grant_current(&image,&mut memory,&mut state)?.retired,1);
+        assert_eq!(state.rip,0x4fac80);
+        run_quiet(&image,&mut state)?;
+        assert_eq!(state.rip,0x4fac99);
+        println!("AUTHORIZED LIBC FRAME next={:#x} RDI={:#x} instanceCnt={}",state.rip,state.gpr[7],state.gpr[1]);
+    }
+    if state.rip==0x4fac99 {
+        let pc=state.rip;
+        let first=state.gpr[7];
+        let n=state.gpr[1];
+        let rep=image.executable(pc,3).map_err(|e|format!("repeat bytes: {e:?}"))?;
+        let artifact=x86::repeated::compile(rep.bytes(),pc).map_err(|e|format!("repeat source: {e:?}"))?;
+        let permit=check_rep::verify(&image,pc,3,&artifact).map_err(|e|format!("repeat proof: {e:?}"))?;
+        let cut=run_rep::grant(&permit,&mut memory,&mut state,u64::MAX).map_err(|e|format!("repeat cut: {e:?}"))?;
+        assert_eq!((cut.used,cut.retired,cut.stop,cut.elements,cut.bytes,state.gpr[1],state.gpr[7]),
+            (1,1,FrontierStop::Continue,n,8*n,0,first+8*n));
+        assert_eq!(memory.read::<304>(first).unwrap(),[0;304]);
+        println!("AUTHORIZED REPEATED pc={pc:#x} next={:#x} attempts={} retires={} complete={} writtenBytes={} kernelCalls={}",
+            state.rip,cut.used,cut.retired,cut.elements,cut.bytes,cut.work.wasm_calls);
+        run_quiet(&image,&mut state)?;
+        assert_eq!(grant_current(&image,&mut memory,&mut state)?.written_bytes,8);
+        run_quiet(&image,&mut state)?;
+        assert_eq!(state.rip,0x4facb0);
+        let head=state.rip;
+        let n=13;
+        let bytes=image.executable(head,n).map_err(|e|format!("libc env bytes: {e:?}"))?;
+        let artifact=x86::read_series::compile(bytes.bytes(),head).map_err(|e|format!("libc env source: {e:?}"))?;
+        let checked=check_series::verify(&image,head,n,&artifact).map_err(|e|format!("libc env proof: {e:?}"))?;
+        let cut=run_series::grant(&checked,&memory,&mut state,u64::MAX).map_err(|e|format!("libc env cut: {e:?}"))?;
+        assert_eq!((cut.stop,state.rip),(run_series::Stop::Fallthrough,0x4facbd));
+        println!("AUTHORIZED LIBC ENV pc={head:#x} next={:#x} retires={} logicalReads={} ownerReads={} kernelCalls={}",
+            state.rip,cut.retired,cut.probes,cut.data.owner_reads,cut.work.wasm_calls);
+        run_quiet(&image,&mut state)?;
+        assert_eq!(grant_current(&image,&mut memory,&mut state)?.written_bytes,8);
+        assert_eq!(grant_current(&image,&mut memory,&mut state)?.retired,1);
+        assert_eq!(state.rip,0x4face4);
+        grant_scatter_from_head(&image,&mut memory,&mut state,0x4face0,0x4facfd)?;
+        assert_eq!(state.rip,0x4facfd);
+    }
     let next=image.executable(state.rip,7).map_err(|e|format!("next scope: {e:?}"))?;
     println!("NOT A PROCESS EXIT: next RIP={:#x} raw={:02x?}; entry boundary={stop}",state.rip,next.bytes());
     Ok(())
@@ -342,6 +407,12 @@ fn run_scatter(image:&Image,memory:&mut Memory<'_>,state:&mut sods_verifieder::e
         let attr=frontier::verify(image,jpc,2,effect,&code).map_err(|e|format!("auxv transfer check: {e:?}"))?;
         let ck=grant_frontier(&attr,memory,state,1).map_err(|e|format!("auxv transfer grant: {e:?}"))?;
         assert_eq!((ck.used,ck.retired,ck.stop),(1,1,FrontierStop::Continue));
+        grant_scatter_from_head(image,memory,state,lo,end)
+}
+
+fn grant_scatter_from_head(image:&Image,memory:&mut Memory<'_>,state:&mut sods_verifieder::execution::x86::State,
+    lo:u64,end:u64)->Result<(),Box<dyn std::error::Error>>
+{
         let entry=state.rip;
         let n=(end-lo) as usize;
         let bytes=image.executable(lo,n).map_err(|e|format!("auxv authority: {e:?}"))?;

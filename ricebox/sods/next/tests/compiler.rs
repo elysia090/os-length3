@@ -754,3 +754,54 @@ fn weighted_record_tail_and_quiet_rank_use_byte_identical_v8_kernel() {
     }
     native_ok(wasm);
 }
+
+#[test]
+fn actual_checked_wasm_projects_repeat_progress_and_branch_targets() {
+    use read_window_fixture::fixture;
+    use sods_verifieder::{
+        compiler::x86,verifieder::{frontier,repeated},
+    };
+    let base=0x401000;
+    for raw in [&[0xf3,0xaa][..],&[0x66,0xf3,0xab],&[0xf3,0x48,0xab]] {
+        let img=fixture(raw);
+        let a=x86::repeated::compile(raw,base).unwrap();
+        let p=repeated::verify(&img,base,raw.len(),&a).unwrap();
+        let mut checked=NativeWasm::new(p.wasm_bytes(),19,Algebra::Affine);
+        for (dest,rcx,completed,delta) in [
+            (0u64,0u64,0u64,0u64),
+            (0x70000000,1,1,u64::MAX-7),
+            (u64::MAX-8,u64::MAX,38,304),
+        ] {
+            let mut input=[0x1234;18];
+            input[7]=dest;input[1]=rcx;input[16]=completed;input[17]=delta;
+            let mut out=input;
+            out[7]=dest.wrapping_add(delta);out[1]=rcx-completed;
+            checked.check(&input,&[&a.trees[0].nodes[1]],&out);
+        }
+        native_ok(checked);
+    }
+    for raw in [&[0xff,0xe0][..],&[0xff,0x27],&[0x54],&[0x5c]] {
+        let img=fixture(raw);
+        let m=x86::meaning(raw,base).unwrap();
+        let a=compile(&x86::frontier_source(m).unwrap()).unwrap();
+        let p=frontier::verify(&img,base,raw.len(),m,&a).unwrap();
+        let mut checked=NativeWasm::new(p.wasm_bytes(),20,Algebra::Affine);
+        let mut x=[0x1234;19];
+        x[0]=0x400011; x[4]=0x70000330; x[7]=0x70004177; x[18]=0x401233;
+        let mut y=x;
+        if m.load.is_some() {
+            y[16]=if raw==[0x5c] {x[4]} else {x[7]};
+            checked.check(&x,&[&a.trees[0].nodes[1]],&y);
+        }
+        let mut z=y;
+        match raw {
+            [0xff,0xe0]=>z[17]=x[0],
+            [0xff,0x27]=>z[17]=x[18],
+            [0x54]=>{z[4]=x[4]-8;z[16]=x[4]-8;z[17]=x[4];}
+            [0x5c]=>z[4]=x[18],
+            _=>unreachable!(),
+        }
+        checked.check(&y,&[&a.trees[usize::from(m.load.is_some())].nodes[1]],&z);
+        native_ok(checked);
+    }
+}

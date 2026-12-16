@@ -7,6 +7,7 @@ pub(crate) mod protected;
 pub mod read_series;
 pub mod counted_read;
 pub mod ordered_records;
+pub mod repeated;
 pub mod read_window;
 pub mod scatter;
 pub mod write_series;
@@ -63,6 +64,8 @@ pub fn meaning(bytes: &[u8], pc: u64) -> Result<Meaning, DecodeError> {
 pub fn frontier_source(m:Meaning)->Result<Source,DecodeError> {
     if m.is_quiet() || m.system.is_some()
         || matches!(m.flow,Flow::Return { .. })
+        || matches!(m.flow,Flow::IndirectNear(_)) &&
+            (m.flags!=Flags::Preserve || m.store.is_some() || m.writes!=[None,None])
         || (m.flags!=Flags::Preserve && (m.load.is_none() || m.store.is_some() || m.flow!=Flow::Continue))
     {
         return Err(DecodeError::UnrepresentableEffect{pc:m.pc});

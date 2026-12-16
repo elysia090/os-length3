@@ -86,6 +86,8 @@ impl Prefixes {
 
     pub fn plain(self)->bool { !self.cs && !self.operand16 && self.rex.is_none() }
     pub fn cs(self)->bool {self.cs}
+    pub fn long_default_control(self)->bool {!self.cs&&!self.operand16}
+    pub fn legacy(&mut self) {self.rex=None;}
 
     pub fn width(self) -> Width {
         if self.bits() & 8 != 0 { Width::Qword }

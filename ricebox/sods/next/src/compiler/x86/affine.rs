@@ -207,6 +207,8 @@ pub(super) fn frontier(m:Meaning)->Result<Vec<Cell>,DecodeError> {
     if let Some(store)=m.store {
         outputs.extend(store_rows(words, store, m, [FRONTIER_ADDRESS, FRONTIER_VALUE],
             Some(super::FRONTIER_READ))?);
+    } else if let super::Flow::IndirectNear(target)=m.flow {
+        outputs.push((FRONTIER_VALUE,operand(target.into())?));
     }
     phases.push(transfer(words,algebra,outputs));
     Ok(phases)

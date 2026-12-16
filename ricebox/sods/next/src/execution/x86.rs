@@ -143,8 +143,10 @@ pub fn grant_frontier(
     if state.rflags&TF_RF_AC!=0 {
         return Err(FrontierGrantError::OutsideDebugOrAlignmentProfile);
     }
-    let next_rip=effect.successor(state.rflags).expect("verified fixed successor");
-    if next_rip>=1<<47 {return Err(FrontierGrantError::OutsideControlTarget{rip:next_rip});}
+    let fixed_next=effect.successor(state.rflags);
+    if let Some(rip)=fixed_next && rip>=1<<47 {
+        return Err(FrontierGrantError::OutsideControlTarget{rip});
+    }
     let mut input=[0;WORDS_WITH_FRONTIER+3];
     let input=&mut input[..frontier_words(effect)];
     input[..WORDS].copy_from_slice(&state.gpr);
@@ -174,6 +176,8 @@ pub fn grant_frontier(
     }
     let tentative=apply(usize::from(effect.load.is_some()),input)?;
     work+=tentative.work;
+    let next_rip=fixed_next.unwrap_or(tentative.words[FRONTIER_VALUE]);
+    if next_rip>=1<<47 {return Err(FrontierGrantError::OutsideControlTarget{rip:next_rip});}
     if let Some(store)=effect.store {
         let address=tentative.words[FRONTIER_ADDRESS];
         let size=checked_bytes(address,store.width)?;

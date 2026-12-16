@@ -229,6 +229,7 @@ fn system(meaning: Meaning, effect: SystemEffect, cs: u16) -> Result<(Transfer, 
         }
         SystemEffect::LoadSegment16 { register, selector } =>
             ((MEMORY_VALUE,Value::Register(selector)),Effect::LoadSegment { register }),
+        SystemEffect::RepeatedStore {..}=>return Err(Outside::Encoding),
         SystemEffect::FlagsStack { direction, address, width } =>
             return stack_flags(meaning,cs,direction,address,width),
         SystemEffect::Select(select) => {

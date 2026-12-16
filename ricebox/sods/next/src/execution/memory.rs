@@ -1,6 +1,6 @@
 //! Owner-local memory for the admitted Linux static entry profile. This is a
 //! page mapping and all-or-nothing byte interface, not an ISA executor.
-use std::{collections::HashMap, ops::Range};
+use std::{collections::HashMap, num::NonZeroU8, ops::Range};
 
 use crate::compiler::elf::{Image, Load, PAGE, USER_END};
 
@@ -38,6 +38,13 @@ pub struct DeniedWord {
 pub enum ReadRunError {
     ZeroStride,
     Wrap { rank: u64 },
+}
+
+/// Number of complete funded stores and the first denied byte, if any.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct WritePrefix {
+    pub complete: u64,
+    pub fault: Option<Fault>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -386,6 +393,55 @@ impl<'a> Memory<'a> {
             .take_while(|e| e.addresses.start < range.end)
             .find(|e| e.protection.w)
             .map(|e| e.addresses.start.max(range.start))
+    }
+
+    /// Permission-only cut for contiguous stores with low-first bytes in
+    /// each slot. Reverse traversal selects the first *slot* in source
+    /// order before asking the normal permission checker for its byte.
+    pub(crate) fn repeated_write_prefix(
+        &self, first: u64, width: NonZeroU8, count: u64, descending: bool,
+    ) -> WritePrefix {
+        let all = WritePrefix { complete: count, fault: None };
+        if count == 0 { return all; }
+        let width = u64::from(width.get());
+        if let Err(fault) = self.check_span(first, width, Access::Write) {
+            return WritePrefix { complete: 0, fault: Some(fault) };
+        }
+        if count == 1 { return all; }
+
+        // The first slot is wholly in user space, so a later traversal
+        // meets a denied user boundary before modular wrapping is possible.
+        if !descending {
+            let span = (u128::from(count) * u128::from(width))
+                .min(u128::from(USER_END + 1 - first)) as u64;
+            return match self.check_span(first, span, Access::Write) {
+                Ok(()) => all,
+                Err(fault) => WritePrefix {
+                    complete: (fault.address - first) / width, fault: Some(fault),
+                },
+            };
+        }
+
+        let distance = u128::from(count - 1) * u128::from(width);
+        let bottom = first - distance.min(u128::from(first - (PAGE - 1))) as u64;
+        let mut cursor = first;
+        let mut extent = self.first_extent(cursor - 1);
+        while cursor > bottom {
+            let byte = cursor - 1;
+            let writable = self.extents.get(extent)
+                .filter(|e| e.addresses.contains(&byte) && e.protection.w && byte >= PAGE);
+            if let Some(e) = writable {
+                cursor = e.addresses.start.max(bottom);
+                extent = extent.checked_sub(1).unwrap_or(self.extents.len());
+            } else {
+                let complete = (first + width - 1 - byte) / width;
+                let slot = first - complete * width;
+                let fault = self.check_span(slot, width, Access::Write)
+                    .expect_err("denied byte lies in the selected funded slot");
+                return WritePrefix { complete, fault: Some(fault) };
+            }
+        }
+        all
     }
 
     fn first_extent(&self, at: u64) -> usize {

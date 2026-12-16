@@ -176,6 +176,7 @@ impl ReturnFrame {
 pub enum Flow {
     Continue,
     Direct(u64),
+    IndirectNear(Operand),
     Conditional { target:u64, condition:Condition },
     Return { frame: ReturnFrame, stack: Address, width: Width },
 }
@@ -219,6 +220,7 @@ pub struct Select {
 /// memory source is not an optional read.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SystemEffect {
+    RepeatedStore {first:Gpr,count:Gpr,value:Gpr,width:std::num::NonZeroU8},
     LoadTable32 { table: TableRegister, address: Address },
     LoadSegment16 { register: SegmentRegister, selector: Gpr },
     FlagsStack { direction: FlagsStack, address: Address, width: Width },
@@ -241,13 +243,13 @@ pub struct Meaning {
 
 impl Meaning {
     pub fn is_quiet(self)->bool {self.flow==Flow::Continue && self.load.is_none() && self.store.is_none() && self.system.is_none()}
-    /// Returns have no fixed successor until the stack frame is observed.
+    /// Indirect successors are provided by the verified source projection.
     pub fn successor(self,rflags:u64)->Option<u64> {
         match self.flow {
             Flow::Direct(target)=>Some(target),
             Flow::Conditional{target,condition} if condition.holds(rflags)=>Some(target),
             Flow::Continue | Flow::Conditional { .. }=>Some(self.next_rip),
-            Flow::Return { .. }=>None,
+            Flow::IndirectNear(_)|Flow::Return { .. }=>None,
         }
     }
 }
@@ -255,6 +257,7 @@ impl Meaning {
 pub(super) enum Instruction {
     Nop,
     Direct { displacement:i64,link:bool },
+    Indirect { target:Operand,load:Option<Load> },
     Branch { displacement:i64,condition:Condition },
     Move { width: Width, dst: Gpr, src: Value },
     ExtendAccumulator { from:Width,to:Width },
@@ -287,6 +290,9 @@ impl Instruction {
         let (writes,flags) = match self {
             Self::Nop => ([None, None], Flags::Preserve),
             Self::Direct{..}=>unreachable!("direct transfer handled above"),
+            Self::Indirect{target,load}=>return Meaning {
+                flow:Flow::IndirectNear(target),..continuance([None,None],load,None)
+            },
             Self::Branch{displacement,condition}=>return Meaning {pc,next_rip,
                 writes:[None,None],flags:Flags::Preserve,load:None,store:None,
                 flow:Flow::Conditional{target:next_rip.wrapping_add(displacement as u64)&control.mask(),condition},system:None},

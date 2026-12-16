@@ -84,7 +84,7 @@ pub(crate) fn normalize(bytes:&[u8],lo:u64,entry:u64)->Result<Normalized,Scatter
         match m.flow {
             Flow::Continue=>pending.push((m.next_rip,path)),
             Flow::Direct(to)=>pending.push((to,path)),
-            Flow::Return { .. }=>return Err(ScatterError::UnsupportedAction{rip:pc}),
+            Flow::IndirectNear(_)|Flow::Return { .. }=>return Err(ScatterError::UnsupportedAction{rip:pc}),
             Flow::Conditional{target,condition}=>{
                 let pieces=partition(&path,condition).ok_or(ScatterError::UnclosedGuard{rip:pc})?;
                 for (keys,taken) in pieces {

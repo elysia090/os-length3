@@ -810,3 +810,22 @@ fn view_authority_is_not_inferred_from_equal_raw_matrix_or_widened_reads() {
     assert!(matches!(error,DecodeError::ViewDependency{pc,register,available:x86::Width::Dword,
         required:x86::Width::Qword} if pc==base+3 && register.index()==0));
 }
+
+#[test]
+fn non_accumulator_sign_extension_has_a_typed_cut_without_widening_its_consumers() {
+    const BASE:u64=0x401000;
+    let code=[0x48,0x63,0xc6,0x48,0x89,0xfd]; // MOVSXD RAX,ESI; MOV RBP,RDI
+    let img=x86::decode(&code,BASE).unwrap();
+    let artifact=compile(img.source()).unwrap();
+    let checked=verify_image(img,&artifact).unwrap();
+    for source in [0,0xffff_ffff_8000_0000,0x1234_0000_ffff_fffe,0xeeee_eeee_0000_0002] {
+        let mut initial=State{rip:BASE,gpr:[0xbadcafe;16],rflags:0xad7};
+        initial.gpr[6]=source;
+        assert_eq!(bind(&checked,&initial).unwrap().grant(0).state,initial);
+        let out=bind(&checked,&initial).unwrap().grant(u64::MAX);
+        assert_eq!((out.used,out.retired,out.state.rip,out.state.gpr[0],out.state.gpr[5],out.state.gpr[6],out.state.rflags),
+            (2,2,BASE+6,source as u32 as i32 as i64 as u64,initial.gpr[7],source,initial.rflags));
+    }
+    let early_qword_read=[0x48,0x63,0xc6,0x48,0x89,0xc1];
+    assert!(matches!(x86::decode(&early_qword_read,BASE),Err(DecodeError::ViewDependency{..})));
+}

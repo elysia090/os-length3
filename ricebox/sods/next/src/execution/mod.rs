@@ -8,6 +8,7 @@ pub mod protected;
 pub mod read_series;
 pub mod counted_read;
 pub mod ordered_records;
+pub mod repeated;
 pub(crate) mod ordered_record_data;
 pub mod read_window;
 pub mod scatter;

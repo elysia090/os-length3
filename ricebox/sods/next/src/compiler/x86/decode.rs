@@ -68,6 +68,9 @@ impl<'a> Reader<'a> {
         if p.cs()&&opcode!=0x0f {return Err(self.unsupported(Outside::PrefixOrOpcode(0x2e)));}
         let width = p.width();
         match opcode {
+            0x50..=0x57 if self.mode == Mode::Long && p.long_default_control() => Ok(Instruction::Push {
+                src: Value::Register(Gpr::from_bits(opcode & 7,p.b())),width:Width::Qword,
+            }),
             0x50..=0x57 if self.mode == Mode::Protected32 && p.plain() => Ok(Instruction::Push {
                 src: Value::Register(Gpr::from_bits(opcode & 7, false)), width,
             }),
@@ -79,6 +82,9 @@ impl<'a> Reader<'a> {
             0xc3 | 0xcb if self.mode == Mode::Protected32 && p.plain() => {
                 Ok(Instruction::Return(if opcode == 0xc3 { ReturnFrame::Near } else { ReturnFrame::Far }))
             },
+            0x58..=0x5f if self.mode == Mode::Long && p.long_default_control() => Ok(Instruction::Pop {
+                dst:Gpr::from_bits(opcode&7,p.b()),width:Width::Qword,
+            }),
             0x58..=0x5f if self.mode == Mode::Protected32 && p.plain() => Ok(Instruction::Pop {
                 dst: Gpr::from_bits(opcode & 7, false), width,
             }),
@@ -114,6 +120,15 @@ impl<'a> Reader<'a> {
                 Ok(Instruction::System(SystemEffect::LoadSegment16 { register, selector }))
             },
             0x89 | 0x8b | 0x87 | 0x8d | 0xc7 => self.with_modrm(opcode,p),
+            0x63 if self.mode==Mode::Long && width==Width::Qword=>{
+                let [modrm]=self.take()?;
+                if modrm>>6!=3 {return Err(self.unsupported(Outside::NarrowEffect));}
+                let src=Gpr::from_bits(modrm&7,p.b());
+                let dst=Gpr::from_bits((modrm>>3)&7,p.r());
+                Ok(Instruction::Move{width,dst,src:Value::SignExtend{register:src,from:Width::Dword}})
+            }
+            0xff if self.mode==Mode::Long && p.long_default_control()=>self.indirect(p),
+            0xf3 if self.mode==Mode::Long => self.repeated(p),
             0x70..=0x7f if p.plain()=>Ok(Instruction::Branch {
                 displacement:i64::from(i8::from_le_bytes(self.take()?)),condition:Condition::decode(opcode&15),
             }),
@@ -126,6 +141,34 @@ impl<'a> Reader<'a> {
                 =>self.alu(opcode,p),
             _ => Err(self.unsupported(p.outside(opcode))),
         }
+    }
+
+    fn repeated(&mut self,mut p:Prefixes)->Result<Instruction,DecodeError> {
+        // F3 is a legacy prefix, so a preceding REX does not select
+        // the element width. A following effective REX may do so.
+        p.legacy();
+        let [mut op]=self.take()?;
+        while p.take(op) {[op]=self.take()?;}
+        let bytes=match op {
+            0xaa if !p.cs()=>1,
+            0xab if !p.cs()=>(p.width().bits()/8) as u8,
+            _=>return Err(self.unsupported(Outside::PrefixOrOpcode(0xf3))),
+        };
+        Ok(Instruction::System(SystemEffect::RepeatedStore{
+            first:Gpr::from_bits(7,false),count:Gpr::from_bits(1,false),value:Gpr::from_bits(0,false),
+            width:std::num::NonZeroU8::new(bytes).unwrap(),
+        }))
+    }
+
+    fn indirect(&mut self,p:Prefixes)->Result<Instruction,DecodeError> {
+        let [modrm]=self.take()?;
+        let extension=(modrm>>3)&7;
+        if extension!=4 {return Err(self.unsupported(Outside::OpcodeExtension{opcode:0xff,field:extension}));}
+        let mode=modrm>>6;
+        let rm=modrm&7;
+        let (target,load)=if mode==3 {(Operand::Register(Gpr::from_bits(rm,p.b())),None)}
+        else {(Operand::Loaded,Some(Load{address:self.address(mode,rm,p)?,width:Width::Qword}))};
+        Ok(Instruction::Indirect{target,load})
     }
 
     fn alu(&mut self, opcode:u8,p:Prefixes)->Result<Instruction,DecodeError> {
