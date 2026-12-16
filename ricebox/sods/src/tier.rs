@@ -605,7 +605,9 @@ impl Plan {
         } else {
             register_block::RegisterLoop::select(self, direct_loops)
         };
-        let dag = if direct_loops && !local && block.is_none() && latch.is_none() {
+        // Schedule by the proved control flow. Read authorization stays
+        // with each guarded operand in the current owner.
+        let dag = if !local && block.is_none() && latch.is_none() {
             direct_dag::Dag::recognize(self)
         } else {
             None

@@ -2,7 +2,7 @@
 // eager guest steps, including every legal interior cursor and both exits.
 import assert from 'node:assert/strict';
 import {test} from 'node:test';
-import {createElfRunner} from '../../src/index.mjs';
+import {createElfRunner, createFixedImageCompiler, createImageCompiler, runImage} from '../../src/index.mjs';
 import {assemble, module} from './support.mjs';
 import {instructions} from './register-loop/shape.mjs';
 
@@ -28,7 +28,7 @@ report:
 const head = 'cmp $3,%ecx; je early';
 const arms = 'test $1,%eax; jz even; add %ebx,%eax; jmp tail; even: add $1,%eax';
 
-async function capture(t, body) {
+async function capture(t, body, mode = 'direct') {
   const elf = await assemble(`
     mov $100000,%ecx
     mov $-1,%eax
@@ -40,13 +40,20 @@ tail:
     jnz loop
     ${exit}`);
   assert.equal(elf.native.status, 37);
-  const launch = await createElfRunner(module);
+  const create = mode === 'fixed' ? createFixedImageCompiler : createImageCompiler;
+  const image = mode === 'direct' ? undefined : (await create(module))(elf.bytes);
+  const launch = image
+    ? (_, write, options) => runImage(mode === 'raw' ? image.bytes : image, write, options)
+    : await createElfRunner(module);
   const compile = WebAssembly.compile;
   const Instance = WebAssembly.Instance;
   let owner;
   const regions = [], chunks = [];
   t.mock.method(WebAssembly, 'compile', function(source, ...args) {
-    regions.push(Buffer.from(source));
+    const imports = WebAssembly.Module.imports(new WebAssembly.Module(source));
+    if (imports.some(i => i.module === 'engine' && i.name === 'memory')) {
+      regions.push(Buffer.from(source));
+    }
     return Reflect.apply(compile, WebAssembly, [source, ...args]);
   });
   t.mock.method(WebAssembly, 'Instance', function(...args) {
@@ -68,6 +75,19 @@ tail:
     t.mock.restoreAll();
   }
 }
+
+test('a register diamond gets one whole-lap program through every SDK entry', async t => {
+  let program;
+  for (const mode of ['direct', 'image', 'fixed', 'raw']) {
+    const {regions, retired} = await capture(t, arms, mode);
+    assert.equal(retired, 550016n, mode);
+    assert.equal(regions.length, 1, mode);
+    const [region] = regions;
+    assert.equal(instructions(region).operations.filter(i => i.op === 0x6e).length, 1, mode);
+    program ??= region;
+    assert.deepEqual(region, program, mode);
+  }
+});
 
 // These guests use only dword arithmetic. Recompute the status bits eagerly.
 function alu(state, kind, lhs, rhs) {
