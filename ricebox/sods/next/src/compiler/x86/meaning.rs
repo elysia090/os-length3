@@ -123,10 +123,44 @@ impl Flags {
     }
 }
 
+/// The eight Intel condition bases; the low condition-code bit inverts
+/// the selected proposition. No condition observes undefined AF.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ConditionBase { Overflow, Carry, Zero, CarryOrZero, Sign, Parity, SignedLess, SignedLessOrEqual }
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Condition {
+    base:ConditionBase,
+    invert:bool,
+}
+
+impl Condition {
+    pub(super) fn decode(n:u8)->Self {
+        use ConditionBase::*;
+        let base=[Overflow,Carry,Zero,CarryOrZero,Sign,Parity,SignedLess,SignedLessOrEqual][(n>>1) as usize];
+        Self {base,invert:n&1!=0}
+    }
+
+    pub(super) fn zero_stops(self)->Option<bool> {
+        (self.base==ConditionBase::Zero).then_some(self.invert)
+    }
+
+    pub fn holds(self,rflags:u64)->bool {
+        let flag=|i:u32|rflags&(1u64<<i)!=0u64;
+        use ConditionBase::*;
+        let value=match self.base {
+            Overflow=>flag(11), Carry=>flag(0), Zero=>flag(6),
+            CarryOrZero=>flag(0)||flag(6), Sign=>flag(7), Parity=>flag(2),
+            SignedLess=>flag(7)^flag(11),SignedLessOrEqual=>flag(6)||(flag(7)^flag(11)),
+        };
+        value^self.invert
+    }
+}
+
 /// The successor is distinct from the next encoded byte. Reading an
 /// instruction at the successor is a separate, newly funded operation.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Flow { Continue, Direct(u64) }
+pub enum Flow { Continue, Direct(u64), Conditional { target:u64, condition:Condition } }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Store { pub address:Address, pub width:Width, pub value:Value }
@@ -149,14 +183,19 @@ pub struct Meaning {
 
 impl Meaning {
     pub fn is_quiet(self)->bool {self.flow==Flow::Continue && self.load.is_none() && self.store.is_none()}
-    pub fn successor(self)->u64 {
-        match self.flow {Flow::Continue=>self.next_rip, Flow::Direct(target)=>target}
+    pub fn successor(self,rflags:u64)->u64 {
+        match self.flow {
+            Flow::Direct(target)=>target,
+            Flow::Conditional{target,condition} if condition.holds(rflags)=>target,
+            _=>self.next_rip,
+        }
     }
 }
 
 pub(super) enum Instruction {
     Nop,
     Direct { displacement:i64,link:bool },
+    Branch { displacement:i64,condition:Condition },
     Move { width: Width, dst: Gpr, src: Value },
     ExtendAccumulator { from:Width,to:Width },
     Load { dst:Gpr, access:Load },
@@ -184,6 +223,9 @@ impl Instruction {
         let (writes,flags) = match self {
             Self::Nop => ([None, None], Flags::Preserve),
             Self::Direct{..}=>unreachable!("direct transfer handled above"),
+            Self::Branch{displacement,condition}=>return Meaning {pc,next_rip,
+                writes:[None,None],flags:Flags::Preserve,load:None,store:None,
+                flow:Flow::Conditional{target:next_rip.wrapping_add(displacement as u64),condition}},
             Self::Move {width,dst,src} => ([write(dst,width,src),None], Flags::Preserve),
             Self::ExtendAccumulator{from,to}=>{
                 let rax=Gpr(0);

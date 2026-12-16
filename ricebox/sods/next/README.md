@@ -30,14 +30,14 @@ src/
   model.rs
   compiler/
     elf.rs
-    x86/{profile,decode,meaning,affine,views}.rs
+    x86/{profile,decode,meaning,affine,views,read_series}.rs
     wasm.rs
   verifieder/
     elf.rs, x86.rs, frontier.rs
-    closure.rs, newton.rs, observations.rs, wasm.rs
+    closure.rs, newton.rs, observations.rs, read_series.rs, wasm.rs
   execution/
     initial_stack.rs, memory.rs, linux_thread.rs
-    x86.rs, rank.rs, wasm.rs
+    x86.rs, rank.rs, read_series.rs, wasm.rs
 ```
 
 Each of the three directories has a `mod.rs` entry point. The top-down
@@ -62,7 +62,9 @@ claiming every 32-bit expression is affine as a complete 64-bit value.
 - The bounded x86 profile, atomic mapped read/write effects and current
   uncovered surfaces are in [X86.md](X86.md). The first 11 actual
   instructions of the pinned static Bash reach `0x4169a0`: real startup,
-  stack store/transfer, live `argc` and native-width arithmetic. This is
+  stack store/transfer, live `argc` and native-width arithmetic. The
+  [checked memory read series](READ_SERIES.md) now reaches `0x4169b1` with
+  31 total retirements when supplied three environment entries. This is
   not a Bash process exit or a first-I/O timing claim.
 - [Proof replay](proof/README.md) and [admission gate](ADMISSION.md)
   distinguish machine-checked normalized cuts from native differential

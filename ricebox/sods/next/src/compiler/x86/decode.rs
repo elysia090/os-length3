@@ -1,6 +1,6 @@
 //! Byte stream to located typed operations. No transfer or state evaluation.
 use super::{
-    meaning::{Address, Arithmetic, Base, Gpr, Instruction, Load, Logic, Meaning, Operand, Operator, ScaledIndex, Store, Value},
+    meaning::{Address, Arithmetic, Base, Condition, Gpr, Instruction, Load, Logic, Meaning, Operand, Operator, ScaledIndex, Store, Value},
     profile::{DecodeError, Outside, Prefixes, Width},
 };
 
@@ -80,6 +80,9 @@ impl<'a> Reader<'a> {
                 })
             }
             0x89 | 0x8b | 0x87 | 0x8d | 0xc7 => self.with_modrm(opcode,p),
+            0x70..=0x7f if p.plain()=>Ok(Instruction::Branch {
+                displacement:i64::from(i8::from_le_bytes(self.take()?)),condition:Condition::decode(opcode&15),
+            }),
             0xe8|0xe9|0xeb if p.plain()=>{
                 let displacement=if opcode==0xeb {i64::from(i8::from_le_bytes(self.take()?))}
                     else {i64::from(i32::from_le_bytes(self.take()?))};
@@ -133,6 +136,10 @@ impl<'a> Reader<'a> {
 
     fn extended(&mut self, p: Prefixes) -> Result<Instruction, DecodeError> {
         let [op] = self.take()?;
+        if p.plain()&&(0x80..=0x8f).contains(&op) {
+            return Ok(Instruction::Branch {displacement:i64::from(i32::from_le_bytes(self.take()?)),
+                condition:Condition::decode(op&15)});
+        }
         if op != 0x1f {
             return Err(self.unsupported(Outside::After0F(op)));
         }

@@ -497,3 +497,58 @@ fn checked_bit_linear_wasm_body_preserves_actual_word_projections() {
     }
     native_ok(v8);
 }
+
+mod scan_fixture;
+
+#[test]
+fn derived_data_series_power_correction_and_suffix_execute_the_real_wasm_body() {
+    use sods_verifieder::{compiler::x86,verifieder::read_series};
+    use scan_fixture::{ENTRY,SCAN_BYTES,fixture};
+    let mut variants=[SCAN_BYTES;2];
+    variants[1][8..12].copy_from_slice(&[0x48,0x8d,0x40,1]); // LEA in place of ADD
+    let mut baseline=None;
+    for bytes in variants {
+        let image=fixture(&bytes);
+        let artifact=x86::read_series::compile(&bytes,ENTRY).unwrap();
+        let checked=read_series::verify(&image,ENTRY,bytes.len(),&artifact).unwrap();
+        assert_eq!(checked.stride(),8);
+        if let Some(full)=&baseline {assert_eq!(&artifact.trees[0].nodes[1],full);}
+        else {baseline=Some(artifact.trees[0].nodes[1].clone());}
+        let mut native=NativeWasm::new(checked.wasm_bytes(),21,Algebra::Affine);
+        for rank in [1u64,2,19,4096] {
+            let mut init=[0u64;20];
+            init[0]=u64::MAX-8;
+            init[7]=0x70000000;
+            init[8]=0x13569;
+            init[12]=91;
+            let powers=(0..64).filter(|i|rank>>i&1!=0)
+                .map(|i|&artifact.jumps[1][i].as_ref().unwrap().matrix).collect::<Vec<_>>();
+            let mut z=init;
+            z[0]=init[0].wrapping_add(rank);
+            z[2]=z[0].wrapping_sub(1);
+            z[8]=0;
+            z[18]=320; // logical 64-bit producer, raw receipt
+            native.check(&init,&powers,&z);
+            let last=0x8000000000001111u64.wrapping_add(rank);
+            z[19]=last;
+            let mut y=z;
+            y[8]=last;
+            y[16]=last;
+            native.check(&z,&[&artifact.trees[2].nodes[1]],&y);
+            y[19]=0x323452187u64;
+            let mut p=y;
+            p[8]=y[19];
+            p[2]=y[0];
+            p[0]=y[0].wrapping_add(1);
+            if bytes==SCAN_BYTES {
+                p[16]=y[0];
+                p[17]=1;
+                p[18]=576; // ADD cannot have the same interior flag receipt as LEA
+            }
+            let mut nodes=Vec::new();
+            subrange(&artifact.trees[0],0,3,&mut nodes);
+            native.check(&y,&nodes,&p);
+        }
+        native_ok(native);
+    }
+}

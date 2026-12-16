@@ -5,7 +5,7 @@ Lean 4.27, standard library only. From the crate root:
 ```sh
 build="$(mktemp -d)"
 export LEAN_PATH="$build"
-for name in Model Verifieder CheckedCut BitImage FlagsEffect Affine Growth MatrixTransfer WasmTransfer MatrixPayload BitMatrix CutAdmission AdmitCut ReplayBodies; do
+for name in Model Verifieder CheckedCut BitImage FlagsEffect Affine Growth MatrixTransfer WasmTransfer MatrixPayload BitMatrix CutAdmission AdmitCut ReplayBodies ReadSeries; do
   lean -DwarningAsError=true -o "$build/$name.olean" "proof/$name.lean" || exit
 done
 cargo run --locked --offline --release --example replay_bodies -- "$build/bodies"
@@ -32,6 +32,11 @@ lean -DwarningAsError=true --run proof/ReplayBodies.lean "$build/bodies"
   dimension/algebra pair (affine d=1..89, bit-linear d=1..89,
   OR d=2..89). It checks actual emitted bodies rather than digests.
   It is not a proof of the Rust decoder or of V8.
+- **ReadSeries:** latest-response sufficiency and its converse in the
+  declared free-response lap model, exact fixed-stride address criterion,
+  whole-lap funding, and the unindexed observation probe bound. The
+  source-to-matrix extraction, memory backend and interior-retirement
+  integration are tested separately, not machine-proved here.
 
 See [ADMISSION.md](../ADMISSION.md) for the real ELF quiet-prefix replay.
 Native CPU and V8 tests are distinct from the kernel-checked claims.

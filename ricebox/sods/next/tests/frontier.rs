@@ -10,35 +10,12 @@ use sods_verifieder::{
     verifieder::frontier::{self,FrontierError},
 };
 
-const ENTRY:u64=0x401000;
+mod scan_fixture;
+use scan_fixture::{ENTRY,SCAN_BYTES,fixture};
 const TARGET:u64=0x404000;
 const STACK:Range<u64>=0x7000_0000..0x7000_2000;
 const CALL:[u8;5]=[0xe8,0xfb,0x2f,0,0];
 
-fn fixture(code:&[u8])->Image {
-    let mut b=vec![0;0x1000+code.len()];
-    b[..9].copy_from_slice(b"\x7fELF\x02\x01\x01\0\0");
-    b[16..18].copy_from_slice(&2u16.to_le_bytes());
-    b[18..20].copy_from_slice(&62u16.to_le_bytes());
-    b[20..24].copy_from_slice(&1u32.to_le_bytes());
-    b[24..32].copy_from_slice(&ENTRY.to_le_bytes());
-    b[32..40].copy_from_slice(&64u64.to_le_bytes());
-    b[52..54].copy_from_slice(&64u16.to_le_bytes());
-    b[54..56].copy_from_slice(&56u16.to_le_bytes());
-    b[56..58].copy_from_slice(&2u16.to_le_bytes());
-    for (i,(pc,at,n,flags)) in [
-        (0x400000u64,0u64,0x200u64,4u32),(ENTRY,0x1000,code.len() as u64,5),
-    ].into_iter().enumerate() {
-        let start=64+i*56;
-        b[start..start+4].copy_from_slice(&1u32.to_le_bytes());
-        b[start+4..start+8].copy_from_slice(&flags.to_le_bytes());
-        for (o,v) in [(8,at),(16,pc),(32,n),(40,n),(48,4096)] {
-            b[start+o..start+o+8].copy_from_slice(&v.to_le_bytes());
-        }
-    }
-    b[0x1000..].copy_from_slice(code);
-    Image::parse(b).unwrap()
-}
 
 fn request()->Request<'static> {
     Request {stack:STACK,argv:&[b"test"],environment:&[],executable_name:b"test",
@@ -56,7 +33,7 @@ fn checked(image:&Image,n:usize)->frontier::Checked<'_> {
 fn call_commits_one_funded_effect_without_prefetching_its_destination() {
     let image=fixture(&CALL);
     let action=checked(&image,CALL.len());
-    assert_eq!(action.meaning().successor(),TARGET);
+    assert_eq!(action.meaning().successor(0),TARGET);
     assert!(action.wasm_bytes().starts_with(b"\0asm"));
     let mut memory=Memory::prepare(&image,request(),2).unwrap();
     assert_eq!(memory.check(TARGET,1,Access::Execute).unwrap_err().cause,FaultCause::Unmapped);
@@ -206,5 +183,171 @@ fn store_projects_prestate_alias_and_only_writes_authorized_width() {
         assert_eq!(&got[1..1+width],&data.to_le_bytes()[..width]);
         assert!(got[..1].iter().chain(&got[1+width..]).all(|&b|b==0x5a));
         assert_eq!((state.rip,state.gpr,state.rflags),(ENTRY+wire.len() as u64,before.gpr,before.rflags));
+    }
+}
+
+#[test]
+fn live_flag_conditions_select_exact_control_without_speculative_fetch() {
+    for condition in 0..16u8 {
+        for wire in [vec![0x70+condition,0x22],vec![0x0f,0x80+condition,0x22,0,0,0]] {
+            let image=fixture(&wire);
+            let branch=checked(&image,wire.len());
+            assert!(matches!(branch.meaning().flow,Flow::Conditional{..}));
+            let mut memory=Memory::prepare(&image,request(),0).unwrap();
+            for mask in 0..32u64 {
+                let (cf,zf,of,sf,pf)=(mask&1!=0,mask&2!=0,mask&4!=0,mask&8!=0,mask&16!=0);
+                let mut state=memory.initial_state();
+                state.rflags=2|u64::from(cf)|(u64::from(pf)<<2)|(u64::from(zf)<<6)
+                    |(u64::from(sf)<<7)|(u64::from(of)<<11)|((mask&1)<<4);
+                let wanted=match condition {
+                    0=>of,1=>!of,2=>cf,3=>!cf,4=>zf,5=>!zf,6=>cf||zf,7=>!cf&&!zf,
+                    8=>sf,9=>!sf,10=>pf,11=>!pf,
+                    12=>sf!=of,13=>sf==of,14=>zf||sf!=of,15=>!zf&&sf==of,_=>unreachable!(),
+                };
+                let mut expect=state.clone();
+                let zero=grant_frontier(&branch,&mut memory,&mut state,0).unwrap();
+                assert_eq!((zero.used,zero.retired,zero.stop),(0,0,FrontierStop::Budget));
+                assert_eq!(state,expect);
+                let cut=grant_frontier(&branch,&mut memory,&mut state,1).unwrap();
+                expect.rip+=wire.len() as u64+if wanted {0x22} else {0};
+                assert_eq!((cut.used,cut.retired,cut.stop,cut.read_bytes,cut.written_bytes),
+                    (1,1,FrontierStop::Continue,0,0));
+                assert_eq!(state,expect);
+                assert_eq!(memory.dirty_pages(),0);
+            }
+        }
+    }
+}
+
+const SCAN_PC:[u64;6]=[ENTRY,ENTRY+5,ENTRY+8,ENTRY+12,ENTRY+15,ENTRY+17];
+
+fn checked_scan<'a>(image:&'a Image,bytes:&[u8])->sods_verifieder::verifieder::read_series::Checked<'a> {
+    use sods_verifieder::verifieder::read_series;
+    let artifact=x86::read_series::compile(bytes,ENTRY).unwrap();
+    read_series::verify(image,ENTRY,bytes.len(),&artifact).unwrap()
+}
+
+fn ref_scan(
+    memory:&Memory<'_>,state:&mut sods_verifieder::execution::x86::State,fuel:u64,
+)->(u64,u64,u64,sods_verifieder::execution::read_series::Stop) {
+    use sods_verifieder::execution::read_series::Stop;
+    let mut probes=0;
+    for retire in 0..fuel {
+        let mut j=SCAN_PC.iter().position(|&x|x==state.rip).unwrap();
+        match j {
+            0=>{
+                let address=state.gpr[7].wrapping_add(state.gpr[0].wrapping_mul(8)).wrapping_add(8);
+                probes+=1;
+                match memory.read::<8>(address) {
+                    Err(fault)=>return (retire+1,retire,probes,Stop::Memory(fault)),
+                    Ok(bytes)=>state.gpr[8]=u64::from_le_bytes(bytes),
+                }
+            }
+            1=>state.gpr[2]=state.gpr[0],
+            2=>{
+                let before=state.gpr[0];
+                let r=before.wrapping_add(1);
+                state.gpr[0]=r;
+                state.rflags=(state.rflags&!0x8d5)|u64::from(before==u64::MAX)
+                    |(u64::from((r as u8).count_ones()%2==0)<<2)
+                    |(u64::from(before&15==15)<<4)|(u64::from(r==0)<<6)
+                    |((r>>63)<<7)|(u64::from(before==i64::MAX as u64)<<11);
+            }
+            3=>{
+                let r=state.gpr[8];
+                state.rflags=(state.rflags&!0x8c5)|(u64::from((r as u8).count_ones()%2==0)<<2)
+                    |(u64::from(r==0)<<6)|((r>>63)<<7);
+            }
+            4 if state.rflags&64==0=>j=usize::MAX,
+            4=>{
+                state.rip=SCAN_PC[5];
+                return (retire+1,retire+1,probes,Stop::Fallthrough);
+            }
+            _=>unreachable!(),
+        }
+        state.rip=SCAN_PC[j.wrapping_add(1)];
+    }
+    (fuel,fuel,probes,Stop::Budget)
+}
+
+#[test]
+fn derived_read_series_preserves_first_stop_every_cut_and_interior_rebind() {
+    use sods_verifieder::execution::read_series::{self,Stop};
+    let image=fixture(&SCAN_BYTES);
+    let checked=checked_scan(&image,&SCAN_BYTES);
+    assert_eq!(checked.stride(),8);
+    for memory_words in [
+        [0,2,9,0,1], [3,5,0,0,2], [0x8000000000000000,3,1,9,0], [1,3,8,7,0],
+    ] {
+        let mut memory=Memory::prepare(&image,request(),2).unwrap();
+        let base=STACK.end-40;
+        for (i,word) in memory_words.into_iter().enumerate() {
+            memory.write_exact(base+8*i as u64,&u64::to_le_bytes(word)).unwrap();
+        }
+        for entry in 0..5 {
+            for fuel in 0..=30u64 {
+                for zf in [0,64] {
+                    let mut state=memory.initial_state();
+                    state.rip=SCAN_PC[entry];
+                    state.gpr[0]=0;
+                    state.gpr[7]=base-8;
+                    state.gpr[8]=0xdead;
+                    state.rflags|=zf;
+                    let mut want=state.clone();
+                    let reference=ref_scan(&memory,&mut want,fuel);
+                    let out=read_series::grant(&checked,&memory,&mut state,fuel).unwrap();
+                    assert_eq!((out.used,out.retired,out.probes,out.stop),reference,"entry={entry},fuel={fuel}");
+                    assert_eq!(state.rip,want.rip);
+                    assert_eq!(state.gpr,want.gpr);
+                    assert_eq!(state.rflags&!out.undefined_rflags,want.rflags&!out.undefined_rflags);
+                    if fuel==0 {assert_eq!(out.work.wasm_calls,0);}
+                    if out.stop==Stop::Fallthrough {assert!(out.used<=fuel);}
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn exact_first_denial_and_large_scan_count_only_data_probes() {
+    use sods_verifieder::execution::read_series::{self,Stop};
+    let image=fixture(&SCAN_BYTES);
+    let checked=checked_scan(&image,&SCAN_BYTES);
+    let mut memory=Memory::prepare(&image,request(),2).unwrap();
+    memory.write_exact(STACK.end-16,&[0xff;16]).unwrap();
+    let mut fault=memory.initial_state();
+    fault.gpr[7]=STACK.end-24;
+    let mut want=fault.clone();
+    let expected=ref_scan(&memory,&mut want,40);
+    let out=read_series::grant(&checked,&memory,&mut fault,40).unwrap();
+    assert_eq!((out.used,out.retired,out.probes,out.stop),expected);
+    assert_eq!((out.used,out.retired,out.probes),(11,10,3));
+    assert_eq!(fault.rip,ENTRY);
+    assert_eq!(fault.gpr,want.gpr);
+    let mut words=vec![0xff;511*8];
+    words.extend([0;8]);
+    memory.write_exact(STACK.start+32,&words).unwrap();
+    let mut state=memory.initial_state();
+    state.gpr[7]=STACK.start+24;
+    let out=read_series::grant(&checked,&memory,&mut state,u64::MAX).unwrap();
+    assert_eq!((out.used,out.retired,out.probes,out.stop),(2560,2560,512,Stop::Fallthrough));
+    assert_eq!((state.rip,state.gpr[0],state.gpr[2],state.gpr[8]),(ENTRY+17,512,511,0));
+    assert!(out.work.wasm_calls<=3); // one power, one response insertion
+}
+
+#[test]
+fn two_coefficient_failures_are_not_mislabeled_as_hardware_faults() {
+    use sods_verifieder::verifieder::read_series::{self,SeriesError};
+    for (middle,address) in [([0x4c,0x89,0xc0],true),([0x4c,0x01,0xc2],false)] {
+        let mut bytes=SCAN_BYTES;
+        bytes[5..8].copy_from_slice(&middle);
+        let image=fixture(&bytes);
+        let a=x86::read_series::compile(&bytes,ENTRY).unwrap();
+        let failed=read_series::verify(&image,ENTRY,bytes.len(),&a).err().unwrap();
+        if address {
+            assert_eq!(failed,SeriesError::AddressDependsOnReply{coefficient:8});
+        } else {
+            assert_eq!(failed,SeriesError::LastReadEscapes{lane:2,coefficient:1});
+        }
     }
 }

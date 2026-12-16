@@ -1,0 +1,149 @@
+//! One owner data query followed by checked rank/prefix application. The
+//! scanner probes demanded memory words, never per-lap guest states.
+use crate::{
+    compiler::x86::{WORDS as GPRS,WORDS_WITH_FLAGS,read_series::{ADVANCE,BODY,INSERT_LAST,SAMPLE,WORDS}},
+    model::Cursor,
+    verifieder::read_series::Checked,
+};
+
+use super::{Execution,ExecutionError,Work,memory::{Fault,Memory},x86::{State,project_flags}};
+
+#[derive(Clone,Copy,Debug,PartialEq,Eq)]
+pub enum Stop { Budget, Fallthrough, Memory(Fault) }
+
+#[derive(Clone,Copy,Debug,PartialEq,Eq)]
+pub enum BindError { WrongCodeOwner, OutsideEntries{rip:u64}, OutsideDebugProfile, Checked(ExecutionError) }
+
+#[derive(Clone,Copy,Debug,PartialEq,Eq)]
+pub struct Cut {
+    pub used:u64,
+    pub retired:u64,
+    pub stop:Stop,
+    /// Ordered read attempts, including a first denied read.
+    pub probes:u64,
+    pub work:Work,
+    pub undefined_rflags:u64,
+}
+
+struct Scan {
+    complete:u64,
+    tail:u64,
+    last:Option<u64>,
+    current:Option<u64>,
+    probes:u64,
+    stop:Stop,
+}
+
+fn scan(
+    memory:&Memory<'_>,mut address:u64,stride:u64,trips:u64,tail:u64,zero_stops:bool,
+)->Scan {
+    let mut last=None;
+    for rank in 0..trips+u64::from(tail!=0) {
+        let word=match memory.read::<8>(address) {
+            Ok(bytes)=>u64::from_le_bytes(bytes),
+            Err(fault)=>return Scan{complete:rank,tail:0,last,current:None,probes:rank+1,
+                stop:Stop::Memory(fault)},
+        };
+        if rank==trips {
+            // The data read is funded, the final branch is not.
+            return Scan{complete:trips,tail,last,current:Some(word),probes:rank+1,stop:Stop::Budget};
+        }
+        last=Some(word);
+        if (word==0)==zero_stops {
+            return Scan{complete:rank+1,tail:0,last,current:None,probes:rank+1,stop:Stop::Fallthrough};
+        }
+        // Any successfully read address is in the low owner range, as is
+        // stride. The next iteration checks its exact distinct address.
+        address=address.checked_add(stride).expect("admitted user address and stride");
+    }
+    Scan{complete:trips,tail:0,last,current:None,probes:trips,stop:Stop::Budget}
+}
+
+fn initial(state:&State)->Vec<u64> {
+    let mut words=vec![0;WORDS];
+    words[..GPRS].copy_from_slice(&state.gpr);
+    words
+}
+
+fn take(
+    checked:&Checked<'_>, phase:usize, at:usize, words:&[u64], fuel:u64, work:&mut Work,
+)->Result<Vec<u64>,BindError> {
+    if fuel==0 {return Ok(words.to_vec());}
+    let out=Execution::new(checked.plan.clone(),words,Cursor{phase,at})
+        .map_err(BindError::Checked)?.grant(fuel);
+    debug_assert_eq!((out.used,out.retired),(fuel,fuel));
+    *work+=out.work;
+    Ok(out.words)
+}
+
+fn publish(state:&mut State,words:&[u64],rip:u64)->u64 {
+    let (flags,undefined)=project_flags(state.rflags,&words[GPRS..WORDS_WITH_FLAGS]);
+    state.gpr.copy_from_slice(&words[..GPRS]);
+    state.rflags=flags;
+    state.rip=rip;
+    undefined
+}
+
+/// Any declared interior PC can start a quiet suffix with its own live
+/// prestate/flags. Only the next head opens a new owner read demand.
+pub fn grant(
+    checked:&Checked<'_>,memory:&Memory<'_>,state:&mut State,budget:u64,
+)->Result<Cut,BindError> {
+    if !memory.belongs_to(checked.image) {return Err(BindError::WrongCodeOwner);}
+    let at=checked.entries().binary_search(&state.rip)
+        .map_err(|_|BindError::OutsideEntries{rip:state.rip})?;
+    let mut result=Cut{used:0,retired:0,stop:Stop::Budget,probes:0,
+        work:Work::default(),undefined_rflags:0};
+    if budget==0 {return Ok(result);}
+    const TF_RF_AC:u64=(1<<8)|(1<<16)|(1<<18);
+    if state.rflags&TF_RF_AC!=0 {return Err(BindError::OutsideDebugProfile);}
+    let count=checked.entries().len();
+    let mut next=state.clone();
+    if at!=0 {
+        let length=(count-at) as u64;
+        let fuel=length.min(budget);
+        let suffix=take(checked,BODY,at,&initial(&next),fuel,&mut result.work)?;
+        result.undefined_rflags=publish(&mut next,&suffix,checked.pcs[at+fuel as usize]);
+        result.used=fuel;
+        result.retired=fuel;
+        if fuel==length {
+            if checked.condition.holds(next.rflags) {next.rip=checked.pcs[0];}
+            else {result.stop=Stop::Fallthrough;}
+        }
+        if fuel==budget||result.stop==Stop::Fallthrough {
+            *state=next;
+            return Ok(result);
+        }
+        debug_assert_eq!(next.rip,checked.pcs[0]);
+    }
+    let available=budget-result.used;
+    let input=initial(&next);
+    let lap=count as u64;
+    let address=checked.address[..WORDS].iter().zip(&input)
+        .fold(checked.address[WORDS],|x,(&a,&b)|x.wrapping_add(a.wrapping_mul(b)));
+    result.work.guard_terms+=(WORDS+1) as u128;
+    let s=scan(memory,address,checked.stride,available/lap,available%lap,checked.zero_stops);
+    result.probes=s.probes;
+    result.stop=s.stop;
+    result.retired+=s.complete*lap+s.tail;
+    result.used=result.retired+u64::from(matches!(s.stop,Stop::Memory(_)));
+
+    let mut endpoint=take(checked,ADVANCE,0,&input,s.complete,&mut result.work)?;
+    if let Some(last)=s.last {
+        endpoint[SAMPLE]=last;
+        endpoint=take(checked,INSERT_LAST,0,&endpoint,1,&mut result.work)?;
+    }
+    if let Some(current)=s.current {
+        endpoint[SAMPLE]=current;
+        endpoint=take(checked,BODY,0,&endpoint,s.tail,&mut result.work)?;
+    }
+    let rip=if s.stop==Stop::Fallthrough {checked.pcs[count]} else {checked.pcs[s.tail as usize]};
+    let undefined=publish(&mut next,&endpoint,rip);
+    // A denied first read publishes no new flags. Retain any mask already
+    // produced in the paid interior suffix of this exact call.
+    if s.complete!=0||s.tail!=0 {
+        if endpoint[WORDS_WITH_FLAGS-1]!=0 {result.undefined_rflags=undefined;}
+    }
+    *state=next;
+    Ok(result)
+}

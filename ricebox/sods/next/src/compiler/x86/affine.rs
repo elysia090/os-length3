@@ -16,11 +16,11 @@ fn constant(words:usize,c:u64)->Row {
     row
 }
 
-fn value(words:usize,value:Value,next_rip:u64,algebra:Algebra)->Option<Row> {
+fn value(words:usize,value:Value,next_rip:u64,algebra:Algebra,read:Option<usize>)->Option<Row> {
     Some(match value {
         Value::Register(reg)=>unit(words,reg.index(),algebra),
-        Value::Loaded if words==super::WORDS_WITH_FRONTIER=>unit(words,super::FRONTIER_READ,algebra),
-        Value::Loaded|Value::SignExtend{..}=>return None,
+        Value::Loaded=>unit(words,read?,algebra),
+        Value::SignExtend{..}=>return None,
         Value::Immediate(c)=>constant(words,c),
         Value::EffectiveAddress(a) if algebra==Algebra::BitLinear => {
             if a.index.is_some() {return None;}
@@ -48,20 +48,20 @@ fn value(words:usize,value:Value,next_rip:u64,algebra:Algebra)->Option<Row> {
                 return Some(constant(words,op.apply(x,y)));
             }
             if op==Arithmetic::Subtract&&left==right {return Some(constant(words,0));}
-            if right==Operand::Immediate(0) {return self::value(words,left.into(),next_rip,algebra);}
+            if right==Operand::Immediate(0) {return self::value(words,left.into(),next_rip,algebra,read);}
             if op==Arithmetic::Add&&left==Operand::Immediate(0) {
-                return self::value(words,right.into(),next_rip,algebra);
+                return self::value(words,right.into(),next_rip,algebra,read);
             }
             if algebra!=Algebra::Affine {return None;}
-            let mut a=self::value(words,left.into(),next_rip,algebra)?;
-            let b=self::value(words,right.into(),next_rip,algebra)?;
+            let mut a=self::value(words,left.into(),next_rip,algebra,read)?;
+            let b=self::value(words,right.into(),next_rip,algebra,read)?;
             for (a,b) in a.iter_mut().zip(b) {*a=op.apply(*a,b);}
             a
         }
         Value::Logic{op,left,right}=>{
             if left==right {
                 return if op==Logic::Xor {Some(constant(words,0))}
-                    else {self::value(words,left.into(),next_rip,algebra)};
+                    else {self::value(words,left.into(),next_rip,algebra,read)};
             }
             if let (Operand::Immediate(x),Operand::Immediate(y))=(left,right) {
                 return Some(constant(words,op.apply(x,y)));
@@ -74,19 +74,19 @@ fn value(words:usize,value:Value,next_rip:u64,algebra:Algebra)->Option<Row> {
                 match (op,c) {
                     (Logic::And,0)|(Logic::Or,u64::MAX)=>return Some(constant(words,c)),
                     (Logic::And,u64::MAX)|(Logic::Or|Logic::Xor,0)=>
-                        return self::value(words,v.into(),next_rip,algebra),
+                        return self::value(words,v.into(),next_rip,algebra,read),
                     _=>(),
                 }
             }
             if algebra!=Algebra::BitLinear {return None;}
             if op==Logic::Xor {
-                let mut a=self::value(words,left.into(),next_rip,algebra)?;
-                let b=self::value(words,right.into(),next_rip,algebra)?;
+                let mut a=self::value(words,left.into(),next_rip,algebra,read)?;
+                let b=self::value(words,right.into(),next_rip,algebra,read)?;
                 for (x,y) in a.iter_mut().zip(b) {*x^=y;}
                 a
             } else {
                 let (c,v)=const_operand?;
-                let mut a=self::value(words,v.into(),next_rip,algebra)?;
+                let mut a=self::value(words,v.into(),next_rip,algebra,read)?;
                 for x in &mut a {*x&=if op==Logic::And {c} else {!c};}
                 if op==Logic::Or {a[words]^=c;}
                 a
@@ -95,8 +95,8 @@ fn value(words:usize,value:Value,next_rip:u64,algebra:Algebra)->Option<Row> {
     })
 }
 
-fn write(words:usize,w:RegisterWrite,next:u64,algebra:Algebra)->Option<Row> {
-    let mut row=value(words,w.value,next,algebra)?;
+fn write(words:usize,w:RegisterWrite,next:u64,algebra:Algebra,read:Option<usize>)->Option<Row> {
+    let mut row=value(words,w.value,next,algebra,read)?;
     let mask=w.width.mask();
     let dst=w.register.index();
     if mask==u64::MAX {return Some(row);}
@@ -118,10 +118,10 @@ fn write(words:usize,w:RegisterWrite,next:u64,algebra:Algebra)->Option<Row> {
     None
 }
 
-fn rows(m:Meaning,words:usize,algebra:Algebra)->Result<Vec<(usize,Row)>,DecodeError> {
+fn rows(m:Meaning,words:usize,algebra:Algebra,read:Option<usize>)->Result<Vec<(usize,Row)>,DecodeError> {
     let mut rows=Vec::with_capacity(5);
     for w in m.writes.into_iter().flatten() {
-        let row=write(words,w,m.next_rip,algebra).ok_or(DecodeError::OutsideAffine {
+        let row=write(words,w,m.next_rip,algebra,read).ok_or(DecodeError::OutsideAffine {
             pc:m.pc,register:w.register,width:w.width,
         })?;
         rows.push((w.register.index(),row));
@@ -129,15 +129,15 @@ fn rows(m:Meaning,words:usize,algebra:Algebra)->Result<Vec<(usize,Row)>,DecodeEr
     match m.flags {
         Flags::Preserve=>(),
         Flags::Arithmetic{op,width,left,right}=>{
-            let left=value(words,left.into(),m.next_rip,algebra).expect("scalar operand");
-            let right=value(words,right.into(),m.next_rip,algebra).expect("scalar operand");
+            let left=value(words,left.into(),m.next_rip,algebra,read).expect("scalar operand");
+            let right=value(words,right.into(),m.next_rip,algebra,read).expect("scalar operand");
             rows.push((FLAGS_LEFT,left));
             rows.push((FLAGS_RIGHT,right));
             let tag=if op==Arithmetic::Add {ADD_FLAG} else {0};
             rows.push((FLAGS_WIDTH,constant(words,tag|width.bits())));
         }
         Flags::Logic{width,value:v}=>{
-            let result=value(words,v,m.next_rip,algebra)
+            let result=value(words,v,m.next_rip,algebra,read)
                 .ok_or(DecodeError::UnrepresentableEffect{pc:m.pc})?;
             rows.push((FLAGS_LEFT,result));
             rows.push((FLAGS_RIGHT,constant(words,0)));
@@ -162,14 +162,14 @@ fn transfer(words:usize,algebra:Algebra,mut rows:Vec<(usize,Row)>)->Cell {
 }
 
 pub(super) fn lower(m:Meaning,words:usize,algebra:Algebra)->Result<Cell,DecodeError> {
-    Ok(transfer(words,algebra,rows(m,words,algebra)?))
+    Ok(transfer(words,algebra,rows(m,words,algebra,None)?))
 }
 
 pub(super) fn frontier(m:Meaning)->Result<Vec<Cell>,DecodeError> {
     use super::{FRONTIER_ADDRESS,FRONTIER_VALUE,WORDS_WITH_FRONTIER};
     let words=WORDS_WITH_FRONTIER;
     let algebra=Algebra::Affine;
-    let operand=|v|value(words,v,m.next_rip,algebra)
+    let operand=|v|value(words,v,m.next_rip,algebra,Some(super::FRONTIER_READ))
         .ok_or(DecodeError::UnrepresentableEffect{pc:m.pc});
     let mut phases=Vec::with_capacity(if m.load.is_some() {2} else {1});
     if let Some(load)=m.load {
@@ -189,4 +189,13 @@ pub(super) fn frontier(m:Meaning)->Result<Vec<Cell>,DecodeError> {
     }
     phases.push(transfer(words,algebra,outputs));
     Ok(phases)
+}
+
+pub(super) fn lower_sample(m:Meaning,words:usize,slot:usize)->Result<Cell,DecodeError> {
+    let algebra=Algebra::Affine;
+    Ok(transfer(words,algebra,rows(m,words,algebra,Some(slot))?))
+}
+
+pub(super) fn address(words:usize,a:super::Address,next_rip:u64)->Row {
+    value(words,Value::EffectiveAddress(a),next_rip,Algebra::Affine,None).expect("affine address")
 }

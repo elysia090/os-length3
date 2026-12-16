@@ -1,6 +1,6 @@
 //! Seal a first observable control/store effect to its actual executable bytes.
 use crate::{
-    compiler::{elf::{Image,RangeError},x86::{self,DecodeError,Flags,Meaning}},
+    compiler::{elf::{Image,RangeError},x86::{self,DecodeError,Flags,Flow,Meaning}},
     model::Artifact,
 };
 use super::{CheckedPlan,VerificationError};
@@ -36,7 +36,7 @@ pub fn verify<'a>(
     let bytes=image.executable(pc,length).map_err(FrontierError::Authority)?.bytes();
     let m=x86::meaning(bytes,pc).map_err(FrontierError::Translation)?;
     if m!=claim || m.next_rip-pc!=length as u64 {return Err(FrontierError::Candidate);}
-    if m.is_quiet() || m.flags!=Flags::Preserve || m.successor()>=(1<<47) {
+    if m.is_quiet() || m.flags!=Flags::Preserve || matches!(m.flow,Flow::Direct(t) if t>=1<<47) {
         return Err(FrontierError::OutsideControlledEffect);
     }
     let source=x86::frontier_source(m).map_err(FrontierError::Translation)?;

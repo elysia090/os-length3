@@ -5,8 +5,8 @@ use std::{env,fs,num::NonZeroU64};
 use sods_verifieder::{
     compiler::{compile,elf::Image,x86},
     execution::{initial_stack::{AuxInputs,Request},memory::Memory,
-        x86::{FrontierStop,bind,grant_frontier}},
-    verifieder::{elf::verify_entry,frontier,x86::verify_image},
+        read_series as run_series,x86::{FrontierStop,bind,grant_frontier}},
+    verifieder::{elf::verify_entry,frontier,read_series as check_series,x86::verify_image},
 };
 
 fn main() -> Result<(),Box<dyn std::error::Error>> {
@@ -28,8 +28,9 @@ fn main() -> Result<(),Box<dyn std::error::Error>> {
     let argv:&[&[u8]]=&[b"bash",b"--noprofile",b"--norc",b"-c",
         br#"printf '%s\n' "$1"; printf 'err:%s\n' "$1" >&2; printf 'post:%s\n' "$1"; exit 37"#,
         b"sh",b"prefix-witness"];
+    let environment:&[&[u8]]=&[b"SODS_A=1",b"SODS_B=2",b"SODS_C=3"];
     let request=Request{
-        stack:0x7000_0000..0x7001_0000,argv,environment:&[],
+        stack:0x7000_0000..0x7001_0000,argv,environment,
         executable_name:path.as_bytes(),
         aux:AuxInputs{uid:0,euid:0,gid:0,egid:0,secure:false,clock_ticks:NonZeroU64::new(100).unwrap(),
             hwcap:0,hwcap2:0,random:[0;16]},
@@ -125,6 +126,27 @@ fn main() -> Result<(),Box<dyn std::error::Error>> {
             state=cut.state;
             println!("AUTHORIZED QUIET VIEWS pc={start:#x} next={:#x} bytes={len} used={} retired={} kernelCalls={} RAX={:#x} RFLAGS={:#x}",
                 state.rip,cut.used,cut.retired,cut.work.wasm_calls,state.gpr[0],state.rflags);
+        }
+    }
+    let head=state.rip;
+    let window=image.executable(head,48).map_err(|e|format!("loop window: {e:?}"))?;
+    let mut count=0;
+    while count<window.bytes().len() {
+        match x86::meaning(&window.bytes()[count..],head+count as u64) {
+            Ok(m)=>{
+                count=(m.next_rip-head) as usize;
+                if matches!(m.flow,x86::Flow::Conditional{target,..} if target==head) {
+                    let bytes=&window.bytes()[..count];
+                    let candidate=x86::read_series::compile(bytes,head).map_err(|e|format!("loop source: {e:?}"))?;
+                    let checked=check_series::verify(&image,head,count,&candidate).map_err(|e|format!("series: {e:?}"))?;
+                    let cut=run_series::grant(&checked,&memory,&mut state,u64::MAX).map_err(|e|format!("series cut: {e:?}"))?;
+                    assert_eq!(cut.stop,run_series::Stop::Fallthrough);
+                    println!("AUTHORIZED SERIES pc={head:#x} next={:#x} bytes={count} used={} retired={} probes={} stride={} kernelCalls={} RAX={:#x}",
+                        state.rip,cut.used,cut.retired,cut.probes,checked.stride(),cut.work.wasm_calls,state.gpr[0]);
+                    break;
+                }
+            }
+            Err(_)=>break,
         }
     }
     let next=image.executable(state.rip,7).map_err(|e|format!("next scope: {e:?}"))?;

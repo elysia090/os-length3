@@ -3,12 +3,13 @@ mod affine;
 mod decode;
 mod meaning;
 mod profile;
+pub mod read_series;
 mod views;
 
 use crate::model::{Algebra, Cursor, Phase, Source};
 use views::Projection;
 
-pub use meaning::{Address, Arithmetic, Base, Operand, FlagMask, Flags, Flow, Gpr, Load, Logic, Meaning, RegisterWrite, ScaledIndex, Store, Value};
+pub use meaning::{Address, Arithmetic, Base, Condition, Operand, FlagMask, Flags, Flow, Gpr, Load, Logic, Meaning, RegisterWrite, ScaledIndex, Store, Value};
 pub use profile::{DecodeError, Outside, Width, WORDS};
 pub(crate) use meaning::{AF, arithmetic_flags, logical_flags};
 pub(crate) const LOGICAL_FLAG: u64 = 1<<8;

@@ -98,6 +98,7 @@ pub enum FrontierGrantError {
     WrongCodeOwner,
     WrongRip { expected:u64, actual:u64 },
     OutsideDebugOrAlignmentProfile,
+    OutsideControlTarget { rip:u64 },
     OutsideDataAddressProfile { address:u64 },
     Capacity,
     CheckedExecution(ExecutionError),
@@ -141,6 +142,8 @@ pub fn grant_frontier(
     if state.rflags&TF_RF_AC!=0 {
         return Err(FrontierGrantError::OutsideDebugOrAlignmentProfile);
     }
+    let next_rip=effect.successor(state.rflags);
+    if next_rip>=1<<47 {return Err(FrontierGrantError::OutsideControlTarget{rip:next_rip});}
     let mut input=[0;WORDS_WITH_FRONTIER];
     input[..WORDS].copy_from_slice(&state.gpr);
     let apply=|phase,words:&[u64]|->Result<super::Cut,FrontierGrantError>{
@@ -185,7 +188,7 @@ pub fn grant_frontier(
         let dst=w.register.index();
         state.gpr[dst]=w.merge(pre[dst],tentative.words[dst]);
     }
-    state.rip=effect.successor();
+    state.rip=next_rip;
     Ok(FrontierCut{used:1,retired:1,stop:FrontierStop::Continue,work,read_bytes,written_bytes})
 }
 
@@ -197,7 +200,7 @@ fn checked_bytes(address:u64,width:Width)->Result<usize,FrontierGrantError> {
     Ok(size)
 }
 
-fn project_flags(entry:u64,snapshot:&[u64])->(u64,u64) {
+pub(super) fn project_flags(entry:u64,snapshot:&[u64])->(u64,u64) {
     match *snapshot {
         [] | [0,0,0] => (entry,0),
         [left,0,bits] if bits&LOGICAL_FLAG!=0 => (logical_flags(entry,left,
