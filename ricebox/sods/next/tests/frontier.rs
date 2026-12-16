@@ -351,3 +351,32 @@ fn two_coefficient_failures_are_not_mislabeled_as_hardware_faults() {
         }
     }
 }
+
+#[test]
+fn exact_stack_index_removed_probes_not_retirements_and_tracks_live_writes() {
+    use sods_verifieder::execution::read_series::{self,Stop};
+    let image=fixture(&SCAN_BYTES);
+    let checked=checked_scan(&image,&SCAN_BYTES);
+    let mut memory=Memory::prepare(&image,request(),2).unwrap();
+    let begin=memory.initial_state().gpr[4];
+    let mut bytes=[0xab;64];
+    bytes[24..32].fill(0);
+    bytes[48..56].fill(0);
+    memory.write_exact(begin,&bytes).unwrap();
+    let mut start=memory.initial_state();
+    start.gpr[7]=begin-8;
+    for (zero,fuel) in [(3,16),(3,20),(3,22),(3,u64::MAX),(6,31),(6,35),(6,u64::MAX)] {
+        if zero==6 {memory.write_exact(begin+24,&1u64.to_le_bytes()).unwrap();}
+        let mut want=start.clone();
+        let expected=ref_scan(&memory,&mut want,fuel);
+        let mut got=start.clone();
+        let cut=read_series::grant(&checked,&memory,&mut got,fuel).unwrap();
+        assert_eq!((cut.used,cut.retired,cut.probes,cut.stop),expected);
+        assert_eq!(got.gpr,want.gpr);
+        assert_eq!(got.rip,want.rip);
+        assert_eq!(got.rflags&!cut.undefined_rflags,want.rflags&!cut.undefined_rflags);
+        assert_eq!(cut.data.index_queries,1);
+        assert_eq!(cut.data.indexed_words,zero+1);
+        assert_eq!(cut.data.owner_reads,u64::from(cut.stop==Stop::Budget));
+    }
+}

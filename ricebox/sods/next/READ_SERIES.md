@@ -39,13 +39,33 @@ For `k` completed laps, body length `L`, and row dimension `d`, indexed
 state application uses `O(d² (log(k+1) + log(L+1) + 1))` word operations.
 Unindexed data observation can still probe all funded words. Their
 addresses are independent of prior values; this lower bound is on
-observation work, not on serial dependence depth. Preparation and
-checking are separate. This checkpoint does not build an index for
-arbitrary initial data.
+observation work, not on serial dependence depth.
+
+An aligned unit-stride scan that stops on zero can use the owner's exact
+zero index over the initialized stack suffix. For a completely covered
+prefix, `O(log₆₄ N)` index work replaces repeated predicate reads, with
+at most two actual response-word reads to reconstruct a budget-limited
+endpoint. At a covered zero exit the exact last word is already known,
+so no scalar owner read is necessary. Coverage never grants bytes beyond
+the named prefix. Actual successful writes update every affected word;
+a denied or unfunded data access publishes no partial word.
+
+This standalone prototype currently constructs the index eagerly in
+`O(N)` during memory preparation and updates touched words in
+`O(log₆₄ N)` each. No wall-time benefit has been measured. For one small
+or uncertain scan without reuse, a full eager index cannot be presumed
+to save work: it can visit more initial words than the whole demand.
+Keep any future default decision separate and charge preparation and
+updates; a lazy or producer-supplied index is the safer starting point
+when reuse is not known. The unindexed query still uses the same checked
+transfer and exact observation contract, not an old guest executor.
 
 With three actual environment entries, the pinned static Bash executes the
-real 17-byte scan at `0x4169a0` to `0x4169b1`: 20 retirements, four
-current-owner probes and two checked Wasm transfers. In total the executable
+real 17-byte scan at `0x4169a0` to `0x4169b1`: 20 retirements,
+four logical reads, one exact index query, zero scalar owner reads,
+and two checked Wasm transfers. The 257-entry real-fixture check retires
+1,290 instructions in the same guest interval: 258 logical reads,
+one index query and zero scalar owner reads. In total the executable
 example reaches this PC after 31 real guest retirements, not a process
 exit. A separate 512-trip witness uses 2,560 retirements and 512 data
 probes with the same powered transfer mechanism.

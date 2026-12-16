@@ -35,3 +35,41 @@ initial header, BSS, stack, and the untouched first RELATIVE destination.
 It also checks an ordinary exact stack store; that store test is not a
 CALL execution. The ELF self-relocator, guest remaps and host mappings, syscalls and
 whole Bash are not run by this module. There is no wall-time result.
+
+## Indexed qword zeros
+
+`first_indexed_zero(address, limit)` returns `None` when the starting
+address is not a naturally aligned qword in the owned initialized stack
+suffix. Otherwise it returns how many word positions the index covers
+(clipped to both the suffix and the requested limit), and the zero-based
+rank of the first zero in that prefix, if present. Zero limit at an indexed
+start covers zero words. The result neither reads nor reports an architectural
+access beyond the covered range. An index miss is not a denied guest access.
+
+The bottom masks mark exactly the all-zero 8-byte words as read by the
+current owner. Each higher bit is true exactly when the child mask is
+nonempty. The search masks off its initial left prefix. If the resulting
+block is empty, ascending searches only following blocks. Descending by
+the least set bit at every step therefore selects the least eligible
+bottom bit. A candidate at or beyond the funded limit is not reported.
+
+Before a successful write transaction, the permission and capacity passes
+do not modify any mask. While publishing each written page chunk, recompute
+every qword intersecting the changed bytes from the same private page used
+by `read`. Alignment makes a qword fit in one 4 KiB page. An unaligned
+write across a page or word boundary refreshes both affected sides. Words
+outside the written range cannot change, and recomputing the nonempty
+ancestor bits preserves the invariant. Unsuccessful and empty writes leave
+the index unchanged. The mapping is fixed here; a future operation that
+changes its permissions or owner data must maintain or invalidate this
+index before publication.
+
+For N initialized qwords, preparation reads each qword once, O(N). The
+storage is one u64 for each 64 qwords rounded up, then one per 64 child masks
+rounded up per level until one top mask remains. At h materialized levels a
+query reads at most 2h−1 masks, with no per-qword scan. Publication refreshes
+only intersected qword occurrences and at most h masks per occurrence, on
+top of the existing page-and-byte write work. There is no measured elapsed
+speed claim here. The regression suite compares all starts/funding pairs of
+a 56-word real stack before and after writes with scalar `Memory::read`,
+plus hierarchy seams beyond 8,192 qwords and transactional failures.

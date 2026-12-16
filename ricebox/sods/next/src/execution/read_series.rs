@@ -21,8 +21,18 @@ pub struct Cut {
     pub stop:Stop,
     /// Ordered read attempts, including a first denied read.
     pub probes:u64,
+    pub data:DataWork,
     pub work:Work,
     pub undefined_rflags:u64,
+}
+
+#[derive(Clone,Copy,Debug,Default,PartialEq,Eq)]
+pub struct DataWork {
+    /// Actual calls that request or attempt to request a full owner word.
+    pub owner_reads:u64,
+    pub index_queries:u64,
+    /// Logical observations decided by the index, not bytes copied.
+    pub indexed_words:u64,
 }
 
 struct Scan {
@@ -30,33 +40,61 @@ struct Scan {
     tail:u64,
     last:Option<u64>,
     current:Option<u64>,
-    probes:u64,
+    data:DataWork,
     stop:Stop,
 }
 
 fn scan(
     memory:&Memory<'_>,mut address:u64,stride:u64,trips:u64,tail:u64,zero_stops:bool,
 )->Scan {
+    let mut data=DataWork::default();
     let mut last=None;
-    for rank in 0..trips+u64::from(tail!=0) {
+    let mut start=0;
+    let attempted=trips+u64::from(tail!=0);
+    if stride==8&&zero_stops {
+        data.index_queries+=1;
+        if let Some(summary)=memory.first_indexed_zero(address,attempted) {
+            let mut observed=|at:u64|{
+                data.owner_reads+=1;
+                u64::from_le_bytes(memory.read::<8>(address+8*at)
+                    .expect("owned index only covers readable full words"))
+            };
+            if let Some(rank)=summary.first {
+                data.indexed_words=rank+1;
+                if rank<trips {
+                    return Scan{complete:rank+1,tail:0,last:Some(0),current:None,data,stop:Stop::Fallthrough};
+                }
+                last=rank.checked_sub(1).map(&mut observed);
+                return Scan{complete:trips,tail,last,current:Some(0),data,stop:Stop::Budget};
+            }
+            data.indexed_words=summary.covered;
+            start=summary.covered;
+            last=start.min(trips).checked_sub(1).map(&mut observed);
+            if start>trips {
+                let current=Some(observed(trips));
+                return Scan{complete:trips,tail,last,current,data,stop:Stop::Budget};
+            }
+            address+=8*start;
+        }
+    }
+    for rank in start..attempted {
+        data.owner_reads+=1;
         let word=match memory.read::<8>(address) {
             Ok(bytes)=>u64::from_le_bytes(bytes),
-            Err(fault)=>return Scan{complete:rank,tail:0,last,current:None,probes:rank+1,
-                stop:Stop::Memory(fault)},
+            Err(fault)=>return Scan{complete:rank,tail:0,last,current:None,data,stop:Stop::Memory(fault)},
         };
         if rank==trips {
             // The data read is funded, the final branch is not.
-            return Scan{complete:trips,tail,last,current:Some(word),probes:rank+1,stop:Stop::Budget};
+            return Scan{complete:trips,tail,last,current:Some(word),data,stop:Stop::Budget};
         }
         last=Some(word);
         if (word==0)==zero_stops {
-            return Scan{complete:rank+1,tail:0,last,current:None,probes:rank+1,stop:Stop::Fallthrough};
+            return Scan{complete:rank+1,tail:0,last,current:None,data,stop:Stop::Fallthrough};
         }
-        // Any successfully read address is in the low owner range, as is
-        // stride. The next iteration checks its exact distinct address.
+        // A successful read is low-user, as is stride.
         address=address.checked_add(stride).expect("admitted user address and stride");
     }
-    Scan{complete:trips,tail:0,last,current:None,probes:trips,stop:Stop::Budget}
+    Scan{complete:trips,tail:0,last,current:None,data,stop:Stop::Budget}
 }
 
 fn initial(state:&State)->Vec<u64> {
@@ -93,7 +131,7 @@ pub fn grant(
     let at=checked.entries().binary_search(&state.rip)
         .map_err(|_|BindError::OutsideEntries{rip:state.rip})?;
     let mut result=Cut{used:0,retired:0,stop:Stop::Budget,probes:0,
-        work:Work::default(),undefined_rflags:0};
+        data:DataWork::default(),work:Work::default(),undefined_rflags:0};
     if budget==0 {return Ok(result);}
     const TF_RF_AC:u64=(1<<8)|(1<<16)|(1<<18);
     if state.rflags&TF_RF_AC!=0 {return Err(BindError::OutsideDebugProfile);}
@@ -123,7 +161,8 @@ pub fn grant(
         .fold(checked.address[WORDS],|x,(&a,&b)|x.wrapping_add(a.wrapping_mul(b)));
     result.work.guard_terms+=(WORDS+1) as u128;
     let s=scan(memory,address,checked.stride,available/lap,available%lap,checked.zero_stops);
-    result.probes=s.probes;
+    result.probes=s.complete+u64::from(s.current.is_some()||matches!(s.stop,Stop::Memory(_)));
+    result.data=s.data;
     result.stop=s.stop;
     result.retired+=s.complete*lap+s.tail;
     result.used=result.retired+u64::from(matches!(s.stop,Stop::Memory(_)));

@@ -4,7 +4,7 @@ use sods_verifieder::{
     compiler::elf::Image,
     execution::{
         initial_stack::{AuxInputs, Request},
-        memory::{Access, Fault, FaultCause, MapError, Memory, Write, WriteError},
+        memory::{Access, Fault, FaultCause, IndexedZero, MapError, Memory, Write, WriteError},
     },
 };
 
@@ -250,4 +250,129 @@ fn actual_linux_maps_the_same_file_tail_bss_and_across_bss_pages() {
     assert_eq!(memory.read::<16>(label("initial_data")).unwrap(), native.stdout[..16]);
     assert_eq!(memory.read::<12>(label("initial_bss") + 4092).unwrap(), native.stdout[16..]);
     assert_eq!(memory.dirty_pages(), 0);
+}
+
+fn reference_zero(m: &Memory<'_>, end: u64, at: u64, limit: u64) -> Option<IndexedZero> {
+    if at & 7 != 0 || at < m.initial_state().gpr[4] || at >= end {
+        return None;
+    }
+    let covered = limit.min((end - at) / 8);
+    let first = (0..covered).find(|&rank| {
+        m.read::<8>(at + 8 * rank).unwrap() == [0; 8]
+    });
+    Some(IndexedZero { covered, first })
+}
+
+#[test]
+fn indexed_zero_is_exact_for_every_start_and_funded_cut_of_an_initial_stack() {
+    let elf = Image::parse(fixture()).unwrap();
+    let mut memory = Memory::prepare(&elf, request(), 4).unwrap();
+    let start = memory.initial_state().gpr[4];
+    let words = (STACK.end - start) / 8;
+    assert_eq!(words,56);
+    let check = |m: &Memory<'_>| {
+        for address in ((start - 16)..=STACK.end + 16).step_by(8) {
+            for limit in 0..=words + 1 {
+                assert_eq!(m.first_indexed_zero(address,limit), reference_zero(m,STACK.end,address,limit),
+                    "address={address:#x} limit={limit}");
+            }
+        }
+    };
+    check(&memory);
+    for at in start..start + 8 {
+        if at & 7 != 0 {
+            assert_eq!(memory.first_indexed_zero(at,3),None);
+        }
+    }
+    assert_eq!(memory.first_indexed_zero(u64::MAX & !7,5),None);
+    // Edit the high byte of a zero and the low byte of the next qword.
+    memory.write_all(&[
+        Write{address:start+16,bytes:&[0;16]},
+        Write{address:start+23,bytes:&[0x80,0x01]},
+        Write{address:start+24,bytes:&[0x00]},
+    ]).unwrap();
+    check(&memory);
+    let mut bits = 0x3e77_0c3f_c0d5_88edu64;
+    for _ in 0..128 {
+        bits ^= bits << 13;
+        bits ^= bits >> 7;
+        bits ^= bits << 17;
+        let offset = bits % (STACK.end - start - 18);
+        let bytes = if bits & 1 == 0 { [0;18] } else { [1;18] };
+        memory.write_exact(start + offset, &bytes[..(bits % 19) as usize]).unwrap();
+        let query = start + 8 * ((bits >> 12) % words);
+        let limit = (bits >> 37) % (words+3);
+        assert_eq!(memory.first_indexed_zero(query,limit),reference_zero(&memory,STACK.end,query,limit));
+    }
+    check(&memory);
+}
+
+#[test]
+fn summary_levels_and_partial_writes_across_page_seams_remain_exact() {
+    let elf = Image::parse(fixture()).unwrap();
+    let text = vec![b'x';72*1024+9];
+    let mut req = request();
+    let argv: &[&[u8]] = &[&text];
+    req.argv = argv;
+    req.stack = STACK.start..STACK.start + 0x20000;
+    let end = req.stack.end;
+    let mut m = Memory::prepare(&elf, req,64).unwrap();
+    let start = m.initial_state().gpr[4];
+    let words = (end - start)/8;
+    assert!(words > 8192);
+    m.write_exact(start,&vec![1;(end - start) as usize]).unwrap();
+    assert_eq!(m.first_indexed_zero(start,u64::MAX),Some(IndexedZero{covered:words,first:None}));
+    for at in [63,64,4095,4096,8191,8192,words-1] {
+        m.write_exact(start + 8*at,&[0;8]).unwrap();
+    }
+    for relative in [0,1,62,63,64,65,3901,4095,4096,4097,8191,8192,8193,words-1] {
+        for limit in [0,1,2,63,64,65,4096,8192,u64::MAX] {
+            let at = start + 8*relative;
+            assert_eq!(m.first_indexed_zero(at,limit),reference_zero(&m,end,at,limit),
+                "relative={relative} limit={limit}");
+        }
+    }
+    // Crossing byte writes change the high byte of one qword and the low
+    // byte of the next, despite belonging to distinct COW guest pages.
+    let seam = (start & !4095) + 4096;
+    m.write_exact(seam-8,&[0;16]).unwrap();
+    assert_eq!(m.first_indexed_zero(seam-8,2),Some(IndexedZero{covered:2,first:Some(0)}));
+    m.write_exact(seam-1,&[1,2]).unwrap();
+    assert_eq!(m.first_indexed_zero(seam-8,2),Some(IndexedZero{covered:2,first:None}));
+    m.write_exact(seam-1,&[0,0]).unwrap();
+    assert_eq!(m.first_indexed_zero(seam-8,2),Some(IndexedZero{covered:2,first:Some(0)}));
+    m.write_all(&[Write{address:seam-1,bytes:&[1,2]},Write{address:seam,bytes:&[0]}]).unwrap();
+    assert_eq!(m.first_indexed_zero(seam-8,2),Some(IndexedZero{covered:2,first:Some(1)}));
+    m.write_exact(start,&vec![1;(end - start) as usize]).unwrap();
+    assert_eq!(m.first_indexed_zero(start,u64::MAX),Some(IndexedZero{covered:words,first:None}));
+}
+
+#[test]
+fn index_is_neither_updated_on_failure_nor_extended_by_ordinary_writes() {
+    let elf = Image::parse(fixture()).unwrap();
+    let text = vec![b'x';6000];
+    let mut req = request();
+    let argv: &[&[u8]] = &[&text];
+    req.argv = argv;
+    let mut m = Memory::prepare(&elf, req,1).unwrap();
+    let start = m.initial_state().gpr[4];
+    let later = (start & !4095) + 4096;
+    let reference = |m: &Memory<'_>| {
+        [1, 10, u64::MAX].map(|limit| m.first_indexed_zero(start,limit))
+    };
+    let before = reference(&m);
+    assert_eq!(m.write_all(&[Write{address:start,bytes:&[0;8]},Write{address:later,bytes:&[0;8]}]),
+        Err(WriteError::Capacity));
+    assert_eq!(m.dirty_pages(),0);
+    assert_eq!(reference(&m),before);
+    let bad = m.write_all(&[Write{address:start,bytes:&[0;8]},Write{address:RX,bytes:&[0]}]);
+    assert!(matches!(bad,Err(WriteError::Fault(Fault{address:RX,..}))));
+    assert_eq!(reference(&m),before);
+    m.write_exact(u64::MAX,&[]).unwrap();
+    assert_eq!(reference(&m),before);
+    m.write_exact(start-8,&[0;8]).unwrap();
+    assert_eq!(m.first_indexed_zero(start-8,3),None);
+    assert_eq!(reference(&m),before);
+    m.write_exact(start,&[0;8]).unwrap();
+    assert_eq!(m.first_indexed_zero(start,1),Some(IndexedZero{covered:1,first:Some(0)}));
 }

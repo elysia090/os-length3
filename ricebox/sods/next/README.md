@@ -64,7 +64,9 @@ claiming every 32-bit expression is affine as a complete 64-bit value.
   instructions of the pinned static Bash reach `0x4169a0`: real startup,
   stack store/transfer, live `argc` and native-width arithmetic. The
   [checked memory read series](READ_SERIES.md) now reaches `0x4169b1` with
-  31 total retirements when supplied three environment entries. This is
+  31 total retirements when supplied three environment entries. In that
+  scan one owned zero-index query accounts for four logical reads and no
+  scalar owner reads. Index build and update costs are separate. This is
   not a Bash process exit or a first-I/O timing claim.
 - [Proof replay](proof/README.md) and [admission gate](ADMISSION.md)
   distinguish machine-checked normalized cuts from native differential

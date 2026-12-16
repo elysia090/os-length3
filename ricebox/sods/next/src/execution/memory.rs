@@ -7,6 +7,9 @@ use crate::compiler::elf::{Image, Load, PAGE, USER_END};
 use super::{initial_stack::{self, InitialStack, Request, StackError}, x86::State};
 
 const PAGE_BYTES: usize = PAGE as usize;
+const QWORD_BYTES: usize = 8;
+const MASK_BITS: usize = u64::BITS as usize;
+const _: () = assert!(PAGE % QWORD_BYTES as u64 == 0);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Access { Read, Write, Execute }
@@ -36,6 +39,13 @@ pub enum MapError {
     Protection { index: usize },
     ReadOnlyBss { index: usize },
     Capacity,
+}
+
+/// Covered qwords and the first zero-based rank in that prefix, if any.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct IndexedZero {
+    pub covered: u64,
+    pub first: Option<u64>,
 }
 
 pub struct Write<'a> {
@@ -81,6 +91,7 @@ struct Extent {
 pub struct Memory<'a> {
     elf: &'a Image,
     stack: InitialStack,
+    stack_zeros: StackZeros,
     extents: Vec<Extent>,
     dirty: HashMap<u64, Vec<u8>>,
     dirty_limit: usize,
@@ -91,6 +102,7 @@ impl<'a> Memory<'a> {
         elf: &'a Image, request: Request<'_>, max_dirty_pages: usize,
     ) -> Result<Self, MapError> {
         let stack = initial_stack::prepare(elf, request).map_err(MapError::Stack)?;
+        let stack_zeros = StackZeros::build(&stack)?;
         let mut extents = Vec::new();
         extents.try_reserve_exact(elf.loads().len() + 1).map_err(|_| MapError::Capacity)?;
         for (index, load) in elf.loads().iter().enumerate() {
@@ -99,7 +111,7 @@ impl<'a> Memory<'a> {
         let addresses = stack.reservation();
         let at = extents.partition_point(|e| e.addresses.start < addresses.start);
         extents.insert(at, Extent { addresses, protection: Protection::STACK, initial: Initial::Stack });
-        Ok(Self { elf, stack, extents, dirty: HashMap::new(), dirty_limit: max_dirty_pages })
+        Ok(Self { elf, stack, stack_zeros, extents, dirty: HashMap::new(), dirty_limit: max_dirty_pages })
     }
 
     /// The image from which code and initial memory were admitted.
@@ -107,6 +119,13 @@ impl<'a> Memory<'a> {
     pub fn belongs_to(&self, image: &Image) -> bool { std::ptr::eq(self.elf, image) }
     pub fn initial_state(&self) -> State { self.stack.state() }
     pub fn dirty_pages(&self) -> usize { self.dirty.len() }
+
+    /// Summarize a naturally aligned, unit-stride qword prefix inside
+    /// the initialized RW stack suffix. No authority or data is claimed
+    /// after `covered` words. None is an index miss, not an access fault.
+    pub fn first_indexed_zero(&self, address: u64, limit: u64) -> Option<IndexedZero> {
+        self.stack_zeros.query(address, limit)
+    }
 
     pub fn check(&self, address: u64, length: usize, access: Access) -> Result<(), Fault> {
         let mut at = address;
@@ -187,6 +206,7 @@ impl<'a> Memory<'a> {
                 let into = (at - base) as usize;
                 let page = self.dirty.get_mut(&base).expect("preflight reserved each written page");
                 page[into..into + length].copy_from_slice(&write.bytes[offset..offset + length]);
+                self.stack_zeros.store(base, at, length, page);
                 Ok::<_, std::convert::Infallible>(())
             }).unwrap();
         }
@@ -232,6 +252,127 @@ impl<'a> Memory<'a> {
         target[..offset].fill(0);
         target[offset..offset + copied].copy_from_slice(&bytes[from..from + copied]);
         target[offset + copied..].fill(0);
+    }
+}
+
+/// Leaves mark exactly the zero qwords. At every higher level a bit marks
+/// a nonempty child mask. The stack mapping is fixed for this owner's life.
+#[derive(Debug)]
+struct StackZeros {
+    start: u64,
+    words: usize,
+    masks: Vec<Vec<u64>>,
+}
+
+impl StackZeros {
+    fn build(stack: &InitialStack) -> Result<Self, MapError> {
+        let start = stack.rsp();
+        let bytes = stack.initialized_bytes();
+        debug_assert_eq!(start % QWORD_BYTES as u64, 0);
+        debug_assert_eq!(bytes.len() % QWORD_BYTES, 0);
+        let words = bytes.len() / QWORD_BYTES;
+        let mut leaves = Self::row(words)?;
+        for (i, word) in bytes.chunks_exact(QWORD_BYTES).enumerate() {
+            if word.iter().all(|&byte| byte == 0) {
+                leaves[i / MASK_BITS] |= 1 << (i % MASK_BITS);
+            }
+        }
+        let mut masks = Vec::new();
+        let mut row = leaves;
+        loop {
+            masks.try_reserve(1).map_err(|_| MapError::Capacity)?;
+            let next = if row.len() > 1 {
+                let mut next = Self::row(row.len())?;
+                for (i, &child) in row.iter().enumerate() {
+                    if child != 0 {
+                        next[i / MASK_BITS] |= 1 << (i % MASK_BITS);
+                    }
+                }
+                Some(next)
+            } else {
+                None
+            };
+            masks.push(row);
+            let Some(next) = next else { break };
+            row = next;
+        }
+        Ok(Self { start, words, masks })
+    }
+
+    fn row(bits: usize) -> Result<Vec<u64>, MapError> {
+        let size = bits.div_ceil(MASK_BITS);
+        let mut row = Vec::new();
+        row.try_reserve_exact(size).map_err(|_| MapError::Capacity)?;
+        row.resize(size, 0);
+        Ok(row)
+    }
+
+    fn query(&self, address: u64, limit: u64) -> Option<IndexedZero> {
+        let bytes = address.checked_sub(self.start)?;
+        if bytes % QWORD_BYTES as u64 != 0 {
+            return None;
+        }
+        let from = usize::try_from(bytes / QWORD_BYTES as u64).ok()?;
+        if from >= self.words {
+            return None;
+        }
+        let covered = limit.min((self.words - from) as u64);
+        let first = if covered == 0 {
+            None
+        } else {
+            self.next(from).map(|i| (i - from) as u64).filter(|&at| at < covered)
+        };
+        Some(IndexedZero { covered, first })
+    }
+
+    fn next(&self, mut start: usize) -> Option<usize> {
+        for (level, row) in self.masks.iter().enumerate() {
+            let block = start / MASK_BITS;
+            let right = row.get(block)? & (u64::MAX << (start % MASK_BITS));
+            if right != 0 {
+                let mut at = block * MASK_BITS + right.trailing_zeros() as usize;
+                for smaller in self.masks[..level].iter().rev() {
+                    at = at * MASK_BITS + smaller[at].trailing_zeros() as usize;
+                }
+                return Some(at);
+            }
+            // The suffix of this block had no zero. Ask the parent for
+            // the first nonempty block strictly after the block we ruled out.
+            start = block + 1;
+        }
+        None
+    }
+
+    fn store(&mut self, base: u64, start: u64, length: usize, page: &[u8]) {
+        let width = QWORD_BYTES as u64;
+        let first = start.max(self.start);
+        let end = (start + length as u64).min(self.start + self.words as u64 * width);
+        if first >= end {
+            return;
+        }
+        // Naturally aligned qwords never straddle a page. Each committed
+        // chunk refreshes the words it overlaps, including partial writes.
+        let lo = (first - self.start) / width;
+        let hi = (end - self.start).div_ceil(width);
+        for word in lo..hi {
+            let at = (self.start + word * width - base) as usize;
+            let zero = page[at..at + QWORD_BYTES].iter().all(|&byte| byte == 0);
+            self.set(word as usize, zero);
+        }
+    }
+
+    fn set(&mut self, mut at: usize, mut present: bool) {
+        for row in &mut self.masks {
+            let bit = 1 << (at % MASK_BITS);
+            at /= MASK_BITS;
+            let block = &mut row[at];
+            let nonempty = *block != 0;
+            *block = if present { *block | bit } else { *block & !bit };
+            present = *block != 0;
+            if present == nonempty {
+                break;
+            }
+        }
     }
 }
 

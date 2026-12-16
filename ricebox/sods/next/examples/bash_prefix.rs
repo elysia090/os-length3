@@ -141,8 +141,8 @@ fn main() -> Result<(),Box<dyn std::error::Error>> {
                     let checked=check_series::verify(&image,head,count,&candidate).map_err(|e|format!("series: {e:?}"))?;
                     let cut=run_series::grant(&checked,&memory,&mut state,u64::MAX).map_err(|e|format!("series cut: {e:?}"))?;
                     assert_eq!(cut.stop,run_series::Stop::Fallthrough);
-                    println!("AUTHORIZED SERIES pc={head:#x} next={:#x} bytes={count} used={} retired={} probes={} stride={} kernelCalls={} RAX={:#x}",
-                        state.rip,cut.used,cut.retired,cut.probes,checked.stride(),cut.work.wasm_calls,state.gpr[0]);
+                    println!("AUTHORIZED SERIES pc={head:#x} next={:#x} bytes={count} used={} retired={} logicalReads={} ownerReads={} indexedWords={} stride={} kernelCalls={} RAX={:#x}",
+                        state.rip,cut.used,cut.retired,cut.probes,cut.data.owner_reads,cut.data.indexed_words,checked.stride(),cut.work.wasm_calls,state.gpr[0]);
                     break;
                 }
             }
