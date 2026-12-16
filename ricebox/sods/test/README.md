@@ -115,38 +115,68 @@ This does not certify a TSLinux scheduler, desktop GUI, or arbitrary host routin
 
 ## Direct SDK wall time
 
-Use two Sods source directories, each with its own `make compiler` output.
-From the Sods directory on Linux x86-64, set `BEFORE` to the other Sods
-directory and run an even number of pairs:
+Build the compiler and run the timing harness from the Sods directory on
+Linux x86-64:
 
 ```sh
 make compiler
-node test/timing/direct.mjs "$BEFORE" "$PWD" 32
+taskset -c 0 node test/timing/direct.mjs "$PWD" 32
 ```
 
-The [runner](timing/direct.mjs) alternates order. Each sample uses a fresh
-Node process, imports the matching SDK and reads both inputs **before** timing.
-The clock starts at `createElfRunner(compilerBytes)`. First write means the
-first guest stdout callback, not a store to memory. Exit means `runElf`
-resolved. Every sample checks the output and status 37 against native Linux.
+Each [sample](timing/direct.mjs) runs in a fresh Node process. The clock
+starts at `createElfRunner(compilerBytes)`, after the SDK and ELF have
+been read. First write is the first guest stdout callback. Exit is when
+`runElf` resolves. All runs check stdout and status 37 against native Linux.
+The output records the compiler and ELF hashes and the individual samples.
 
-Example local builds, not release guarantees: Linux x86-64, AMD EPYC 9V74
-(CPU 4), Node 24.24.0, V8 13.6.233.17-node.66, Rust 1.91.1. Compiler SHA-256
-prefixes: `acd052d8500989b9` (1,343,890 bytes) and `213b30f8b940b9fa`
-(1,344,126 bytes). Each cell shows the before and after medians in ms over
-32 pairs. The last column counts earlier exits in the second build.
+Reference run of source revision `e54409801bc74fbf7a916902eedf33605454614c`:
+Linux x86-64, AMD EPYC 9V74, CPU 0, Node 24.24.0 (V8
+13.6.233.17-node.66), Rust 1.91.1. Official compiler SHA-256
+`ca294fa4dbb94ea132fe60b7c9c8aa18add9d11f46647be3b78b40d05cd7ec64`.
+Each cell is p50 / p95 in ms over 32 starts. The p95 is the nearest-rank
+value from the reported raw sample rows.
 
-| Guest | Start → first write | First write → exit | Start → exit | Earlier exits |
-| --- | ---: | ---: | ---: | ---: |
-| Write and exit | 10.477 → 10.627 | 0.872 → 0.790 | 11.393 → 11.458 | 17/32 |
-| Write, 3,072 NOPs, exit | 10.367 → 10.908 | 5.107 → 1.240 | 15.761 → 12.077 | 31/32 |
-| Write, 1,500 dependent ADCs, exit | 10.892 → 10.719 | 5.212 → 1.561 | 16.096 → 12.151 | 27/32 |
-| Eight indirect scans of a 6 MiB zero-filled extent with one changed word | 19.338 → 19.461 | 0.193 → 0.188 | 19.516 → 19.667 | 17/32 |
+| Guest | Runner ready | First stdout | Exit |
+| --- | ---: | ---: | ---: |
+| Write and exit | 4.344 / 5.388 | 9.500 / 12.261 | 10.199 / 13.045 |
+| Write, 3,072 NOPs, exit | 4.154 / 5.462 | 9.018 / 12.612 | 10.042 / 13.969 |
+| Write, 1,500 dependent ADCs, exit | 4.417 / 6.591 | 9.775 / 14.354 | 11.163 / 16.474 |
+| 4,080 ADDs per lap, 4,096 laps, indirect return to the lap | 4.474 / 6.363 | 219.260 / 277.366 | 219.615 / 277.636 |
+| Eight indirect scans of a 6 MiB zero-filled extent with one changed word | 4.280 / 5.270 | 16.219 / 21.882 | 16.428 / 22.122 |
 
-The two long continuations improved **after** the write in 32/32 pairs
-each. This does not establish faster startup or faster memory scans.
-Measure each interval per sample: the medians need not add up. Use the
-[branch-loop harness](runtime/branch-dag/README.md) for warm execution.
+For the repeated ADD guest, 4,080 counts only the ADDs. A complete taken
+lap also retires DEC, JZ, and the indirect JMP. The final lap does not take
+that JMP. When diagnosing this workload, count complete laps and partial
+stops separately. A grouped ADD span does not establish that the loop
+backedge runs in the same body.
+
+## Steady finite grants
+
+The [finite-grant harness](timing/steady.mjs) times `owner.run` through
+the source-level interface after preparing and warming up the owner. Cold
+launch and the requested region compilation are outside the timed interval.
+Each sample measures exactly 240,000,000 guest retirements after a
+6,000,000-retirement warm-up. The loop runs four dependent 64-bit ADDs,
+DEC32 or DEC64, and JNZ. At the end it writes live registers and flags;
+the harness checks that output and exit 37 against native Linux.
+
+```sh
+taskset -c 1 node test/timing/steady.mjs compiler.wasm 32 whole 16
+taskset -c 1 node test/timing/steady.mjs compiler.wasm 32 capped 16
+```
+
+On the same compiler and host, the whole-grant DEC32 and DEC64 results
+were 3.886 / 11.888 µs and 4.051 / 15.773 µs (p50 / p95, 16 owners).
+These are costs of applying a composed affine transformation. The engine
+accounts for every guest retirement, but does not physically repeat the
+four ADDs 40 million times. Report this case as elapsed time for one grant,
+not as an instruction latency or a general throughput figure.
+
+With a cap of 8,192, the same measured retirement count took 29,297
+calls. DEC32 took 17.706 / 43.918 ms and DEC64 took 16.684 / 44.339 ms,
+including those calls. The engine counted 239,941,406 of 240,000,000
+retirements as compiled in each capped sample. Compiled retirement is not
+proof that the full-lap body handled all of it.
 
 ## First command output: matched cold and warm measurements
 
