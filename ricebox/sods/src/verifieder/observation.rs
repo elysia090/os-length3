@@ -23,6 +23,15 @@ impl Window {
         (self.hi - self.lo + 1).min(u64::from(degree) + 1) as usize
     }
 
+    /// A solver queried on a specific paid window must not produce a rank
+    /// outside it. Check before deriving a rank offset or debit.
+    pub(super) fn checked_rank(self, found: Option<u64>) -> Result<Option<u64>, CutRefusal> {
+        if found.is_some_and(|lap| !(self.lo..=self.hi).contains(&lap)) {
+            return Err(CutRefusal::Meaning);
+        }
+        Ok(found)
+    }
+
     fn before(mut self, position: u32, prior: Event) -> Option<Self> {
         // Equal laps are still in scope only for a strictly earlier position.
         self.hi = self.hi.min(prior.lap.checked_sub(u64::from(position >= prior.position))?);
@@ -64,8 +73,7 @@ impl Grant {
                 let Some(clipped) = window.before(position, prior) else { continue };
                 window = clipped;
             }
-            if let Some(lap) = first(observer, window) {
-                if !(window.lo..=window.hi).contains(&lap) { return Err(CutRefusal::Meaning); }
+            if let Some(lap) = window.checked_rank(first(observer, window))? {
                 best = Some(Event { lap, position });
             }
         }
@@ -82,6 +90,17 @@ impl Grant {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_reported_rank_must_fit_its_paid_window() {
+        let window = Window { lo: 1, hi: 2 };
+        assert_eq!(window.checked_rank(None), Ok(None));
+        assert_eq!(window.checked_rank(Some(1)), Ok(Some(1)));
+        assert_eq!(window.checked_rank(Some(2)), Ok(Some(2)));
+        for outside in [0, 3, u64::MAX] {
+            assert_eq!(window.checked_rank(Some(outside)), Err(CutRefusal::Meaning));
+        }
+    }
 
     #[test]
     fn phases_are_clipped_before_a_clock_is_requested() {

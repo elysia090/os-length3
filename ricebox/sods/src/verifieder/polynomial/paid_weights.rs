@@ -81,8 +81,10 @@ impl Weighted {
         let counts = Counts::for_entry(&self.choice, upper, &mut evaluate);
         let paid = |n| long*n - gap*counts.short(n);
         let complete = last_funded(funded / long, upper, funded, paid);
-        let terminal = if complete == 0 { None }
-            else { latch.first(Window { lo: 0, hi: complete-1 }, &mut evaluate) };
+        let terminal = if complete == 0 { None } else {
+            let window = Window { lo: 0, hi: complete-1 };
+            window.checked_rank(latch.first(window, &mut evaluate))?
+        };
         let keep = terminal.map_or(complete, |n| n+1);
         let skipped_laps = keep.saturating_sub(1);
         let skipped_short_laps = counts.short(skipped_laps);
