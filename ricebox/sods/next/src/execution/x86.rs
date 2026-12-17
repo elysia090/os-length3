@@ -2,7 +2,7 @@
 use std::sync::Arc;
 
 use crate::{
-    compiler::x86::{ADD_FLAG, Arithmetic, FRONTIER_ADDRESS, FRONTIER_READ, FRONTIER_VALUE, Image, LOGICAL_FLAG, SystemEffect,
+    compiler::x86::{ADD_FLAG, Arithmetic, Condition, FRONTIER_ADDRESS, FRONTIER_READ, FRONTIER_VALUE, Image, LOGICAL_FLAG, SystemEffect,
         Width, WORDS, WORDS_WITH_FLAGS, WORDS_WITH_FRONTIER, XMM_WORDS, arithmetic_flags, frontier_words, logical_flags},
     model::Cursor,
     verifieder::{frontier::Checked as Frontier, x86::VerifiedImage},
@@ -33,6 +33,13 @@ impl FlagFacts {
     pub fn known(&self)->u64 {self.known}
     pub fn read(&self,mask:u64)->Option<u64> {
         (mask&!self.known==0).then(|| self.bits&mask)
+    }
+
+    fn choose(self,condition:Condition,taken:u64,fallthrough:u64)->Result<u64,FrontierGrantError> {
+        if taken==fallthrough {return Ok(taken);}
+        let taken_now=condition.decide(self.bits,!self.known)
+            .map_err(|(false_flags,true_flags)|FrontierGrantError::ConditionUndetermined{false_flags,true_flags})?;
+        Ok(if taken_now {taken} else {fallthrough})
     }
 }
 
@@ -126,6 +133,7 @@ pub enum FrontierGrantError {
     WrongRip { expected:u64, actual:u64 },
     OutsideDebugOrAlignmentProfile,
     UnknownFlags{missing:u64},
+    ConditionUndetermined{false_flags:u64,true_flags:u64},
     RequestRequiresOwner,
     TaskExited{status:u8},
     OutsideXmmBank{rip:u64},
@@ -181,10 +189,12 @@ pub(super) fn grant_frontier_with_owner(
         return Ok(FrontierCut{used:0,retired:0,stop:FrontierStop::Budget,work:Work::default(),read_bytes:0,written_bytes:0,undefined_rflags:unknown_flags});
     }
     const TF_RF_AC:u64=(1<<8)|(1<<16)|(1<<18);
-    // Only this ordinary scalar class has a smaller observed projection.
-    // Raw saves, conditions and other effects keep their prior requirement.
-    let demand=if effect.frontier_has_no_flag_input() {TF_RF_AC} else {u64::MAX};
-    let observed=FlagFacts::from_raw(state.rflags,unknown_flags).read(demand)
+    // Raw saves retain their original requirement. A pure conditional
+    // chooses on the legal projection below, never on a raw unknown bit.
+    let condition=effect.pure_condition();
+    let demand=if effect.frontier_has_no_flag_input() || condition.is_some() {TF_RF_AC} else {u64::MAX};
+    let facts=FlagFacts::from_raw(state.rflags,unknown_flags);
+    let observed=facts.read(demand)
         .ok_or(FrontierGrantError::UnknownFlags{missing:demand&unknown_flags})?;
     let wide=match effect.system {
         Some(SystemEffect::XmmStore{low,..})=>Some(low.index()),
@@ -194,7 +204,10 @@ pub(super) fn grant_frontier_with_owner(
     if observed&TF_RF_AC!=0 {
         return Err(FrontierGrantError::OutsideDebugOrAlignmentProfile);
     }
-    let fixed_next=effect.successor(observed);
+    let fixed_next=match condition {
+        Some((target,predicate))=>Some(facts.choose(predicate,target,effect.next_rip)?),
+        None=>effect.successor(observed),
+    };
     if let Some(rip)=fixed_next && rip>=1<<47 {
         return Err(FrontierGrantError::OutsideControlTarget{rip});
     }
@@ -442,6 +455,28 @@ impl WordRun<'_, '_> {
             boundary:if unavailable {Boundary::OutsideXmmBank{rip:self.state.rip}}
                 else if self.at==len {Boundary::ScopeEnd} else {Boundary::Budget},
             work,undefined_rflags:self.undefined,
+        }
+    }
+}
+
+#[cfg(test)]
+mod projected_branch_tests {
+    use super::*;
+
+    #[test]
+    fn unknown_condition_must_be_irrelevant_to_the_successor() {
+        let m=crate::compiler::x86::meaning(&[0x76,2],0x401000).unwrap();
+        let (taken,predicate)=m.pure_condition().unwrap();
+        let unknown=0x50; // AF and ZF
+        for af in [0,0x10] {
+            let decisive=FlagFacts::from_raw(1|af,unknown);
+            assert_eq!(decisive.choose(predicate,taken,m.next_rip),Ok(taken));
+            assert_eq!(decisive.read(0x40),None);
+            let ambiguous=FlagFacts::from_raw(af,unknown);
+            assert_eq!(ambiguous.choose(predicate,m.next_rip,m.next_rip),Ok(m.next_rip));
+            assert_eq!(ambiguous.choose(predicate,taken,m.next_rip),Err(
+                FrontierGrantError::ConditionUndetermined{false_flags:0,true_flags:0x40}));
+            assert_eq!(ambiguous.read(unknown),None);
         }
     }
 }

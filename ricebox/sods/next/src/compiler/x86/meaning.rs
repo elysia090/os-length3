@@ -164,13 +164,13 @@ impl Condition {
 
     /// Determine the condition on every completion of the unknown bits.
     /// If it varies, return two concrete completions (false, true).
-    pub(crate) fn decide32(self,flags:u32,unknown:u32)->Result<bool,(u32,u32)> {
+    pub(crate) fn decide(self,flags:u64,unknown:u64)->Result<bool,(u64,u64)> {
         use ConditionBase::*;
-        const CF:u32=1<<0;
-        const PF:u32=1<<2;
-        const ZF:u32=1<<6;
-        const SF:u32=1<<7;
-        const OF:u32=1<<11;
+        const CF:u64=1<<0;
+        const PF:u64=1<<2;
+        const ZF:u64=1<<6;
+        const SF:u64=1<<7;
+        const OF:u64=1<<11;
         let observed=match self.base {
             Overflow=>OF, Carry=>CF, Zero=>ZF, CarryOrZero=>CF|ZF,
             Sign=>SF, Parity=>PF, SignedLess=>SF|OF, SignedLessOrEqual=>ZF|SF|OF,
@@ -179,16 +179,20 @@ impl Condition {
         // most eight assignments to the observed undefined bits.
         let vary=observed&unknown;
         let base=flags&!vary;
-        let first=self.holds(u64::from(base));
+        let first=self.holds(base);
         let mut subset=vary;
         while subset!=0 {
             let completion=base|subset;
-            if self.holds(u64::from(completion))!=first {
+            if self.holds(completion)!=first {
                 return Err(if first {(completion,base)} else {(base,completion)});
             }
             subset=(subset-1)&vary;
         }
         Ok(first)
+    }
+
+    pub(crate) fn decide32(self,flags:u32,unknown:u32)->Result<bool,(u32,u32)> {
+        self.decide(u64::from(flags),u64::from(unknown)).map_err(|(f,t)|(f as u32,t as u32))
     }
 
     pub fn holds(self,rflags:u64)->bool {
@@ -353,6 +357,15 @@ impl Meaning {
     /// not infer this from Flags::Preserve, which says only what is written.
     pub(crate) fn frontier_has_no_flag_input(self)->bool {
         self.system.is_none() && matches!(self.flow,Flow::Continue|Flow::Direct(_))
+    }
+
+    /// The only observation of this effect is its selected successor.
+    pub(crate) fn pure_condition(self)->Option<(u64,Condition)> {
+        match self {
+            Self{flow:Flow::Conditional{target,condition},flags:Flags::Preserve,
+                writes:[None,None],system:None,load:None,store:None,..}=>Some((target,condition)),
+            _=>None,
+        }
     }
 
     /// Indirect successors are provided by the verified source projection.

@@ -33,7 +33,8 @@ pub enum OutsideCurrent {
     BindSyscall(SyscallError),
     /// This scope composes an acyclic chain, not arbitrary recurrences.
     RecurringDirect,
-    DirectHistoryCapacity,
+    RecurringConditional,
+    ControlHistoryCapacity,
 }
 
 #[derive(Clone,Copy,Debug,Default,PartialEq,Eq)]
@@ -42,6 +43,7 @@ pub struct Preparation {
     pub scanned_bytes:u128,
     pub words:Option<PreparedWords>,
     pub reads:Option<PreparedReadWindow>,
+    /// Prepared internal transfer effects, including pure conditionals.
     pub direct:Option<PreparedEffect>,
     pub syscall:Option<PreparedEffect>,
 }
@@ -96,10 +98,10 @@ enum Tail {
     Reads(read_window::End),
 }
 
-/// Only an immutable successor or an existing typed request enters this
-/// outer path. No decision here depends on an opcode or inferred target.
+/// The same checked frontier publishes direct and resolved conditional
+/// edges. The outer path never decodes or runs an unselected successor.
 #[derive(Clone,Copy,PartialEq,Eq)]
-enum Action { Direct, Request }
+enum Action { Control, Request }
 
 impl Action {
     fn at(edge:Edge)->Result<(Self,Meaning),OutsideCurrent> {
@@ -107,7 +109,8 @@ impl Action {
             Edge::Decode(e)=>Err(OutsideCurrent::Decode(e)),
             Edge::FileEnd=>Err(OutsideCurrent::FileEnd),
             Edge::Effect(m)=>match (m.system,m.flow) {
-                (None,Flow::Direct(_))=>Ok((Self::Direct,m)),
+                (None,Flow::Direct(_))=>Ok((Self::Control,m)),
+                (None,Flow::Conditional{..}) if m.pure_condition().is_some()=>Ok((Self::Control,m)),
                 (Some(SystemEffect::SystemCall64),Flow::Continue)=>Ok((Self::Request,m)),
                 (None,Flow::Conditional{..})=>Err(OutsideCurrent::ConditionalEdge),
                 (None,Flow::IndirectNear(_)|Flow::Return{..})=>Err(OutsideCurrent::IndirectEdge),
@@ -322,8 +325,11 @@ impl<'a> UserTask<'a> {
         let (action,meaning)=Action::at(edge)?;
         let rip=cover.end;
         let cost=match action {
-            Action::Direct=>{
-                if self.direct_pcs.contains(&rip) {return Err(OutsideCurrent::RecurringDirect);}
+            Action::Control=>{
+                if self.control_pcs.contains(&rip) {
+                    return Err(if meaning.pure_condition().is_some() {OutsideCurrent::RecurringConditional}
+                        else {OutsideCurrent::RecurringDirect});
+                }
                 &mut result.preparation.direct
             }
             Action::Request=>{
@@ -334,15 +340,15 @@ impl<'a> UserTask<'a> {
         };
         let effect=cover.checked_effect(image,meaning,cost)?;
         match action {
-            Action::Direct=>{
+            Action::Control=>{
                 // Reserve before the transaction, publish history only with retirement.
-                self.direct_pcs.try_reserve(1).map_err(|_|OutsideCurrent::DirectHistoryCapacity)?;
+                self.control_pcs.try_reserve(1).map_err(|_|OutsideCurrent::ControlHistoryCapacity)?;
                 let cut=self.grant_frontier(effect,fund).map_err(OutsideCurrent::BindFrontier)?;
                 result.charge(cut.used,cut.retired,cut.work);
                 match cut.stop {
                     FrontierStop::Continue=>{
                         debug_assert_eq!((cut.used,cut.retired),(1,1));
-                        self.direct_pcs.insert(rip);
+                        self.control_pcs.insert(rip);
                         Ok(None)
                     }
                     FrontierStop::Memory(fault)=>Ok(Some(TaskStop::Memory{rip,fault})),

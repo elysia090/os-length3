@@ -307,7 +307,6 @@ fn file_end_truncation_and_other_effects_are_named_only_after_paid_prefix() {
     for (wire,reason) in [
         (&[0x90][..],OutsideCurrent::FileEnd),
         (&[0x90,0x0f],OutsideCurrent::Decode(x86::DecodeError::Truncated{pc:ORIGIN+1,need:2,available:1})),
-        (&[0x90,0x74,0],OutsideCurrent::ConditionalEdge),
         (&[0x90,0xff,0xe0],OutsideCurrent::IndirectEdge),
     ] {
         let image=fixture(wire);

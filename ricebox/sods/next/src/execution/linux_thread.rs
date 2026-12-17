@@ -268,9 +268,9 @@ pub struct UserTask<'a> {
     thread:Thread,
     life:Life,
     current:Current<'a>,
-    // One entry per retired direct edge in the current observation epoch.
+    // One entry per retired internal control edge in the current observation epoch.
     // Budget splits preserve it; only successful external completion clears it.
-    direct_pcs:HashSet<u64>,
+    control_pcs:HashSet<u64>,
     // None describes a live thread witness, not a launched single process.
     output_left:Option<usize>,
 }
@@ -293,7 +293,7 @@ impl<'a> UserTask<'a> {
 
     pub fn from_live(memory:Memory<'a>,state:State,tid:Tid)->Self {
         Self{memory,state,undefined_flags:0,xmm:XmmBank::Unavailable,thread:Thread::new(tid),
-            life:Life::Running,current:Current::Unavailable,direct_pcs:HashSet::new(),output_left:None}
+            life:Life::Running,current:Current::Unavailable,control_pcs:HashSet::new(),output_left:None}
     }
 
     fn flag_facts(&self)->FlagFacts {
@@ -478,8 +478,8 @@ impl<'a> UserTask<'a> {
         };
         // Successful external completion starts a new epoch without
         // retaining the allocation size of the previous chain.
-        if self.direct_pcs.capacity()!=0 {
-            self.direct_pcs=HashSet::with_hasher(self.direct_pcs.hasher().clone());
+        if self.control_pcs.capacity()!=0 {
+            self.control_pcs=HashSet::with_hasher(self.control_pcs.hasher().clone());
         }
         self.life=life;
         Ok(SyscallAck{used:0,retired:1,completion,thread,work:done.work})

@@ -171,7 +171,7 @@ fn an_explicit_owned_word_cut_also_returns_only_typed_facts() {
 }
 
 #[test]
-fn unsupported_raw_flags_store_and_explicit_frontier_do_not_fill_bits() {
+fn unsupported_raw_flags_store_and_pure_branch_do_not_fill_bits() {
     let image=fixture(&[0x31,0xc9,0x9c]); // PUSHFQ is outside the long-mode decoder.
     let mut task=prepared(&image);
     let rsp=task.state().gpr[4];
@@ -184,18 +184,23 @@ fn unsupported_raw_flags_store_and_explicit_frontier_do_not_fill_bits() {
     assert_eq!(task.memory().read::<8>(rsp-8).unwrap(),initial);
     assert_eq!(task.memory().dirty_pages(),0);
 
-    let image=fixture(&[0x31,0xc9,0x74,0x00]); // JE reads flags; outside this prototype.
+    let image=fixture(&[0x31,0xc9,0x74,0x00]); // JE has the same two successors and does not read AF.
     let mut task=prepared(&image);
     let rip=PC+2;
     assert_eq!(task.grant_current(1,LIMITS).stop,TaskStop::Budget);
     let m=x86::meaning(&[0x74,0],rip).unwrap();
     let artifact=compile(&x86::frontier_source(m).unwrap()).unwrap();
     let permit=frontier::verify(&image,rip,2,m,&artifact).unwrap();
-    let state=task.state();
+    let mut expected=task.state();
     let free=task.grant_frontier(&permit,0).unwrap();
     assert_eq!((free.used,free.retired,free.work.wasm_calls),(0,0,0));
-    assert_eq!(task.grant_frontier(&permit,1),Err(FrontierGrantError::UnknownFlags{missing:AF}));
-    assert_eq!(task.state(),state);
+    assert_eq!(task.state(),expected);
+    let branch=task.grant_frontier(&permit,1).unwrap();
+    assert_eq!((branch.used,branch.retired,branch.stop,branch.undefined_rflags),
+        (1,1,sods_verifieder::execution::x86::FrontierStop::Continue,AF));
+    expected.rip+=2;
+    assert_eq!(task.state(),expected);
+    assert!(task.state().exact().is_none());
 }
 
 fn frontier_at(image:&Image,pc:u64,n:usize)->frontier::Checked<'_> {
