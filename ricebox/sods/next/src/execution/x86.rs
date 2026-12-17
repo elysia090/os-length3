@@ -19,6 +19,23 @@ pub struct State {
     pub rflags: u64,
 }
 
+/// A flags word is observable only through its proven bits.
+#[derive(Clone,Copy,Debug,PartialEq,Eq)]
+pub struct FlagFacts {
+    bits:u64,
+    known:u64,
+}
+
+impl FlagFacts {
+    pub(super) fn from_raw(bits:u64, unknown:u64)->Self {
+        Self{bits:bits&!unknown,known:!unknown}
+    }
+    pub fn known(&self)->u64 {self.known}
+    pub fn read(&self,mask:u64)->Option<u64> {
+        (mask&!self.known==0).then(|| self.bits&mask)
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum BindError {
     OutsideEntries { rip: u64 },
@@ -137,6 +154,7 @@ pub struct FrontierCut {
     pub work:Work,
     pub read_bytes:u8,
     pub written_bytes:u8,
+    /// Unknown flags at this cut, including incoming unknowns on a stop.
     pub undefined_rflags:u64,
 }
 
@@ -160,21 +178,23 @@ pub(super) fn grant_frontier_with_owner(
         return Err(FrontierGrantError::WrongRip{expected:effect.pc,actual:state.rip});
     }
     if fund==0 {
-        return Ok(FrontierCut{used:0,retired:0,stop:FrontierStop::Budget,work:Work::default(),read_bytes:0,written_bytes:0,undefined_rflags:0});
+        return Ok(FrontierCut{used:0,retired:0,stop:FrontierStop::Budget,work:Work::default(),read_bytes:0,written_bytes:0,undefined_rflags:unknown_flags});
     }
-    // Explicit frontier admission does not yet prove that a partial flags
-    // state determines its conditions or all of its saved observations.
-    if unknown_flags!=0 {return Err(FrontierGrantError::UnknownFlags{missing:unknown_flags});}
+    const TF_RF_AC:u64=(1<<8)|(1<<16)|(1<<18);
+    // Only this ordinary scalar class has a smaller observed projection.
+    // Raw saves, conditions and other effects keep their prior requirement.
+    let demand=if effect.frontier_has_no_flag_input() {TF_RF_AC} else {u64::MAX};
+    let observed=FlagFacts::from_raw(state.rflags,unknown_flags).read(demand)
+        .ok_or(FrontierGrantError::UnknownFlags{missing:demand&unknown_flags})?;
     let wide=match effect.system {
         Some(SystemEffect::XmmStore{low,..})=>Some(low.index()),
         Some(SystemEffect::FsQualifiedLoad)|None=>None,
         Some(_)=>return Err(FrontierGrantError::RequestRequiresOwner),
     };
-    const TF_RF_AC:u64=(1<<8)|(1<<16)|(1<<18);
-    if state.rflags&TF_RF_AC!=0 {
+    if observed&TF_RF_AC!=0 {
         return Err(FrontierGrantError::OutsideDebugOrAlignmentProfile);
     }
-    let fixed_next=effect.successor(state.rflags);
+    let fixed_next=effect.successor(observed);
     if let Some(rip)=fixed_next && rip>=1<<47 {
         return Err(FrontierGrantError::OutsideControlTarget{rip});
     }
@@ -203,7 +223,7 @@ pub(super) fn grant_frontier_with_owner(
     let mut work=Work::default();
     let mut read_bytes=0;
     let mut written_bytes=0;
-    let mut out=FrontierCut{used:1,retired:0,stop:FrontierStop::Continue,work,read_bytes,written_bytes,undefined_rflags:0};
+    let mut out=FrontierCut{used:1,retired:0,stop:FrontierStop::Continue,work,read_bytes,written_bytes,undefined_rflags:unknown_flags};
     if let Some(load)=effect.load {
         let address=apply(0,input)?;
         work+=address.work;
@@ -236,7 +256,7 @@ pub(super) fn grant_frontier_with_owner(
             // payload is unobserved. Never publish a placeholder.
             if let Err(fault)=memory.check_span(address,16,Access::Write) {
                 return Ok(FrontierCut{used:1,retired:0,stop:FrontierStop::Memory(fault),
-                    work,read_bytes,written_bytes:0,undefined_rflags:0});
+                    work,read_bytes,written_bytes:0,undefined_rflags:unknown_flags});
             }
             return Err(FrontierGrantError::UnresolvedXmm{word});
         }
@@ -248,7 +268,7 @@ pub(super) fn grant_frontier_with_owner(
             Ok(())=>written_bytes=store_size as u8,
             Err(WriteError::Capacity)=>return Err(FrontierGrantError::Capacity),
             Err(WriteError::Fault(fault))=>return Ok(FrontierCut{used:1,retired:0,
-                stop:FrontierStop::Memory(fault),work,read_bytes,written_bytes:0,undefined_rflags:0}),
+                stop:FrontierStop::Memory(fault),work,read_bytes,written_bytes:0,undefined_rflags:unknown_flags}),
         }
     }
     let pre=state.gpr;
@@ -256,7 +276,9 @@ pub(super) fn grant_frontier_with_owner(
         let dst=w.register.index();
         state.gpr[dst]=w.merge(pre[dst],tentative.words[dst]);
     }
-    let (rflags,undefined_rflags)=project_flags(state.rflags,&tentative.words[WORDS_WITH_FRONTIER..]);
+    let (rflags,mask)=flag_effect(state.rflags,&tentative.words[WORDS_WITH_FRONTIER..]);
+    debug_assert_eq!(mask,effect.flags.mask());
+    let undefined_rflags=mask.unknown_after(unknown_flags);
     state.rflags=rflags;
     state.rip=next_rip;
     Ok(FrontierCut{used:1,retired:1,stop:FrontierStop::Continue,work,read_bytes,written_bytes,undefined_rflags})
@@ -393,7 +415,7 @@ impl WordRun<'_, '_> {
                 // operands. Both arithmetic and logic overwrite all the
                 // arithmetic-status positions, so the last snapshot suffices.
                 let (flags,mask)=flag_effect(self.state.rflags,snapshot);
-                self.undefined=(self.undefined&mask.preserved)|mask.undefined;
+                self.undefined=mask.unknown_after(self.undefined);
                 self.state.rflags=flags;
             }
             self.state.gpr.copy_from_slice(&result[..WORDS]);

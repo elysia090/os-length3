@@ -5,7 +5,8 @@ use sods_verifieder::{
     execution::{
         initial_stack::{AuxInputs,Request},
         linux_thread::{Completion,OutsideCurrent,Preparation,SyscallError,TaskState,TaskStop,Tid,UserTask},
-        x86::FrontierGrantError,
+        memory::{Access,Fault,FaultCause},
+        x86::{FrontierGrantError,FrontierStop},
     },
     verifieder::{frontier,word_cut},
 };
@@ -195,4 +196,117 @@ fn unsupported_raw_flags_store_and_explicit_frontier_do_not_fill_bits() {
     assert_eq!((free.used,free.retired,free.work.wasm_calls),(0,0,0));
     assert_eq!(task.grant_frontier(&permit,1),Err(FrontierGrantError::UnknownFlags{missing:AF}));
     assert_eq!(task.state(),state);
+}
+
+fn frontier_at(image:&Image,pc:u64,n:usize)->frontier::Checked<'_> {
+    let m=x86::meaning(image.executable(pc,n).unwrap().bytes(),pc).unwrap();
+    let artifact=compile(&x86::frontier_source(m).unwrap()).unwrap();
+    frontier::verify(image,pc,n,m,&artifact).unwrap()
+}
+
+const DIRECT:&[u8]=&[0x31,0xc9,0xe8,1,0,0,0,0x90,0x0f,0x05]; // XOR, CALL, nop, SYSCALL
+const DIRECT_PC:u64=PC+2;
+const LINK:u64=PC+7;
+const TARGET:u64=PC+8;
+
+#[test]
+fn an_owned_direct_call_preserves_unknown_flags_without_saving_them() {
+    let image=fixture(DIRECT);
+    let call=frontier_at(&image,DIRECT_PC,5);
+    let save=frontier_at(&image,TARGET,2);
+    assert_eq!((call.meaning().flow,call.meaning().flags),
+        (x86::Flow::Direct(TARGET),x86::Flags::Preserve));
+    assert_eq!((save.meaning().flow,save.meaning().flags,save.meaning().system),
+        (x86::Flow::Continue,x86::Flags::Preserve,Some(x86::SystemEffect::SystemCall64)));
+    let candidate=x86::word_cut::compile(&DIRECT[..2],PC,LIMITS).unwrap();
+    let quiet=word_cut::verify(&image,PC,2,&candidate,LIMITS).unwrap();
+    let mut canonical=None;
+    for incoming in [None,Some(0),Some(AF)] {
+        let mut task=prepared(&image);
+        if let Some(af)=incoming {
+            let (_,state)=task.live_mut().unwrap();
+            state.rflags|=af; // Two declared pre-XOR representatives.
+            assert_eq!(state.rflags&AF,af);
+            assert_eq!(task.grant_words(&quiet,1).unwrap().retired,1);
+        } else {
+            assert_eq!(task.grant_current(1,LIMITS).retired,1);
+            let edge=task.grant_current(1,RETAINED);
+            assert_eq!((edge.used,edge.retired,edge.work.wasm_calls,edge.stop),(0,0,0,
+                TaskStop::Outside{rip:DIRECT_PC,reason:OutsideCurrent::OtherEffect}));
+        }
+        let before=task.state();
+        assert_eq!((before.rip,before.rflags.known(),before.rflags.read(!AF)),
+            (DIRECT_PC,!AF,Some(0x246)));
+        let slot=before.gpr[4]-8;
+        let surroundings=task.memory().read::<10>(slot-1).unwrap();
+        let free=task.grant_frontier(&call,0).unwrap();
+        assert_eq!((free.stop,free.used,free.retired,free.work,free.undefined_rflags),
+            (FrontierStop::Budget,0,0,Default::default(),AF));
+        assert_eq!((task.state(),task.memory().dirty_pages()),(before,0));
+        assert_eq!(task.memory().read::<10>(slot-1).unwrap(),surroundings);
+        let paid=task.grant_frontier(&call,1).unwrap();
+        assert_eq!((paid.stop,paid.used,paid.retired,paid.work.wasm_calls,
+            paid.read_bytes,paid.written_bytes,paid.undefined_rflags),(FrontierStop::Continue,1,1,1,0,8,AF));
+        let after=task.state();
+        let mut want=before;
+        want.gpr[4]=slot;
+        want.rip=TARGET;
+        assert_eq!(after,want);
+        let mut stack=surroundings;
+        stack[1..9].copy_from_slice(&LINK.to_le_bytes());
+        assert_eq!(task.memory().read::<10>(slot-1).unwrap(),stack);
+        assert_eq!(after.rflags.read(AF),None);
+        assert!(after.exact().is_none() && task.live_mut().is_none());
+        assert_eq!(task.grant_frontier(&save,1),Err(FrontierGrantError::UnknownFlags{missing:AF}));
+        assert_eq!(task.grant_syscall(&save,1),Err(SyscallError::UnknownFlags{missing:AF}));
+        assert_eq!(task.state(),after);
+        assert_eq!(task.memory().read::<10>(slot-1).unwrap(),stack);
+        let result=(paid,after,stack);
+        assert_eq!(canonical.get_or_insert(result),&result);
+        if incoming.is_some() {
+            assert_eq!(task.grant_current(1,RETAINED).stop,
+                TaskStop::Outside{rip:TARGET,reason:OutsideCurrent::EntryKnowledge});
+        }
+    }
+}
+
+#[test]
+fn a_denied_direct_store_preserves_the_entire_prestate_and_knowledge() {
+    const END:u64=0x7000_2000;
+    let image=fixture(DIRECT);
+    let call=frontier_at(&image,DIRECT_PC,5);
+    let candidate=x86::word_cut::compile(&DIRECT[..2],PC,LIMITS).unwrap();
+    let quiet=word_cut::verify(&image,PC,2,&candidate,LIMITS).unwrap();
+    let mut task=prepared(&image);
+    let bytes=[7,8,9,10];
+    let (memory,state)=task.live_mut().unwrap();
+    state.gpr[4]=END+4;
+    memory.write_exact(END-4,&bytes).unwrap();
+    assert_eq!(task.grant_words(&quiet,1).unwrap().retired,1);
+    let before=task.state();
+    let dirty=task.memory().dirty_pages();
+    let denied=task.grant_frontier(&call,1).unwrap();
+    let fault=Fault{address:END,access:Access::Write,cause:FaultCause::Unmapped};
+    assert_eq!((denied.stop,denied.used,denied.retired,denied.work.wasm_calls,
+        denied.read_bytes,denied.written_bytes,denied.undefined_rflags),(FrontierStop::Memory(fault),1,0,1,0,0,AF));
+    assert_eq!((task.state(),task.memory().dirty_pages()),(before,dirty));
+    assert_eq!(task.memory().read::<4>(END-4).unwrap(),bytes);
+    assert_eq!(task.state().rflags.read(AF),None);
+}
+
+#[test]
+fn known_loaded_operands_define_flags_without_needing_old_af() {
+    let image=fixture(&[0x31,0xc9,0x48,0x03,0x04,0x24]); // XOR; ADD RAX,[RSP]
+    let add=frontier_at(&image,DIRECT_PC,4);
+    let mut task=prepared(&image);
+    assert_eq!(task.grant_current(1,LIMITS).retired,1);
+    let before=task.state();
+    assert_eq!((before.gpr[0],before.rflags.read(AF)),(0,None));
+    assert_eq!(task.memory().read::<8>(before.gpr[4]).unwrap(),1u64.to_le_bytes());
+    let result=task.grant_frontier(&add,1).unwrap();
+    assert_eq!((result.used,result.retired,result.stop,result.work.wasm_calls,
+        result.read_bytes,result.written_bytes,result.undefined_rflags),(1,1,FrontierStop::Continue,2,8,0,0));
+    let after=task.state().exact().unwrap();
+    assert_eq!((after.rip,after.gpr[0],after.rflags),(DIRECT_PC+4,1,0x202));
+    assert_eq!(task.memory().dirty_pages(),0);
 }

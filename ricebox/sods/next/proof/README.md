@@ -5,7 +5,7 @@ Lean 4.27, standard library only. From the crate root:
 ```sh
 build="$(mktemp -d)"
 export LEAN_PATH="$build"
-for name in Model Verifieder ComposeBuffer CheckedCut BitImage FlagsEffect Affine Growth MatrixTransfer WasmTransfer MatrixPayload BitMatrix CutAdmission AdmitCut ReplayBodies ReadSeries WriteSeries ScatterSeries PermissionRun ReadWindow CountedRead OrderedRecords RepeatedStore PaidTail ExprCut MaskProjection LoadedTargetCut OwnerRequest OwnerProcess OwnedCurrentCut StaticPieEntry TypedBank OwnerVectorStore OwnerStorageCut TrailingStore QualifiedAddress CapabilityContract ProtectedControl ProtectedCpuId ProtectedException ProtectedFar ProtectedFetch ProtectedFlags ProtectedLong ProtectedLongRead ProtectedLongSegments ProtectedInterruptReturn ProtectedCondition ProtectedX87Control; do
+for name in Model Verifieder ComposeBuffer CheckedCut BitImage FlagsEffect Affine Growth MatrixTransfer WasmTransfer MatrixPayload BitMatrix CutAdmission AdmitCut ReplayBodies ReadSeries WriteSeries ScatterSeries PermissionRun ReadWindow CountedRead OrderedRecords RepeatedStore PaidTail ExprCut MaskProjection LoadedTargetCut OwnerRequest OwnerProcess OwnedCurrentCut OwnedFrontier StaticPieEntry TypedBank OwnerVectorStore OwnerStorageCut TrailingStore QualifiedAddress CapabilityContract ProtectedControl ProtectedCpuId ProtectedException ProtectedFar ProtectedFetch ProtectedFlags ProtectedLong ProtectedLongRead ProtectedLongSegments ProtectedInterruptReturn ProtectedCondition ProtectedX87Control; do
   lean -DwarningAsError=true -o "$build/$name.olean" "proof/$name.lean" || exit
 done
 cargo run --locked --offline --release --example replay_bodies -- "$build/bodies"
@@ -108,6 +108,12 @@ lean -DwarningAsError=true --run proof/ReplayBodies.lean "$build/bodies"
   byte emits no prefix. A clean terminal status retires once without a guest
   successor, and is absorbing. No general Linux I/O or Rust verification is
   inferred from the abstract proof.
+- **OwnedFrontier:** an observed flag projection is uniform exactly when
+  every demanded bit is known in the declared independent-completion model.
+  A legal pair witnesses the converse: AF can be omitted from the profile
+  gate but not from a raw flags save. Unretired and preserving effects leave
+  unknown bits unchanged. The scalar source and atomic owner are Rust tests,
+  not a proof of the decoder or memory backend.
 - **OwnedCurrentCut:** the first checked service or out-of-scope edge is
   eligible exactly when fuel remains after its quiet prefix. Splitting that
   prefix preserves the retirement, debit and terminal observation, without

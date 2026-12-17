@@ -189,19 +189,7 @@ impl SyscallAck {
     }
 }
 
-/// A flags word is observable only through its proven bits.
-#[derive(Clone,Copy,Debug,PartialEq,Eq)]
-pub struct FlagFacts {
-    bits:u64,
-    known:u64,
-}
-
-impl FlagFacts {
-    pub fn known(&self)->u64 {self.known}
-    pub fn read(&self,mask:u64)->Option<u64> {
-        (mask&!self.known==0).then(|| self.bits&mask)
-    }
-}
+pub use super::x86::FlagFacts;
 
 #[derive(Clone,Copy,Debug,PartialEq,Eq)]
 pub struct TaskState {
@@ -295,8 +283,7 @@ impl<'a> UserTask<'a> {
     }
 
     fn flag_facts(&self)->FlagFacts {
-        let known=!self.undefined_flags;
-        FlagFacts{bits:self.state.rflags&known,known}
+        FlagFacts::from_raw(self.state.rflags,self.undefined_flags)
     }
 
     pub fn state(&self)->TaskState {
@@ -342,7 +329,8 @@ impl<'a> UserTask<'a> {
             &self.xmm,Some(self.thread.state().fs_base),self.undefined_flags)?;
         if cut.retired!=0 {
             self.undefined_flags=cut.undefined_rflags;
-            if self.undefined_flags!=0 {self.current=Current::Unavailable;}
+            // A successful effect changes the cursor, not entry provenance.
+            if !matches!(self.current,Current::Unavailable) {self.current=Current::Empty;}
         }
         Ok(cut)
     }

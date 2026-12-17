@@ -124,6 +124,11 @@ impl FlagMask {
     const fn new(defined:u64,undefined:u64)->Self {
         Self{defined,preserved:!(defined|undefined),undefined}
     }
+
+    /// The defining operands have already been supplied as known values.
+    pub(crate) fn unknown_after(self, before:u64)->u64 {
+        (before&self.preserved)|self.undefined
+    }
 }
 impl Flags {
     pub fn mask(self) -> FlagMask {
@@ -342,6 +347,14 @@ pub struct Meaning {
 
 impl Meaning {
     pub fn is_quiet(self)->bool {self.flow==Flow::Continue && self.load.is_none() && self.store.is_none() && self.system.is_none()}
+
+    /// Within the checked scalar frontier, ordinary values and addresses do
+    /// not read incoming flags. Here the successor is independent too. Do
+    /// not infer this from Flags::Preserve, which says only what is written.
+    pub(crate) fn frontier_has_no_flag_input(self)->bool {
+        self.system.is_none() && matches!(self.flow,Flow::Continue|Flow::Direct(_))
+    }
+
     /// Indirect successors are provided by the verified source projection.
     pub fn successor(self,rflags:u64)->Option<u64> {
         match self.flow {
