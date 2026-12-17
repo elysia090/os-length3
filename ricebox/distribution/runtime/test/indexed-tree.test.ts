@@ -8,14 +8,15 @@ import {mountPack} from '../../format/mount.ts';
 import {packOf} from '../../format/pack.ts';
 import {mountTarget, Vfs, indexedMount, captureExecutableSource} from '../../../tslinux/files.ts';
 import {indexedTree} from '../indexed-tree.ts';
+import {authenticatePublishedSeed, publishedSeedBytes} from '../published-seed.ts';
 
 const enc = new TextEncoder(), dec = new TextDecoder();
 const hash = (b: Uint8Array) => new Uint8Array(createHash('sha256').update(b).digest());
 const sha = (b: Uint8Array) => Buffer.from(hash(b)).toString('hex');
 const mode = 0o755, generation = '0'.repeat(64), base = 'https://test.invalid/ricebox/';
 
-function fixture() {
-  const raw = enc.encode('begin'), packed = enc.encode('zip');
+function fixture(rawText = 'begin') {
+  const raw = enc.encode(rawText), packed = enc.encode('zip');
   const pack = packOf([raw, packed], hash);
   const f = (path: string, i: number | null) => ({
     path, mode, size: i === null ? 0 : raw.length, pack: 0, at: i === null ? 0 : pack.at[i]!,
@@ -51,16 +52,26 @@ test('boot spines touch no unrelated directory; an authenticated extent alone lo
     index.execution!.programs[0]!, path => pages.get(path)!);
   const body: {seed: Record<string, string>} = JSON.parse(pinned.body);
   const reads: [string, number, number][] = [];
-  let inflate = 0;
-  const root = indexedTree(namespace, new Uint8Array([7]), base, {sha256: hash, unzstd(b, size) {
+  let inflate = 0, syncHashes = 0;
+  const owner = new AbortController().signal;
+  const malformed = 'unused: the correct digest, but not a namespace page';
+  const seed = await authenticatePublishedSeed({...body.seed,
+    ['f'.repeat(64)]: 'unused and not its named digest', [sha(enc.encode(malformed))]: malformed}, owner);
+  const root = indexedTree(namespace, new Uint8Array([7]), base, {sha256(bytes) {
+    const sum = hash(bytes);
+    assert.equal(Object.hasOwn(body.seed, Buffer.from(sum).toString('hex')), false, 'a checked seed is never synchronously rehashed');
+    syncHashes++;
+    return sum;
+  }, unzstd(b, size) {
     inflate++; assert.deepEqual(b, packed); assert.equal(size, raw.length); return raw.slice();
-  }}, new AbortController().signal, (url, at, len) => {
+  }}, owner, (url, at, len) => {
     const p = url.slice(base.length);
     reads.push([p, at, len]);
     return {status: 206, bytes: new Uint8Array((p.startsWith('packs/') ? pack.bytes : pages.get(p))!.subarray(at, at + len))};
-  }, new Map(Object.entries(body.seed).map(([key, value]) => [key, enc.encode(value)])));
+  }, seed);
   const {vfs} = root, refs = root.materialized();
   assert.equal(reads.length, 0);
+  assert.equal(syncHashes, 0);
   assert.ok(refs < 9, 'boot must not allocate dormant entries');
   assert.equal(vfs.dir('/dev'), vfs.devices.root);
   const a = vfs.file('/bin/sh'), b = vfs.file('/etc/up'), c = vfs.file('/usr/bin/alias');
@@ -74,8 +85,67 @@ test('boot spines touch no unrelated directory; an authenticated extent alone lo
   assert.equal(dec.decode(vfs.readFile('/etc/file')), 'begin');
   assert.equal(inflate, 1);
   assert.deepEqual(reads.filter(([path]) => path.startsWith('packs/')).map(([,at,len]) => [at,len]), [[pack.at[0]!, raw.length],[pack.at[1]!, packed.length]]);
+  assert.ok(syncHashes >= 2, 'the subsequent members still require synchronous authentication');
   assert.deepEqual(root.fingerprints(raw.length), [sha(raw)]);
   assert.equal(root.fingerprints(6564), undefined);
+});
+
+test('a packed file with the same digest as an embedded page still reads its authenticated extent', async () => {
+  const page = JSON.stringify({v: 1, rows: [{kind: 'd', name: 'ordinary', mode, count: 0, nlink: 2, page: null}]});
+  const {raw, pack, pages, index, namespace} = fixture(page);
+  const pinned = await launchPublished(namespace, '/bin/program', '/bin/sh',
+    index.execution!.programs[0]!, path => pages.get(path)!);
+  const {seed}: {seed: Record<string, string>} = JSON.parse(pinned.body);
+  assert.ok(pack.at[0]! >= 32);
+  for (const content of [page, 'rejected content for the same key']) {
+    const owner = new AbortController().signal;
+    const checked = await authenticatePublishedSeed({...seed, [sha(raw)]: content}, owner);
+    const ranges: [string, number, number][] = [], digests: string[] = [];
+    const tree = indexedTree(namespace, Uint8Array.of(7), base, {sha256(bytes) {
+      const sum = hash(bytes);
+      digests.push(Buffer.from(sum).toString('hex'));
+      return sum;
+    }, unzstd() { throw new Error('unexpected decompression'); }}, owner, (url, at, len) => {
+      const path = url.slice(base.length);
+      ranges.push([path, at, len]);
+      assert.equal(path, 'packs/' + pack.name);
+      return {status: 206, bytes: pack.bytes.slice(at, at + len)};
+    }, checked);
+    assert.deepEqual(ranges, []);
+    assert.deepEqual(digests, []);
+    assert.deepEqual(tree.vfs.readFile('/bin/program'), raw);
+    assert.deepEqual(ranges, [['packs/' + pack.name, pack.at[0]!, raw.length]]);
+    assert.deepEqual(digests, [sha(raw)]);
+  }
+});
+
+test('a present bootstrap page can neither fall back nor change extent or activation owner', async () => {
+  const {namespace, pages} = fixture();
+  const ref = namespace.tree.page!;
+  const bytes = pages.get(pagePath(ref))!;
+  const body = bytes.toString('utf8'), owner = new AbortController();
+  const raw = {[ref.sha256]: body};
+  const checking = authenticatePublishedSeed(raw, owner.signal);
+  raw[ref.sha256] = 'changed while hashing';
+  const good = await checking;
+  const owned = publishedSeedBytes(good, owner.signal, ref)!;
+  assert.deepEqual(owned, new Uint8Array(bytes));
+  owned[0] ^= 1;
+  assert.deepEqual(publishedSeedBytes(good, owner.signal, ref), new Uint8Array(bytes));
+
+  const refused = await authenticatePublishedSeed(raw, owner.signal);
+  let hashes = 0, reads = 0;
+  const tools = {sha256(value: Uint8Array) { hashes++; return hash(value); }, unzstd() { throw new Error('unexpected inflate'); }};
+  const noRead = () => { reads++; throw new Error('unexpected fallback'); };
+  const maker = Uint8Array.of(7);
+  assert.throws(() => indexedTree(namespace, maker, base, tools, owner.signal, noRead, refused), /Wrong published namespace digest/);
+  const differentExtent = {...namespace, tree: {...namespace.tree, page: {...ref, size: ref.size + 1}}};
+  assert.throws(() => indexedTree(differentExtent, maker, base, tools, owner.signal, noRead, good), /Wrong published namespace digest/);
+  const replacement = new AbortController();
+  assert.throws(() => indexedTree(namespace, maker, base, tools, replacement.signal, noRead, good), /another activation/);
+  owner.abort(new Error('retired seed owner'));
+  assert.throws(() => indexedTree(namespace, maker, base, tools, owner.signal, noRead, good), /retired seed owner/);
+  assert.deepEqual([reads, hashes], [0, 0]);
 });
 
 test('page corruption, a broken pack member and abort are distinct from a proven missing path', () => {

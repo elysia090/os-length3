@@ -4,6 +4,7 @@ import {Vfs, mountTarget, indexedMount, captureExecutableSource, type File} from
 import {epoch, rangeNow} from '../../host/platform.ts';
 import {NamespaceIndex, pagePath, type PublishedNamespace, type DirRow, type FileRow, type Row} from '../format/namespace.ts';
 import type {ExecutableArtifact} from '../format/manifest.ts';
+import {publishedSeedBytes, type PublishedSeed} from './published-seed.ts';
 
 const hex = (m: Uint8Array) => Array.from(m, b => b.toString(16).padStart(2, '0')).join('');
 function nameRow(row: Row): Exclude<Row, {kind:'h'}> {
@@ -17,19 +18,15 @@ interface ArchiveTools {
 
 export function indexedTree(root: PublishedNamespace, maker: Uint8Array, base: string,
     tools: ArchiveTools, signal: AbortSignal,
-    input: typeof rangeNow = rangeNow, seed: ReadonlyMap<string, Uint8Array> = new Map()) {
+    input: typeof rangeNow = rangeNow, seed?: PublishedSeed) {
   const once = new Set<string>();
   function checked(path: string, at: number, len: number, whole: number, digest: string): Uint8Array<ArrayBuffer> {
     signal.throwIfAborted();
+    const {status, bytes} = input(new URL(path, base).href, at, len);
     let view: Uint8Array<ArrayBuffer>;
-    if (seed.has(digest) && !at && whole === len) {
-      view = seed.get(digest)! as Uint8Array<ArrayBuffer>;
-    } else {
-      const {status, bytes} = input(new URL(path, base).href, at, len);
-      if (status === 206 && bytes.byteLength === len) view = bytes;
-      else if (status === 200 && bytes.byteLength === whole && at <= whole && len <= whole - at) view = bytes.subarray(at, at + len);
-      else throw new Error('Wrong published namespace body or extent: ' + path);
-    }
+    if (status === 206 && bytes.byteLength === len) view = bytes;
+    else if (status === 200 && bytes.byteLength === whole && at <= whole && len <= whole - at) view = bytes.subarray(at, at + len);
+    else throw new Error('Wrong published namespace body or extent: ' + path);
     if (view.byteLength !== len || hex(tools.sha256(view)) !== digest) throw new Error('Wrong published namespace digest: ' + path);
     signal.throwIfAborted();
     return view;
@@ -38,7 +35,12 @@ export function indexedTree(root: PublishedNamespace, maker: Uint8Array, base: s
     const path = pagePath(ref);
     if (once.has(path)) throw new Error('Reentrant published namespace acquisition');
     once.add(path);
-    try { return checked(path, 0, ref.size, ref.size, ref.sha256); }
+    try {
+      // Only a whole extent can use a seed. A validated PackedMember starts
+      // after its nonempty digest table (namespace.ts: at >= 32 * count > 0),
+      // even if its bytes happen to match a bootstrap page.
+      return (seed && publishedSeedBytes(seed, signal, ref)) ?? checked(path, 0, ref.size, ref.size, ref.sha256);
+    }
     finally { once.delete(path); }
   });
   const known = new Map<string, {program: ExecutableArtifact}>();

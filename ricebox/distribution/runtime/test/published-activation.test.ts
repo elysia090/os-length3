@@ -4,6 +4,7 @@ import {test} from 'node:test';
 import {gzipSync} from 'node:zlib';
 import type {PublishedActivation, Launch} from '../../format/activation.ts';
 import {loadPublishedActivation} from '../published-activation.ts';
+import {authenticatePublishedSeed, publishedSeedBytes} from '../published-seed.ts';
 
 const base = 'https://staged.example/ricebox/';
 const digest = (b: Uint8Array) => createHash('sha256').update(b).digest('hex');
@@ -86,4 +87,99 @@ test('retirement closes every admitted body before the owner returns any prepara
   end.abort(new Error('owner retired'));
   await assert.rejects(running, /owner retired/);
   assert.equal(aborted, bodies.size);
+});
+
+function signed(launch: Launch): PublishedActivation {
+  return {version: 2, sha256: digest(encode(launch)), body: JSON.stringify(launch)};
+}
+
+test('the signed launch snapshot and its checked seed survive changes to borrowed envelope properties', async t => {
+  const {bodies, launch} = fixture();
+  const page = encode({v: 1, rows: []}), sha256 = digest(page);
+  const signedLaunch = signed({...launch, seed: {[sha256]: new TextDecoder().decode(page)}});
+  const original = crypto.subtle.digest.bind(crypto.subtle);
+  const hashing = Promise.withResolvers<void>(), release = Promise.withResolvers<void>();
+  let first = true;
+  t.mock.method(crypto.subtle, 'digest', async (algorithm: AlgorithmIdentifier, data: BufferSource) => {
+    const work = original(algorithm, data);
+    if (first) {
+      first = false;
+      hashing.resolve();
+      await release.promise;
+    }
+    return work;
+  });
+  const owner = new AbortController().signal;
+  const running = loadPublishedActivation(signedLaunch, base, false, owner, get(bodies));
+  await hashing.promise;
+  signedLaunch.body = '{}'; signedLaunch.sha256 = '1'.repeat(64);
+  release.resolve();
+  const result = await running;
+  assert.equal(result.launch.program, launch.program);
+  assert.deepEqual(publishedSeedBytes(result.seed, owner, {sha256, size: page.byteLength}), page);
+});
+
+test('retirement while a bootstrap hash is pending drains the hash without publishing it to a replacement', async t => {
+  const {bodies, launch} = fixture();
+  const page = encode({v: 1, rows: []}), sha256 = digest(page);
+  const activation = signed({...launch, seed: {[sha256]: new TextDecoder().decode(page)}});
+  const original = crypto.subtle.digest.bind(crypto.subtle);
+  const hashing = Promise.withResolvers<void>(), release = Promise.withResolvers<void>();
+  let pause = true;
+  t.mock.method(crypto.subtle, 'digest', async (algorithm: AlgorithmIdentifier, data: BufferSource) => {
+    const bytes = ArrayBuffer.isView(data) ? new Uint8Array(data.buffer, data.byteOffset, data.byteLength) : new Uint8Array(data);
+    const work = original(algorithm, data);
+    if (pause && Buffer.from(bytes).equals(page)) {
+      pause = false;
+      hashing.resolve();
+      await release.promise;
+    }
+    return work;
+  });
+  const retiring = new AbortController(), replacement = new AbortController();
+  let settled = false;
+  const running = loadPublishedActivation(activation, base, false, retiring.signal, get(bodies));
+  void running.then(() => { settled = true; }, () => { settled = true; });
+  await hashing.promise;
+  const gone = new Error('retired during seed verification');
+  retiring.abort(gone);
+  try {
+    const next = await loadPublishedActivation(activation, base, false, replacement.signal, get(bodies));
+    assert.equal(settled, false);
+    assert.deepEqual(publishedSeedBytes(next.seed, replacement.signal, {sha256, size: page.byteLength}), page);
+    assert.throws(() => publishedSeedBytes(next.seed, retiring.signal, {sha256, size: page.byteLength}), {message: gone.message});
+  } finally { release.resolve(); }
+  await assert.rejects(running, error => error === gone);
+});
+
+test('seed hash fanout is bounded and retirement drains only the admitted jobs', async t => {
+  const encoder = new TextEncoder();
+  const input = Object.fromEntries(Array.from({length: 12}, (_, i) => {
+    const value = 'ordinary bootstrap page ' + i;
+    return [digest(encoder.encode(value)), value];
+  }));
+  const original = crypto.subtle.digest.bind(crypto.subtle);
+  const full = Promise.withResolvers<void>(), release = Promise.withResolvers<void>();
+  let started = 0, active = 0, settled = false;
+  t.mock.method(crypto.subtle, 'digest', async (algorithm: AlgorithmIdentifier, data: BufferSource) => {
+    const work = original(algorithm, data);
+    if (++started === 4) full.resolve();
+    active++;
+    try {
+      const [result] = await Promise.all([work, release.promise]);
+      return result;
+    } finally { active--; }
+  });
+  const owner = new AbortController(), gone = new Error('seed owner retired');
+  const running = authenticatePublishedSeed(input, owner.signal);
+  void running.then(() => { settled = true; }, () => { settled = true; });
+  try {
+    await full.promise;
+    assert.deepEqual([started, active], [4, 4]);
+    owner.abort(gone);
+    await new Promise<void>(resolve => setImmediate(resolve));
+    assert.equal(settled, false);
+  } finally { release.resolve(); }
+  await assert.rejects(running, error => error === gone);
+  assert.deepEqual([started, active], [4, 0]);
 });

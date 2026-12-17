@@ -314,10 +314,9 @@ function packedRoot(root: NonNullable<Ready['root']>, translate: Translate) {
 /** The bytes and modules are this owner's private verified results, not
  * payloads from a ready worker. Mount and bidirectional TTY use the same owner. */
 async function activated(content: Awaited<ReturnType<typeof loadPublishedActivation>>): Promise<Readied> {
-  const {base, shared, maker, launch, image, owner} = content;
+  const {base, shared, maker, launch, image, seed, owner} = content;
   const translate = await loadTranslator(content.translator);
   lifetime.check();
-  const enc = new TextEncoder(), seed = new Map(Object.entries(launch.seed).map(([key, value]) => [key, enc.encode(value)]));
   const r = indexedTree(launch.root, maker.bytes, base, translate, owner, rangeNow, seed);
   const file = r.vfs.file(launch.program);
   const indexed = file.origin ? r.known.get(file.origin)?.program : undefined;
