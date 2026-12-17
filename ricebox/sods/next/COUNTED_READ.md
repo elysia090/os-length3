@@ -92,9 +92,5 @@ function body. They include independent interior entry, live flags,
 the first funded predicate, denied and unpaid reads, and a nonzero
 carry witness. The older single-data-exit tests remain.
 
-`proof/CountedRead.lean` proves modular rank observations, unsigned
-countdown, paid-read and branch funding, source-ordered earliest
-selection, and accounting for denial. `proof/ReadSeries.lean` supplies
-the abstract latest-reply criterion. The x86 adapter, actual permission
-map and Wasm-backed Rust runner have independent tests, not a complete
-machine-checked refinement.
+The x86 adapter, permission map and Wasm-backed runner are tested, not part
+of a machine-checked refinement for this read path.

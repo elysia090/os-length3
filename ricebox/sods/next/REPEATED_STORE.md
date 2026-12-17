@@ -46,7 +46,5 @@ Tests compare all direction/width cases against physical native
 stores, and all selected boundaries against a whole-store reference
 including partial progress and exact restart. The independent V8
 harness exercises the unchanged emitted function bodies for repeated
-progress, stack state and indirect target projection. The Lean proof
-checks descending slot selection and the modulus-word final progress
-for any effect count. It does not prove the Rust owner or the raw x86
-decoder.
+progress, stack state and indirect target projection. Those tests do not
+establish general owner or decoder refinement.

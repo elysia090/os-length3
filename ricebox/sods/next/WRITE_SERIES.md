@@ -82,10 +82,6 @@ one permission-span query, and one checked Wasm register transfer.
 The startup example reaches this point after 117 total guest retirements
 when supplied three environment entries, without shell output or exit.
 
-`proof/WriteSeries.lean` proves generic no-wrap funded permissions,
-first-whole-store denial and periodic rank slicing in its declared model.
 Disjoint source-order geometry is sufficient, not universally necessary:
-overlapping writes with equal bytes can also admit a different
-representation. Native and actual Wasm checks are separate from the
-formal theorem. It does not certify every x86 opcode, the Rust decoder
-or arbitrary memory-map changes.
+overlapping writes with equal bytes can admit a different representation.
+Native and Wasm checks do not certify all x86 or arbitrary memory-map changes.

@@ -1,5 +1,4 @@
 use sods_verifieder::verifieder::{classify_newton, NewtonError, NewtonEvidence};
-use std::fmt::Write;
 
 fn dot(row: &[u64], x: &[u64]) -> u64 {
     let (&offset, coeffs) = row.split_last().unwrap();
@@ -34,23 +33,6 @@ fn formula(coefficients: &[u64], n: usize) -> u64 {
     coefficients.iter().enumerate().fold(0, |v, (j, &c)| v.wrapping_add(c.wrapping_mul(choose(n,j))))
 }
 
-fn wire(buf: &mut String, transfer: &[u64], row: &[u64], cap: usize, evidence: &NewtonEvidence) {
-    let d = row.len()-1;
-    write!(buf,"{d} {cap}").unwrap();
-    for &v in transfer.iter().chain(row) { write!(buf," {v}").unwrap(); }
-    match evidence {
-        NewtonEvidence::Closed(rows) => {
-            write!(buf," 0 {}",rows.len()).unwrap();
-            for v in rows.iter().flatten() { write!(buf," {v}").unwrap(); }
-        }
-        NewtonEvidence::Outside { order, input, difference } => {
-            write!(buf," 1 {order} {difference}").unwrap();
-            for v in input { write!(buf," {v}").unwrap(); }
-        }
-    }
-    writeln!(buf).unwrap();
-}
-
 #[test]
 fn malformed_frames_are_not_mathematical_witnesses() {
     assert_eq!(classify_newton(&vec![],&[],0),Err(NewtonError::Shape));
@@ -82,8 +64,7 @@ fn large_caps_are_not_a_lap_or_allocation_budget() {
 }
 
 #[test]
-fn two_sided_affine_boundary_and_lean_wire() {
-    let mut transcript=String::new();
+fn two_sided_affine_boundary() {
     let mut counts=[0usize;2];
     // The top two bits embed the independently exhaustible Z/4 quotient.
     // All legal u64 inputs have one of those four visible residues.
@@ -125,7 +106,6 @@ fn two_sided_affine_boundary_and_lean_wire() {
                                 counts[1]+=1;
                             }
                         }
-                        wire(&mut transcript,&t,&h,cap,&evidence);
                     }
                 }
             }
@@ -150,7 +130,6 @@ fn two_sided_affine_boundary_and_lean_wire() {
         if t.as_slice()==[3,1,0,1] && cap==65 {
             assert!(matches!(&ev,NewtonEvidence::Closed(rows) if rows.len()==65));
         }
-        wire(&mut transcript,&t,&h,cap,&ev);
     }
 
     // These affine maps exercise mixed dimensions, noncommuting lanes,
@@ -186,13 +165,8 @@ fn two_sided_affine_boundary_and_lean_wire() {
                             assert_eq!(delta(observe(&t,&h,input,cap+1)),*difference);
                         }
                     }
-                    wire(&mut transcript,&t,&h,cap,&ev);
                 }
             }
         }
-    }
-
-    if let Some(out)=std::env::var_os("SODS_NEWTON_TRANSCRIPT") {
-        std::fs::write(&out,transcript).expect("write Rust evidence for Lean replay");
     }
 }

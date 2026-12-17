@@ -61,8 +61,6 @@ cleanup. It is not a JS package or machine-boot interface.
 `tests/user_process.rs` compares identical tiny ET_EXEC bytes to an
 independent Linux process: 13 used/retired, binary stdout and stderr,
 exit 37 with trailing bytes not run, both exit encodings and funded splits.
-`proof/OwnerProcess.lean` checks the output/termination laws on the
-abstract owned snapshot, not ELF parsing or Rust.
 
 ## Current-PC entry
 
@@ -104,7 +102,6 @@ more intermediate nodes than emitted live terms (up to cubic work in N
 for this existing bounded builder); this is not a linear-time whole-ELF
 compiler. There is at most one word interval and one request per grant.
 The independent Linux test strips all ELF symbols at link time.
-`proof/OwnedCurrentCut.lean` covers exact funding, stop rank and splitting.
 
 The pinned Bash example issues the actual `0f 05` at `0x5192d5`.
 The owned operation installs FS base `0x5a4b18` and returns zero with
@@ -118,13 +115,10 @@ Native tests and the user-owner tests cover ARG/return widths, denial,
 no memory write on registration, and incorrect/replayed/pending offers.
 V8 executes the actual checked projection at three instruction addresses
 for 192 calls with 3,264 exact word comparisons. The replay runs the same
-Wasm bodies in an independent test envelope. `proof/OwnerRequest.lean`
-covers entitlement, freezing, one-shot commit and rejection in the
-abstract protocol; it does not prove Rust or actual x86 hardware behavior.
+Wasm bodies in an independent test envelope. These cases do not establish
+end-to-end Rust or hardware refinement.
 
 ```sh
 RUSTFLAGS=-Dwarnings cargo test --locked --offline --test linux_thread --test syscall_owner --test user_process
 RUSTFLAGS=-Dwarnings cargo test --locked --offline --test compiler actual_wasm_projects_syscall_return_pc_and_flags_snapshot
-lean -DwarningAsError=true proof/OwnerRequest.lean
-lean -DwarningAsError=true proof/OwnerProcess.lean
 ```

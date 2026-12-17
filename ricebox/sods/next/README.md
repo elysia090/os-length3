@@ -103,11 +103,9 @@ claiming every 32-bit expression is affine as a complete 64-bit value.
   and reach the post-initialization continuation at `0x4fae08`.
   The final `totalUsed=50372 totalRetired=50372` comes from exact per-grant
   `GRANT_ACCOUNT` lines. No Bash I/O or exit is claimed.
-- [Proof replay](proof/README.md) and [admission gate](ADMISSION.md)
-  distinguish machine-checked normalized cuts from native differential
-  tests and complete-implementation proofs. The x86 decoder, memory map,
-  general host requests, and whole Linux ABI are not proved by the
-  normalized cut theorem.
+- [Affine observation proof](../PROOF.md) and its [single Lean source](../proof/DyadicRoots.lean)
+  check the mathematical model for observation admission and root finding.
+  Rust, native, and Wasm tests check the execution examples independently.
 
 ```sh
 cargo test --release --locked --offline --all-targets

@@ -4,11 +4,15 @@ on:
   pull_request:
     paths:
       - 'ricebox/sods/next/**'
+      - 'ricebox/sods/proof/**'
+      - 'ricebox/sods/PROOF.md'
       - '.github/workflows/sods-next.yml'
   push:
     branches: ['sods/reviewer-cleanup']
     paths:
       - 'ricebox/sods/next/**'
+      - 'ricebox/sods/proof/**'
+      - 'ricebox/sods/PROOF.md'
       - '.github/workflows/sods-next.yml'
 
 permissions:
@@ -38,3 +42,25 @@ jobs:
         run: |
           rustup target add wasm32-unknown-unknown
           cargo build --locked --offline --release --target wasm32-unknown-unknown
+
+  lean:
+    name: Check the Sods proof (Lean 4.27.0)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install the pinned Lean release
+        run: |
+          archive="$RUNNER_TEMP/lean-4.27.0-linux.tar.zst"
+          curl --fail --silent --show-error --location --retry 3 \
+            https://github.com/leanprover/lean4/releases/download/v4.27.0/lean-4.27.0-linux.tar.zst \
+            --output "$archive"
+          echo "056e2dc8564fc064a801e69f3eb18c044b9b546bc8b0e5a2c00247f8a1cb8ce6  $archive" | sha256sum --check
+          tar --zstd -xf "$archive" -C "$RUNNER_TEMP"
+          echo "$RUNNER_TEMP/lean-4.27.0-linux/bin" >> "$GITHUB_PATH"
+      - name: Verify the single proof
+        run: |
+          test "$(git ls-files ricebox/sods/proof ricebox/sods/next/proof)" = ricebox/sods/proof/DyadicRoots.lean
+          lean -DwarningAsError=true ricebox/sods/proof/DyadicRoots.lean

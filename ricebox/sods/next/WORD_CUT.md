@@ -60,8 +60,5 @@ calls over all ten positive intervals and 12,160 output-lane comparisons.
 A structurally valid arithmetic mutation fails source verification and
 fails the independent V8 observation.
 
-`ExprCut.lean` proves simultaneous substitution, selected intervals,
-the exact unpaid split, and liveness pruning for the explicit semantic
-graph. `MaskProjection.lean` proves the alignment criterion in both
-directions and its fixed-word padding law. They do not prove the Rust
-implementation, raw x86 semantics, or the new Wasm decoder end to end.
+The comparisons cover the tested effect graph and alignment cases, not an
+end-to-end proof of raw x86 decoding, Rust, or the Wasm decoder.

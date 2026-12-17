@@ -81,10 +81,7 @@ example reaches this PC after 31 real guest retirements, not a process
 exit. A separate 512-trip witness uses 2,560 retirements and 512 data
 probes with the same powered transfer mechanism.
 
-`proof/ReadSeries.lean` proves the unrestricted response-lap algebra,
-whole-lap debit conditions, and an observation lower bound in their
-stated model. It does not prove the Rust x86 decoder or the memory
-backend. All five source instruction boundaries and interior resumes are
+All five source instruction boundaries and interior resumes are
 checked in differential tests. Actual V8 tests run the checked kernel on
 both a raw ADD body and a different raw LEA body: their full transfers
 agree, but their earlier flags remain distinct. This is not a whole-Bash

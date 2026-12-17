@@ -42,7 +42,4 @@ bytes. All native denied cases leave the backing canaries untouched
 on the tested Linux host. Owner tests separately verify first denied
 addresses, preserved CPU/bank/memory, and writable versus opaque cases.
 V8 verifies 192 actual calls (3,648 output words) across the 16-byte
-frontier and two byte forms. `proof/OwnerVectorStore.lean` proves exact
-first denial, the two-sided demanded-byte determinacy criterion and
-unchanged outside bytes in the abstract ordinary owner model. It does
-not prove all hardware fault vectors or the full Rust and Wasm paths.
+frontier and two byte forms. These checks do not cover every hardware fault vector.

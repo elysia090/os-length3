@@ -67,6 +67,18 @@ for the same implementations.
 
 ## Verify a change
 
+The [affine observation proof](PROOF.md) accompanies the single
+[Lean source](proof/DyadicRoots.lean). It verifies the algebra of observation
+admission, first events, and dyadic root search, not end-to-end refinement of
+the deployed x86 compiler, Wasm runtime, or Linux ABI. Check it with Lean 4.27.0
+from this directory:
+
+```sh
+lean -DwarningAsError=true proof/DyadicRoots.lean
+```
+
+The native and SDK regressions are separate:
+
 ```sh
 make check-runtime  # Rust and Wasm execution; requires GNU as/ld on Linux x86-64
 make package-check  # fresh offline SDK installation and runtime checks

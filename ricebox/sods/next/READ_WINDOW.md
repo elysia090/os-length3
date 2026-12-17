@@ -43,6 +43,4 @@ reads, not ELF header values substituted by the host.
 `tests/read_window.rs` checks every test-window entry and cut, split
 continuation, a middle denied read and an actual earlier-reply address
 obstruction. `tests/compiler.rs` runs the corresponding unchanged checked
-function body in V8. `proof/ReadWindow.lean` proves the reverse dependence
-criterion and the abstract exact cut with a separately checked restore;
-it does not prove the entire Rust x86/memory adapter.
+function body in V8. This does not establish whole-adapter refinement.

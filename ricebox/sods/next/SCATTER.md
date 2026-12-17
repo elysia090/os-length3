@@ -43,12 +43,8 @@ regions, the example reaches that PC after 275 retirements. This is
 not Bash output, an exit, or a wall-time benchmark. Unindexed owner
 data and permission observation still incur actual work.
 
-`proof/ScatterSeries.lean` proves weighted prefix choice, first event
-clipping, right-biased last-write composition and funded local scripts.
-It does not prove the whole raw x86 decoder, Rust owner permissions or
-cost of obtaining the required data. The separate native and actual
-emitted-body checks test those specific seams within this declared
-scope.
+The native and emitted-body checks cover the declared footprints and cuts,
+not the entire decoder or general memory authority.
 
 The second real table has a different source register, different output
 base and a derived key limit of 36. Its immutable source is below its

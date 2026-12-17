@@ -672,44 +672,11 @@ replace the independent archive signature check.
 ```sh
 cargo test --release --locked --offline --all-targets
 cargo build --release --locked --offline --lib --target wasm32-unknown-unknown
-lean -DwarningAsError=true proof/ProtectedFlags.lean
-lean -DwarningAsError=true proof/CapabilityContract.lean
-lean -DwarningAsError=true proof/ProtectedControl.lean
-lean -DwarningAsError=true proof/ProtectedFetch.lean
-lean -DwarningAsError=true proof/ProtectedFar.lean
-lean -DwarningAsError=true proof/ProtectedLong.lean
-lean -DwarningAsError=true proof/ProtectedLongSegments.lean
-lean -DwarningAsError=true proof/ProtectedLongRead.lean
-lean -DwarningAsError=true proof/ProtectedCpuId.lean
-lean -DwarningAsError=true proof/ProtectedException.lean
-lean -DwarningAsError=true proof/ProtectedInterruptReturn.lean
-lean -DwarningAsError=true proof/ProtectedCondition.lean
-lean -DwarningAsError=true proof/ProtectedX87Control.lean
 cargo run --release --locked --offline --example stock_boot -- "$DEBIAN_INPUTS"
 cargo run --release --locked --offline --example stock_boot -- "$DEBIAN_INPUTS" --identity-only
 cargo run --release --locked --offline --example stock_boot -- "$DEBIAN_INPUTS" --identity-rejection
 ```
 
-The Lean theorems check the zero-extended carrier and flag-lane
-projection, and low-32 equality for sign-extended displacement and each
-scaled index (1, 2, 4, 8). They also check that sampling the two store
-columns preserves the architectural prefix, and the low-32 CALL
-address and relative-target equations, the low-32 POP increment and
-the loaded-ESP alias publication. The six-byte theorem checks the
-little-endian field split. The segment theorems check all other bits
-are preserved by A, that setting A twice is redundant, the inclusive
-eight-byte slot limit in both directions, and that the retirement
-shadow composes across any grant split. The return theorems check
-frame extraction, including the ignored selector halfword, low-32 ESP
-advance, a two-word push/return round trip, and sign-extended push
-immediates. The logical projection theorems check the combined mask
-formula, canonical undefined AF, basis intersection in both directions,
-and the carry witness that excludes the displacement-4 address from
-the per-bit projected family. The flag stack theorems check the saved
-image, unchanged reserved and virtual fields, the writable projection
-and the exact identification-bit guard. These theorems do not prove
-the entire x86 refinement, OpenPGP, physical
-memory, x86 decoding, or the Linux machine as a whole.
 The execution acceptance here is the stock-byte Rust retirement witness with
 separate synthetic mode, privilege, memory-owner and page-boundary controls.
 Hardware KVM and boot-to-shell remain unverified for this implementation.

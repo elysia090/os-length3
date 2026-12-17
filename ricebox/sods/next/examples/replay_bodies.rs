@@ -1,5 +1,5 @@
-//! Export every currently supported dimensional Wasm body for the Lean replay.
-//! This is a proof fixture, never a production execution path.
+//! Export every currently supported dimensional Wasm body for external byte comparisons.
+//! This is a regression fixture, never a production execution path.
 use sods_verifieder::compiler::compile;
 use sods_verifieder::model::{Algebra, Cell, Phase, Source};
 use sods_verifieder::verifieder::verify;

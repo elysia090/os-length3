@@ -43,7 +43,5 @@ native raw-copy alias/disjoint cases, exact guard-address failures,
 and a separate actual native FS child whose TLS does not affect the
 test runner. Actual generated Wasm is independently checked across
 320 copy interval cases (416 calls, 7,040 observed output words),
-and 192 FS cases (384 calls, 7,296 words). Lean proves ordered
-publication, its alias counterexample, and the owner-base identity in
-the typed model. Raw x86, Rust, general page faults and Wasm refinement
-are not all proved by this module.
+and 192 FS cases (384 calls, 7,296 words). The tests do not establish
+end-to-end refinement for raw x86, Rust, general page faults, or Wasm.

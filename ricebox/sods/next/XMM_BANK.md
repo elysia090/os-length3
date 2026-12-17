@@ -45,7 +45,5 @@ possibilities of the two actual instructions. An independent V8
 harness compares all 51 words across 192 runs over the three checked
 functions. Authority/knownness tests exercise zero and split grants,
 unavailable bank detection, and the same owner before and after a
-pending Linux request. `proof/TypedBank.lean` proves simultaneous
-composition, concretization of origin symbols, the exact knownness
-criterion and the abstract unavailable-bank boundary. The full Rust,
-Wasm and raw x86 implementation are not Lean-proved.
+pending Linux request. These comparisons are not an implementation proof
+for the entire Rust, Wasm, or x86 paths.

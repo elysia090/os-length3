@@ -75,7 +75,4 @@ and does not run the rest of the ELF natively.
 Rust tests also vary both arm costs, every chosen budget, overlap,
 precise access denials and the unsupported sticky dependency. V8 runs
 the unchanged emitted function body for each selected cut and powers.
-The Lean proofs in `OrderedRecords.lean` and `ScatterSeries.lean`
-cover the no-write invariant (including denial), lawful file-view reads, latest-arm state
-restoration and the weighted publication contract separately. They
-do not prove the concrete Rust evaluator, compiler, or ELF adapter.
+These cases do not establish full Rust, compiler, or ELF refinement.

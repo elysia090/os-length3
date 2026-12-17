@@ -34,7 +34,5 @@ source words. Independent owner tests check zero and overfunding,
 first/later byte denial, out-of-profile targets, and exact authority.
 The generated Wasm tests exercise the two form-independent phases, the
 original address, and the exact loaded target and tentative RSP.
-`proof/LoadedTargetCut.lean` proves the normalized funded publication
-and observation order and gives alias and early-publication witnesses.
-The raw x86 implementation, device memory and hardware exception
-semantics are not proved by that model.
+These cases do not establish behavior for device memory or hardware
+exception delivery.
