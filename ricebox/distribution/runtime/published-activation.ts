@@ -33,7 +33,8 @@ export async function loadPublishedActivation(value: unknown, base: string, shar
         if (await shelf.delete(url).catch(() => false)) cache.gone(shelf, url);
       }
     }
-    const result = await download(url, asset, undefined, {...options, fetch: get});
+    const result = await download(url, asset, undefined, {...options, fetch: get,
+      onFatalResponse: failure => stop.abort(failure)});
     signal.throwIfAborted();
     if (shelf) void cache.keep(url, result);
     return result as Uint8Array<ArrayBuffer>;
@@ -48,8 +49,9 @@ export async function loadPublishedActivation(value: unknown, base: string, shar
     signal.throwIfAborted();
     return {generation: root.generation, base, shared, launch, translator, maker, image, seed, owner: outer};
   } catch (error) {
-    stop.abort(error);
+    const reason = signal.aborted ? signal.reason : error;
+    stop.abort(reason);
     await Promise.allSettled(jobs);
-    throw error;
+    throw reason;
   }
 }

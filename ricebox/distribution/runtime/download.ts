@@ -41,6 +41,8 @@ export interface Options {
   signal?: AbortSignal;
   /** Do not leave acquired but unauthenticated bytes for a future request. */
   retainPartial?: boolean;
+  /** Notify a shared acquisition owner before waiting for a terminal HTTP body's cleanup. */
+  onFatalResponse?: (failure: Fatal) => void;
 }
 
 /** `bytes`' SHA-256, and the bytes (another view of them when they were lent away to be checked). */
@@ -136,7 +138,11 @@ export async function download(url: string, expect: Expect = {}, progress?: Prog
       } else if (transient(r.status)) {
         why = `${r.status}`; await r.body?.cancel(); continue;
       } else {
-        throw new Fatal(`${url}: ${r.status}`);
+        const failure = new Fatal(`${url}: ${r.status}`);
+        const cancelled = r.body?.cancel(failure).catch(() => {});
+        try { options.onFatalResponse?.(failure); }
+        finally { if (cancelled) await cancelled; }
+        throw failure;
       }
       // A strong ETag or a date names this version; a weak one cannot guard a splice.
       // Bytes counted after a proxy's own compression are not the file's
