@@ -1,5 +1,13 @@
-//! Least funded root of a degree-at-most-three Newton polynomial modulo 2^w.
-//! Finite paid ranks are at most 32 bits; roots are never enumerated.
+//! Least funded zero or nonzero of a Newton polynomial modulo 2^w.
+//! The root search here supports degree at most three and 32-bit paid ranks.
+
+/// Coefficients are rebased to the first funded rank and already clipped.
+/// Before the first nonzero a_j every value is zero by triangularity;
+/// at j the only possible term is a_j * binom(j,j) = a_j. This uses
+/// no division in the coefficient ring, nor evaluation at unpaid ranks.
+pub(super) fn first_nonzero(mut coefficients: impl Iterator<Item = u64>) -> Option<u64> {
+    coefficients.position(|c| c != 0).map(|j| j as u64)
+}
 
 /// Search inclusive ranks for Σ a[j] binom(k,j) = 0 modulo 2^64.
 pub(super) fn first_zero(a: [u64; 4], lo: u64, hi: u64) -> Option<u64> {
@@ -117,6 +125,23 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn first_nonzero_is_the_first_nonzero_funded_coefficient() {
+        for w in 1..=3 {
+            let m = 1u64 << w;
+            for x in 0..m.pow(4) {
+                let a = std::array::from_fn(|i| (x >> (i as u32*w)) & (m-1));
+                for hi in [0,1,2,3,12] {
+                    assert_eq!(first_nonzero(a.into_iter().take(hi as usize + 1)),
+                        (0..=hi).find(|&k| value(a,k,w) != 0));
+                }
+            }
+        }
+        let mut inspected = 0;
+        assert_eq!(first_nonzero([0,0,1u64 << 63,7].into_iter().inspect(|_| inspected += 1)), Some(2));
+        assert_eq!(inspected,3);
     }
 
     #[test]

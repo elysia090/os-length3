@@ -459,3 +459,138 @@ test('one symbolic carrier proves a coupled lap and its live rank-zero observer'
     }
   }
 });
+
+test('ordered checked edges keep the actual successor at every paid restart', async t => {
+  const watch = captureDirect(t);
+  const ops = [
+    'mov %r8,%r8', 'jnz h2', // Identical successors: no observer or incoming ZF premise.
+    'cmp $0,%r11', 'jnz h5', // Nonzero departs to a witnessed interior start.
+    'add $7,%r8', 'mov $0,%r11', 'add $1,%r9',
+    'cmp %r12,%r8', 'je done', // Same lap: an earlier zero can beat a later nonzero.
+    'cmp $0,%r9', 'je h0', // A quiet taken edge; nonzero departs at the paid latch.
+  ];
+  const labels = ops.map((_, i) => 'h' + i);
+  const round = ops.map((_, i) => i);
+  const skip = round.filter(i => i !== 4);
+  const report = [
+    'pushfq', 'push %r12', 'push %r11', 'push %r9', 'push %r8',
+    'mov %rsp,%rsi', 'mov $40,%edx', 'mov $1,%edi', 'mov $1,%eax', 'syscall',
+    'mov $37,%edi', 'mov $60,%eax', 'syscall',
+  ];
+  const cases = [
+    {scratch:0, goal:99, path:[...round, ...round]},
+    {scratch:3, goal:99, path:[...skip, ...round]},
+    {scratch:0, goal:19, path:[...round, ...round.slice(0,9)]},
+    {scratch:3, goal:5, path:skip.slice(0,8)},
+  ];
+  for (const {scratch,goal,path} of cases) {
+    const start = ['nop', 'mov $5,%r8', 'mov $-1,%r9',
+      'mov $'+scratch+',%r11', 'mov $'+goal+',%r12', 'jmp h0'];
+    const fixture = await assemble([...start, ...ops.flatMap((op, i)=>[labels[i]+':',op]),
+      'done:', ...report].join('\n'));
+    assert.ifError(fixture.native.error);
+    assert.equal(fixture.native.status,37);
+    const at = (q: number) => fixture.symbols.get(q === path.length ? 'done' : labels[path[q]]);
+    const departures = (q: number) => BigInt(Number(scratch !== 0 && q >= 4) + Number(q === path.length));
+    for (let q=0; q<=path.length; ++q) {
+      // The native prefix executes precisely the known path. Each conditional
+      // consumes the original flags, but its target and fallthrough coincide.
+      const prefix = path.slice(0,q).flatMap(i=>ops[i]!.startsWith('j')
+        ? [ops[i]!.split(' ')[0]+' 1f','1:'] : [ops[i]!]);
+      const oracle = await assemble([...start.slice(0,-1),...prefix,...report].join('\n'));
+      assert.ifError(oracle.native.error);
+      assert.equal(oracle.native.status,37);
+      const stdout: Buffer[] = [];
+      const owner = bootDirect(module, fixture.bytes, (fd, bytes)=>{
+        assert.equal(fd,1);
+        stdout.push(Buffer.from(bytes)); return bytes.length;
+      });
+      owner.enableEntry();
+      owner.linkedEntries();
+      const e = watch.owner();
+      assert.equal(owner.run(start.length).code,0);
+      assert.equal(owner.context().pc,at(0));
+      assert.equal(owner.run(q).code,0);
+      const state=owner.context();
+      assert.equal(state.pc,at(q), 'exact paid successor at '+q+' of '+path.length);
+      for (const [i,r] of [8,9,11,12].entries()) {
+        assert.equal(u64(state.gpr[r]!),oracle.native.stdout.readBigUInt64LE(8*i));
+      }
+      assert.equal(state.rflags & 0x8d5n,oracle.native.stdout.readBigUInt64LE(32) & 0x8d5n);
+      assert.equal(owner.work().retired,BigInt(start.length+q));
+      assert.equal(wasmWord(e,'sods_work',48),BigInt(q));
+      assert.equal(wasmWord(e,'sods_work',49),departures(q));
+      assert.equal(wasmWord(e,'sods_work',50),0n);
+      assert.equal(owner.run(path.length-q).code,0);
+      assert.equal(owner.context().pc,at(path.length));
+      assert.equal(owner.work().retired,BigInt(start.length+path.length));
+      assert.equal(wasmWord(e,'sods_work',48),BigInt(path.length));
+      assert.equal(wasmWord(e,'sods_work',49),departures(path.length));
+      assert.equal(wasmWord(e,'sods_work',50),0n);
+      assert.equal(owner.run(100).exit,37);
+      assert.deepEqual(Buffer.concat(stdout),fixture.native.stdout);
+    }
+    const open = await openDirect(module);
+    const stdout: Buffer[] = [];
+    assert.equal(await open(fixture.bytes, (fd, bytes)=>{
+      assert.equal(fd,1);
+      stdout.push(Buffer.from(bytes)); return bytes.length;
+    }),37);
+    assert.deepEqual(Buffer.concat(stdout),fixture.native.stdout);
+    const sdk = watch.owner();
+    assert.equal(wasmWord(sdk,'sods_work',48),BigInt(path.length));
+    assert.equal(wasmWord(sdk,'sods_work',49),departures(path.length));
+    assert.equal(wasmWord(sdk,'sods_work',50),0n);
+  }
+});
+
+test('a paid interior departure still leaves a bounded checked quiet jump', async t => {
+  const watch = captureDirect(t);
+  for (const laps of [71, 1_048_889]) {
+    const goal=5n+7n*BigInt(laps);
+    // The first trip skips one write; the next laps each add seven.
+    // The last trip leaves at its earlier equality guard, before the latch.
+    const total=10+11*(laps-1)+9;
+    const start=['nop','mov $5,%r8','mov $0,%r9','mov $3,%r11','mov $'+goal+',%r12','jmp h0'];
+    const body=['mov %r8,%r8', 'jne h2', 'cmp $0,%r11', 'jne h5',
+      'add $7,%r8', 'mov $0,%r11', 'mov %r9,%r9', 'cmp %r12,%r8',
+      'je done', 'cmp $0,%r9', 'je h0'];
+    const report=['pushfq','push %r11','push %r8','mov %rsp,%rsi',
+      'mov $24,%edx','mov $1,%edi','mov $1,%eax','syscall','mov $37,%edi','mov $60,%eax','syscall'];
+    const image=await assemble([...start,...body.flatMap((op,i)=>['h'+i+':',op]),'done:',...report].join('\n'));
+    assert.ifError(image.native.error);
+    assert.equal(image.native.status,37);
+    assert.equal(image.native.stdout.readBigUInt64LE(),goal);
+    assert.equal(image.native.stdout.readBigUInt64LE(8),0n);
+    for(const [grant,landing,calls] of [[4,'h5',1n],[total-1,'h8',2n],[total,'done',2n]] as const){
+      const stdout: Buffer[]=[];
+      const owner=bootDirect(module,image.bytes,(fd,bytes)=>{
+        assert.equal(fd,1); stdout.push(Buffer.from(bytes)); return bytes.length;
+      });
+      owner.enableEntry();
+      owner.linkedEntries();
+      const e=watch.owner();
+      assert.equal(owner.run(start.length).code,0);
+      assert.equal(owner.run(grant).code,0);
+      assert.equal(owner.context().pc,image.symbols.get(landing));
+      assert.equal(owner.work().retired,BigInt(start.length+grant));
+      assert.equal(wasmWord(e,'sods_work',47),calls);
+      assert.equal(wasmWord(e,'sods_work',48),BigInt(grant));
+      assert.equal(wasmWord(e,'sods_work',49),grant===total?2n:1n);
+      assert.equal(wasmWord(e,'sods_work',50),0n);
+      const context=owner.context();
+      assert.equal(u64(context.gpr[8]!),grant===4?5n:goal);
+      assert.equal(u64(context.gpr[11]!),grant===4?3n:0n);
+      if (grant !== 4) assert.equal(context.rflags & 0x8d5n,image.native.stdout.readBigUInt64LE(16)&0x8d5n);
+      assert.equal(owner.run(total-grant).code,0);
+      assert.equal(owner.context().pc,image.symbols.get('done'));
+      assert.equal(owner.work().retired,BigInt(start.length+total));
+      assert.equal(wasmWord(e,'sods_work',47),grant===total-1?3n:2n);
+      assert.equal(wasmWord(e,'sods_work',48),BigInt(total));
+      assert.equal(wasmWord(e,'sods_work',49),2n);
+      assert.equal(wasmWord(e,'sods_work',50),0n);
+      assert.equal(owner.run(100).exit,37);
+      assert.deepEqual(Buffer.concat(stdout),image.native.stdout);
+    }
+  }
+});

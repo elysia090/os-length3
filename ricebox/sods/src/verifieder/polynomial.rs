@@ -15,9 +15,28 @@ const UNIT: u8 = 16;
 const ONE: (u8, u8) = (UNIT, UNIT);
 pub(crate) const MAX_TRACE: usize = 24;
 
+pub(crate) enum AfterStep {
+    Continue,
+    Reenter,
+    Diverge,
+}
+
+/// In the quiet trace the instruction is paid once and reaches continuing.
+/// Departure is determined by the real successor, not the branch encoding.
 pub(crate) struct Step {
-    pub next: u64,
-    pub effect: RegisterEffect,
+    next: u64,
+    continuing: u64,
+    completes_lap: bool,
+    effect: RegisterEffect,
+}
+impl Step {
+    pub(crate) fn apply(&self, cpu: &mut Cpu) -> AfterStep {
+        let actual = self.effect.apply(cpu, self.next).unwrap_or(self.next);
+        cpu.pc = actual;
+        if actual != self.continuing { AfterStep::Diverge }
+        else if self.completes_lap { AfterStep::Reenter }
+        else { AfterStep::Continue }
+    }
 }
 
 fn low_word(r: Register) -> bool { !r.high && r.index < 16 }
@@ -157,15 +176,22 @@ impl Series {
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Divergence { Nonzero, Zero }
+impl Divergence {
+    fn holds(self, value: u64) -> bool { (value == 0) == (self == Self::Zero) }
+}
+
 struct Observer {
     position: u32,
+    divergence: Divergence,
     initial: Form,
     series: Series,
 }
 impl Observer {
-    fn verify(position: u32, initial: Form, transfer: &[Form; 16]) -> Option<Self> {
+    fn verify(position: u32, divergence: Divergence, initial: Form, transfer: &[Form; 16]) -> Option<Self> {
         let series = Series::verify(&initial, transfer)?;
-        Some(Self { position, initial, series })
+        Some(Self { position, divergence, initial, series })
     }
 }
 
@@ -177,7 +203,7 @@ pub(crate) struct Polynomial {
 
 impl Polynomial {
     pub(super) fn verify(trace: &[EntryDecode], head: u64, end: u64) -> Option<Self> {
-        if trace.len() > MAX_TRACE { return None; }
+        if trace.is_empty() || trace.len() > MAX_TRACE { return None; }
         let mut forms = std::array::from_fn(Form::variable);
         let mut steps = Vec::new();
         let mut observers = Vec::new();
@@ -187,6 +213,9 @@ impl Polynomial {
             let ins = decoded.record().rule;
             let next = decoded.pc().checked_add(u64::from(ins.length))?;
             let effect = normalize(ins.instruction)?;
+            let successor = trace.get(position + 1);
+            let continuing = successor.map_or(head, EntryDecode::pc);
+            if !matches!(effect, RegisterEffect::Branch { .. }) && next != continuing { return None; }
             let written = effect.written_arithmetic_flags();
             killed_flags |= written;
             if written & ZF != 0 { last_zero = None; }
@@ -213,20 +242,27 @@ impl Polynomial {
                     }
                 }
                 RegisterEffect::Branch { cc, displacement } => {
-                    // A quiet lap follows forward fallthroughs and the one
-                    // closing JNZ. All other taken edges must leave the cut.
                     let target = Cpu::branch_destination(next, displacement);
-                    if position + 1 == trace.len() {
-                        if cc != 5 || target != head { return None; }
-                    } else if cc != 4 || (head..end).contains(&target) {
-                        return None;
+                    if target != continuing && next != continuing { return None; }
+                    // A branch with identical successors cannot change the
+                    // paid trace, even if its entry flags are not modeled.
+                    if target != next {
+                        let quiet_taken = target == continuing;
+                        let actual_other = if quiet_taken { next } else { target };
+                        // A departure within the owned bytes must land at an
+                        // exact witnessed start. No step beyond this edge is
+                        // inferred; the owner must reauthorize at that PC.
+                        if (head..end).contains(&actual_other)
+                            && trace.binary_search_by_key(&actual_other, EntryDecode::pc).is_err()
+                        { return None; }
+                        let divergence = if (cc == 4) != quiet_taken { Divergence::Zero }
+                            else { Divergence::Nonzero };
+                        observers.push((position as u32, divergence, last_zero.clone()?));
                     }
-                    observers.push((position as u32, last_zero.clone()?));
                 }
             }
-            steps.push(Step { next, effect });
+            steps.push(Step { next, continuing, completes_lap: successor.is_none(), effect });
         }
-        if !matches!(steps.last()?.effect, RegisterEffect::Branch { .. }) { return None; }
         // These accepted arithmetic transfers never read an incoming flag
         // as a data input. All arithmetic flags must be overwritten in a
         // quiet lap so only one preceding lap is needed on restoration.
@@ -236,8 +272,13 @@ impl Polynomial {
         for (r, form) in forms.iter().enumerate() {
             if !form.is_variable(r) { rows[r] = Some(Series::verify(&Form::variable(r), &forms)?); }
         }
-        let observers = observers.into_iter().map(|(position, zero)|
-            Observer::verify(position, zero, &forms)).collect::<Option<Vec<_>>>()?;
+        let mut observers = observers.into_iter().map(|(position, divergence, zero)|
+            Observer::verify(position, divergence, zero, &forms)).collect::<Option<Vec<_>>>()?;
+        // Cheap nonzero certificates bound zero-root queries. Grant still
+        // selects the first pair (lap, position), not the first query.
+        if observers.iter().any(|o| o.divergence == Divergence::Nonzero) {
+            observers.sort_unstable_by_key(|o| (o.divergence == Divergence::Zero, o.position));
+        }
         Some(Self { steps, rows, observers })
     }
 
@@ -263,7 +304,7 @@ impl Polynomial {
     ) -> Result<Option<Event>, CutRefusal> {
         grant.earliest(self.observers.iter().map(|o| (o.position, o)), |o, mut window| {
             if window.lo < o.series.origin {
-                if evaluate(&o.initial) == 0 { return Some(0); }
+                if o.divergence.holds(evaluate(&o.initial)) { return Some(0); }
                 window.lo = o.series.origin;
                 if window.lo > window.hi { return None; }
             }
@@ -272,17 +313,23 @@ impl Polynomial {
             let terms = &o.series.terms;
             let degree = terms.len().saturating_sub(1) as u8;
             let count = window.coefficients(degree);
-            let mut coefficients = [0; TERMS];
-            for (i, (out, term)) in coefficients[..count].iter_mut().zip(terms).enumerate() {
+            let values = terms.iter().take(count).enumerate().map(|(i, term)| {
                 if window.lo != o.series.origin && let Some(next) = terms.get(i + 1) {
                     // Newton translation by one, materialized only for a funded coefficient.
                     let mut shifted = term.clone();
                     shifted.update(next, false);
-                    *out = evaluate(&shifted);
-                } else { *out = evaluate(term); }
-            }
-            newton_clock::first_zero(coefficients, 0, window.hi - window.lo)
-                .map(|relative| window.lo + relative)
+                    evaluate(&shifted)
+                } else { evaluate(term) }
+            });
+            let relative = match o.divergence {
+                Divergence::Nonzero => newton_clock::first_nonzero(values),
+                Divergence::Zero => {
+                    let mut coefficients = [0; TERMS];
+                    for (out, value) in coefficients.iter_mut().zip(values) { *out = value; }
+                    newton_clock::first_zero(coefficients, 0, window.hi - window.lo)
+                }
+            };
+            relative.map(|relative| window.lo + relative)
         })
     }
 }
@@ -297,7 +344,7 @@ mod tests {
         let observers = [(1,0,1), (3,1,0)].into_iter().map(|(position, reg, target)| {
             let mut zero = Form::variable(reg);
             zero.add(ONE, 0u64.wrapping_sub(target));
-            Observer::verify(position, zero, &transfer).unwrap()
+            Observer::verify(position, Divergence::Zero, zero, &transfer).unwrap()
         }).collect();
         Polynomial { steps: Vec::new(), rows: std::array::from_fn(|_| None), observers }
     }
@@ -337,11 +384,35 @@ mod tests {
     }
 
     #[test]
+    fn first_nonzero_clips_zero_search_without_hiding_an_earlier_position() {
+        let mut transfer = std::array::from_fn(Form::variable);
+        transfer[0].add(ONE, 1);
+        let mut earlier = Form::variable(0);
+        earlier.add(ONE, u64::MAX);
+        let observers = vec![
+            Observer::verify(3, Divergence::Nonzero, Form::variable(0), &transfer).unwrap(),
+            Observer::verify(1, Divergence::Zero, earlier, &transfer).unwrap(),
+        ];
+        let p = Polynomial { steps: Vec::new(), rows: std::array::from_fn(|_| None), observers };
+        assert_eq!(p.first_event(&[0;16], Grant { length: 4, start: 0, budget: 5 }).unwrap(), None);
+        assert_eq!(p.first_event(&[0;16], Grant { length: 4, start: 0, budget: 8 }).unwrap(),
+            Some(Event { lap: 1, position: 1 }));
+        let mut seen = 0;
+        let mut state = [0;16];
+        state[0] = 4;
+        assert_eq!(p.first_event_with(Grant { length: 4, start: 2, budget: 1_000_000 }, |form| {
+            seen += 1;
+            form.value(&state)
+        }).unwrap(), Some(Event { lap: 0, position: 3 }));
+        assert_eq!(seen, 1);
+    }
+
+    #[test]
     fn a_rank_zero_sample_cannot_be_substituted_with_an_overwritten_value() {
         let mut transfer = std::array::from_fn(Form::variable);
         transfer[1] = Form::variable(0);
         transfer[0].add(ONE, 1);
-        let observer = Observer::verify(1, Form::variable(1), &transfer).unwrap();
+        let observer = Observer::verify(1, Divergence::Zero, Form::variable(1), &transfer).unwrap();
         assert_eq!(observer.series.origin, 1);
         let plan = Polynomial {
             steps: Vec::new(),

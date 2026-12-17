@@ -1,9 +1,9 @@
 //! Reconstruct a paid prefix of an owner-authorized translation/countdown
 //! cut. No guest instructions are replayed and no host effect occurs here.
 use crate::{
-    cpu::{Cpu, ZF, effect::RegisterEffect},
+    cpu::{Cpu, ZF},
     runtime::CutRefusal,
-    verifieder::{cut::Authorized, observation::{Event, Grant}, polynomial::Polynomial},
+    verifieder::{cut::Authorized, observation::{Event, Grant}, polynomial::{AfterStep, Polynomial}},
     x86::{Alu, Register, Width},
 };
 
@@ -122,16 +122,18 @@ struct Patch {
 impl Patch {
     fn fragment(&mut self, plan: &Polynomial, at: u32, count: u32) {
         let steps = &plan.steps[at as usize..(at + count) as usize];
-        for (i, s) in steps.iter().enumerate() {
-            let target = s.effect.apply(&mut self.cpu, s.next);
-            self.cpu.pc = target.unwrap_or(s.next);
+        for s in steps {
             self.paid.paid += 1;
-            if matches!(s.effect, RegisterEffect::Branch { .. }) {
-                let taken = target.is_some();
-                let closing = at as usize + i + 1 == plan.steps.len();
-                self.paid.exit = (taken && !closing) || (!taken && closing);
-                self.paid.returned |= taken && closing;
-                if taken || closing { return; }
+            match s.apply(&mut self.cpu) {
+                AfterStep::Continue => {}
+                AfterStep::Reenter => {
+                    self.paid.returned = true;
+                    return;
+                }
+                AfterStep::Diverge => {
+                    self.paid.exit = true;
+                    return;
+                }
             }
         }
     }
