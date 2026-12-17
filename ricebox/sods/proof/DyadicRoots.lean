@@ -9,6 +9,7 @@ import DyadicRoots.AffineLifts
 import DyadicRoots.Observation
 import DyadicRoots.PaidExecution
 import DyadicRoots.WeightedPaid
+import DyadicRoots.ProjectedReplay
 import DyadicRoots.FloorSum
 import DyadicRoots.MovingWord
 import DyadicRoots.WordArithmetic
