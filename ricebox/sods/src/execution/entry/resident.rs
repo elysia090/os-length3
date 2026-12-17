@@ -267,6 +267,31 @@ impl Prefix {
         u32::from(self.starts) + u32::from(self.terminal_width != 0)
     }
 
+    #[cfg(any(target_arch = "wasm32", test))]
+    pub(super) fn budget_before(
+        &self, pc: u64, budget: u32, mut starts: impl FnMut(u64, u64, u64) -> Option<u64>,
+    ) -> u32 {
+        if budget == 0 { return 0; }
+        let mut funded = 0;
+        for run in &self.runs {
+            if run.op.is_none() { break; }
+            let start = self.entry + u64::from(run.at);
+            let step = u64::from(run.width);
+            let last = start + step * u64::from(run.count - 1);
+            if pc > last { continue; }
+            let first = pc.max(start);
+            if (first - start) % step != 0 { return 0; }
+            let n = ((last - first) / step + 1).min(u64::from(budget - funded)) as u32;
+            let last = first + u64::from(n - 1) * step;
+            if let Some(cut) = starts(first, last, step) {
+                return funded + ((cut - first) / step) as u32;
+            }
+            funded += n;
+            if funded == budget { break; }
+        }
+        funded
+    }
+
     #[inline(never)]
     pub(super) fn run(&self, cpu: &mut Cpu, memory: &Memory, budget: u32) -> Option<u32> {
         if budget == 0 || cpu.pc >= self.end || cpu.flags & (1 << 8) != 0 {

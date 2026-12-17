@@ -107,7 +107,7 @@ fn an_open_entry_hands_off_only_its_first_committed_host_stop() {
     binding.completed_syscall(start + 30, next);
     assert!(matches!(binding.continuation, Some(Continuation::Pending(pc)) if pc == next));
     let mut cpu = Cpu { pc: next, ..Cpu::default() };
-    assert_eq!(binding.run(&mut cpu, &mut memory, 1, false, &mut Work::default(), &mut crate::hot::HotLoops::new(start, PAGE as u32)), None);
+    assert_eq!(binding.run(&mut cpu, &mut memory, &index, 1, false, &mut Work::default(), &mut crate::hot::HotLoops::new(start, PAGE as u32)), Ok(None));
     assert_eq!(cpu.pc, next);
     for _ in 0..8 {
         binding.completed_syscall(start + 30, next);

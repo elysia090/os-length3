@@ -143,6 +143,11 @@ impl ResumeScope {
     }
 }
 
+#[cfg(any(target_arch = "wasm32", test))]
+fn crosses_protected_start(plan: &Plan, protected: Option<&dyn Fn(u64) -> bool>) -> bool {
+    protected.is_some_and(|check| plan.operations.iter().any(|op| check(op.pc)))
+}
+
 fn register_only(plan: &Plan) -> bool {
     plan.operations.iter().all(|op| crate::tier::register_only(op.rule.instruction))
 }
@@ -279,7 +284,7 @@ impl Code {
         let id = self.addresses.get(self.offset(pc)?)?;
         Some(&self.entries[id as usize].version.as_ref()?.plan)
     }
-    #[cfg(target_arch = "wasm32")]
+    #[cfg(any(target_arch = "wasm32", test))]
     pub(crate) fn enable_direct_loops(&mut self, resident_entries: bool) {
         self.direct_loops = true;
         self.resident_entries = resident_entries;
@@ -545,6 +550,7 @@ impl Code {
         index: &mut SpanIndex,
         single_mapping: bool,
         linked: bool,
+        protected: Option<&dyn Fn(u64) -> bool>,
     ) -> Option<Executed> {
         // One owner-local hint, not a second address index. A budget cut
         // can only select the exact successor in the same bound version.
@@ -579,6 +585,10 @@ impl Code {
             (c.entry, u64::from(delta) << 32 | u64::from(c.operation))
         };
         let v = self.entries[id as usize].version.as_ref().unwrap();
+        // The emitted plan may take nonmonotone control and batch laps.
+        // Reject an intersecting placement before handing it the CPU; the
+        // central dispatcher can still advance the unprotected next start.
+        if crosses_protected_start(&v.plan, protected) { return None; }
         if matches!(v.kernel,Some(SpanKernel::FloatTape(_))) && !memory.local_read_scope() {
             return None;
         }
@@ -679,6 +689,7 @@ impl Code {
         _: &mut SpanIndex,
         _: bool,
         _: bool,
+        _: Option<&dyn Fn(u64) -> bool>,
     ) -> Option<Executed> {
         None
     }

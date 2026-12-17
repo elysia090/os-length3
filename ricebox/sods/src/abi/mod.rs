@@ -93,6 +93,7 @@ fn run(
             Stop::Exit(_) => 1,
             Stop::Fault(_) => 2,
             Stop::Unsupported => 3,
+            Stop::CutRefused(_) => 12,
             Stop::TooLong => 4,
             Stop::Capacity => 5,
             Stop::Catalog => 11,
@@ -172,9 +173,20 @@ pub extern "C" fn sods_work(index: u32) -> u64 {
                 40..=44 => e.linked_work((index - 40) as usize),
 
                 46 => e.prepared_decodes(),
+                47 => e.entry_code.as_ref().map_or(0, |s| s.checked_calls),
+                48 => e.entry_code.as_ref().map_or(0, |s| s.checked_retired),
+                49 => e.entry_code.as_ref().map_or(0, |s| s.checked_exits),
+                50 => e.entry_code.as_ref().map_or(0, |s| s.other_span_retired),
                 _ => 0,
             })
             .unwrap_or(0)
+    })
+}
+#[unsafe(no_mangle)]
+pub extern "C" fn sods_cut_refusal() -> u32 {
+    CONTEXT.with_borrow(|c| match c.stop {
+        Some(Stop::CutRefused(reason)) => reason as u32,
+        _ => 0,
     })
 }
 #[unsafe(no_mangle)]

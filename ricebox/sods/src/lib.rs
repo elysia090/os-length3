@@ -2,6 +2,8 @@
 #[path = "cpu/fetch.rs"]
 mod fetch;
 pub mod cpu;
+mod compiler;
+mod verifieder;
 #[path = "cpu/decode.rs"]
 pub mod x86;
 

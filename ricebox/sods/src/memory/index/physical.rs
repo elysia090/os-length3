@@ -42,12 +42,14 @@ impl Line {
 }
 struct Frame {
     occupied: u64,
+    code_head: Id,
     lines: [Option<Box<Line>>; 64],
 }
 impl Frame {
     fn new() -> Self {
         Self {
             occupied: 0,
+            code_head: NONE,
             lines: std::array::from_fn(|_| None),
         }
     }
@@ -204,6 +206,23 @@ impl PhysicalIndex {
         self.classes[id].coverage = first;
         id
     }
+    #[cfg(any(target_arch = "wasm32", test))]
+    pub(super) fn code_head(&self, key: u32) -> Id {
+        self.frames.get(key).map_or(NONE, |frame| frame.code_head)
+    }
+
+    #[cfg(any(target_arch = "wasm32", test))]
+    pub(super) fn set_code_head(&mut self, key: u32, head: Id) {
+        if head != NONE {
+            self.frames.intern(key).code_head = head;
+        } else if let Some(frame) = self.frames.get_mut(key) {
+            frame.code_head = NONE;
+            if frame.occupied == 0 {
+                self.frames.remove(key);
+            }
+        }
+    }
+
     pub(super) fn watches_frame(&self, frame: u32) -> bool {
         self.frames.get(frame).is_some()
     }
@@ -228,7 +247,7 @@ impl PhysicalIndex {
             link = c.next_in_class;
         }
         debug_assert_eq!(link, NONE);
-        if frame.occupied == 0 {
+        if frame.occupied == 0 && frame.code_head == NONE {
             self.frames.remove(key);
         }
     }
@@ -243,6 +262,12 @@ impl PhysicalIndex {
         let Some(frame) = self.frames.get(interval.frame) else {
             return;
         };
+        // A code grant uses the coarser generation of its whole physical
+        // frame, while ordinary instruction placements keep byte precision.
+        // The same lookup reaches both, including a write through an alias.
+        if frame.code_head != NONE {
+            visit(frame.code_head);
+        }
         let first = u32::from(interval.start);
         let last = u32::from(interval.end) - 1;
         let mut lines = frame.occupied & bits(first / 64, last / 64);

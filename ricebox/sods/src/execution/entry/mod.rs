@@ -17,7 +17,7 @@ use std::collections::{BTreeMap, BTreeSet, VecDeque};
 #[cfg(any(test, target_arch = "wasm32"))]
 mod register_span;
 #[cfg(target_arch = "wasm32")]
-use register_span::RegisterSpans;
+use register_span::{Reached, RegisterSpans};
 #[path = "../../compiler/wasm/entry_latch.rs"]
 mod latch;
 mod carry;
@@ -538,6 +538,10 @@ pub(crate) struct Binding {
     pub enabled: bool,
     pub calls: u64,
     pub retired: u64,
+    pub checked_calls: u64,
+    pub checked_retired: u64,
+    pub checked_exits: u64,
+    pub other_span_retired: u64,
 }
 // Always prove the current owner's executable bytes. The proof ends at
 // the next control transfer, memory effect or host boundary.
@@ -574,6 +578,7 @@ impl Binding {
             enabled: false,
             calls: 0,
             retired: 0,
+            ..Self::default()
         })
     }
 
@@ -627,6 +632,7 @@ impl Binding {
             enabled: false,
             calls: 0,
             retired: 0,
+            ..Self::default()
         })
     }
     pub fn activate(&mut self, store: &mut RuleStore) -> bool {
@@ -776,7 +782,10 @@ impl Binding {
         }
         match self.continuation.as_ref()? {
             Continuation::FirstHost | Continuation::Pending(_) => None,
-            Continuation::Ready(prefix) => prefix.run(cpu, memory, left),
+            Continuation::Ready(prefix) => {
+                let funded = self.resident_budget(prefix, cpu.pc, left);
+                prefix.run(cpu, memory, funded)
+            },
         }
     }
 
@@ -790,19 +799,31 @@ impl Binding {
         }
     }
 
+    pub(crate) fn has_checked_cut(&self, pc: u64) -> bool {
+        #[cfg(target_arch = "wasm32")]
+        { self.enabled && self.spans.as_ref().is_some_and(|spans| spans.protects(pc)) }
+        #[cfg(not(target_arch = "wasm32"))]
+        { let _ = pc; false }
+    }
+
+    pub(crate) fn has_protected_starts(&self) -> bool {
+        #[cfg(target_arch = "wasm32")]
+        { self.enabled && self.spans.as_ref().is_some_and(RegisterSpans::has_protected) }
+        #[cfg(not(target_arch = "wasm32"))]
+        { false }
+    }
+
     #[cfg(target_arch = "wasm32")]
     pub(crate) fn remember_reached_span(
-        binding: &mut Option<Box<Self>>, memory: &Memory, pc: u64,
-        instruction: Instruction, work: &mut Work,
-    ) -> bool {
-        let Some(span) = register_span::Span::discover_reached(memory, pc, instruction, work) else { return false; };
+        binding: &mut Option<Box<Self>>, memory: &Memory, index: &mut crate::cache::SpanIndex, pc: u64,
+        instruction: Instruction, work: &mut Work, known: Option<(&RuleStore, u32)>, checked: bool,
+    ) -> Result<bool, crate::runtime::CutRefusal> {
+        if binding.as_ref().is_some_and(|entry| !entry.enabled) { return Ok(false); }
+        let Some(draft) = register_span::Span::discover(memory, pc, instruction, work, known)
+            else { return Ok(false); };
         let binding = binding.get_or_insert_with(|| Box::new(Self { enabled: true, ..Self::default() }));
-        if let Some(spans) = &mut binding.spans {
-            spans.remember_reached(span);
-        } else {
-            binding.spans = Some(RegisterSpans::reached(span));
-        }
-        true
+        binding.spans.get_or_insert_with(RegisterSpans::default).admit_mode(draft, memory, index, checked)?;
+        Ok(true)
     }
 
     pub(crate) fn host_next(&self, memory: &Memory, pc: u64) -> Option<u64> {
@@ -823,8 +844,19 @@ impl Binding {
         }
     }
 
+    fn resident_budget(&self, prefix: &resident::Prefix, pc: u64, left: u32) -> u32 {
+        #[cfg(target_arch = "wasm32")]
+        if let Some(spans) = self.spans.as_ref().filter(|spans| spans.has_protected()) {
+            return prefix.budget_before(pc, left, |first, last, step| spans.first_protected_on(first, last, step));
+        }
+        let _ = (prefix, pc);
+        left
+    }
+
     fn run_resident(&mut self, cpu: &mut Cpu, memory: &Memory, left: u32) -> Option<u32> {
-        let retired = self.resident.as_ref()?.run(cpu, memory, left)?;
+        let prefix = self.resident.as_ref()?;
+        let funded = self.resident_budget(prefix, cpu.pc, left);
+        let retired = prefix.run(cpu, memory, funded)?;
         self.calls += 1;
         self.retired += u64::from(retired);
         Some(left - retired)
@@ -841,38 +873,74 @@ impl Binding {
         &mut self,
         cpu: &mut Cpu,
         memory: &mut Memory,
+        index: &crate::cache::SpanIndex,
         left: u32,
         watch: bool,
         work: &mut Work,
         hot: &mut crate::hot::HotLoops,
-    ) -> Option<(u32, u64)> {
+    ) -> Result<Option<(u32, u64)>, crate::runtime::CutRefusal> {
         if !self.enabled || memory.is_external() {
-            return None;
+            return Ok(None);
+        }
+        #[cfg(target_arch = "wasm32")]
+        match self.spans.as_ref().and_then(|p| p.at(cpu.pc)) {
+            Some(Reached::Refused(reason)) => {
+                if !self.spans.as_ref().unwrap().owns_authority(memory, index) {
+                    return Err(crate::runtime::CutRefusal::Owner);
+                }
+                return Err(reason);
+            }
+            Some(Reached::Checked(cut)) => {
+                // A selected cut is never passed to a resident or region evaluator.
+                // Even an invalidated cut keeps its named stop at the exact PC.
+                let checked = cut.authorize(memory, index, cpu)?;
+                let applied = crate::runtime::affine_cut::publish(checked, cpu, left);
+                if applied.returned {
+                    hot.leave();
+                }
+                self.calls += 1;
+                self.retired += u64::from(applied.paid);
+                self.checked_calls += 1;
+                self.checked_retired += u64::from(applied.paid);
+                self.checked_exits += u64::from(applied.exit);
+                return Ok(Some((left - applied.paid, 0)));
+            }
+            _ => {}
         }
         if let Some(rest) = self.run_resident(cpu, memory, left) {
-            return Some((rest, 0));
+            return Ok(Some((rest, 0)));
         }
         if matches!(&self.continuation, Some(Continuation::Pending(_) | Continuation::Ready(_)))
             && let Some(rest) = self.run_continuation(cpu, memory, left, work)
         {
-            return Some((rest, 0));
+            return Ok(Some((rest, 0)));
         }
         #[cfg(target_arch = "wasm32")]
-        if let Some(span) = self.spans.as_ref().and_then(|p| p.at(cpu.pc)) {
-            let retired = span.run(cpu, memory, left, hot)?;
+        if let Some(spans) = &self.spans
+            && let Some(Reached::Other(span)) = spans.at(cpu.pc)
+        {
+            let Some(retired) = spans.run_other(span, cpu, memory, left, hot)? else { return Ok(None); };
             self.calls += 1;
             self.retired += u64::from(retired);
-            return Some((left - retired, 0));
+            self.other_span_retired += u64::from(retired);
+            return Ok(Some((left - retired, 0)));
         }
-        let id = self
-            .entries
-            .binary_search_by_key(&cpu.pc, |&(p, _)| p)
-            .ok()?;
+        let Ok(id) = self.entries.binary_search_by_key(&cpu.pc, |&(p, _)| p) else {
+            return Ok(None);
+        };
+        // A generated entry routes among these known operation starts.
+        // Until it can report a funded boundary internally, do not invoke
+        // a table containing a protected operation from another entry.
+        if self.has_protected_starts() && self.entries.iter().any(|&(pc, _)| self.has_checked_cut(pc)) {
+            return Ok(None);
+        }
         // Only register writes and checked RAM reads occur until the next
         // owner boundary. Calls, stores and syscalls always end the grant.
         // Static bytes never confer permission to execute a different map.
         for (start, bytes) in &self.ranges {
-            executable_bytes(memory, *start, bytes)?;
+            if executable_bytes(memory, *start, bytes).is_none() {
+                return Ok(None);
+            }
         }
         #[cfg(target_arch = "wasm32")]
         {
@@ -893,13 +961,14 @@ impl Binding {
             let f: Entry = unsafe { std::mem::transmute(self.first + slot) };
             let remaining = unsafe { f(&mut frame, left) };
             self.calls += 1;
-            self.retired += u64::from(left.checked_sub(remaining)?);
-            Some((remaining, frame.edge))
+            let Some(retired) = left.checked_sub(remaining) else { return Ok(None); };
+            self.retired += u64::from(retired);
+            Ok(Some((remaining, frame.edge)))
         }
         #[cfg(not(target_arch = "wasm32"))]
         {
-            let _ = (left, id, watch, hot);
-            None
+            let _ = (left, id, watch, hot, index);
+            Ok(None)
         }
     }
 }

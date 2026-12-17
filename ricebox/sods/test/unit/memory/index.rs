@@ -104,3 +104,32 @@ fn unobserved_write_batch_matches_every_byte_across_epoch_wrap() {
     assert_eq!(batched.work(), serial.work());
     assert_eq!(batched.get(first), None);
 }
+
+#[test]
+fn only_observed_changes_revoke_a_published_code_page() {
+    let mut ix = SpanIndex::new(3);
+    let code = ByteSource { frame: 7, mapping: 8, offset: 12 };
+    let other = ByteSource { frame: 9, mapping: 10, offset: 0 };
+    let first = ix.insert_code_page(0x100c, code).unwrap();
+    let second = ix.insert_code_page(0x2000, other).unwrap();
+    assert!(ix.insert_code_page(0x3000, code).is_none()); // leave an ordinary slot
+    for i in 0..32 {
+        let a = ix.insert(0x4000 + u64::from(i), i, &[code]).unwrap();
+        assert_eq!(ix.get(a), Some(i));
+        assert!(ix.get(first).is_some());
+        assert!(ix.get(second).is_some());
+    }
+    assert_eq!(ix.work().evictions, 31);
+    assert_eq!(ix.work().invalidated, 0);
+    // A real frame write invalidates the coarse lease even when it is
+    // outside the exact ordinary instruction. A remap revokes separately.
+    ix.write(code.frame, code.offset + 1, 1);
+    assert_eq!(ix.get(first), None);
+    assert_eq!(ix.pinned, 1);
+    assert!(ix.get(second).is_some());
+    ix.remap(other.mapping);
+    assert_eq!(ix.get(second), None);
+    assert_eq!(ix.pinned, 0);
+    assert_eq!(ix.work().invalidated, 2);
+    assert!(!ix.watches_frame(other.frame));
+}

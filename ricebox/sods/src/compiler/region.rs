@@ -339,6 +339,12 @@ impl Graph {
                 self.split(id);
             }
     }
+    #[cfg(target_arch = "wasm32")]
+    pub(crate) fn dependency_at(&self, id: NodeId, pc: u64) -> Option<SpanHandle> {
+        let node = self.nodes.get(id as usize)?;
+        (node.pc == pc).then_some(node.dependency)
+    }
+
     pub fn retired(&mut self, from: NodeId, to: u64) {
         let target = self.lookup(to);
         self.previous = Some((from, to, target.is_some()));

@@ -90,7 +90,8 @@ export async function runProcess(process: Engine,state: ObservedOwner | undefine
         continue;
       }
       if (stop.code === STOP_EXIT) return stop.exit;
-      throw new WebAssembly.RuntimeError(`guest execution stopped (${stop.code}) at 0x${stop.pc.toString(16)}`);
+      const reason = stop.cutRefusal ?? stop.code;
+      throw new WebAssembly.RuntimeError(`guest execution stopped (${reason}) at 0x${stop.pc.toString(16)}`);
     }
   } finally {
     process.releaseLearning();

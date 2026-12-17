@@ -9,6 +9,16 @@ use physical::{Interval, PhysicalIndex};
 const PAGE: usize = 4096;
 const MAX_INSTRUCTION: usize = 15;
 
+#[cfg(any(target_arch = "wasm32", test))]
+pub(crate) struct CodeIndexOwner(std::rc::Weak<()>);
+
+#[cfg(any(target_arch = "wasm32", test))]
+impl CodeIndexOwner {
+    pub(crate) fn matches(&self, index: &SpanIndex) -> bool {
+        index.code_owner.as_ref().is_some_and(|owner| self.0.as_ptr() == std::rc::Rc::as_ptr(owner))
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct SpanHandle {
     slot: u32,
@@ -25,6 +35,8 @@ pub struct ByteSource {
 enum Head {
     /// A class is physical geometry only. This placement keeps its own mapping.
     Physical(Id),
+    #[cfg(any(target_arch = "wasm32", test))]
+    CodeFrame(u32),
     Mapping(u32),
 }
 #[derive(Clone, Copy)]
@@ -38,6 +50,7 @@ struct Membership {
 struct Slot {
     generation: u32,
     live: bool,
+    pinned: bool,
     marked: u64,
     rule: u32,
     pc: u64,
@@ -68,7 +81,10 @@ pub struct InvalidationWork {
 /// physical membership per page. The worklist is sized at admission, not write.
 pub struct SpanIndex {
     slots: Vec<Slot>,
+    #[cfg(any(target_arch = "wasm32", test))]
+    code_owner: Option<std::rc::Rc<()>>,
     capacity: usize,
+    pinned: usize,
     free: Id,
     physical: PhysicalIndex,
     maps: Vec<Id>,
@@ -85,7 +101,10 @@ impl SpanIndex {
         assert!(capacity > 0 && capacity < u16::MAX as usize);
         Self {
             slots: Vec::new(),
+            #[cfg(any(target_arch = "wasm32", test))]
+            code_owner: None,
             capacity,
+            pinned: 0,
             free: NONE,
             physical: PhysicalIndex::default(),
             maps: Vec::new(),
@@ -169,6 +188,31 @@ impl SpanIndex {
         }
         self.insert_fragmented(pc, rule, bytes)
     }
+    /// Issue the stable subscription-store identity only when a cut needs it.
+    #[cfg(any(target_arch = "wasm32", test))]
+    pub(crate) fn code_owner(&mut self) -> CodeIndexOwner {
+        CodeIndexOwner(std::rc::Rc::downgrade(self.code_owner.get_or_insert_with(|| std::rc::Rc::new(()))))
+    }
+
+    /// One generation receipt for a source page. Physical frame writes
+    /// revoke it even through an alias; mapping changes revoke it even if
+    /// the new mapping contains identical bytes. No per-byte memberships.
+    #[cfg(any(target_arch = "wasm32", test))]
+    pub(crate) fn insert_code_page(&mut self, pc: u64, first: ByteSource) -> Option<SpanHandle> {
+        // A published cut needs durable authority. Reserve one slot for
+        // ordinary placement progress, and never evict to acquire a lease.
+        if self.pinned >= self.capacity - 1 || self.free == NONE && self.slots.len() == self.capacity {
+            return None;
+        }
+        let (id, generation) = self.new_slot(pc, u32::MAX)?;
+        self.slots[id as usize].pinned = true;
+        self.pinned += 1;
+        self.subscribe_map(id, first.mapping);
+        self.subscribe(id, Head::CodeFrame(first.frame));
+        self.logical_memberships += 2;
+        Some(SpanHandle { slot: id, generation })
+    }
+
     #[inline]
     fn insert_contiguous(&mut self, pc: u64, rule: u32, first: ByteSource, len: u8) -> Option<SpanHandle> {
         let (id, generation) = self.new_slot(pc, rule)?;
@@ -250,14 +294,14 @@ impl SpanIndex {
             if self.slots.len() == self.slots.capacity() {
                 self.grow_placement_buffers();
             }
-            self.slots.push(Slot { generation: 1, live: true, marked: 0, rule, pc, first: NONE });
+            self.slots.push(Slot { generation: 1, live: true, pinned: false, marked: 0, rule, pc, first: NONE });
             return Some((id, 1));
         }
         let id = self.free;
         let slot = &mut self.slots[id as usize];
         let generation = slot.generation.checked_add(1)?;
         self.free = slot.first;
-        *slot = Slot { generation, live: true, marked: 0, rule, pc, first: NONE };
+        *slot = Slot { generation, live: true, pinned: false, marked: 0, rule, pc, first: NONE };
         Some((id, generation))
     }
 
@@ -279,7 +323,7 @@ impl SpanIndex {
             for _ in 0..self.slots.len() {
                 let i = self.next_victim;
                 self.next_victim = (i + 1) % self.slots.len();
-                if self.slots[i].live {
+                if self.slots[i].live && !self.slots[i].pinned {
                     victim = Some(i as Id);
                     break;
                 }
@@ -292,12 +336,16 @@ impl SpanIndex {
     fn head(&self, h: Head) -> Id {
         match h {
             Head::Physical(class) => self.physical.head(class),
+            #[cfg(any(target_arch = "wasm32", test))]
+            Head::CodeFrame(frame) => self.physical.code_head(frame),
             Head::Mapping(m) => self.maps[m as usize],
         }
     }
     fn set_head(&mut self, h: Head, id: Id) {
         match h {
             Head::Physical(class) => self.physical.set_head(class, id),
+            #[cfg(any(target_arch = "wasm32", test))]
+            Head::CodeFrame(frame) => self.physical.set_code_head(frame, id),
             Head::Mapping(m) => self.maps[m as usize] = id,
         }
     }
@@ -333,17 +381,21 @@ impl SpanIndex {
             if link.next != NONE {
                 self.members[link.next].previous = link.previous;
             }
-            match link.head {
-                Head::Physical(class) => {
-                    let r = self.physical.interval(class);
-                    self.logical_memberships -= usize::from(r.end - r.start);
-                    self.physical.release_if_empty(class);
-                }
-                Head::Mapping(_) => self.logical_memberships -= 1,
+            if let Head::Physical(class) = link.head {
+                let r = self.physical.interval(class);
+                self.logical_memberships -= usize::from(r.end - r.start);
+                self.physical.release_if_empty(class);
+            } else {
+                self.logical_memberships -= 1;
             }
             id = link.next_in_slot;
         }
         let s = &mut self.slots[slot as usize];
+        if s.pinned {
+            debug_assert!(!eviction);
+            s.pinned = false;
+            self.pinned -= 1;
+        }
         s.live = false;
         s.first = NONE;
         if s.generation != u32::MAX {

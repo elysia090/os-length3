@@ -190,3 +190,24 @@ fn closed_handoff_ticket_preserves_source_authority_until_install() {
     assert!(!code.ready(0x20, &index, &memory));
     assert!(!code.ready(0x30, &index, &memory));
 }
+
+#[test]
+fn a_compiled_footprint_checks_nonmonotone_member_starts_not_external_targets() {
+    let outside = Target::Outside(Exit { pc: 0x18, kind: ExitKind::Cold });
+    let plan = Plan {
+        entry: 0x40,
+        operations: vec![
+            Operation { pc: 0x40, rule: Rule::new(Instruction::Jump(-34), 2),
+                taken: Target::Inside(1), fallthrough: outside },
+            Operation { pc: 0x20, rule: Rule::new(Instruction::Nop, 1),
+                taken: Target::Inside(2), fallthrough: Target::Inside(2) },
+            Operation { pc: 0x21, rule: Rule::new(Instruction::Jump(-11), 2),
+                taken: outside, fallthrough: outside },
+        ],
+        dependencies: Vec::new(),
+        handoffs: 0,
+    };
+    assert!(!crosses_protected_start(&plan, None));
+    assert!(crosses_protected_start(&plan, Some(&|pc| pc == 0x20)));
+    assert!(!crosses_protected_start(&plan, Some(&|pc| matches!(pc, 0x18 | 0x22))));
+}

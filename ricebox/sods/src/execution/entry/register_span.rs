@@ -3,9 +3,69 @@
 //! arrival as a separate prefix. A real taken edge can continue in place.
 use super::{*, carry::{CarrySource, CarryWord}};
 use crate::hot::HotLoops;
+#[cfg(any(target_arch = "wasm32", test))]
+use crate::{
+    cache::{CodeIndexOwner, SpanIndex},
+    compiler::affine_cut::Countdown,
+    inline::InlineBuf,
+    memory::CodeOwner,
+    rule::EntryDecode,
+    runtime::CutRefusal,
+    verifieder::cut::{CheckedCut, CutMeaning},
+};
 
+pub(super) enum Reached<'a> {
+    Checked(&'a CheckedCut),
+    Refused(CutRefusal),
+    Other(&'a Span),
+}
+
+#[derive(Default)]
 pub(super) struct RegisterSpans {
-    spans: Vec<Span>,
+    // Half-open intervals are disjoint. Keep refused exact PCs separate;
+    // a refusal in the middle of an instruction must not spoil a floor lookup.
+    checked: Vec<CheckedCut>,
+    refused: BTreeMap<u64, CutRefusal>,
+    refused_owner: Option<(CodeOwner, CodeIndexOwner)>,
+    other: Vec<Span>,
+}
+
+pub(super) struct Draft {
+    span: Span,
+    first: EntryDecode,
+    uniform: bool,
+    tail: Option<Tail>,
+}
+
+struct Tail {
+    source: [EntryDecode; 2],
+    indirect: Option<(u64, RuleRecord)>,
+    clock: Countdown,
+    backedge: Backedge,
+    exit: u64,
+}
+
+impl Tail {
+    fn records(&self) -> impl Iterator<Item = (u64, &RuleRecord)> {
+        self.source.iter().map(|decoded| (decoded.pc(), decoded.record()))
+            .chain(self.indirect.iter().map(|(pc, jump)| (*pc, jump)))
+    }
+
+    fn permits(&self, memory: &Memory) -> bool {
+        let address = memory.address_view();
+        let first = self.source[0].pc();
+        let (last, record) = self.indirect.as_ref().map_or_else(
+            || (self.source[1].pc(), self.source[1].record()), |(pc, record)| (*pc, record),
+        );
+        let len = last - first + u64::from(record.rule.length);
+        address.resolve(first, len, crate::memory::EXECUTE).is_some() || self.records().all(|(pc, record)| {
+            let length = u64::from(record.rule.length);
+            // Same per-byte authority in a fragmented logical mapping,
+            // but ordinary contiguous instructions need only one lookup.
+            address.resolve(pc, length, crate::memory::EXECUTE).is_some()
+                || (0..length).all(|n| address.resolve(pc + n, 1, crate::memory::EXECUTE).is_some())
+        })
+    }
 }
 
 pub(super) struct Span {
@@ -13,9 +73,9 @@ pub(super) struct Span {
     register: Register,
     width: Width,
     bytes: Vec<u8>,
-    cuts: Vec<Cut>,
+    cuts: InlineBuf<Cut, 2>,
     starts: u32,
-    runs: Vec<Run>,
+    runs: InlineBuf<Run, 1>,
     reads_carry: bool,
     latch: Option<Latch>,
 }
@@ -68,23 +128,136 @@ fn shape(instruction: Instruction) -> Option<(Alu, Width, Register, Operand)> {
 }
 
 impl RegisterSpans {
-    pub(super) fn remember_reached(&mut self, span: Span) {
-        let at = self.spans.partition_point(|s| s.head < span.head);
-        if self.spans.get(at).is_some_and(|s| s.head == span.head) {
-            self.spans[at] = span;
+    pub(super) fn owns_authority(&self, memory: &Memory, index: &SpanIndex) -> bool {
+        if let Some(cut) = self.checked.first() {
+            cut.belongs_to(memory, index)
         } else {
-            self.spans.insert(at, span);
+            self.refused_owner.as_ref().is_none_or(|(owner, receipt)| owner.matches(memory) && receipt.matches(index))
         }
     }
 
-    pub(super) fn reached(span: Span) -> Self {
-        Self { spans: vec![span] }
+    #[cfg(test)]
+    pub(super) fn admit(&mut self, draft: Draft, memory: &Memory, index: &mut SpanIndex) -> Result<(), CutRefusal> {
+        self.admit_mode(draft, memory, index, true)
     }
 
-    pub(super) fn at(&self, pc: u64) -> Option<&Span> {
-        let index = self.spans.partition_point(|s| s.head <= pc).checked_sub(1)?;
-        let span = &self.spans[index];
-        (pc < span.end()?).then_some(span)
+    pub(super) fn admit_mode(&mut self, mut draft: Draft, memory: &Memory, index: &mut SpanIndex, checked: bool)
+        -> Result<(), CutRefusal>
+    {
+        if !self.owns_authority(memory, index) { return Err(CutRefusal::Owner); }
+        let pc = draft.span.head;
+        if let Some(&reason) = self.refused.get(&pc) { return Err(reason); }
+        let tail = draft.tail.take().filter(|tail| tail.permits(memory));
+        if checked && draft.uniform && draft.span.runs.len() == 1
+            && let Some(tail) = tail.as_ref().filter(|tail| matches!(tail.backedge, Backedge::Direct))
+        {
+            let source = [&draft.first, &tail.source[0], &tail.source[1]];
+            let meaning = match CutMeaning::from_decoded(draft.span.starts, source) {
+                Ok(meaning) => meaning,
+                Err(reason) => return Err(self.refuse(pc, reason, memory, index)),
+            };
+            if let Some(meaning) = meaning {
+                if meaning.head() != pc {
+                    return Err(self.refuse(pc, CutRefusal::Meaning, memory, index));
+                }
+                // Only the neighbors can intersect a new half-open range.
+                // An exact refused waypoint cannot be swallowed by it either.
+                let at = self.checked.partition_point(|cut| cut.head() < pc);
+                if at.checked_sub(1).is_some_and(|prior| self.checked[prior].end() > pc)
+                    || self.checked.get(at).is_some_and(|next| next.head() < meaning.exit())
+                    || !self.refused.is_empty() && self.refused.range(pc..meaning.exit()).next().is_some()
+                {
+                    return Err(self.refuse(pc, CutRefusal::Overlap, memory, index));
+                }
+                let cut = match meaning.bind(draft.span.bytes, memory, index) {
+                    Ok(cut) => cut,
+                    Err(reason) => return Err(self.refuse(pc, reason, memory, index)),
+                };
+                if self.checked.is_empty() { self.checked = vec![cut]; }
+                else { self.checked.insert(at, cut); }
+                return Ok(());
+            }
+        }
+        let mut span = draft.span;
+        if let Some(tail) = &tail { span.append_latch(tail); }
+        let at = self.other.partition_point(|prior| prior.head < pc);
+        if self.other.get(at).is_some_and(|prior| prior.head == pc) { self.other[at] = span; }
+        else if self.other.is_empty() { self.other = vec![span]; }
+        else { self.other.insert(at, span); }
+        Ok(())
+    }
+
+    fn refuse(&mut self, pc: u64, reason: CutRefusal, memory: &Memory, index: &mut SpanIndex) -> CutRefusal {
+        // An already selected checked start is not a second admission.
+        if self.checked_at(pc).is_none() {
+            if self.checked.is_empty() && self.refused_owner.is_none() {
+                self.refused_owner = Some((memory.code_owner(), index.code_owner()));
+            }
+            self.refused.insert(pc, reason);
+        }
+        reason
+    }
+
+    pub(super) fn has_protected(&self) -> bool {
+        !self.checked.is_empty() || !self.refused.is_empty()
+    }
+
+    pub(super) fn first_protected_on(&self, first: u64, last: u64, step: u64) -> Option<u64> {
+        if first > last { return None; }
+        let i = self.checked.partition_point(|cut| cut.end() <= first);
+        let checked = self.checked[i..].iter().take_while(|cut| cut.head() <= last)
+            .find_map(|cut| cut.first_on(first, last, step));
+        let refused = self.refused.range(first..=last).map(|(&pc, _)| pc)
+            .find(|pc| (pc - first) % step == 0);
+        checked.into_iter().chain(refused).min()
+    }
+
+    pub(super) fn run_other(&self, span: &Span, cpu: &mut Cpu, memory: &Memory, budget: u32, hot: &mut HotLoops)
+        -> Result<Option<u32>, CutRefusal>
+    {
+        if budget == 0 { return Ok(None); }
+        let mut funded = budget;
+        if self.has_protected() {
+            let Some(at) = span.ordinal(cpu.pc) else { return Ok(None); };
+            if let Some(cut) = span.first_protected_from(self, at) {
+                if cut == at { return Err(CutRefusal::Entry); }
+                funded = funded.min(cut - at);
+            } else if span.latch.is_some() && at != 0 && span.first_protected_from(self, 0).is_some() {
+                // This suffix has no boundary, but a taken backedge may
+                // reach one in the next lap. Pay only the actual first suffix
+                // and let the dispatcher handle exit versus return.
+                funded = funded.min(span.starts - at);
+            }
+        }
+        Ok(span.run(cpu, memory, funded, hot))
+    }
+
+    fn checked_at(&self, pc: u64) -> Option<&CheckedCut> {
+        let i = self.checked.partition_point(|cut| cut.head() <= pc).checked_sub(1)?;
+        let cut = &self.checked[i];
+        cut.contains_start(pc).then_some(cut)
+    }
+
+    pub(super) fn protects(&self, pc: u64) -> bool {
+        self.checked_at(pc).is_some() || self.refused.contains_key(&pc)
+    }
+
+    pub(super) fn at(&self, pc: u64) -> Option<Reached<'_>> {
+        if let Some(cut) = self.checked_at(pc) { return Some(Reached::Checked(cut)); }
+        if let Some(&reason) = self.refused.get(&pc) { return Some(Reached::Refused(reason)); }
+        let i = self.other.partition_point(|span| span.head <= pc).checked_sub(1)?;
+        let span = &self.other[i];
+        span.end().is_some_and(|end| pc < end).then_some(Reached::Other(span))
+    }
+}
+
+impl Draft {
+    #[cfg(test)]
+    fn legacy(mut self, memory: &Memory) -> Span {
+        if let Some(tail) = self.tail.filter(|tail| tail.permits(memory)) {
+            self.span.append_latch(&tail);
+        }
+        self.span
     }
 }
 
@@ -116,6 +289,22 @@ impl Span {
         self.head + u64::from(cut.byte + (ordinal - cut.ordinal) * cut.width)
     }
 
+    fn first_protected_from(&self, directory: &RegisterSpans, begin: u32) -> Option<u32> {
+        for (i, run) in self.cuts.iter().enumerate() {
+            let until = self.cuts.get(i + 1).map_or(self.starts, |next| next.ordinal);
+            let at = begin.max(run.ordinal);
+            if at >= until { continue; }
+            let step = u64::from(run.width);
+            let base = self.head + u64::from(run.byte);
+            let first = base + u64::from(at - run.ordinal) * step;
+            let last = base + u64::from(until - run.ordinal - 1) * step;
+            if let Some(pc) = directory.first_protected_on(first, last, step) {
+                return Some(at + ((pc - first) / step) as u32);
+            }
+        }
+        None
+    }
+
     fn push(&mut self, record: &RuleRecord, op: Alu, source: Operand, bytes: Option<&[u8]>) {
         self.record(record, bytes.unwrap_or(record.bytes.as_slice()));
         let end = self.starts;
@@ -133,15 +322,18 @@ impl Span {
         self.runs.push(Run { end, op, source, next_reads_carry: false });
     }
 
-    fn append_latch(
-        &mut self, memory: &Memory, dec_pc: u64, dec: RuleRecord, work: &mut Work,
-    ) -> Option<()> {
-        let Instruction::Alu(Alu::Dec, width @ (Width::Qword | Width::Dword),
-            Operand::Register(counter), Operand::Immediate(1)) = dec.rule.instruction else { return None };
-        if counter.high || self.register.index == counter.index { return None; }
+    fn observe_latch(
+        &self, memory: &Memory, dec_proof: EntryDecode, work: &mut Work,
+    ) -> Option<Tail> {
+        let dec_pc = dec_proof.pc();
+        let dec = dec_proof.record();
+        let clock = Countdown::from_decoded(dec.rule.instruction)?;
+        let counter = clock.register;
+        if self.register.index == counter.index { return None; }
 
         let branch_pc = dec_pc.checked_add(u64::from(dec.rule.length))?;
-        let branch = crate::rule::decode_for_entry(memory, branch_pc, work).ok()?;
+        let branch_proof = EntryDecode::read(memory, branch_pc, work).ok()?;
+        let branch = branch_proof.record();
         let next = branch_pc.checked_add(u64::from(branch.rule.length))?;
         let (backedge, exit, end, indirect) = match branch.rule.instruction {
             Instruction::Branch(5, displacement)
@@ -161,54 +353,76 @@ impl Span {
             _ => return None,
         };
         u32::try_from(end.checked_sub(self.head)?).ok()?;
-        let records = [(dec_pc, dec), (branch_pc, branch)].into_iter().chain(indirect);
-        let address = memory.address_view();
-        if !records.clone().all(|(pc, record)| {
-            let bytes = record.bytes.as_slice();
-            executable_bytes(memory, pc, bytes).is_some()
-                && (0..bytes.len()).all(|n| address.resolve(pc + n as u64, 1, crate::memory::EXECUTE).is_some())
-        }) {
-            return None;
-        }
+        Some(Tail {
+            source: [dec_proof, branch_proof], indirect, clock,
+            backedge, exit,
+        })
+    }
 
-        for (_, record) in records {
-            self.record(&record, record.bytes.as_slice());
+    fn append_latch(&mut self, tail: &Tail) {
+        for (_, record) in tail.records() {
+            self.record(record, record.bytes.as_slice());
         }
+        let counter = tail.clock.register;
+        let width = tail.clock.width;
         let payload = (!self.reads_carry)
             .then(|| LapEffect::compose(&self.runs, self.width)).flatten();
         // DEC preserves CF. A single stable arithmetic run can therefore
         // advance the same (word, CF) across completed laps.
         let fold_carry = self.reads_carry && matches!(
             self.runs.as_slice(), [run] if run.source != Operand::Register(counter));
-        self.latch = Some(Latch { counter, width, backedge, exit, payload, fold_carry });
-        Some(())
+        self.latch = Some(Latch { counter, width, backedge: tail.backedge, exit: tail.exit, payload, fold_carry });
     }
 
     /// The owner reached this exact PC. Equal instruction bytes can prove a
     /// real contiguous arithmetic run without building an entry graph. Never
     /// infer the next operation from a label or an unchecked executable page.
+    #[cfg(test)]
+    pub(super) fn discover_reached(memory: &Memory, head: u64, instruction: Instruction, work: &mut Work) -> Option<Self> {
+        Self::discover(memory, head, instruction, work, None).map(|draft| draft.legacy(memory))
+    }
+
     #[cold]
     #[inline(never)]
-    pub(super) fn discover_reached(memory: &Memory, head: u64, instruction: Instruction, work: &mut Work) -> Option<Self> {
+    pub(super) fn discover(
+        memory: &Memory, head: u64, instruction: Instruction, work: &mut Work,
+        known: Option<(&RuleStore, u32)>,
+    ) -> Option<Draft> {
         let (_, width, register, _) = shape(instruction)?;
+        // Reuse the exact local decode just performed by the common root.
+        // The token is a statement about bytes; its current source and
+        // permissions must still match and the verifier will attest all pages.
+        let mut head_decode = known.and_then(|(store, id)| {
+            let witness = store.local_decode(head, id)?;
+            let (page, _) = memory.fetch_slice(head).ok()??;
+            page.starts_with(witness.record().bytes.as_slice()).then_some((witness, page))
+        });
         let mut span = Self {
-            head, register, width, bytes: Vec::new(), cuts: Vec::new(), starts: 0,
-            runs: Vec::new(), reads_carry: false, latch: None,
+            head, register, width, bytes: Vec::new(), cuts: InlineBuf::default(), starts: 0,
+            runs: InlineBuf::default(), reads_carry: false, latch: None,
         };
         let address = memory.address_view();
         let mut pc = head;
         let mut tail = None;
+        let mut first: Option<EntryDecode> = None;
+        let mut uniform = true;
         loop {
-            let Ok(record) = crate::rule::decode_for_entry(memory, pc, work) else { break; };
+            let (decoded, first_page) = if let Some((witness, page)) = head_decode.take() {
+                (witness, Some(page))
+            } else {
+                let Ok(decoded) = EntryDecode::read(memory, pc, work) else { break; };
+                (decoded, None)
+            };
+            let record = decoded.record();
             let Some((op, w, dst, src)) = shape(record.rule.instruction) else {
-                tail = Some((pc,record));
+                tail = Some(decoded);
                 break;
             };
             if w != width || dst != register {
                 break;
             }
             let len = usize::from(record.rule.length);
-            let (page, _) = memory.fetch_slice(pc).ok()??;
+            let page = if let Some(page) = first_page { page } else { memory.fetch_slice(pc).ok()??.0 };
             let mut count = 1;
             if page.get(len..).is_some_and(|rest| rest.starts_with(record.bytes.as_slice())) {
                 count = resident::repeat_count(page, len);
@@ -224,14 +438,21 @@ impl Span {
             }
             work.fetched += (size - len) as u64;
             work.rule_hits += (count - 1) as u64;
-            span.push(&record, op, src, (count > 1).then(|| &page[..size]));
+            // The scanner already proved every byte within the repeated
+            // run. Compare its representative exactly once at each seam.
+            uniform &= first.as_ref().is_none_or(|initial| initial.record().bytes == record.bytes);
+            if pc == head {
+                // This exact run needs its bytes once, followed by the
+                // short control tail. Avoid copying the whole run to grow.
+                span.bytes.reserve_exact(size + 3 * 15);
+            }
+            span.push(record, op, src, (count > 1).then(|| &page[..size]));
+            if pc == head { first = Some(decoded); }
             pc = pc.checked_add(size as u64)?;
         }
-        if span.starts == 0 { return None; }
-        if let Some((pc, record)) = tail {
-            let _ = span.append_latch(memory, pc, record, work);
-        }
-        Some(span)
+        let first = first?;
+        let tail = tail.and_then(|tail| span.observe_latch(memory, tail, work));
+        Some(Draft { span, first, uniform, tail })
     }
 
     // Sources other than the destination are unchanged inside one payload.

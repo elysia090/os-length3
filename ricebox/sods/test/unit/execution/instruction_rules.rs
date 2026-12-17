@@ -64,6 +64,10 @@ fn first_five_build_24_inline_nodes_and_imported_and_decoded_ids_match() {
         assert_eq!(b.learn_id(parsed),Some(r.id));
         let rr = resolve(&mut b,&memory,pc,&mut wb);
         assert_eq!((rr.id,rr.length,rr.sources,rr.contiguous),(r.id,r.length,r.sources,true));
+        let witness = a.local_decode(pc, r.id).unwrap();
+        assert_eq!(witness.pc(), pc);
+        assert_eq!(witness.record(), &record);
+        assert!(b.local_decode(pc, rr.id).is_none(), "an imported rule is not a decoder witness");
     }
     assert_eq!(a.nodes.len(),24);assert_eq!(a.rules.len(),5);assert!(a.many_edges.is_empty());
     assert_eq!(a.root,b.root);assert_eq!(a.root.iter().filter(|&&i|i!=0).count(),5);

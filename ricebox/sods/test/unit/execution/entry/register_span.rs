@@ -10,7 +10,7 @@ use crate::{
 const PROGRAM: [u8; 12] = [0x83,0xc0,1, 0x83,0xc0,1, 0xff,0xc9, 0x74,2, 0xff,0xe2];
 const ENTRY: u64 = 0x2000 - 11;
 
-fn fixture() -> (Memory, SpanIndex, RegisterSpans, HotLoops, Cpu) {
+fn fixture() -> (Memory, SpanIndex, Span, HotLoops, Cpu) {
     let mut memory = Memory::default();
     let mut index = SpanIndex::new(8);
     let mut page = [0u8; PAGE];
@@ -26,18 +26,16 @@ fn fixture() -> (Memory, SpanIndex, RegisterSpans, HotLoops, Cpu) {
     let span = Span::discover_reached(&memory, ENTRY, at, &mut work).unwrap();
     assert_eq!(span.starts, 5);
     assert_eq!(span.bytes, PROGRAM);
-    let spans = RegisterSpans::reached(span);
     let mut cpu = Cpu { pc: ENTRY, ..Cpu::default() };
     cpu.registers[0] = u64::MAX - 1;
     cpu.registers[1] = 0x7abc_0000_0000_0003;
     cpu.registers[2] = ENTRY;
-    (memory, index, spans, HotLoops::new(0x1000, 3 * PAGE as u32), cpu)
+    (memory, index, span, HotLoops::new(0x1000, 3 * PAGE as u32), cpu)
 }
 
 #[test]
 fn all_cuts_preserve_the_last_producer_and_the_exact_terminal_cost() {
-    let (memory, _, spans, mut hot, cpu) = fixture();
-    let span = spans.at(ENTRY).unwrap();
+    let (memory, _, span, mut hot, cpu) = fixture();
     for first in 0..=14 {
         let mut state = cpu.clone();
         assert_eq!(span.run(&mut state, &memory, first, &mut hot).unwrap_or(0), first);
@@ -62,8 +60,7 @@ fn all_cuts_preserve_the_last_producer_and_the_exact_terminal_cost() {
 
 #[test]
 fn stale_or_unexecutable_tail_never_publishes_a_partial_result() {
-    let (mut memory, mut index, spans, mut hot, mut cpu) = fixture();
-    let span = spans.at(ENTRY).unwrap();
+    let (mut memory, mut index, span, mut hot, mut cpu) = fixture();
     assert_eq!(span.run(&mut cpu, &memory, 5, &mut hot), Some(5));
     let saved = cpu.clone();
     memory.protect(0x2000, READ, &mut index).unwrap();
@@ -83,8 +80,7 @@ fn stale_or_unexecutable_tail_never_publishes_a_partial_result() {
 
 #[test]
 fn counter_wrap_and_retargeting_respect_control_boundaries() {
-    let (memory, _, spans, mut hot, mut cpu) = fixture();
-    let span = spans.at(ENTRY).unwrap();
+    let (memory, _, span, mut hot, mut cpu) = fixture();
     cpu.registers[1] = 0;
     assert_eq!(span.run(&mut cpu, &memory, 10, &mut hot), Some(10));
     assert_eq!(cpu.registers[1], 0xffff_fffe);
@@ -135,8 +131,7 @@ fn page_runs_recover_every_guest_pc_beyond_a_sixteen_bit_offset() {
 
 #[test]
 fn a_side_target_is_not_erased_by_the_first_record_of_a_run() {
-    let (memory, _, spans, mut hot, mut cpu) = fixture();
-    let span = spans.at(ENTRY + 3).unwrap();
+    let (memory, _, span, mut hot, mut cpu) = fixture();
     assert_eq!(span.ordinal(ENTRY + 3), Some(1));
     assert_eq!(span.ordinal(ENTRY + 4), None);
     cpu.pc = ENTRY + 3;
@@ -404,4 +399,261 @@ fn a_taken_edge_before_the_first_dec_preserves_a_wide_carry_input() {
             }
         }
     }
+}
+
+#[test]
+fn an_overlapping_ordinary_span_cannot_supersede_a_checked_cut() {
+    let (memory, first, _) = closed_payload(&[&[0x83, 0xc0, 3][..]; 4], Width::Dword, true);
+    let head = first.head;
+    let later = head + 3;
+    let mut work = Work::default();
+    let instruction = decode_for_entry(&memory, later, &mut work).unwrap().rule.instruction;
+    let inner = Span::discover(&memory, later, instruction, &mut work, None).unwrap();
+    // Its back edge targets the outer head, not its own start.
+    let mut index = SpanIndex::new(8);
+    let mut reached = RegisterSpans::default();
+    reached.admit(inner, &memory, &mut index).unwrap();
+    assert!(matches!(reached.at(later), Some(Reached::Other(_))));
+    let instruction = decode_for_entry(&memory, head, &mut work).unwrap().rule.instruction;
+    let first = Span::discover(&memory, head, instruction, &mut work, None).unwrap();
+    reached.admit(first, &memory, &mut index).unwrap();
+    assert!(matches!(reached.at(later), Some(Reached::Checked(_))));
+    assert!(reached.at(later + 1).is_some_and(|span| matches!(span, Reached::Other(_))));
+}
+
+#[test]
+fn equal_semantics_do_not_mask_a_different_encoding_at_a_run_seam() {
+    let bytes: [&[u8]; 4] = [
+        &[0x48, 0x83, 0xe8, 3], &[0x48, 0x83, 0xe8, 3],
+        // REX.X here changes no register form, but the exact bytes differ.
+        &[0x4a, 0x83, 0xe8, 3], &[0x48, 0x83, 0xe8, 3],
+    ];
+    let (memory, ordinary, end) = closed_payload(&bytes, Width::Qword, true);
+    let head = ordinary.head;
+    let mut work = Work::default();
+    let first = decode_for_entry(&memory, head, &mut work).unwrap();
+    let other = decode_for_entry(&memory, head + 8, &mut work).unwrap();
+    assert_eq!(first.rule, other.rule);
+    assert_ne!(first.bytes, other.bytes);
+    let draft = Span::discover(&memory, head, first.rule.instruction, &mut work, None).unwrap();
+    assert!(!draft.uniform);
+    let mut index = SpanIndex::new(8);
+    let mut registry = RegisterSpans::default();
+    registry.admit(draft, &memory, &mut index).unwrap();
+    let Some(Reached::Other(span)) = registry.at(head) else {
+        panic!("a source seam must not manufacture equal encodings");
+    };
+    assert_eq!(span.bytes, ordinary.bytes);
+    assert_eq!(span.end(), Some(end));
+    assert_eq!(index.live(), 0);
+}
+
+#[test]
+fn the_local_seed_eliminates_one_decode_but_cannot_authorize_changed_bytes() {
+    let code = &[0x83, 0xc0, 3][..];
+    let (mut memory, span, _) = closed_payload(&[code, code], Width::Dword, true);
+    let head = span.head;
+    let mut rules = RuleStore::default();
+    let mut warm = Work::default();
+    let resolved = rules.resolve(&memory, head, &mut warm).unwrap();
+    let meaning = rules.rule(resolved.id).instruction;
+    let known = Some((&rules, resolved.id));
+    let mut direct = Work::default();
+    let old = Span::discover(&memory, head, meaning, &mut direct, None).unwrap();
+    let mut reused = Work::default();
+    let new = Span::discover(&memory, head, meaning, &mut reused, known).unwrap();
+    assert_eq!(new.first.record(), old.first.record());
+    assert_eq!(new.span.bytes, old.span.bytes);
+    assert_eq!(new.span.starts, old.span.starts);
+    assert_eq!(direct.decoded, reused.decoded + 1);
+    assert_eq!(direct.fetched, reused.fetched + code.len() as u64);
+
+    let mut index = SpanIndex::new(8);
+    memory.protect(head, READ | WRITE | EXECUTE, &mut index).unwrap();
+    memory.write(head + 2, 1, 4, &mut index).unwrap();
+    memory.write(head + 5, 1, 4, &mut index).unwrap();
+    let mut later = Work::default();
+    let changed = Span::discover(&memory, head, meaning, &mut later, known).unwrap();
+    assert_eq!(changed.first.record().bytes.as_slice(), [0x83, 0xc0, 4]);
+    assert_eq!(later.decoded, direct.decoded);
+    let mut registry = RegisterSpans::default();
+    registry.admit(changed, &memory, &mut index).unwrap();
+    let Some(Reached::Checked(cut)) = registry.at(head) else {
+        panic!("the new bytes must re-enter through the same proof");
+    };
+    let mut cpu = Cpu { pc: head, ..Cpu::default() };
+    let authorization = cut.authorize(&memory, &index, &cpu).unwrap();
+    assert_eq!(crate::runtime::affine_cut::publish(authorization, &mut cpu, 1).paid, 1);
+    assert_eq!(cpu.registers[0], 4);
+}
+
+#[test]
+fn overlapping_checked_streams_refuse_without_shadowing_or_subscribing() {
+    // Two independently valid instruction streams with intersecting byte
+    // intervals and different actual starts. Their state is register-only.
+    const BASE: u64 = 0x4000;
+    const SOURCE: &[u8] = &[
+        0x83, 0xc0, 5, 0x83, 0xc0, 5, 0xff, 0xc9, 0x75, 0xf6,
+        0x05, 0xff, 0xc9, 0x75, 0xf6, 0xff, 0xca, 0x75, 0xf2,
+    ];
+    fn owner() -> (Memory, SpanIndex) {
+        let mut m = Memory::default();
+        let mut ix = SpanIndex::new(16);
+        let backing = m.new_frame(SOURCE);
+        m.map(BASE, backing, READ | EXECUTE, &mut ix).unwrap();
+        m.address_range(BASE, PAGE as u64);
+        (m, ix)
+    }
+    fn draft(m: &Memory, pc: u64) -> Draft {
+        let mut work = Work::default();
+        let op = decode_for_entry(m, pc, &mut work).unwrap().rule.instruction;
+        Span::discover(m, pc, op, &mut work, None).unwrap()
+    }
+    // Either stream by itself verifies in the same source. The second
+    // discovered one must never turn the first into an ordinary span.
+    let a = (BASE, BASE + 8, BASE + 10);
+    let b = (BASE + 5, BASE + 17, BASE + 19);
+    for (first, second) in [(a, b), (b, a)] {
+        let (memory, mut index) = owner();
+        let mut spans = RegisterSpans::default();
+        let (foreign, mut other_index) = owner();
+        let mut own_table = RegisterSpans::default();
+        own_table.admit(draft(&foreign, second.0), &foreign, &mut other_index).unwrap();
+        assert!(matches!(own_table.at(second.1), Some(Reached::Checked(_))));
+        spans.admit(draft(&memory, first.0), &memory, &mut index).unwrap();
+        let before = (index.live(), index.subscriptions(), index.work());
+        let foreign_before = (other_index.live(), other_index.subscriptions(), other_index.work());
+        assert_eq!(spans.admit(draft(&foreign, second.0), &foreign, &mut other_index), Err(CutRefusal::Owner));
+        assert_eq!(spans.admit(draft(&memory, second.0), &memory, &mut other_index), Err(CutRefusal::Owner));
+        assert!(spans.at(second.0).is_none());
+        assert_eq!((other_index.live(), other_index.subscriptions(), other_index.work()), foreign_before);
+        for _ in 0..2 {
+            assert_eq!(spans.admit(draft(&memory, second.0), &memory, &mut index), Err(CutRefusal::Overlap));
+            assert!(matches!(spans.at(second.0), Some(Reached::Refused(CutRefusal::Overlap))));
+            assert_eq!((index.live(), index.subscriptions(), index.work()), before);
+            let Some(Reached::Checked(cut)) = spans.at(first.1) else { panic!("checked branch was shadowed"); };
+            assert_eq!(cut.head(), first.0);
+            let mut cpu = Cpu { pc: first.1, flags: 1 << 6, ..Cpu::default() };
+            let mut expected = cpu.clone();
+            let funded = scalar_budget(&memory, &mut expected, first.2, 1);
+            let permit = cut.authorize(&memory, &index, &cpu).unwrap();
+            assert_eq!(crate::runtime::affine_cut::publish(permit, &mut cpu, 1).paid, funded);
+            assert_eq!(cpu, expected);
+        }
+    }
+}
+
+#[test]
+fn a_linked_only_owner_does_not_subscribe_or_select_a_checked_cut() {
+    let (memory, span, _) = closed_payload(&[&[0x83, 0xc0, 3][..]; 2], Width::Dword, true);
+    let mut index = SpanIndex::new(16);
+    let mut table = RegisterSpans::default();
+    let mut work = Work::default();
+    let op = decode_for_entry(&memory, span.head, &mut work).unwrap().rule.instruction;
+    let draft = Span::discover(&memory, span.head, op, &mut work, None).unwrap();
+    table.admit_mode(draft, &memory, &mut index, false).unwrap();
+    assert!(matches!(table.at(span.head), Some(Reached::Other(_))));
+    assert_eq!(index.live(), 0);
+    assert_eq!(index.subscriptions(), 0);
+}
+
+#[test]
+fn an_ordinary_grant_pays_the_prefix_but_never_the_protected_start() {
+    const BASE: u64 = 0x4000;
+    const CUT: u64 = BASE + 6;
+    const END: u64 = BASE + 16;
+    const TEXT: &[u8] = &[
+        0x83, 0xe8, 2, 0x83, 0xe8, 2,
+        0x83, 0xc0, 3, 0x83, 0xc0, 3, 0xff, 0xc9, 0x75, 0xf6,
+    ];
+    for order in [[BASE, CUT], [CUT, BASE]] {
+        for revoked in [false, true] {
+            for split in [false, true] {
+                let mut memory = Memory::default();
+                let mut index = SpanIndex::new(16);
+                let text = memory.new_frame(TEXT);
+                memory.map(BASE, text, READ | EXECUTE, &mut index).unwrap();
+                memory.address_range(BASE, PAGE as u64);
+                let mut spans = RegisterSpans::default();
+                let mut work = Work::default();
+                for pc in order {
+                    let op = decode_for_entry(&memory, pc, &mut work).unwrap().rule.instruction;
+                    let draft = Span::discover(&memory, pc, op, &mut work, None).unwrap();
+                    spans.admit(draft, &memory, &mut index).unwrap();
+                }
+                let mut cpu = Cpu { pc: BASE, ..Cpu::default() };
+                cpu.registers[0] = 0xffff_ffff_0000_0003;
+                cpu.registers[1] = 2;
+                let mut reference = cpu.clone();
+                assert_eq!(scalar_budget(&memory, &mut reference, CUT, 64), 2);
+                if revoked {
+                    // Same bytes and same permissions, but an explicit
+                    // generation revocation at the protected region.
+                    memory.protect(BASE, READ | EXECUTE, &mut index).unwrap();
+                }
+                let Some(Reached::Other(ordinary)) = spans.at(BASE) else { panic!("missing ordinary prefix"); };
+                let mut hot = HotLoops::new(BASE, PAGE as u32);
+                if split {
+                    assert_eq!(spans.run_other(ordinary, &mut cpu, &memory, 1, &mut hot).unwrap(), Some(1));
+                    assert_eq!(spans.run_other(ordinary, &mut cpu, &memory, 64, &mut hot).unwrap(), Some(1));
+                } else {
+                    assert_eq!(spans.run_other(ordinary, &mut cpu, &memory, 64, &mut hot).unwrap(), Some(2));
+                }
+                assert_eq!(cpu, reference);
+                assert_eq!(cpu.pc, CUT);
+                let Some(Reached::Checked(cut)) = spans.at(cpu.pc) else { panic!("selection bypassed the protected start"); };
+                if revoked {
+                    assert_eq!(cut.authorize(&memory, &index, &cpu).err(), Some(CutRefusal::Generation));
+                    assert_eq!(cpu, reference);
+                } else {
+                    let paid = scalar_budget(&memory, &mut reference, END, 62);
+                    let authority = cut.authorize(&memory, &index, &cpu).unwrap();
+                    assert_eq!(crate::runtime::affine_cut::publish(authority, &mut cpu, 62).paid, paid);
+                    assert_eq!(cpu, reference);
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn a_forward_suffix_redispatches_before_wrapping_into_an_earlier_refusal() {
+    let (memory, ordinary, _) = closed_payload(&[&[0x83, 0xc0, 3][..]; 2], Width::Dword, true);
+    let head = ordinary.head;
+    let refusal = ordinary.pc(1);
+    let mut registry = RegisterSpans::default();
+    // Isolate the boundary invariant from the reason an owner recorded it.
+    registry.refused.insert(refusal, CutRefusal::Generation);
+    let mut hot = HotLoops::new(head, PAGE as u32);
+    let mut cpu = Cpu { pc: ordinary.pc(2), ..Cpu::default() };
+    cpu.registers[1] = 3;
+    assert_eq!(registry.run_other(&ordinary, &mut cpu, &memory, 100, &mut hot).unwrap(), Some(2));
+    assert_eq!(cpu.pc, head);
+    assert_eq!(cpu.registers[1], 2);
+    assert_eq!(registry.run_other(&ordinary, &mut cpu, &memory, 100, &mut hot).unwrap(), Some(1));
+    assert_eq!(cpu.pc, refusal);
+    let stopped = cpu.clone();
+    assert_eq!(registry.run_other(&ordinary, &mut cpu, &memory, 99, &mut hot), Err(CutRefusal::Entry));
+    assert_eq!(cpu, stopped);
+}
+
+#[test]
+fn resident_funding_checks_real_prefix_starts_not_nearby_bytes() {
+    const BASE: u64 = 0x5000;
+    let mut memory = Memory::default();
+    let mut index = SpanIndex::new(16);
+    let image = memory.new_frame(&[0x83, 0xc0, 1, 0x83, 0xc0, 1, 0x83, 0xc0, 1, 0x0f, 5]);
+    memory.map(BASE, image, READ | EXECUTE, &mut index).unwrap();
+    memory.address_range(BASE, PAGE as u64);
+    let (prefix, _, _) = resident::Prefix::discover(&memory, BASE, false).unwrap();
+    let mut spans = RegisterSpans::default();
+    spans.refused.insert(BASE + 4, CutRefusal::Bytes); // not a start of this prefix
+    spans.refused.insert(BASE + 6, CutRefusal::Bytes); // exact next authority
+    let grant = prefix.budget_before(BASE, 9, |first, last, step| spans.first_protected_on(first, last, step));
+    assert_eq!(grant, 2);
+    let mut cpu = Cpu { pc: BASE, ..Cpu::default() };
+    assert_eq!(prefix.run(&mut cpu, &memory, grant), Some(2));
+    assert_eq!(cpu.pc, BASE + 6);
+    assert!(spans.protects(cpu.pc));
+    assert_eq!(cpu.registers[0], 2);
 }

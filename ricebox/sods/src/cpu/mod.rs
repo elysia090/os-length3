@@ -64,12 +64,20 @@ impl Cpu {
         base ^ (cc & 1 != 0)
     }
     pub fn arithmetic(&mut self, op: Alu, w: Width, a: u64, b: u64) -> u64 {
+        let (result, flags) = Self::arithmetic_result(self.flags, op, w, a, b);
+        self.flags = flags;
+        result
+    }
+
+    /// Compute the exact producer result without publishing architectural
+    /// state. Ordinary instructions and verified cuts use the same law.
+    pub(crate) fn arithmetic_result(incoming: u64, op: Alu, w: Width, a: u64, b: u64) -> (u64, u64) {
         let mask = w.mask();
         let a = a & mask;
         let b = b & mask;
-        let carry = u64::from(self.flags & CF != 0);
+        let carry = u64::from(incoming & CF != 0);
         if op == Alu::Not {
-            return !a & mask;
+            return (!a & mask, incoming);
         }
         let (result, cf, of, af) = match op {
             Alu::Add | Alu::Adc | Alu::Inc => {
@@ -103,7 +111,7 @@ impl Cpu {
             }
             Alu::Not => unreachable!(),
         };
-        let mut flags = self.flags & !ARITHMETIC;
+        let mut flags = incoming & !ARITHMETIC;
         if cf {
             flags |= CF;
         }
@@ -123,10 +131,9 @@ impl Cpu {
             flags |= PF;
         }
         if matches!(op, Alu::Inc | Alu::Dec) {
-            flags = (flags & !CF) | (self.flags & CF);
+            flags = (flags & !CF) | (incoming & CF);
         }
-        self.flags = flags | 2;
-        result
+        (result, flags | 2)
     }
     pub fn double_shift(
         &mut self,

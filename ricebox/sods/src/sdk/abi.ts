@@ -1,7 +1,7 @@
 // Typed JavaScript view of the wasm32 C ABI. Pointer/i32 values are JS numbers;
 // i64 arguments/results are bigints. Optional exports have existing runtime
 // capability checks; a type does not grant ownership or authorize a binding.
-export type StopCode = 0 | 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9 | 10 | 11;
+export type StopCode = 0 | 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9 | 10 | 11 | 12;
 interface ResidentBindings {
   memory: WebAssembly.Memory;
   __indirect_function_table: WebAssembly.Table;
@@ -37,6 +37,7 @@ interface ResidentBindings {
   sods_entry_work?(i: number): number;
   sods_exit(): number;
   sods_fault_address(): bigint;
+  sods_cut_refusal?(): number;
   sods_flags(): bigint;
   sods_grant(): bigint;
   sods_load(): number;

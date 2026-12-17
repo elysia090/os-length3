@@ -2,6 +2,9 @@
 //! module. Observable state is committed per instruction and retained at Stop.
 mod template;
 mod initial_stack;
+#[cfg(any(target_arch = "wasm32", test))]
+pub(crate) mod affine_cut;
+pub use crate::verifieder::CutRefusal;
 use initial_stack::InitialStack;
 #[cfg(target_arch = "wasm32")]
 mod handoff;
@@ -25,6 +28,7 @@ pub enum Stop {
     Exit(u8),
     Fault(Fault),
     Unsupported,
+    CutRefused(CutRefusal),
     TooLong,
     GeneralProtection,
     DivideError,
@@ -85,6 +89,8 @@ pub struct Engine {
     pub(crate) index: SpanIndex,
     rules: RuleStore,
     pub(crate) entry_code: Option<Box<crate::tier::entry::Binding>>,
+    #[cfg(target_arch = "wasm32")]
+    checked_entry_activated: bool,
     pub cpu: Cpu,
     pub work: Work,
     pub(crate) load_work: crate::elf::LoadWork,
@@ -170,6 +176,8 @@ impl Engine {
             index: SpanIndex::new(Self::SPAN_CAPACITY),
             rules: RuleStore::default(),
             entry_code: None,
+            #[cfg(target_arch = "wasm32")]
+            checked_entry_activated: false,
             cpu: Cpu::default(),
             work: Work::default(),
             load_work: crate::elf::LoadWork::default(),
@@ -1034,16 +1042,20 @@ impl Engine {
     }
     #[cfg(target_arch = "wasm32")]
     pub(crate) fn enable_entry(&mut self) -> bool {
-        self.static_process && !self.call_pending && self.work.units == 0
+        let enabled = self.static_process && !self.call_pending && self.work.units == 0
             && !self.external_calls && !self.acknowledged_enabled()
-            && self.entry_code.as_mut().is_none_or(|entry| entry.activate(&mut self.rules))
+            && self.entry_code.as_mut().is_none_or(|entry| entry.activate(&mut self.rules));
+        // An owner with no resident prefix can still explicitly activate.
+        // Linked-loop permission alone is not this entry contract.
+        self.checked_entry_activated |= enabled;
+        enabled
     }
     pub fn run(&mut self,budget:u32,io:&mut impl Io)->Stop{
         // Each field is owned by its original subsystem; do not maintain a
         // second mutable mask that could survive reset, rebind or guest exit.
         if let Some(entry) = self.entry_code.as_ref().filter(|e| e.enabled) {
             if budget != 0 && self.work.unique_starts == 0
-                && entry.has_certified_span(self.cpu.pc) && self.can_run_certified()
+                && !entry.has_protected_starts() && entry.has_certified_span(self.cpu.pc) && self.can_run_certified()
             {
                 return self.run_certified_span(budget, io);
             }
@@ -1132,27 +1144,37 @@ impl Engine {
             self.entry_proof = EntryProofState::Off;
         }
     }
+    fn checked_cut_mode(&self) -> bool {
+        self.static_process && self.code.uses_resident_entries() && self.linked.is_some()
+            && self.memory.local_read_scope() && !self.external_calls
+            && !self.acknowledged_enabled() && self.entry_proof != EntryProofState::Bound
+    }
+
     #[cfg(target_arch = "wasm32")]
     #[inline]
     fn can_prepare_reached(&mut self, previous_starts: u64) -> bool {
-        previous_starts != self.work.unique_starts && self.static_process
-            && self.code.uses_resident_entries() && self.linked.is_some()
-            && !self.memory.is_external() && !self.external_calls
-            && !self.acknowledged_enabled() && self.cpu.flags & (1 << 8) == 0
-            && self.entry_proof != EntryProofState::Bound
+        previous_starts != self.work.unique_starts && self.checked_cut_mode()
+            && self.cpu.flags & (1 << 8) == 0
             && !self.code.ready(self.cpu.pc, &self.index, &self.memory)
     }
 
     #[inline]
-    fn admit_reached_span(&mut self, previous_starts: u64, instruction: Instruction) -> bool {
+    fn admit_reached_span(&mut self, previous_starts: u64, instruction: Instruction, node: NodeId)
+        -> Result<bool, CutRefusal>
+    {
         #[cfg(not(target_arch = "wasm32"))]
-        { let _ = (previous_starts, instruction); false }
+        { let _ = (previous_starts, instruction, node); Ok(false) }
         #[cfg(target_arch = "wasm32")]
         {
-            self.can_prepare_reached(previous_starts)
-                && crate::tier::entry::Binding::remember_reached_span(
-                    &mut self.entry_code, &self.memory, self.cpu.pc, instruction, &mut self.work,
-                )
+            if !self.can_prepare_reached(previous_starts) {
+                return Ok(false);
+            }
+            let known = self.graph.dependency_at(node, self.cpu.pc)
+                .and_then(|handle| self.index.get(handle)).map(|id| (&self.rules, id));
+            crate::tier::entry::Binding::remember_reached_span(
+                &mut self.entry_code, &self.memory, &mut self.index, self.cpu.pc, instruction,
+                &mut self.work, known, self.checked_entry_activated,
+            )
         }
     }
 
@@ -1194,8 +1216,10 @@ impl Engine {
             if let Some(stop) = self.prepare_reached_word_fold(previous_starts, rule.instruction) {
                 return stop;
             }
-            if self.admit_reached_span(previous_starts, rule.instruction) {
-                return self.run_full(left, io, None);
+            match self.admit_reached_span(previous_starts, rule.instruction, node) {
+                Err(reason) => return Stop::CutRefused(reason),
+                Ok(true) => return self.run_full(left, io, None),
+                Ok(false) => {}
             }
             self.watch_prefix(rule.instruction);
             let next=pc.wrapping_add(u64::from(rule.length));
@@ -1223,6 +1247,11 @@ impl Engine {
     }
     #[cold] #[inline(never)]
     fn after_control(&mut self,pc:u64,next:u64,ins:&Instruction)->Option<Stop>{
+        if self.entry_code.as_ref().is_some_and(|entry| entry.has_checked_cut(self.cpu.pc)) {
+            // The paid predecessor reached this owner. Do not queue a
+            // competing preparation ahead of exact checked dispatch.
+            return None;
+        }
         if self.compile_entries && matches!(ins,Instruction::Indirect(..)){self.cold_entry=Some(self.cpu.pc);}
         if let Instruction::Branch(_,d)|Instruction::Jump(d)=*ins{
             let target=next.wrapping_add(d as u64);
@@ -1291,6 +1320,7 @@ impl Engine {
         }
         #[cfg(target_arch = "wasm32")]
         if budget != 0 && self.handoff_lap.is_some()
+            && !self.entry_code.as_ref().is_some_and(|e| e.has_checked_cut(self.cpu.pc))
             && let Some(stop) = self.resume_handoff()
         {
             return stop;
@@ -1302,7 +1332,11 @@ impl Engine {
         let mut declined: Option<(u64, u32, u64)> = None;
         while left > 0 {
             let previous_starts = self.work.unique_starts;
-            let (previous_decline,resident_once,linked,rule,node)=if let Some((r,n))=admitted.take(){
+            let checked_here = self.entry_code.as_ref().is_some_and(|e| e.has_checked_cut(self.cpu.pc));
+            if checked_here && !self.checked_cut_mode() {
+                return Stop::CutRefused(CutRefusal::Mode);
+            }
+            let (previous_decline,resident_once,linked,rule,node)=if let Some((r,n))=admitted.take().filter(|_| !checked_here){
                 (None,false,false,r,n)
             }else{
             let dispatch_pc = self.cpu.pc;
@@ -1312,25 +1346,41 @@ impl Engine {
                     return Stop::Catalog;
                 }
             }
-            // A successful entry leaves at the exact next instruction. A
-            // declined guard consumes no work and takes the precise path below.
-            if self.resident_once.is_none() && self.cold_entry.is_none() && self.entry_proof != EntryProofState::Bound
-                && !self.external_calls && !self.acknowledged_enabled()
-                && let Some(entry) = &mut self.entry_code
-                && let Some((rest,end)) = entry.run(&mut self.cpu, &mut self.memory, left,
-                    self.entry_proof == EntryProofState::Watch, &mut self.work, &mut self.hot)
-                && rest < left
+            // A recognized cut owns this exact continuation even if its
+            // code has gone stale. Legacy eligibility cannot reroute it.
+            let ordinary_entry = self.resident_once.is_none() && self.cold_entry.is_none()
+                && self.entry_proof != EntryProofState::Bound && !self.external_calls && !self.acknowledged_enabled();
+            let entry_result = if let Some(entry) = &mut self.entry_code
+                && (checked_here || ordinary_entry)
             {
+                match entry.run(&mut self.cpu, &mut self.memory, &self.index, left,
+                    self.entry_proof == EntryProofState::Watch, &mut self.work, &mut self.hot)
+                {
+                    Ok(result) => result,
+                    Err(reason) => return Stop::CutRefused(reason),
+                }
+            } else { None };
+            if checked_here && !matches!(entry_result, Some((rest, _)) if rest < left) {
+                return Stop::CutRefused(CutRefusal::Entry);
+            }
+            if let Some((rest, end)) = entry_result && rest < left {
+                // These are old selector hints, not executable authority.
+                // Only a successfully revalidated and published cut consumes
+                // them; mode, source and bound-origin checks remain above.
+                if checked_here {
+                    if self.resident_once == Some(dispatch_pc) { self.resident_once = None; }
+                    if self.cold_entry == Some(dispatch_pc) { self.cold_entry = None; }
+                }
                 let retired = u64::from(left - rest);
                 self.work.retired += retired;
                 self.work.units += retired;
-                if self.compile_entries && entry.frontier.binary_search(&self.cpu.pc).is_ok() {
+                if self.compile_entries && self.entry_code.as_ref().unwrap().frontier.binary_search(&self.cpu.pc).is_ok() {
                     self.cold_entry=Some(self.cpu.pc);
                 }
                 if end!=0 || self.work.units>=64 {
                     self.entry_proof = EntryProofState::Off;
                     if end != 0 && self.work.units<=64 && self.cpu.pc>=self.entry
-                        && let Some(estimate) = entry.demand(&self.cpu,end)
+                        && let Some(estimate) = self.entry_code.as_ref().unwrap().demand(&self.cpu,end)
                         && self.hot.initial_demand(estimate)
                     {
                         self.entry_proof = EntryProofState::Offered{end};
@@ -1360,6 +1410,8 @@ impl Engine {
                 .as_ref()
                 .is_some_and(|h| h.at == Some(self.cpu.pc));
             let executed = if self.code.has_entries() {
+                let entry = self.entry_code.as_deref().filter(|e| e.has_protected_starts());
+                let protects = |pc| entry.is_some_and(|e| e.has_checked_cut(pc));
                 self.code.run(
                     &mut self.cpu,
                     left,
@@ -1367,6 +1419,7 @@ impl Engine {
                     &mut self.index,
                     self.static_process,
                     linked || self.entry_proof == EntryProofState::Bound,
+                    entry.map(|_| &protects as &dyn Fn(u64) -> bool),
                 )
             } else {
                 None
@@ -1443,8 +1496,10 @@ impl Engine {
             if let Some(stop) = self.prepare_reached_word_fold(previous_starts, rule.instruction) {
                 return stop;
             }
-            if self.admit_reached_span(previous_starts, rule.instruction) {
-                continue;
+            match self.admit_reached_span(previous_starts, rule.instruction, node) {
+                Err(reason) => return Stop::CutRefused(reason),
+                Ok(true) => continue,
+                Ok(false) => {}
             }
             let next = pc.wrapping_add(rule.length as u64);
             // Only uninterrupted cuts in the selected bound loop use
@@ -1595,6 +1650,13 @@ impl Engine {
             return Err(Stop::Fault(fault));
         }
         if ran > 0 {
+            if self.entry_proof == EntryProofState::Bound
+                && self.entry_code.as_ref().is_some_and(|entry| entry.has_checked_cut(self.cpu.pc))
+            {
+                // A compiled grant could not execute a protected member;
+                // this was a real outside successor, not its bound cursor.
+                self.entry_proof = EntryProofState::Off;
+            }
             if execution.returned {
                 self.hot.leave();
             }
@@ -1839,5 +1901,40 @@ impl Engine {
     #[inline(always)]
     fn acknowledged_checkpoint(&mut self, _: Instruction, _: u64, _: NodeId) -> Option<Stop> {
         None
+    }
+}
+
+
+#[cfg(test)]
+mod checked_cut_mode_tests {
+    use super::*;
+
+    #[test]
+    fn the_checked_owner_retains_its_effect_and_origin_constraints() {
+        let mut engine = Engine::new(0x1000, 4096);
+        assert!(!engine.checked_cut_mode());
+        engine.static_process();
+        engine.code.enable_direct_loops(true);
+        assert!(!engine.checked_cut_mode());
+        assert!(engine.linked_entries());
+        assert!(engine.checked_cut_mode());
+
+        engine.external_calls = true;
+        assert!(!engine.checked_cut_mode());
+        engine.external_calls = false;
+        engine.memory.address_hook(Some(1));
+        assert!(!engine.checked_cut_mode());
+        engine.memory.address_hook(None);
+        engine.entry_proof = EntryProofState::Bound;
+        assert!(!engine.checked_cut_mode());
+
+        // Cold/resident selectors are hints. They are consumed only by a
+        // successful checked publication, not by admission or a refusal.
+        engine.entry_proof = EntryProofState::Off;
+        engine.cold_entry = Some(0x1000);
+        engine.resident_once = Some(0x1000);
+        assert!(engine.checked_cut_mode());
+        assert_eq!(engine.cold_entry, Some(0x1000));
+        assert_eq!(engine.resident_once, Some(0x1000));
     }
 }

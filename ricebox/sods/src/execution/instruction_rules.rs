@@ -164,6 +164,24 @@ pub(crate) fn decode_for_entry(
     })
 }
 
+/// A read-only statement from the ordinary decoder about the exact
+/// instruction bytes it consumed. It grants no owner or mapping authority.
+#[cfg(any(target_arch = "wasm32", test))]
+pub(crate) struct EntryDecode {
+    pc: u64,
+    record: RuleRecord,
+}
+
+#[cfg(any(target_arch = "wasm32", test))]
+impl EntryDecode {
+    pub(crate) fn read(memory: &Memory, pc: u64, work: &mut Work) -> Result<Self, DecodeError> {
+        Ok(Self { pc, record: decode_for_entry(memory, pc, work)? })
+    }
+
+    pub(crate) fn pc(&self) -> u64 { self.pc }
+    pub(crate) fn record(&self) -> &RuleRecord { &self.record }
+}
+
 pub struct Resolved {
     pub id: u32,
     pub sources: [ByteSource; 15],
@@ -186,10 +204,16 @@ pub struct RuleStore {
     nodes: InlineBuf<Node, 64>,
     many_edges: Vec<BranchEdges>,
     rules: InlineBuf<RuleRecord, 16>,
+    #[cfg(any(target_arch = "wasm32", test))]
+    locally_decoded: InlineBuf<u64, 1>,
 }
 impl Default for RuleStore {
     fn default() -> Self {
-        Self { root: [0; 256], nodes: Default::default(), many_edges: Vec::new(), rules: Default::default() }
+        Self {
+            root: [0; 256], nodes: Default::default(), many_edges: Vec::new(), rules: Default::default(),
+            #[cfg(any(target_arch = "wasm32", test))]
+            locally_decoded: Default::default(),
+        }
     }
 }
 impl RuleStore {
@@ -199,6 +223,25 @@ impl RuleStore {
     pub(crate) fn record_copy(&self, id: u32) -> RuleRecord {
         self.rules[id as usize]
     }
+    /// A shared hint, even on a successful input match, is not an actual
+    /// decoder witness. Only the local decoder sets the provenance bit.
+    #[cfg(any(target_arch = "wasm32", test))]
+    pub(crate) fn local_decode(&self, pc: u64, id: u32) -> Option<EntryDecode> {
+        let mask = 1u64 << (id % u64::BITS);
+        let seen = self.locally_decoded.get((id / u64::BITS) as usize)?;
+        if seen & mask == 0 { return None; }
+        Some(EntryDecode { pc, record: *self.rules.get(id as usize)? })
+    }
+
+    #[cfg(any(target_arch = "wasm32", test))]
+    fn mark_decoded(&mut self, id: u32) {
+        let word = (id / u64::BITS) as usize;
+        while self.locally_decoded.len() <= word {
+            self.locally_decoded.push(0);
+        }
+        self.locally_decoded[word] |= 1u64 << (id % u64::BITS);
+    }
+
     #[inline]
     fn child(&self, node: Node, byte: u8) -> u32 {
         match node.kind {
@@ -331,6 +374,8 @@ impl RuleStore {
             rule: Rule { instruction, length, flags },
             bytes: RuleBytes::from_slice(bytes),
         }) as u32;
+        #[cfg(any(target_arch = "wasm32", test))]
+        self.mark_decoded(id);
         if missing < bytes.len() {
             self.append_chain(parent, &bytes[missing..], id);
         } else {

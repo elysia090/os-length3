@@ -207,6 +207,17 @@ struct ReadableWordPage {
     frame_slot: u32,
 }
 
+/// The page-table allocation is an owner identity even if Memory is moved.
+#[cfg(any(target_arch = "wasm32", test))]
+pub(crate) struct CodeOwner(Weak<RefCell<PageTable>>);
+
+#[cfg(any(target_arch = "wasm32", test))]
+impl CodeOwner {
+    pub(crate) fn matches(&self, memory: &Memory) -> bool {
+        self.0.as_ptr() == Rc::as_ptr(&memory.maps)
+    }
+}
+
 #[derive(Default)]
 pub struct Memory {
     frames: Vec<Frame>,
@@ -225,6 +236,11 @@ pub struct Memory {
     external: Option<Box<dyn ExternalMemory>>,
 }
 impl Memory {
+    #[cfg(any(target_arch = "wasm32", test))]
+    pub(crate) fn code_owner(&self) -> CodeOwner {
+        CodeOwner(Rc::downgrade(&self.maps))
+    }
+
     pub fn external(source: Box<dyn ExternalMemory>) -> Self {
         Self {
             external: Some(source),

@@ -13,7 +13,8 @@ interface EngineOptions {
   privateCatalog?: boolean;
   directSnapshot?: boolean;
 }
-interface CPUPosition { pc: bigint; flags: bigint; fault: bigint }
+const cutReasons = ['unknown', 'meaning', 'owner', 'generation', 'bytes', 'entry', 'trap', 'capacity', 'mode', 'prefix','overlap'] as const;
+interface CPUPosition { pc: bigint; flags: bigint; fault: bigint; cutRefusal?: typeof cutReasons[number] }
 export type RunResult = CPUPosition & (
   { code: 1; exit: number } | { code: Exclude<StopCode, 1>; exit: null }
 );
@@ -280,7 +281,9 @@ export function attach(e: EngineExports, {realtimeMilliseconds = Date.now, priva
       if (code === 1) return {code, exit: e.sods_exit()};
     }
     return { code, exit: code === 1 ? e.sods_exit() : null, pc: BigInt.asUintN(64, e.sods_pc()),
-      flags: BigInt.asUintN(64, e.sods_flags()), fault: BigInt.asUintN(64, e.sods_fault_address()) } as RunResult;
+      flags: BigInt.asUintN(64, e.sods_flags()), fault: BigInt.asUintN(64, e.sods_fault_address()),
+      ...(code === 12 ? {cutRefusal: cutReasons[e.sods_cut_refusal?.() ?? 0] ?? 'unknown'} : {}),
+    } as RunResult;
   }
   return {
     start, restoreLearning, collect, serviceCatalog,

@@ -19,6 +19,7 @@ impl Engine {
         backedge: u64,
     ) -> Option<Stop> {
         if self.linked.is_none()
+            || self.entry_code.as_ref().is_some_and(|entry| entry.has_checked_cut(self.cpu.pc))
             || self.catalog.request().is_some()
             || self.external_calls
             || self.acknowledged_enabled()
