@@ -13,6 +13,7 @@ import DyadicRoots.ProjectedReplay
 import DyadicRoots.FloorSum
 import DyadicRoots.MovingWord
 import DyadicRoots.WordArithmetic
+import DyadicRoots.SymbolicTick
 import DyadicRoots.GuardIndex
 import DyadicRoots.FirstNonzero
 import DyadicRoots.RankTwo
