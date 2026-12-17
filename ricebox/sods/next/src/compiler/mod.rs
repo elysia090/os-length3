@@ -110,7 +110,7 @@ fn leaf(cell: &Cell, id: &Matrix, d: usize, algebra: &Algebra) -> Result<Matrix,
             // to cross an observation. Only the verified clock can grant it.
             Ok(id.clone())
         }
-        Cell::Redirect{when,..}=>{
+        Cell::Redirect{when,..}|Cell::CloseWhen{when}=>{
             if *algebra!=Algebra::Affine || when.len()!=d {return Err(CompileError::Redirect);}
             Ok(id.clone())
         }
@@ -200,7 +200,11 @@ pub fn compile(source: &Source) -> Result<Artifact, CompileError> {
     let mut jumps = Vec::with_capacity(phases.len());
     for phase in phases {
         if phase.next.is_some_and(|p| p >= phases.len())
-            || phase.cells.iter().any(|c|matches!(c,Cell::Redirect{target,..} if *target>=phases.len()))
+            || phase.cells.iter().enumerate().any(|(at,c)|match c {
+                Cell::Redirect{target,..}=>*target>=phases.len(),
+                Cell::CloseWhen{..}=>at+1!=phase.cells.len() || phase.next.is_none(),
+                _=>false,
+            })
         {
             return Err(CompileError::PhaseEdge);
         }

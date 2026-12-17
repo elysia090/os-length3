@@ -1,7 +1,7 @@
 //! Select existing checked cuts from this task's current immutable code.
 use crate::{
-    compiler::{self,elf::{Executable,Image,RangeError},x86::{self,DecodeError,Flow,Meaning,SystemEffect,read_window,word_cut::{self,Edge,Limits}}},
-    execution::{read_window as acquire,x86::{Boundary,FrontierGrantError,FrontierStop,State,WordBindError}},
+    compiler::{self,elf::{Executable,Image,RangeError},x86::{self,DecodeError,Flow,Meaning,SystemEffect,read_window,ranked,word_cut::{self,Edge,Limits}}},
+    execution::{read_window as acquire,memory::Memory,x86::{BindError,Boundary,FrontierGrantError,FrontierStop,RankedRun,State,WordBindError}},
     verifieder::{self,frontier},
 };
 use super::{Life,ReadWork,SyscallError,TaskCut,TaskStop,UserTask,Work};
@@ -19,6 +19,9 @@ pub enum OutsideCurrent {
     PrepareWords(word_cut::Error),
     CheckWords(verifieder::word_cut::Error),
     BindWords(WordBindError),
+    PrepareRanked(ranked::Error),
+    CheckRanked(verifieder::ranked::Error),
+    BindRanked(BindError),
     VectorBank,
     PrepareReads(read_window::WindowError),
     CheckReads(verifieder::read_window::Verification),
@@ -42,6 +45,7 @@ pub struct Preparation {
     /// Bytes taken by each new Reader, including its first decoded edge.
     pub scanned_bytes:u128,
     pub words:Option<PreparedWords>,
+    pub ranked:Option<PreparedEffect>,
     pub reads:Option<PreparedReadWindow>,
     /// Prepared internal transfer effects, including pure conditionals.
     pub direct:Option<PreparedEffect>,
@@ -89,6 +93,7 @@ pub(super) struct Cover<'a> {
 
 enum Interval<'a> {
     Words(verifieder::word_cut::Checked<'a>),
+    Ranked(Box<RankedRun>),
     Reads(verifieder::read_window::Checked<'a>),
     RootedReads(Box<acquire::Seal<'a>>),
 }
@@ -96,6 +101,10 @@ enum Interval<'a> {
 enum Tail {
     Code(Edge),
     Reads(read_window::End),
+    /// The verified scope already published its next RIP. That RIP's
+    /// fresh authority is checked only with another funded instruction.
+    Renew,
+    Refused(OutsideCurrent),
 }
 
 /// The same checked frontier publishes direct and resolved conditional
@@ -121,9 +130,10 @@ impl Action {
 }
 
 impl<'a> Cover<'a> {
-    fn prepare(image:&'a Image,state:&State,limits:Limits,p:&mut Preparation)
+    fn prepare(memory:&Memory<'a>,state:&State,unknown_flags:u64,limits:Limits,p:&mut Preparation)
         ->Result<Self,(u64,OutsideCurrent)>
     {
+        let image=memory.origin();
         let start=state.rip;
         let code=image.executable_tail(start).map_err(|e|(start,OutsideCurrent::Code(e)))?;
         let discovered=word_cut::discover(code,limits);
@@ -132,6 +142,29 @@ impl<'a> Cover<'a> {
         let end=discovered.end;
         if end==start && matches!(edge,Edge::Effect(m) if read_window::automatic_root(m)) {
             return Self::prepare_reads(image,state,code,limits,p);
+        }
+        let mut tail=Tail::Code(edge);
+        if let Edge::Effect(m)=edge && end>start && ranked::backedge(start,m) {
+            let exit=m.next_rip;
+            let n=(exit-start) as usize;
+            let cost=p.ranked.get_or_insert_default();
+            cost.source_bytes+=n as u128;
+            let trial=(|| {
+                let artifact=ranked::candidate(&code.bytes()[..n],start,limits)
+                    .map_err(OutsideCurrent::PrepareRanked)?;
+                cost.wasm_bytes+=artifact.kernel.len() as u128;
+                let checked=verifieder::ranked::check(image,start,n,&artifact,limits)
+                    .map_err(OutsideCurrent::CheckRanked)?;
+                RankedRun::bind(checked,memory,state,unknown_flags).map_err(OutsideCurrent::BindRanked)
+            })();
+            match trial {
+                Ok(run)=>return Ok(Self{start,end:exit,body:Some(Interval::Ranked(Box::new(run))),
+                    tail:Tail::Renew,effect:None}),
+                // Earlier quiet retirements still have their ordinary
+                // proof. Do not execute a rejected recurrence one lap
+                // at a time or reinterpret the refusal as an x86 fault.
+                Err(reason)=>tail=Tail::Refused(reason),
+            }
         }
         let body=if end==start {None} else {
             let n=(end-start) as usize;
@@ -146,7 +179,7 @@ impl<'a> Cover<'a> {
             cost.terms+=checked.terms as u128;
             Some(Interval::Words(checked))
         };
-        Ok(Self{start,end,body,tail:Tail::Code(edge),effect:None})
+        Ok(Self{start,end,body,tail,effect:None})
     }
 
     fn prepare_reads(image:&'a Image,state:&State,code:Executable<'a>,limits:Limits,p:&mut Preparation)
@@ -234,7 +267,7 @@ impl<'a> UserTask<'a> {
                     break;
                 }
                 Current::Checked(cover) if cover.covers(pc)=>cover,
-                _=>match Cover::prepare(image,&self.state,limits,&mut result.preparation) {
+                _=>match Cover::prepare(&self.memory,&self.state,self.undefined_flags,limits,&mut result.preparation) {
                     Ok(cover)=>cover,
                     Err((rip,reason))=>{result.stop=TaskStop::Outside{rip,reason};break;}
                 },
@@ -280,6 +313,13 @@ impl<'a> UserTask<'a> {
                     _=>None,
                 })
             }
+            Interval::Ranked(ranked)=>{
+                let cut=ranked.grant(fund);
+                self.state=cut.state;
+                self.undefined_flags=cut.undefined_rflags;
+                result.charge(cut.used,cut.retired,cut.work);
+                Ok(None)
+            }
             Interval::Reads(reads)=>{
                 let cut=acquire::grant_owned(reads,&self.memory,&mut self.state,fund,self.undefined_flags)
                     .map_err(OutsideCurrent::BindReads)?;
@@ -311,6 +351,8 @@ impl<'a> UserTask<'a> {
     {
         debug_assert!(fund>0);
         let edge=match &cover.tail {
+            Tail::Renew=>return Ok(None),
+            Tail::Refused(reason)=>return Err(reason.clone()),
             Tail::Code(Edge::Effect(m)) if read_window::automatic_root(*m)=>return Ok(None),
             Tail::Code(edge)=>*edge,
             Tail::Reads(end)=>return match end {

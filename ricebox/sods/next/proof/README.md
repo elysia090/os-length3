@@ -5,7 +5,7 @@ Lean 4.27, standard library only. From the crate root:
 ```sh
 build="$(mktemp -d)"
 export LEAN_PATH="$build"
-for name in Model Verifieder ComposeBuffer CheckedCut BitImage FlagsEffect Affine Growth MatrixTransfer WasmTransfer MatrixPayload BitMatrix CutAdmission AdmitCut ReplayBodies ReadSeries WriteSeries ScatterSeries PermissionRun ReadWindow ReadCohort CountedRead OrderedRecords RepeatedStore PaidTail ExprCut MaskProjection LoadedTargetCut OwnerRequest OwnerProcess OwnedCurrentCut OwnedFrontier DirectChain StaticPieEntry TypedBank OwnerVectorStore OwnerStorageCut TrailingStore QualifiedAddress CapabilityContract ProtectedControl ProtectedCpuId ProtectedException ProtectedFar ProtectedFetch ProtectedFlags ProtectedLong ProtectedLongRead ProtectedLongSegments ProtectedInterruptReturn ProtectedCondition ProtectedX87Control; do
+for name in Model Verifieder ComposeBuffer CheckedCut BitImage FlagsEffect Affine Growth MatrixTransfer WasmTransfer MatrixPayload BitMatrix CutAdmission AdmitCut ReplayBodies ReadSeries WriteSeries ScatterSeries PermissionRun ReadWindow ReadCohort CountedRead OrderedRecords RepeatedStore PaidTail ExprCut MaskProjection LoadedTargetCut OwnerRequest OwnerProcess OwnedCurrentCut OwnedRankedExit RankedRedirect OwnedFrontier DirectChain StaticPieEntry TypedBank OwnerVectorStore OwnerStorageCut TrailingStore QualifiedAddress CapabilityContract ProtectedControl ProtectedCpuId ProtectedException ProtectedFar ProtectedFetch ProtectedFlags ProtectedLong ProtectedLongRead ProtectedLongSegments ProtectedInterruptReturn ProtectedCondition ProtectedX87Control; do
   lean -DwarningAsError=true -o "$build/$name.olean" "proof/$name.lean" || exit
 done
 cargo run --locked --offline --release --example replay_bodies -- "$build/bodies"
@@ -132,6 +132,13 @@ lean -DwarningAsError=true --run proof/ReplayBodies.lean "$build/bodies"
   inventing a second request. For scalar flag-independent cuts, it also
   checks unknown-mask composition and the opposite-AF witness against a
   raw word. Code acquisition and ownership are Rust checks.
+- **OwnedRankedExit / RankedRedirect:** low-width zero is an exact
+  modular row, the last producer owns the status projection, and the
+  first paid branch publishes its selected RIP before any later fetch.
+  Split grants retain the prefix; a raw new interior entry with no
+  snapshot has differing legal ZF witnesses. Redirect grade bounds and
+  the synthetic square's first rank are proved separately. The owned
+  x86 bytes, candidate Wasm comparison, and Rust binding are tested.
 - **PaidTail:** splitting the exact action window at its paid cursor
   preserves attempts, retirements, first fault and the final state.
   Earlier paid slots are disjoint from the new window. The formal

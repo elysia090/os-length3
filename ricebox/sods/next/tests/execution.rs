@@ -66,6 +66,12 @@ fn oracle(src:&Source,mut pc:Cursor,mut xs:Vec<u64>,mut budget:u64)
                     continue;
                 }
             }
+            Cell::CloseWhen{when}=>{
+                if checked_word(&xs,when)==0 {
+                    pc.at+=1;
+                    return (pc,xs,Status::Exit,used+1,used+1);
+                }
+            }
             Cell::Request{when,arg,service,..}=>{
                 if checked_word(&xs,when)==0 {
                     let value=checked_word(&xs,arg);

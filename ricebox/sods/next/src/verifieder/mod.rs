@@ -18,6 +18,7 @@ pub mod read_series;
 pub mod counted_read;
 pub mod ordered_records;
 pub mod repeated;
+pub(crate) mod ranked;
 pub mod read_window;
 pub mod scatter;
 pub mod write_series;
@@ -133,7 +134,7 @@ pub fn verify(source: &Source, artifact: &Artifact) -> Result<CheckedPlan, Verif
         guards: guards.iter().map(Vec::len).sum(),
         max_service_bytes: guards.iter().flatten().filter_map(|g|match &g.action {
             GuardAction::Request{service,..}=>Some(service.len()),
-            GuardAction::Redirect{..}=>None,
+            GuardAction::Redirect{..}|GuardAction::Close=>None,
         }).max().unwrap_or(0),
         max_redirects,
         max_depth: trees.iter().map(|t| t.size.trailing_zeros() as usize).max().unwrap_or(0),
@@ -186,6 +187,8 @@ fn check_source(source: &Source, d: usize) -> Result<(), Error> {
                     if source.algebra==Algebra::Affine && when.len() == d && arg.len() == d && !service.is_empty() && *reply < source.words => {}
                 Cell::Redirect {when,target}
                     if source.algebra==Algebra::Affine && when.len()==d && *target<phases.len()=>{}
+                Cell::CloseWhen {when}
+                    if source.algebra==Algebra::Affine && when.len()==d && at+1==p.cells.len() && p.next.is_some()=>{}
                 Cell::Transfer { matrix } if matrix.len() == d*d => {
                     let (payload, last) = matrix.split_at(d*(d-1));
                     if last[d-1] != unit(source.algebra) || last[..d-1].iter().any(|&c| c != 0) {
@@ -261,8 +264,8 @@ fn check_trees(source: &Source, claim: &Artifact, d: usize, identity: &Matrix) -
             match cell {
                 Cell::Write { dst, row } => nodes[size+i][dst*d..(dst+1)*d].copy_from_slice(row),
                 Cell::Transfer { matrix } => nodes[size+i].clone_from(matrix),
-                // Request leaves describe only the transfer when not observed.
-                Cell::Request { .. } | Cell::Redirect { .. } => {}
+                // Guard leaves describe only the transfer on a miss.
+                Cell::Request { .. } | Cell::Redirect { .. } | Cell::CloseWhen { .. } => {}
             }
         }
         for node in (1..size).rev() {

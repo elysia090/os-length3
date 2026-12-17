@@ -141,7 +141,7 @@ fn advance(cols:&mut [ReplyColumn],cell:&Cell,terms:&mut u128) {
                 }
             }
         }
-        Cell::Request{..}|Cell::Redirect{..}=>unreachable!("local affine source"),
+        Cell::Request{..}|Cell::Redirect{..}|Cell::CloseWhen{..}=>unreachable!("local affine source"),
     }
 }
 

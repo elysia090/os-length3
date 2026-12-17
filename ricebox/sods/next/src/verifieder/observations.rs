@@ -23,6 +23,7 @@ pub(crate) struct RankedGuard {
 pub(crate) enum GuardAction {
     Request {arg:Row,service:String,reply:usize},
     Redirect {target:usize},
+    Close,
 }
 
 /// Pulled back from the same observation expression across the checked prefix.
@@ -79,7 +80,7 @@ fn watches(source:&Source)->(Vec<bool>,bool) {
         for (at,cell) in p.cells.iter().enumerate() {
             let redirect=departure(p,at,cell).is_some();
             has_redirects|=redirect;
-            watched|=redirect || matches!(cell,Cell::Request{..});
+            watched|=redirect || matches!(cell,Cell::Request{..}|Cell::CloseWhen{..});
         }
         guards.push(watched);
     }
@@ -245,7 +246,7 @@ fn check_guards(
                     prefix[dst*d..(dst+1)*d].copy_from_slice(&changed);
                 }
                 Cell::Transfer { matrix } => prefix = compose(matrix, &prefix, d, Algebra::Affine),
-                Cell::Request { when,.. } | Cell::Redirect{when,..} => {
+                Cell::Request { when,.. } | Cell::Redirect{when,..} | Cell::CloseWhen{when} => {
                     let action=match cell {
                         Cell::Request{arg,service,reply,..}=>GuardAction::Request{
                             arg:arg.clone(),service:service.clone(),reply:*reply},
@@ -253,6 +254,7 @@ fn check_guards(
                             Some(target)=>GuardAction::Redirect{target},
                             None=>continue,
                         },
+                        Cell::CloseWhen{..}=>GuardAction::Close,
                         _=>unreachable!("guard cell"),
                     };
                     let anchor = after_row(when, &prefix, d, Algebra::Affine);

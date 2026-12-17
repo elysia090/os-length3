@@ -127,6 +127,50 @@ impl Run {
     }
 }
 
+/// An owned closed cycle starts at its verified header. Interior
+/// re-entry is the continuation retained by the same UserTask, not a
+/// new seed with zeroed producer snapshots.
+pub(super) struct RankedRun {
+    pcs:Vec<u64>,
+    core:Execution,
+    flags:u64,
+    unknown:u64,
+}
+
+impl RankedRun {
+    pub(super) fn bind(checked:crate::verifieder::ranked::Checked<'_>,memory:&Memory<'_>,
+        entry:&State,unknown:u64)->Result<Self,BindError>
+    {
+        if !memory.belongs_to(checked.origin) || checked.pcs.first()!=Some(&entry.rip) {
+            return Err(BindError::OutsideEntries{rip:entry.rip});
+        }
+        const TF_RF_AC:u64=(1<<8)|(1<<16)|(1<<18);
+        if (entry.rflags|unknown)&TF_RF_AC!=0 {
+            return Err(BindError::OutsideDebugProfile{rip:entry.rip});
+        }
+        let mut words=[0;WORDS_WITH_FLAGS];
+        words[..WORDS].copy_from_slice(&entry.gpr);
+        let core=Execution::new(checked.plan,&words,Cursor{phase:0,at:0})
+            .map_err(BindError::CheckedExecution)?;
+        Ok(Self{pcs:checked.pcs,core,flags:entry.rflags,unknown})
+    }
+
+    pub(super) fn grant(&mut self,fund:u64)->Cut {
+        let out=self.core.grant(fund);
+        let boundary=match out.stop {
+            Stop::Budget=>Boundary::Budget,
+            Stop::Exit=>Boundary::ScopeEnd,
+            _=>unreachable!("closed owned recurrence cannot offer a request"),
+        };
+        let (rflags,mask)=flag_effect(self.flags,&out.words[WORDS..]);
+        let rip=self.pcs[out.pc.at];
+        let gpr=out.words[..WORDS].try_into().expect("checked GPR snapshot");
+        Cut{state:State{rip,gpr,rflags},used:out.used,retired:out.retired,
+            total_used:out.total_used,total_retired:out.total_retired,
+            boundary,work:out.work,undefined_rflags:mask.unknown_after(self.unknown)}
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum FrontierGrantError {
     WrongCodeOwner,
@@ -478,5 +522,42 @@ mod projected_branch_tests {
                 FrontierGrantError::ConditionUndetermined{false_flags:0,true_flags:0x40}));
             assert_eq!(ambiguous.read(unknown),None);
         }
+    }
+}
+
+#[cfg(test)]
+mod ranked_binding_tests {
+    use super::*;
+    use crate::{compiler::x86::{ranked::candidate,word_cut::Limits},
+        execution::initial_stack::{AuxInputs,Request},verifieder::ranked::check};
+    mod elf_bytes {
+        use crate as sods_verifieder;
+        include!(concat!(env!("CARGO_MANIFEST_DIR"),"/tests/x86_owner_fixture/mod.rs"));
+    }
+
+    #[test]
+    fn ranked_permit_requires_its_owner_and_header_not_an_arbitrary_interior() {
+        let code=[0x48,0x83,0xe8,1,0x75,0xfa];
+        let original=elf_bytes::fixture(&code);
+        let foreign=elf_bytes::fixture(&code);
+        let pc=0x401000;
+        let limits=Limits{spans:8,terms:1024};
+        let claim=candidate(&code,pc,limits).unwrap();
+        let p=||check(&original,pc,code.len(),&claim,limits).unwrap();
+        let make_memory=|image|Memory::prepare(image,Request{stack:0x7000_0000..0x7000_2000,
+            argv:&[b"rank-binding"],environment:&[],executable_name:b"/rank-binding",
+            aux:AuxInputs{uid:0,euid:0,gid:0,egid:0,secure:false,
+                clock_ticks:std::num::NonZeroU64::new(100).unwrap(),hwcap:0,hwcap2:0,random:[0;16]}},1).unwrap();
+        let memory=make_memory(&original);
+        let other=make_memory(&foreign);
+        let state=memory.initial_state();
+        assert!(matches!(RankedRun::bind(p(),&other,&other.initial_state(),0),Err(BindError::OutsideEntries{..})));
+        // These are refusal arguments, never injected into either owner.
+        for offset in [1,4] {
+            let at=State{rip:pc+offset,..state.clone()};
+            assert!(matches!(RankedRun::bind(p(),&memory,&at,0),Err(BindError::OutsideEntries{..})));
+        }
+        assert!(matches!(RankedRun::bind(p(),&memory,&state,1<<8),Err(BindError::OutsideDebugProfile{..})));
+        assert_eq!(memory.initial_state(),state);
     }
 }

@@ -398,6 +398,14 @@ impl Execution {
                     work.service_bytes+=service.len() as u128;
                     return self.result(paid+1,paid,Stop::Request{service:service.clone(),argument,ticket},work);
                 }
+                GuardAction::Close=>{
+                    // Only a verified final cell can close early. This
+                    // is a paid scope exit, not an external observation.
+                    self.pc.at+=1;
+                    debug_assert_eq!(self.pc.at,c.source.phases[self.pc.phase].cells.len());
+                    self.halt=Some(Stop::Exit);
+                    return self.result(paid+1,paid+1,Stop::Exit,work);
+                }
                 GuardAction::Redirect{target}=>{
                     // Already owned and checked phase entry. No data,
                     // host ticket, or external observation is produced.

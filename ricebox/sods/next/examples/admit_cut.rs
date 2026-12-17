@@ -95,7 +95,7 @@ fn input_matrices(source: &Source, unit: u64) -> Result<Vec<Matrix>> {
             Ok(dense)
         }
         Cell::Request { .. } => Err("request not admitted by this proof capsule".into()),
-        Cell::Redirect { .. } => Err("redirect not admitted by this proof capsule".into()),
+        Cell::Redirect { .. } | Cell::CloseWhen { .. } => Err("conditional transfer not admitted by this proof capsule".into()),
     }).collect()
 }
 

@@ -27,6 +27,9 @@ pub enum Cell {
     /// Pure conditional transfer to another same-plan phase entry.
     /// The non-selected continuation always falls through.
     Redirect { when: Row, target: usize },
+    /// Pay this last cell once, then close the checked scope instead of
+    /// taking the ordinary continuation. The successor is not fetched.
+    CloseWhen { when: Row },
 }
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Phase {
