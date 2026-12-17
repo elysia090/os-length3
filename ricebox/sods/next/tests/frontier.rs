@@ -443,7 +443,7 @@ fn write_stripe_keeps_actual_bytes_every_cut_and_arbitrary_interiors() {
     use sods_verifieder::execution::write_series;
     let image=fixture(&WRITE_BYTES);
     let plan=checked_writer(&image);
-    assert_eq!(plan.stripe(),&[0;16]);
+    assert_eq!(plan.stripe(),Some(&[0;16][..]));
     for p in [STACK.start+40,STACK.end-28,STACK.end-4] {
         for first in 0..5 {
             for budget in 0..=26 {

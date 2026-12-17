@@ -5,7 +5,7 @@ Lean 4.27, standard library only. From the crate root:
 ```sh
 build="$(mktemp -d)"
 export LEAN_PATH="$build"
-for name in Model Verifieder ComposeBuffer CheckedCut BitImage FlagsEffect Affine Growth MatrixTransfer WasmTransfer MatrixPayload BitMatrix CutAdmission AdmitCut ReplayBodies ReadSeries OwnedReadSeries WriteSeries OwnedWriteSeries ScatterSeries PermissionRun ReadWindow ReadCohort CountedRead OrderedRecords RepeatedStore PaidTail ExprCut MaskProjection LoadedTargetCut OwnerRequest OwnerProcess OwnedCurrentCut OwnedRankedExit RankedRedirect OwnedFrontier DirectChain StaticPieEntry TypedBank OwnerVectorStore OwnerStorageCut TrailingStore QualifiedAddress CapabilityContract ProtectedControl ProtectedCpuId ProtectedException ProtectedFar ProtectedFetch ProtectedFlags ProtectedLong ProtectedLongRead ProtectedLongSegments ProtectedInterruptReturn ProtectedCondition ProtectedX87Control; do
+for name in Model Verifieder ComposeBuffer CheckedCut BitImage FlagsEffect Affine Growth MatrixTransfer WasmTransfer MatrixPayload BitMatrix CutAdmission AdmitCut ReplayBodies ReadSeries OwnedReadSeries WriteSeries OwnedWriteSeries WritePayload ScatterSeries PermissionRun ReadWindow ReadCohort CountedRead OrderedRecords RepeatedStore PaidTail ExprCut MaskProjection LoadedTargetCut OwnerRequest OwnerProcess OwnedCurrentCut OwnedRankedExit RankedRedirect OwnedFrontier DirectChain StaticPieEntry TypedBank OwnerVectorStore OwnerStorageCut TrailingStore QualifiedAddress CapabilityContract ProtectedControl ProtectedCpuId ProtectedException ProtectedFar ProtectedFetch ProtectedFlags ProtectedLong ProtectedLongRead ProtectedLongSegments ProtectedInterruptReturn ProtectedCondition ProtectedX87Control; do
   lean -DwarningAsError=true -o "$build/$name.olean" "proof/$name.lean" || exit
 done
 cargo run --locked --offline --release --example replay_bodies -- "$build/bodies"
@@ -54,6 +54,10 @@ lean -DwarningAsError=true --run proof/ReplayBodies.lean "$build/bodies"
   why a denied wide store does not publish even its allowed bytes. The
   metadata cutoff maps an unbacked byte strictly before the permission
   store to a strictly earlier store rank.
+- **WritePayload:** a word-ring row comparison modulo the store width is
+  necessary and sufficient over unconstrained affine inputs for the same
+  written bits in every lap. The finite basis determines each projected
+  coefficient, and composed-row correctness is an explicit hypothesis.
 - **ScatterSeries:** positive weighted cost selects the exact full-record
   prefix and local tail up to a first observation; ordered write summaries
   preserve the latest paid value at each key. Its abstract script and

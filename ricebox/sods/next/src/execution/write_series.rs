@@ -1,5 +1,6 @@
 //! First denied whole write of a checked geometric stripe, then one data
 //! publication and one ranked architectural cut. No per-lap guest states.
+use std::borrow::Cow;
 use crate::{
     compiler::x86::{WORDS as GPRS,write_series::WORDS},
     model::Cursor,
@@ -78,18 +79,47 @@ struct Explicit {
     width:usize,
 }
 
+struct Span<'a> {
+    address:u64,
+    length:u64,
+    pattern:Cow<'a,[u8]>,
+}
+
+/// Binding is after permission and backing have selected the prefix.
+/// Each covered dynamic store is evaluated at most once, from this lap's
+/// actual header state. Nothing past the first selected stripe is bound.
+fn bind_pattern<'a>(checked:&'a Checked<'_>,input:&[u64],length:u64,work:&mut Work)
+    ->Result<Cow<'a,[u8]>,BindError>
+{
+    let stripe=&checked.stripe;
+    if stripe.bind.is_empty() {return Ok(Cow::Borrowed(&stripe.bytes));}
+    let end=length.min(stripe.bytes.len() as u64) as usize;
+    let seed=&stripe.bytes[..end];
+    let paid=stripe.bind.partition_point(|&i|checked.stores[i].end<=end);
+    if paid==0 {return Ok(Cow::Borrowed(seed));}
+    let mut bytes=Vec::new();
+    bytes.try_reserve_exact(end).map_err(|_|BindError::Capacity)?;
+    bytes.extend_from_slice(seed);
+    for &i in &stripe.bind[..paid] {
+        let s=&checked.stores[i];
+        let value=dot(&s.from[0].1,input,work).to_le_bytes();
+        bytes[s.offset..s.end].copy_from_slice(&value[..s.end-s.offset]);
+    }
+    Ok(Cow::Owned(bytes))
+}
+
 fn publish(
-    checked:&Checked<'_>, memory:&mut Memory<'_>, explicit:&[Explicit], span:Option<(u64,u64)>,cut:&mut Cut,
+    memory:&mut Memory<'_>, explicit:&[Explicit], span:Option<Span<'_>>,cut:&mut Cut,
 )->Result<(),BindError> {
     let mut chunks=Vec::with_capacity(explicit.len()+usize::from(span.is_some()));
     for store in explicit {
         cut.published_bytes+=store.width as u64;
         chunks.push(Chunk{address:store.address,data:Data::Bytes(&store.data[..store.width])});
     }
-    if let Some((address,length))=span {
-        let pattern=Pattern::new(&checked.pattern,0).expect("verified nonempty stripe");
-        cut.published_bytes+=length;
-        chunks.push(Chunk{address,data:Data::Pattern{pattern,length}});
+    if let Some(s)=&span {
+        let pattern=Pattern::new(&s.pattern,0).expect("verified nonempty stripe");
+        cut.published_bytes+=s.length;
+        chunks.push(Chunk{address:s.address,data:Data::Pattern{pattern,length:s.length}});
     }
     cut.published_chunks=chunks.len();
     memory.write_chunks(&chunks).map_err(|e|match e {
@@ -183,7 +213,7 @@ fn grant_with_backing(
         let event=rank.and_then(|r|u64::try_from((1+r)*u128::from(lap)).ok())
             .filter(|&n|n<=remaining);
         let mut retired=event.unwrap_or(remaining);
-        let stripe=checked.pattern.len() as u64;
+        let stripe=checked.stripe.bytes.len() as u64;
         let width_in_tail=|tail:u64|checked.stores.iter().rev().find(|s|(s.at as u64)<tail)
             .map_or(0u64,|s|s.end as u64);
         let total=u128::from(retired/lap)*u128::from(stripe)+u128::from(width_in_tail(retired%lap));
@@ -215,7 +245,10 @@ fn grant_with_backing(
                     first_unbacked=Some(missing);
                 }
             }
-            if allowed!=0 {span=Some((address,allowed));}
+            if allowed!=0 {
+                let pattern=bind_pattern(checked,&input,allowed,&mut cut.work)?;
+                span=Some(Span{address,length:allowed,pattern});
+            }
         }
         if retired!=0 {
             cut.undefined_rflags=state_cut(checked,&mut next,0,retired,&mut cut.work,cut.undefined_rflags)?;
@@ -228,7 +261,7 @@ fn grant_with_backing(
     }
     cut.used=cut.retired+u64::from(matches!(cut.stop,Stop::Memory(_)));
     debug_assert!(cut.used<=budget);
-    publish(checked,memory,&explicit,span,&mut cut)?;
+    publish(memory,&explicit,span,&mut cut)?;
     *state=next;
     Ok(OwnerCut{cut,first_unbacked,backing_pages})
 }

@@ -756,7 +756,7 @@ fn run_write_series(image:&Image,memory:&mut Memory<'_>,state:&mut sods_verified
         totals.account(cut.used,cut.retired);
         assert_eq!(cut.stop,run_writes::Stop::Fallthrough);
         println!("AUTHORIZED WRITES pc={head:#x} next={:#x} bytes={n} used={} retired={} stride={} publishedBytes={} chunks={} checkedSpans={} kernelCalls={}",
-            state.rip,cut.used,cut.retired,checked.stripe().len(),cut.published_bytes,cut.published_chunks,cut.checked_spans,cut.work.wasm_calls);
+            state.rip,cut.used,cut.retired,checked.stripe_width(),cut.published_bytes,cut.published_chunks,cut.checked_spans,cut.work.wasm_calls);
     }
     Ok(())
 }

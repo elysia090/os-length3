@@ -5,9 +5,13 @@ publication without executing its loop lap by lap. This is a property of
 the normalized effects, not of particular x86 opcodes.
 
 The verifier pulls each store address and byte value through the prefix
-that feeds it. It checks that each value is constant at the head, that
-all source-ordered store addresses advance by the preceding store widths,
-and that a whole lap advances the head address by exactly the stripe width.
+that feeds it. For each value row h and whole-lap transfer T, it checks
+hT = h modulo 2 raised to the store's width in bits, including the bias
+coefficient. A fixed pattern needs no payload binding. An invariant row
+may read each owner's header registers, even when only its unwritten
+high bits vary across laps. The verifier also checks that source-ordered
+addresses advance by the preceding store widths and that a whole lap
+advances the head address by exactly the stripe width.
 The final branch observes the latest 64-bit subtraction in the admitted
 scope. The verifier checks a constant finite difference for that observation
 under the checked full-lap transfer. These identities are checked on whole
@@ -18,7 +22,10 @@ The single contiguous permission query considers only the store bytes within
 that cutoff. A denied byte maps to the first **whole** failed store, even if
 some of that store's bytes were permitted. Only earlier stores materialize.
 The attempt is charged but not retired, and the whole failed store and later
-bytes are preserved. State, actual RIP, and flags come from the ordinary
+bytes are preserved. Once that fully authorized prefix has been selected,
+only its dynamic rows in one stripe are bound from the actual loop header.
+Fixed bytes and these owner bytes use the same publication transaction.
+State, actual RIP, and flags come from the ordinary
 checked interval transfer up to that exact cut. A later callee or branch
 target is not fetched here.
 
@@ -62,6 +69,9 @@ rank with new page allocation would require a separate contract.
 The indexed register work is logarithmic in complete laps, with exact
 intra-lap cuts. A prepared stripe is bounded by static source stores;
 source verification also builds the finite interior operand table.
+With row dimension `d`, binding `s` funded dynamic stores of one stripe does
+`O(s d + stripe width)` work, independent of the number of completed laps;
+the verifier adds one row-through-transfer comparison per dynamic store.
 Publishing `B` bytes still has output work, page materialization work,
 and index maintenance for affected words. It is not O(1) as `B` grows.
 No wall-time speed claim follows from guest retirings per register kernel.
