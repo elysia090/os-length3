@@ -402,6 +402,89 @@ theorem funded_resume (cert : Admission step horizon) (fuel : Nat) :
         (fun i within _ => (cert.completed within).symm)
     exact h.symm
 
+/-! ### Two consecutive read stages
+
+A pair is selected as a unit only after separately certifying, in order,
+the slice before the second read and the slice starting at that read.
+Their split is the actual interpreter state, not a prediction from the
+two byte values. A first uncertain pair is outside the certified horizon.
+-/
+
+/-- Reuse the same byte-cut machinery with a pair as one logical row.
+Both stages must already be quiet; no assumption about the whole pair
+or priority of an unattempted read is needed. -/
+def paired {pairs : Nat} (flat : Admission step (2*pairs)) : Admission step pairs where
+  boundary i := flat.boundary (2*i)
+  length i := flat.length (2*i)+flat.length (2*i+1)
+  retirement i := flat.retirement (2*i)+flat.retirement (2*i+1)
+  positive := by
+    intro i inside
+    have first := flat.positive (i := 2*i) (by omega)
+    omega
+  literal := by
+    intro i inside
+    have first := flat.literal (2*i) (by omega)
+    have second := flat.literal (2*i+1) (by omega)
+    rw [show 2*(i+1) = 2*i+1+1 by omega, restart_at_paid_cut, first]
+    simp only [continuation]
+    rw [second]
+    rfl
+
+/-- After a funded prefix and an independently witnessed first stage,
+continue from its concrete landed state. The second stage need not be
+admitted: with no fuel it is not attempted, and a later funded fault or
+effect retains the ordinary interpreter's exact receipt. -/
+theorem resume_after_left (cert : Admission step horizon)
+    {i leftPaid leftRetired : Nat} {middle : S} (inside : i ≤ horizon)
+    (left : run step leftPaid (cert.boundary i) =
+      ⟨middle, none, leftPaid, leftRetired, []⟩) (remaining : Nat) :
+    let paid := total cert.length i + leftPaid
+    let retired := total cert.retirement i + leftRetired
+    run step (paid+remaining) (cert.boundary 0) =
+      (run step remaining middle).before [] paid retired := by
+  dsimp only
+  rw [restart_at_paid_cut, restart_at_paid_cut, cert.completed inside]
+  simp only [continuation]
+  rw [left]
+  rfl
+
+/-- A budget that funds a pair's first stage but not the rest selects
+exactly the preceding whole pairs. Execute the residual grant from the
+actual between-read state, not by debiting or replaying the whole pair. -/
+theorem paired_funded_between {pairs : Nat} (flat : Admission step (2*pairs))
+    {i remaining : Nat} (inside : i < pairs)
+    (restShort : remaining < flat.length (2*i+1)) :
+    let cert := flat.paired
+    let paid := total cert.length i + flat.length (2*i)
+    let retired := total cert.retirement i + flat.retirement (2*i)
+    affordable (total cert.length) pairs (paid+remaining) = i ∧
+    run step (paid+remaining) (cert.boundary 0) =
+      (run step remaining (flat.boundary (2*i+1))).before [] paid retired := by
+  let cert := flat.paired
+  let paid := total cert.length i + flat.length (2*i)
+  let fuel := paid + remaining
+  let k := affordable (total cert.length) pairs fuel
+  change k = i ∧ _
+  have result := cert.funded_resume fuel
+  change k ≤ pairs ∧ total cert.length k ≤ fuel ∧
+    (∀ j, j ≤ pairs → total cert.length j ≤ fuel → j ≤ k) ∧ _ at result
+  have enough : total cert.length i ≤ fuel := by
+    dsimp only [fuel,paid]
+    omega
+  have short : fuel < total cert.length (i+1) := by
+    change (total cert.length i + flat.length (2*i))+remaining <
+      total cert.length i + (flat.length (2*i)+flat.length (2*i+1))
+    omega
+  have before : i ≤ k := result.2.2.1 i (Nat.le_of_lt inside) enough
+  have after : k ≤ i := by
+    by_cases past : i < k
+    · have next := total_le cert.length (show i+1 ≤ k by omega)
+      have funded := result.2.1
+      omega
+    · omega
+  exact ⟨Nat.le_antisymm after before,
+    cert.resume_after_left (Nat.le_of_lt inside) (flat.literal (2*i) (by omega)) remaining⟩
+
 end Admission
 
 /-- A fully replayed selected slice may come from a certified shadow only
