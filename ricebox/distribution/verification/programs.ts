@@ -33,7 +33,7 @@ import {existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync} from 'node
 import {tmpdir} from 'node:os';
 import {join, resolve} from 'node:path';
 import {fileURLToPath} from 'node:url';
-import {canRunApart} from '../../sods/runtime/host.ts';
+import {canRunApart} from '../../host/platform.ts';
 import type {Kernel} from '../../tslinux/index.ts';
 import {buildMuk} from '../build/muk-artifact.ts';
 import {openDistribution} from '../deployment/local.ts';
@@ -100,7 +100,7 @@ const ENV = ['HOME=/root', 'PATH=/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin', 
 async function keptIn(dir: string) {
   const {mkdirSync, readdirSync, renameSync, rmSync} = await import('node:fs');
   const {createHash} = await import('node:crypto');
-  const {packMain, packMore} = await import('../../sods/runtime/translate.ts');
+  const {packMain, packMore} = await import('../format/translation-cache.ts');
   mkdirSync(dir, {recursive: true});
   const url = (name: string) => new URL(name, `file://${dir}/`).href;
   // keeper.ts reads through the Cache Storage API (its match alone): here, the files.

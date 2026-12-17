@@ -5,7 +5,7 @@ import {Vfs} from '../../kernel/fs.ts';
 import {RemoteKernel} from '../../kernel/remote.ts';
 import {CH, OP, Outbox, REPLY} from '../../kernel/channel.ts';
 import {Process} from '../../kernel/process.ts';
-import {prepare} from '../../../sods/runtime/translation/share.ts';
+import {prepareKernelImage} from '../../../host/wasm-image.ts';
 import {loadTranslator} from '../../../sods/runtime/translation/translator.ts';
 import {hasUserland as have, requireUserland} from '../fixtures/runtime.ts';
 
@@ -33,7 +33,7 @@ async function shell(script: string, {input = null, said = null, files = {}, obs
     },
   });
   observe?.(kernel);
-  const {wasm, segments} = prepare(readFileSync(userland.translated), {shared: true});
+  const {wasm, segments} = prepareKernelImage(readFileSync(userland.translated), {shared: true});
   kernel.prebuilt(busybox, new WebAssembly.Module(wasm), segments);
   const t0 = performance.now();
   const status = await kernel.spawn('/bin/sh', ['/bin/sh', '-c', script], ['PATH=/bin'], '/');

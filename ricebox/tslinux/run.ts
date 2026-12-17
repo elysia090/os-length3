@@ -12,7 +12,7 @@ import {basename, dirname, join, resolve} from 'node:path';
 import {fileURLToPath} from 'node:url';
 import type {Translator} from './kernel/process.ts';
 import {NotAProgram, loadTranslator} from '../sods/runtime/translation/translator.ts';
-import {steady} from '../sods/runtime/host.ts';
+import {steady} from '../host/platform.ts';
 
 const here = dirname(fileURLToPath(import.meta.url));
 const build = process.env.CARGO_TARGET_DIR ? resolve(process.env.CARGO_TARGET_DIR) : join(here, '..', 'sods', 'target');

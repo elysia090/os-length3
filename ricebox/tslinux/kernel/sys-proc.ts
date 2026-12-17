@@ -1,3 +1,4 @@
+import {limitAt,setLimit} from './resource-limits.ts';
 import {forkFailure, forkIdentity} from './fork-preparation.ts';
 // Process, thread, memory, time and identity system calls. Handlers run
 // with `this` bound to the calling Process, `this.task` the calling
@@ -8,7 +9,7 @@ import {CAP, CAP_LAST, MAY, UserNs, asUser, capable, idIn, idOf, inNew, may, sho
 import {cgroupOf, room, type Cgroup} from './cgroup.ts';
 import {copySpace} from './mount.ts';
 import {down} from './fs.ts';
-import {CgroupNs, Ipc, NS, Net, PidNs, Uts, byNr, nrIn, pidReservationAllowed, spaceOf, withSpaces, type Spaces} from './space.ts';
+import {unameBytes, CgroupNs, Ipc, NS, Net, PidNs, Uts, byNr, nrIn, pidReservationAllowed, spaceOf, withSpaces, type Spaces} from './space.ts';
 import {move, zero} from './bulk.ts';
 import {answerTime, clocks, cpuClock, cpuOf, readTimespec} from './clock.ts';
 import {E, File, FsError, MNT} from './fs.ts';
@@ -16,11 +17,10 @@ import {Exec, Exit, Wait, randomBytes, utf8} from './flow.ts';
 import type {Calls, Cpu, Proc} from './parts.ts';
 import {ACTIONS, read as readFilter} from './seccomp.ts';
 import {CLD, SIG, send, writeInfo} from './signal.ts';
-import {processors, steady} from '../../sods/runtime/host.ts';
+import {processors, steady} from '../../host/platform.ts';
 
 const N = (x: bigint): number => Number(BigInt.asIntN(64, x));
 const fail = (errno: number): never => { throw new FsError(errno); };
-const enc = new TextEncoder();
 
 const CLONE = {VM: 0x100, FS: 0x200, FILES: 0x400, SIGHAND: 0x800, PIDFD: 0x1000, VFORK: 0x4000, PARENT: 0x8000,
   THREAD: 0x10000, SYSVSEM: 0x40000, SETTLS: 0x80000, PARENT_SETTID: 0x100000, CHILD_CLEARTID: 0x200000, CHILD_SETTID: 0x1000000};
@@ -572,18 +572,14 @@ function priorityOf(p: Proc, which: number, who: number): Proc[] {
 
 function rlimit(p: Proc, target: Proc, resource: bigint, next: bigint, old: bigint): number {
   const r = N(resource);
-  if (r < 0 || r >= target.limits.length) fail(E.INVAL);
-  const v = p.view, was = target.limits[r];
+  const v = p.view, was = limitAt(target,r);
   // What is asked is read, looked at and set before the limits as they were are written where they are wanted, as
   // Linux does: the two may be one place (prlimit64(pid, r, &l, &l)) or lie over each other. (Before: the old limits
   // were written first, read back as the new ones and "set": the call said 0 and nothing changed.) Refused, nothing
   // is set and nothing written.
   if (N(next)) {
     const soft = v.getBigUint64(N(next), true), hard = v.getBigUint64(N(next) + 8, true);
-    if (soft > hard) fail(E.INVAL);
-    if (hard > was[1]) fail(E.PERM);
-    target.limits[r] = [soft, hard];
-    if (r === 7) target.fds.limit = Number(soft);
+    setLimit(target,r,soft,hard);
   }
   if (N(old)) { v.setBigUint64(N(old), was[0], true); v.setBigUint64(N(old) + 8, was[1], true); }
   return 0;
@@ -836,9 +832,7 @@ export const PROC_CALLS: Calls = {
   60(code) { this.kernel.exitThread(this.task, exitStatus(N(code))); throw new Exit(exitStatus(N(code))); },
   61(pid, status, options, rusage) { return wait4(this, pid, status, options, rusage); },
   63(buf) {
-    const fields = ['Linux', this.ns.uts.hostname, '6.1.0', '#1 muk', 'x86_64', this.ns.uts.domainname];
-    this.bytes.fill(0, N(buf), N(buf) + 390);
-    fields.forEach((s, k) => this.bytes.set(enc.encode(s), N(buf) + k * 65));
+    this.bytes.set(unameBytes(this.ns.uts),N(buf));
     return 0;
   },
   96(tv, tz) { return answerTime(this.memory!, CLOCK, 96n, tv, tz) ?? fail(E.FAULT); }, // gettimeofday

@@ -1,8 +1,10 @@
 import assert from 'node:assert/strict';
 import {references} from './imports.ts';
 import test from 'node:test';
+import {readFileSync} from 'node:fs';
 import {fileURLToPath} from 'node:url';
 import {ROOTS, allowed, runtimeSources, violations} from './runtime-boundaries.ts';
+import {SODS_USERSPACE_SOURCE, TSLINUX_FILE_COMMANDS_ENTRY} from './units.ts';
 
 test('runtime module boundaries hold in the actual source tree', () => {
   const sources = runtimeSources(fileURLToPath(new URL('..', import.meta.url)));
@@ -42,15 +44,24 @@ test('runtime cannot reach products, build tools, tests or private sods internal
   assert.equal(allowed('why/api/indexeddb.ts', 'node:fs'), false);
   assert.equal(allowed('ricebox/cowboy/host/outside.ts', '../../tslinux/index.ts'), true);
   assert.equal(allowed('ricebox/distribution/runtime/root.ts', '../../sods/runtime/translate.ts'), true);
+  assert.equal(allowed('ricebox/distribution/runtime/packed-file.ts','../../tslinux/files.ts'),true);
+  assert.equal(allowed('ricebox/distribution/runtime/packed-file.ts','../../tslinux/kernel/exec/source.ts'),false);
+  assert.equal(allowed('ricebox/distribution/runtime/root.ts','../../tslinux/files.ts'),false);
 });
 
 test('computed imports cannot bypass the allowlist; Node facilities stay in the host adapter', () => {
   for (const source of ['import(name)', 'import("./a" + name)', 'import(`./${name}.ts`)', 'require(name)']) {
     assert.ok(violations({'ricebox/distribution/runtime/root.ts': source}).length, source);
   }
-  assert.equal(allowed('ricebox/sods/runtime/host.ts', 'node:worker_threads'), true);
+  assert.equal(allowed('ricebox/host/platform.ts', 'node:worker_threads'), true);
   assert.equal(allowed('ricebox/tslinux/index.ts', 'node:worker_threads'), false);
-  assert.equal(allowed('ricebox/sods/runtime/host.ts', 'node:child_process'), false);
+  assert.equal(allowed('ricebox/host/platform.ts', 'node:child_process'), false);
+  assert.equal(allowed('ricebox/distribution/runtime/root.ts', '../../host/platform.ts'), true);
+  assert.equal(allowed('ricebox/distribution/format/manifest.ts', '../../host/platform.ts'), false);
+  assert.equal(allowed('ricebox/host/platform.ts', '../tslinux/index.ts'), false);
+  assert.equal(allowed('ricebox/distribution/runtime/deployed-code.ts', '../../host/read-once.ts'), true);
+  assert.equal(allowed('ricebox/distribution/format/manifest.ts', '../../host/read-once.ts'), false);
+  assert.equal(allowed('ricebox/host/read-once.ts', 'node:worker_threads'), false);
   assert.equal(allowed('ricebox/tslinux/run.ts', 'node:child_process'), true);
 });
 
@@ -153,16 +164,70 @@ test('compiled-userspace ABI runs in one direction and does not admit new host r
 test('the system overlay has one portable Sods loader and a distinct transport-free format edge', () => {
   const runtime = 'ricebox/distribution/runtime/prompt-system-session.ts';
   const deploy = 'ricebox/distribution/deployment/assets.ts';
-  const launch = '../../sods/system/index.mjs', release = '../../sods/system/release.mjs';
+  const launch = '../../sods/system/index.mjs', release = '../format/system-release.ts';
   const machine = 'ricebox/sods/system/execution/machine-runtime.mjs';
   assert.equal(allowed(runtime, launch), true);
-  assert.equal(allowed(runtime, release), false);
+  assert.equal(allowed(runtime, '../../sods/system/release.mjs'), false);
   assert.equal(allowed(runtime, '../../sods/system/artifact.mjs'), false);
   assert.equal(allowed(deploy, release), true);
+  assert.equal(allowed('ricebox/distribution/format/system-release.ts', '../../sods/system/index.mjs'), false);
   assert.equal(allowed(deploy, launch), false);
   assert.equal(allowed('ricebox/tslinux/index.ts', '../sods/system/index.mjs'), false);
   assert.equal(allowed(machine, 'node:fs'), false);
   assert.equal(allowed(machine, '../../../distribution/runtime/prompt-system-session.ts'), false);
   assert.ok(Object.hasOwn(runtimeSources(fileURLToPath(new URL('..', import.meta.url))), machine));
   assert.equal(allowed('ricebox/distribution/runtime/prompt-system-worker.ts', 'esbuild'), false);
+});
+
+test('the real static file owner uses the authored Sods entry, outside the default Worker', () => {
+  const fileProcess = 'ricebox/tslinux/file-process.ts', packed = 'ricebox/distribution/runtime/packed-file.ts';
+  const paths = [packed, 'ricebox/tslinux/files.ts', TSLINUX_FILE_COMMANDS_ENTRY, fileProcess, SODS_USERSPACE_SOURCE];
+  const live = Object.fromEntries(paths.map(path => [path, readFileSync(new URL('../' + path, import.meta.url), 'utf8')]));
+  assert.deepEqual(violations(live), []);
+  const sdk = '../sods/src/sdk/userspace.ts', adapter = '../../tslinux/file-commands.ts';
+  assert.ok(references(live[packed]!).includes(adapter));
+  assert.ok(references(live[TSLINUX_FILE_COMMANDS_ENTRY]!).includes(sdk));
+  assert.equal(allowed(TSLINUX_FILE_COMMANDS_ENTRY, sdk), true);
+  assert.equal(allowed(fileProcess, sdk), false);
+  assert.match(live[fileProcess]!, /import type \{Syscall, UserStop\} from '\.\.\/sods\/userspace\.d\.mts'/);
+  for (const owner of [fileProcess, TSLINUX_FILE_COMMANDS_ENTRY]) {
+    assert.equal(allowed(owner, '../sods/userspace.mjs'), false);
+    for (const leaf of ['engine', 'image', 'index', 'launch', 'mapped'])
+      assert.equal(allowed(owner, '../sods/src/sdk/' + leaf + '.ts'), false);
+  }
+  assert.equal(allowed('ricebox/tslinux/files.ts', './file-commands.ts'), false);
+  assert.equal(allowed('ricebox/tslinux/index.ts', sdk), false);
+  for (const caller of ['ricebox/distribution/runtime/root.ts', 'ricebox/distribution/runtime/guest-worker.ts']) {
+    assert.equal(allowed(caller, adapter), false);
+    assert.equal(allowed(caller, './packed-file.ts'), false);
+    assert.equal(allowed(caller, '../../sods/src/sdk/userspace.ts'), false);
+  }
+  for (const leaf of ['image','index','launch','mapped','user-stop','userspace'])
+    assert.equal(allowed(fileProcess, '../sods/src/' + leaf + '.mjs'), false);
+  assert.equal(allowed('ricebox/distribution/runtime/root.ts', '../../sods/userspace.mjs'),false);
+});
+
+
+test('mapped CPU access uses the same exact public userspace path, not its private implementation', () => {
+  assert.equal(allowed('ricebox/tslinux/mapped-files.ts','../sods/userspace.mjs'),true);
+  assert.equal(allowed('ricebox/tslinux/mapped-files.ts','../sods/src/mapped.mjs'),false);
+  assert.equal(allowed(SODS_USERSPACE_SOURCE,'./mapped.ts'),true);
+  assert.equal(allowed(SODS_USERSPACE_SOURCE,'./other.ts'),false);
+  assert.equal(allowed('ricebox/tslinux/mapped-files.ts','../sods/src/sdk/mapped.ts'),false);
+});
+
+test('the neutral Wasm image parser has three exact runtime consumers and no reverse imports', () => {
+  const paths = ['ricebox/host/wasm-image.ts', 'ricebox/tslinux/kernel/process.ts',
+    'ricebox/distribution/format/wasm-image.ts', 'ricebox/distribution/runtime/prepare-image.ts'];
+  for (const path of paths) {
+    const src = readFileSync(new URL('../' + path, import.meta.url), 'utf8');
+    const to = references(src).filter(ref => ref.endsWith('/host/wasm-image.ts'));
+    if (path === paths[0]) assert.deepEqual(references(src), []);
+    else { assert.deepEqual(to, ['../../host/wasm-image.ts']); assert.equal(allowed(path, to[0]!), true); }
+    assert.doesNotMatch(src, /sods\/runtime\/translation\/share/);
+  }
+  assert.equal(allowed('ricebox/distribution/runtime/root.ts','../../host/wasm-image.ts'), false);
+  assert.equal(allowed('ricebox/tslinux/files.ts','../host/wasm-image.ts'), false);
+  assert.equal(allowed(paths[0]!, 'node:fs'), false);
+  assert.equal(allowed(paths[0]!, '../tslinux/index.ts'), false);
 });

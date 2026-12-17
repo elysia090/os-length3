@@ -1,6 +1,6 @@
+import type {Segment} from '../format/wasm-image.ts';
 import {aotFraming, type AotFrame, type AotFraming} from '../format/aot-frames.ts';
 import {blobAsset, type DeployedWasm} from '../format/manifest.ts';
-import type {Segment} from '../../sods/runtime/translate.ts';
 import {digest} from './download.ts';
 
 /** Exact-size reads across arbitrary HTTP/decompressor chunk boundaries. We

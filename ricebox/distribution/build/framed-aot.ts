@@ -2,7 +2,7 @@ import {createHash} from 'node:crypto';
 import {closeSync, existsSync, mkdirSync, mkdtempSync, openSync, renameSync, rmSync, writeSync} from 'node:fs';
 import {join} from 'node:path';
 import {gzipSync} from 'node:zlib';
-import {deploymentParts} from '../../sods/runtime/translate.ts';
+import {frameInput} from '../format/wasm-image.ts';
 import {
   aotFraming, FIRST_AOT_SHARD_BYTES, FIRST_FRAME_BYTES, FRAME_BYTES, MAX_AOT_SHARD_BYTES,
   type AotFrame, type AotFraming, type AotShard,
@@ -13,7 +13,8 @@ import type {DeployedWasm} from '../format/manifest.ts';
 export const FRAMED_MIN_BYTES = 32 << 20;
 
 export function writeFramedAot(out: string, wasm: Uint8Array, sharded = false): DeployedWasm {
-  const {head, sharedHead, code, segments} = deploymentParts(wasm, FIRST_FRAME_BYTES);
+  if (!WebAssembly.validate(wasm as BufferSource)) throw new Error('ricebox: invalid Wasm artifact');
+  const {head, sharedHead, code, segments} = frameInput(wasm, FIRST_FRAME_BYTES);
   const blobs = join(out, 'blobs');
   mkdirSync(blobs, {recursive: true});
   const pending = mkdtempSync(join(blobs, '.frames-')), temporary = join(pending, 'active');

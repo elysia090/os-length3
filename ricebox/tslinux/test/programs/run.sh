@@ -95,8 +95,8 @@ if sh "$root/../toolchain/build.sh" "$root/../muk/test/filter.c" "$out/muk-filte
 else
   echo "FAIL muk-filter (not built)"; status=1
 fi
-# The tree (lib/tree.h), every name of a directory asked of it and of Linux.
-if sh "$sods/test/tree/tree.sh" > /dev/null 2>&1; then echo "ok   tree"; else echo "FAIL tree"; status=1; fi
+# The shared ricetree fixture, every name of a directory asked of it and of Linux.
+if sh "$root/../test/ricetree/check.sh" > /dev/null 2>&1; then echo "ok   tree"; else echo "FAIL tree"; status=1; fi
 # The kernel's tests.
 for t in "$root"/test/runtime/*.test.ts; do
   if node --test "$t" >/dev/null 2>&1; then echo "ok   $(basename "$t")"; else echo "FAIL $(basename "$t")"; status=1; fi

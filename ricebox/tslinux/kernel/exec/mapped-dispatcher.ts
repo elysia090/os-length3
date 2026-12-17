@@ -1,10 +1,9 @@
 // Executes authorized code for one address space, with one resident CPU context.
-import type {MappedTranslate} from '../../../sods/runtime/translation/mapped.ts';
 import {FX87_BYTES, X87_ENV_BYTES, type MappedX87Operands, type X87} from '../../../sods/runtime/translation/x87.ts';
 import {MappedDataFault, type DataAccess, type MappedRunView} from '../mapped-vm.ts';
 export {MappedDataFault} from '../mapped-vm.ts';
 import type {RegName} from '../parts.ts';
-import {MappedCodeChanged, type BoundText} from './mapped-code-space.ts';
+import {MappedCodeChanged, type BoundText, type MappedTranslate} from './mapped-code-space.ts';
 import {MAPPED_ABI_VERSION, MappedArtifactRetirementError, MappedCodeTable} from './mapped-code-table.ts';
 import {MappedEntries} from './mapped-entries.ts';
 import {MappedRegisters, type MappedContext, type MappedSyscall} from './mapped-registers.ts';

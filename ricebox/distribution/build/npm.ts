@@ -23,28 +23,30 @@ async function buildPackage(out: string, bundled: boolean) {
   const modules = packageTypeScript(repository, out, [
     entry, display, assets, 'ricebox/distribution/integrations/vite.ts', 'ricebox/distribution/build/prepare.ts',
     'ricebox/distribution/starter/stage.ts', 'ricebox/distribution/starter/shell.ts',
+    // The explicit static-file command adapter is not a dependency of the default Worker.
+    'ricebox/tslinux/file-commands.ts',
     // CLI roots invoked by prepare.ts and assemble.sh, not static imports.
     'ricebox/distribution/build/distribution.ts', 'ricebox/distribution/build/package-database.ts',
     'ricebox/distribution/build/script-interpreters.ts',
   ], path => {
-    if (!/^ricebox\/(distribution\/(?:runtime|format|build|deployment|integrations|starter|host\/node)|sods\/runtime|tslinux|everyday\/(?:src|terminal))\//.test(path) || !path.endsWith('.ts') || /\/(?:test|verification|site|demos?|examples?|playground)\/|\.(?:test|spec)\.ts$/.test(path)) {
+    if (!['ricebox/host/platform.ts', 'ricebox/host/read-once.ts', 'ricebox/host/wasm-image.ts'].includes(path) && (!/^ricebox\/(distribution\/(?:runtime|format|build|deployment|integrations|starter|host\/node)|sods\/(?:runtime|src\/sdk)|tslinux|everyday\/(?:src|terminal))\//.test(path) || !path.endsWith('.ts') || /\/(?:test|verification|site|demos?|examples?|playground)\/|\.(?:test|spec)\.ts$/.test(path))) {
       throw new Error(`Unexpected dependency outside ricebox and sods: ${path}`);
     }
   });
   packageBrowserManifest(out, entry, display);
   packagePublishedWorker(out, await buildPublishedWorker(repository, out));
   await packagePromptSystemWorker(repository, out);
-  const system = join(out, 'ricebox/sods/system');
-  mkdirSync(system, {recursive: true});
-  for (const leaf of ['release.mjs', 'release.d.mts'])
-    writeFileSync(join(system, leaf), readFileSync(join(repository, 'ricebox/sods/system', leaf)));
   // Shell and data inputs are not TypeScript graph edges.
-  for (const path of ['RELEASE', 'build/assemble.sh', 'etc/os-release', 'pins/sources.env', 'starter/index.html', 'starter/shell.css']) {
+  for (const path of ['RELEASE', 'build/assemble.sh', 'build/codec/build.sh', 'build/codec/decode.c', 'build/codec/wasi-sdk-34.NOTICES', 'etc/os-release', 'pins/sources.env', 'starter/index.html', 'starter/shell.css']) {
     const name = 'ricebox/distribution/' + path;
     mkdirSync(dirname(join(out, name)), {recursive: true});
     writeFileSync(join(out, name), readFileSync(join(repository, name)));
   }
-  writeFileSync(join(out, 'ricebox/sods/Cargo.toml'), readFileSync(join(repository, 'ricebox/sods/Cargo.toml')));
+  // The static adapter's SDK source has type-only imports of these public declarations.
+  for (const name of ['ricebox/sods/package.json', 'ricebox/sods/userspace.d.mts', 'ricebox/sods/src/mapped.d.mts']) {
+    mkdirSync(dirname(join(out, name)), {recursive: true});
+    writeFileSync(join(out, name), readFileSync(join(repository, name)));
+  }
   writeFileSync(join(out, 'package.json'), JSON.stringify({
     name: 'ricebox', version, private: true, type: 'module',
     description: 'The product-independent ricebox distribution loader',

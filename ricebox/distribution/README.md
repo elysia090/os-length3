@@ -219,3 +219,44 @@ about a released installer, Wayland, Everyday UI, or Sods-to-host transport.
 release. `maintenance/advisories.sh` extracts sources into temporary storage,
 applies the builder's dependency adjustments and queries vulnerability data.
 Both may access the network and remain separate from runtime and composition.
+
+### Explicit original static-file assets
+
+With a release root, the fixed upstream zstd source named in
+[`pins/sources.env`](pins/sources.env), and WASI SDK 34, a producer may stage
+the original static files and their current tools instead of selecting whole
+program deployment:
+
+```sh
+WASM_CC=/path/to/wasi-sdk-34/bin/clang \
+  sh ricebox/distribution/build/distribution.sh ROOT.tar.zst OUT \
+  --source-only --pack-codec-source /path/to/zstd-1.5.7.tar.gz
+```
+
+The usual deployment does not switch to this mode after a failure. In this
+mode the pinned index identifies the exact compressed compiler, raw decoder
+and the separate upstream BSD and linked-SDK notices. `visitDistributionAssets` verifies these assets.
+The producer checks its link map against the five declared SDK runtime objects. The
+consumer in `runtime/packed-file.ts` uses the executable's actual VFS
+permissions and inherited regular descriptors. `prepareStagedFile` uses only
+tools declared by the current source producer. For an already installed
+release without this descriptor, `preparePackedFile` requires separately
+pinned current tools; it never selects that release's old generated code.
+There is no new default terminal, interpreter, AOT or kernel boot here.
+
+To reproduce the hash checks, independent builds, separate offline installation,
+and the same checked-in ordinary C program in Linux, Node and a real Chromium
+Worker, install the repository's locked Node tooling, then run on Linux:
+
+```sh
+WASM_CC=/path/to/wasi-sdk-34/bin/clang CHROMIUM_PATH=/path/to/chromium \
+  sh ricebox/distribution/verification/test/file-commands/verify-source-release.sh /path/to/zstd-1.5.7.tar.gz
+```
+
+This uses GCC for the test ELF and Muk, not Cozaic. The browser has only
+loopback and is never served an expanded guest executable. Stored pack ranges
+are copied once from their lender; a compressed member is copied into and out
+of the decoder's private Wasm memory. A raw member needs neither a decoder
+fetch nor these two copies. A borrowed compiler snapshot is checked before
+inflation, and the resulting owned compiler is checked in place. The producer returns an already stripped compiler by identity. These are
+interface copy counts, not a claim about the browser engine's internals.

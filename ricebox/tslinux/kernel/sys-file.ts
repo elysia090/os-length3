@@ -1,3 +1,4 @@
+import {cwdBytes, at, base, look, statBytes, type Statted} from './file-lookup.ts';
 import {ReadLifetimeError} from './read-lifetime.ts';
 // File, directory, descriptor and pipe system calls. Handlers run with
 // `this` bound to the calling Process (`this.task` the thread, `this.call`
@@ -7,12 +8,13 @@ import {ReadLifetimeError} from './read-lifetime.ts';
 // its errno is given back negated instead, as the call's value: a throw cost
 // more than the call.
 
+import {making,owned,writable} from './file-creation.ts';
 import {Description, PIPE_BUF, Pipe, flock, unflock, type Interest} from './fd.ts';
 import * as net from './sys-net.ts';
 import {Listing, Made, madeOf} from './made.ts';
-import {MAPPED_COPY_LIMIT} from './mapped-vm.ts';
-import {Dir, Device, E, ending, Fifo, File, FILE_MOST, FsError, Link, Memfd, MNT, S_IFBLK, S_IFCHR, S_IFDIR, S_IFIFO, S_IFLNK, S_IFMT, S_IFREG, S_IFSOCK, SocketName, WALK, device, pathOf, walk, type Entry, type Found, type Mount, type Place} from './fs.ts';
-import {CAP, MAY, capable, capableOver, idOf, may, owns, shownIn} from './cred.ts';
+import {copyCount, fileControl, MAPPED_COPY_LIMIT, regularFile, regularTransfer} from './regular-io.ts';
+import {Dir, Device, E, ending, Fifo, File, FILE_MOST, FsError, Link, Memfd, MNT, S_IFBLK, S_IFCHR, S_IFDIR, S_IFIFO, S_IFLNK, S_IFMT, S_IFREG, S_IFSOCK, SocketName, WALK, device, walk, type Entry, type Found, type Mount} from './fs.ts';
+import {CAP, MAY, capable, capableOver, idOf, may, owns} from './cred.ts';
 import {take} from './mount.ts';
 import * as pty from './pty.ts';
 import {TimerFd, capTimerTime} from './timerfd.ts';
@@ -21,7 +23,7 @@ import {byNr, nrIn} from './space.ts';
 import {Wait, utf8} from './flow.ts';
 import type {Calls, Kern, Proc, Termios} from './parts.ts';
 import {SIG, SI, UNBLOCKABLE, actionOf, bit, deliverable, send, signalRead, signalReady} from './signal.ts';
-import {epoch, steady} from '../../sods/runtime/host.ts';
+import {epoch, steady} from '../../host/platform.ts';
 
 const AT_FDCWD = -100;
 const O = {WRONLY: 1, RDWR: 2, CREAT: 0x40, EXCL: 0x80, TRUNC: 0x200, APPEND: 0x400, NONBLOCK: 0x800,
@@ -35,14 +37,6 @@ declare module './fs.ts' {
   }
 }
 
-/** What a stat says of: a node, or what a descriptor without one stands for (a pipe, the console, a socket). */
-interface Statted {
-  mode: number; ino: number; nlink: number; uid: number; gid: number; mtime: number; rdev?: number; size?: number;
-  /** The device it is on: the root's file system (1) unless said (a pipe's is pipefs). */
-  dev?: number;
-  atime?: number; atimeNs?: number; mtimeNs?: number; ctime?: number;
-  readonly isFile: boolean; readonly isDir: boolean; readonly isLink: boolean;
-}
 /** A time a call sets: now, left as it is, or [seconds, nanoseconds]. */
 type Time = 'now' | 'omit' | [number, number];
 
@@ -82,26 +76,6 @@ function writeEvent(d: Description, n: bigint): number {
   return 8;
 }
 
-/** Where a path that is not from the root starts: where the process works, or what `dirfd` holds open. */
-function base(p: Proc, dirfd: bigint): Place {
-  // (An int, as Linux takes it: its low 32 bits. AT_FDCWD written into a 32-bit register comes with nothing above it.)
-  const fd = Number(BigInt.asIntN(32, dirfd));
-  if (fd === AT_FDCWD) return p.fs.pwd;
-  const d = p.fds.get(fd) ?? fail(E.BADF);
-  return d.mnt && d.node ? {mnt: d.mnt, node: d.node} : fail(E.NOTDIR);
-}
-
-/** `name` walked from `dirfd` by `p` (fs.ts walk): where it came to, or the errno. One from the root asks nothing of `dirfd`. */
-const look = (p: Proc, dirfd: bigint, name: string, how = WALK.FOLLOW): Found | number =>
-  walk(p, name, name.charCodeAt(0) === 47 && !(how & (WALK.BENEATH | WALK.IN_ROOT)) ? p.fs.root : base(p, dirfd), how);
-
-/** What is at `name`, and the mount it is in. Thrown: the walk's errno, or ENOENT where nothing is there. */
-function at(p: Proc, dirfd: bigint, name: string, follow = true): Found & {node: Entry} {
-  const r = look(p, dirfd, name, follow ? WALK.FOLLOW : 0);
-  if (typeof r === 'number') return fail(r);
-  return r.node ? r as Found & {node: Entry} : fail(E.NOENT);
-}
-
 /** What a call names: by its path from `dirfd`, or (no path, or an empty one, where `empty` allows it) what `dirfd` itself is. */
 function named(p: Proc, dirfd: bigint, address: bigint, follow: boolean, empty: boolean): {mnt: Mount | null; node: Entry} {
   if (empty && (!N(address) || !p.bytes[N(address)])) return byDescriptor(p, dirfd);
@@ -114,31 +88,6 @@ function byDescriptor(p: Proc, dirfd: bigint): {mnt: Mount | null; node: Entry} 
   return {mnt: d.mnt, node: d.node ?? fail(E.BADF)};
 }
 
-/** A change to what `mnt` shows is refused where it, or its file system, is read-only (EROFS). */
-const writable = (mnt: Mount | null): void => { if (mnt && (mnt.flags & MNT.RDONLY || mnt.sb.readonly)) fail(E.ROFS); };
-
-/**
- * The directory a new name goes in, where the walk `r` found none there: one that still lies somewhere (in one
- * removed nothing is made: ENOENT), in a mount that is written to, that is not made as it is looked at, and that
- * the caller may write to and search.
- */
-function making(p: Proc, r: Found): Dir {
-  if (r.node || r.held !== undefined) fail(E.EXIST);
-  const dir = r.parent;
-  if (dir.lies === false) fail(E.NOENT);
-  writable(r.up);
-  if (dir instanceof Listing) fail(dir.refuses);
-  if (!may(p.cred, dir, MAY.WRITE | MAY.EXEC)) fail(E.ACCES);
-  return dir;
-}
-/** `node`, new in `dir`: its owner the one who makes it; its group the directory's where that is set-group-ID (and a directory made there is too). */
-function owned<T extends Entry>(p: Proc, dir: Dir, node: T): T {
-  const c = p.cred;
-  node.uid = c.fsuid;
-  node.gid = dir.mode & 0o2000 ? dir.gid : c.fsgid;
-  if (dir.mode & 0o2000 && node.isDir) node.mode |= 0o2000;
-  return node;
-}
 /**
  * A name about to be taken out of its directory (unlink, rmdir, a rename's two): the mount written to, the directory
  * one the caller may write to and search, and, in a sticky directory, the file or the directory the caller's own.
@@ -157,43 +106,11 @@ function path(p: Proc, address: bigint): string {
   return p.cstring(N(address)) || fail(E.NOENT);
 }
 
-/** `n` (a safe integer, negative too) at `at` as a 64-bit little-endian word, in two halves: no BigInt made for it. */
-function put64(v: DataView, at: number, n: number): void {
-  v.setUint32(at, n >>> 0, true);
-  v.setInt32(at + 4, Math.floor(n / 4294967296), true);
-}
-
-/** A struct stat as it is made: put together here, then put in the guest's memory at once (in it whole, or EFAULT). */
-const STAT = new Uint8Array(144), STAT_WORDS = new DataView(STAT.buffer);
-
 function writeStat(p: Proc, address: bigint, node: Statted, mnt: Mount | null = null): number {
-  const v = STAT_WORDS, at = 0, ns = p.cred.ns;
-  STAT.fill(0);
-  const size = node.isFile || node.isLink ? node.size ?? 0 : node.isDir ? 4096 : 0;
-  put64(v, at, node.dev ?? mnt?.sb.dev ?? 1);
-  put64(v, at + 8, node.ino);
-  put64(v, at + 16, node.nlink);
-  v.setUint32(at + 24, node.mode, true);
-  // (its owner and group as the caller's user namespace numbers them; no one's, where it has no number for them)
-  v.setUint32(at + 28, ns.parent ? shownIn(ns, node.uid) : node.uid, true);
-  v.setUint32(at + 32, ns.parent ? shownIn(ns, node.gid, true) : node.gid, true);
-  put64(v, at + 40, node.rdev ?? 0);
-  put64(v, at + 48, size);
-  put64(v, at + 56, 4096);
-  // What it takes on a disk, in 512-byte units, as Linux's filesystems count it: whole 4 KiB blocks (a symlink's
-  // target is kept in its inode, and takes none).
-  put64(v, at + 64, node.isLink ? 0 : Math.ceil(size / 4096) * 8);
-  // atime, mtime, ctime: as set (utimensat keeps nanoseconds), else the time of the last change.
-  const times = (off: number, ms: number, ns: number | undefined) => {
-    put64(v, at + off, Math.floor(ms / 1000));
-    put64(v, at + off + 8, ns ?? Math.floor(ms % 1000) * 1e6);
-  };
-  times(72, node.atime ?? node.mtime, node.atimeNs);
-  times(88, node.mtime, node.mtimeNs);
-  times(104, node.ctime ?? node.mtime, undefined);
+  const bytes=statBytes(p.cred, node, mnt);
   const vm = p.memory?.mappedVm;
-  if (vm) vm.userMemory(p).copyOut(N(address), STAT);
-  else p.bytes.set(STAT, N(address));
+  if (vm) vm.userMemory(p).copyOut(N(address), bytes);
+  else p.bytes.set(bytes, N(address));
   return 0;
 }
 
@@ -924,7 +841,7 @@ function getdents(p: Proc, fd: bigint, buf: bigint, count: bigint): number {
   // last (d.after), not how many it gave, so one removed or added meanwhile moves none of the others: each there all
   // along is given once (rm -r removes what it reads as it reads).
   const names = dir.namesAfter(after);
-  const address = N(buf), asked = user ? mapCopyCount(count) : N(count);
+  const address = N(buf), asked = user ? copyCount(count) : N(count);
   const output = user ? new Uint8Array(user.prefix(address, asked, 'write')) : p.bytes;
   const view = user ? new DataView(output.buffer) : p.view;
   const start = user ? 0 : address, end = Math.min(start + asked, output.length);
@@ -1548,9 +1465,8 @@ function chmod(p: Proc, x: {mnt: Mount | null; node: Entry}, mode: bigint): numb
 }
 
 function dup(p: Proc, oldfd: bigint, newfd: number, cloexec: boolean): number {
-  const d = descriptor(p, oldfd);
-  if (newfd < 0 || newfd >= p.fds.limit) fail(E.BADF);
-  return p.fds.install(d, {fd: newfd, cloexec});
+  const to=p.fds.duplicateTo(Number(BigInt.asIntN(32,oldfd)),newfd,cloexec);
+  return to<0?fail(E.BADF):to;
 }
 
 export const FILE_CALLS: Calls = {
@@ -1632,20 +1548,11 @@ export const FILE_CALLS: Calls = {
   22(fds) { return pipe(this, fds, 0n); },
   // dup: the lowest descriptor free; none left, EMFILE (before: -1, which a call's value reads as EPERM).
   32(fd) { const d = descriptor(this, fd), to = this.fds.install(d); return to < 0 ? fail(E.MFILE) : to; },
-  33(oldfd, newfd) { if (N(oldfd) === N(newfd)) { descriptor(this, oldfd); return N(newfd); } return dup(this, oldfd, N(newfd), false); },
+  33(oldfd, newfd) { return dup(this, oldfd, Number(BigInt.asIntN(32,newfd)), false); },
   72(fd, cmd, arg) {
     const d = descriptor(this, fd), c = N(cmd);
-    if (c === 0 || c === 1030) { // F_DUPFD, F_DUPFD_CLOEXEC
-      // From past the descriptor limit: EINVAL; none free below it: EMFILE.
-      if (N(arg) < 0 || N(arg) >= this.fds.limit) fail(E.INVAL);
-      const target = this.fds.lowest(N(arg));
-      if (target < 0) fail(E.MFILE);
-      return this.fds.install(d, {fd: target, cloexec: c === 1030});
-    }
-    if (c === 1) return this.fds.cloexec(N(fd)) ? 1 : 0;
-    if (c === 2) { this.fds.setCloexec(N(fd), (N(arg) & 1) === 1); return 0; }
-    if (c === 3) return d.flags;
-    if (c === 4) { d.flags = (d.flags & ~(O.APPEND | O.NONBLOCK)) | (N(arg) & (O.APPEND | O.NONBLOCK)); return 0; }
+    const common=fileControl(this.fds,N(fd),d,c,N(arg));
+    if (common !== undefined) return common;
     if (c === 1032) return pipeOf(d).capacity; // F_GETPIPE_SZ
     if (c === 1031) { // F_SETPIPE_SZ
       const n = pipeOf(d).resize(N(arg));
@@ -1803,10 +1710,7 @@ export const FILE_CALLS: Calls = {
     return 0;
   },
   79(buf, size) {
-    // (Removed since it was gone to, it lies nowhere: ENOENT, as Linux says. Out of its root's reach, it is said to be.)
-    const here = this.fs.pwd;
-    if (here.node instanceof Dir && here.node.lies === false) fail(E.NOENT);
-    const bytes = enc.encode(pathOf(this.fs.root, here.mnt, here.node, null, '', '(unreachable)') + '\0');
+    const bytes = cwdBytes(this);
     if (bytes.length > N(size)) fail(E.RANGE);
     this.bytes.set(bytes, N(buf));
     return bytes.length;
@@ -1909,44 +1813,17 @@ function mappedUser(p: Proc) {
   return vm.userMemory(p);
 }
 
-/** A mapped regular-file transfer uses a bounded, independent buffer. */
-function regularMappedFile(d: Description): File {
-  const file = d.kind === 'file' && d.node instanceof File && d.node.isFile ? d.node : fail(E.OPNOTSUPP);
-  if ((file.maps?.size && !(file instanceof Memfd)) || madeOf(file)) fail(E.OPNOTSUPP);
-  return file;
-}
-
-function mappedOffset(offset: bigint | null, fallback: number): number {
-  const at = offset === null ? fallback : N(offset);
-  return Number.isSafeInteger(at) && at >= 0 ? at : fail(E.INVAL);
-}
-
-function mapCopyCount(count: bigint): number {
-  const n = BigInt.asIntN(64, count);
-  if (n < 0n) fail(E.FAULT);
-  return Number(n > BigInt(MAPPED_COPY_LIMIT) ? BigInt(MAPPED_COPY_LIMIT) : n);
-}
-
-function currentMappedFile(p: Proc, fd: bigint, d: Description, file: File, check: () => void): () => void {
-  const revision = d.offsetRevision, {flags, mnt} = d, table = p.fds;
-  return () => {
-    check();
-    if (p.fds !== table || table.get(N(fd)) !== d || d.closed || d.node !== file || d.offsetRevision !== revision ||
-        d.flags !== flags || d.mnt !== mnt || (file.maps?.size && !(file instanceof Memfd))) throw new ReadLifetimeError();
-  };
-}
-
 function mappedRead(p: Proc, fd: bigint, address: bigint, count: bigint, offset: bigint | null = null): number {
   const d = descriptor(p, fd), access = d.flags & 3;
   if (d.flags & O_PATH || access === O.WRONLY || access === 3) fail(E.BADF);
   if (d.kind === 'eventfd') {
     if (offset !== null) fail(E.SPIPE);
-    const asked = mapCopyCount(count);
+    const asked = copyCount(count);
     return asked ? readEvent(d, asked, bytes => mappedUser(p).copyOut(N(address), bytes)) : 0;
   }
   if (d.kind === 'pipe-r' || d.kind === 'pipe-rw') {
     if (offset !== null) fail(E.SPIPE);
-    const asked = mapCopyCount(count);
+    const asked = copyCount(count);
     if (!asked) return 0;
     const pipe = readablePipe(d);
     if (!pipe) return 0;
@@ -1956,18 +1833,11 @@ function mappedRead(p: Proc, fd: bigint, address: bigint, count: bigint, offset:
     user.copyOut(at, bytes);
     return bytes.length;
   }
-  const file = regularMappedFile(d), asked = mapCopyCount(count);
+  const file = regularFile(d), asked = copyCount(count);
   if (!asked) return 0;
   const user = mappedUser(p), at = N(address), length = user.prefix(at, asked, 'write');
   if (!length) fail(E.FAULT);
-  const source = mappedOffset(offset, d.offset), ready = currentMappedFile(p, fd, d, file, user.check);
-  const bytes = new Uint8Array(length), got = file.readInto(source, bytes, 0, length, ready);
-  // No offset or guest bytes are published until the source callback has
-  // returned under the same descriptor and memory/mapping lifetime.
-  ready();
-  user.copyOut(at, bytes.subarray(0, got));
-  if (offset === null) d.offset = source + got;
-  return got;
+  return regularTransfer(p, N(fd), d, file, user.check).read(length, offset, bytes => user.copyOut(at, bytes));
 }
 
 function mappedWriteDescriptor(p: Proc, fd: bigint): Description {
@@ -1994,14 +1864,14 @@ function mappedWrite(p: Proc, fd: bigint, address: bigint, count: bigint, offset
   const d = mappedWriteDescriptor(p, fd);
   if (d.kind === 'eventfd') {
     if (offset !== null) fail(E.SPIPE);
-    const asked = mapCopyCount(count);
+    const asked = copyCount(count);
     if (!asked) return 0;
     if (asked < 8) fail(E.INVAL);
     const bytes = mappedUser(p).copyIn(N(address), 8);
     return writeEvent(d, new DataView(bytes.buffer).getBigUint64(0, true));
   }
   const terminal = d.kind === 'console', pipe = d.kind === 'pipe-w' || d.kind === 'pipe-rw';
-  const file = terminal || pipe ? null : regularMappedFile(d), asked = mapCopyCount(count);
+  const file = terminal || pipe ? null : regularFile(d), asked = copyCount(count);
   if (!file && offset !== null) fail(E.SPIPE);
   if (!asked) return 0;
   const user = mappedUser(p), at = N(address), length = user.prefix(at, asked, 'read');
@@ -2009,14 +1879,7 @@ function mappedWrite(p: Proc, fd: bigint, address: bigint, count: bigint, offset
   const bytes = user.copyIn(at, length);
   if (pipe) return writeData(p, d, bytes);
   if (!file) return writeMappedConsole(p, fd, d, bytes, user.check);
-  const ready = currentMappedFile(p, fd, d, file, user.check);
-  try { file.materialize(); } finally { ready(); }
-  const dest = mappedOffset(offset, d.flags & O.APPEND ? file.size : d.offset);
-  if (dest + length > FILE_MOST) fail(E.FBIG);
-  const n = file.write(dest, bytes);
-  ready();
-  if (offset === null) d.offset = dest + n;
-  return n;
+  return regularTransfer(p, N(fd), d, file, user.check).write(bytes, offset);
 }
 
 function mappedConsoleWritev(p: Proc, fd: bigint, address: bigint, count: bigint): number {

@@ -1,40 +1,42 @@
-//! sods: a static x86-64 Linux program made a WebAssembly module. One direction, each file one thing:
-//!
-//! - `elf`: the program at rest.
-//! - `x86`: an instruction as sods reads it; `scan`: what a walk needs of one, from its bytes (`scan_table`: its
-//!   tables, made ahead).
-//! - `program`: what is found of a program; `find`: finding it; `layout`: the order its blocks are lowered in.
-//! - `facts`: what the whole program decides before any function is made.
-//! - `abi`: what translated code and what runs it agree on; `wasm`: WebAssembly as bytes.
-//! - `frame`: a function as it is made; `sync`: which registers it moves to their globals, and where.
-//! - `operand`, `flags`, `integer`, `sse`, `fpu`: what each instruction means, written on the frame.
-//! - `lower`: a function's control flow; `image`: the module around the code.
-//! - `x87`: the coprocessor that runs beside the program; `web`: sods itself as a module in a browser.
-//! - `identity`: what makes a translation the same translation (its key); `cache`: translations kept under it.
-
-pub mod elf;
+//! Linux ELF execution and x86 instruction decoding.
+#[path = "cpu/fetch.rs"]
+mod fetch;
+pub mod cpu;
+mod compiler;
+mod verifieder;
+#[path = "cpu/decode.rs"]
 pub mod x86;
-pub mod scan;
-mod scan_table;
-pub mod program;
-pub mod layout;
-pub mod find;
-pub mod facts;
-pub mod abi;
-pub mod wasm;
-pub mod frame;
-pub mod sync;
-pub mod operand;
-pub mod flags;
-pub mod integer;
-pub mod sse;
-pub mod fpu;
-pub mod lower;
-pub mod image;
-pub mod x87;
-#[cfg(target_arch = "wasm32")]
-pub mod web;
 
-pub mod identity;
-#[cfg(unix)]
+#[cfg(target_arch = "wasm32")]
+mod abi;
+#[path = "memory/index/mod.rs"]
 pub mod cache;
+mod catalog;
+#[path = "execution/compiled_code/mod.rs"]
+mod code;
+#[path = "process/elf.rs"]
+pub mod elf;
+#[path = "execution/interpreter.rs"]
+mod execute;
+#[path = "execution/loop_observation/mod.rs"]
+pub mod hot;
+#[path = "support/inline_storage.rs"]
+mod inline;
+#[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
+#[path = "catalog/preparation_records.rs"]
+mod learning;
+pub mod memory;
+mod process;
+pub mod program;
+#[path = "compiler/region.rs"]
+pub mod region;
+#[path = "execution/instruction_rules.rs"]
+pub mod rule;
+#[path = "execution/runtime/mod.rs"]
+pub mod runtime;
+#[path = "compiler/wasm/mod.rs"]
+pub mod tier;
+
+#[cfg(all(target_arch = "wasm32", feature = "acknowledged-output"))]
+#[path = "abi/output_receipt.rs"]
+mod ack_wire;

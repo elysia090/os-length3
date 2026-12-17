@@ -159,7 +159,7 @@ test('built npm package contains builder dependencies and imports public JS with
       const cpu='ricebox-js/tslinux/kernel/cpu.js';
       assert.deepEqual(published.get(cpu),browser.get(cpu));
       assert.ok([...published.keys()].every(path=>path===entry||path==='ricebox-js/distribution/runtime/retire-worker.js'||
-        path.startsWith('ricebox-js/tslinux/kernel/') || path==='ricebox-js/sods/runtime/host.js' ||
+        path.startsWith('ricebox-js/tslinux/kernel/') || path==='ricebox-js/host/platform.js' ||
         path==='ricebox-js/sods/runtime/translation/x87.js'));
       assert.ok(!browser.has('ricebox-js/sods/runtime/linux/cpu.js'));
       assert.ok(!published.has('ricebox-js/sods/runtime/linux/cpu.js'));

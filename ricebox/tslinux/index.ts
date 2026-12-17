@@ -1,11 +1,10 @@
 // Ricebox's explicitly selected kernel-less Linux mode. Programs translated by
 // Sods see this kernel's process, file, signal, socket and console services.
 // This mode does not boot (or stand in for a failed boot of) a guest kernel.
-import {canRunApart, said as told} from '../sods/runtime/host.ts';
+import {canRunApart, said as told} from '../host/platform.ts';
 import {Kernel, type Image, type SourceBoundExecutable} from './kernel/process.ts';
 import {RemoteKernel, type Apart} from './kernel/remote.ts';
 import {Vfs} from './kernel/fs.ts';
-import type {Segment} from '../sods/runtime/translation/share.ts';
 export {loadTranslator} from '../sods/runtime/translation/translator.ts';
 export {Vfs, mountTarget, provide, type File} from './kernel/fs.ts';
 export {indexedMount} from './kernel/indexed-dir.ts';
@@ -16,12 +15,13 @@ export {captureMappedLibraries, type MappedLibraries} from './kernel/mapped-libr
 export {capturePreparedMappedCode, type PreparedMappedCode, type PreparedMappedInput} from './kernel/exec/prepared-mapped-code.ts';
 export type {DynamicSources} from './kernel/exec/dynamic-plan.ts';
 export {RemoteKernel, warmThreads} from './kernel/remote.ts';
-export {keeper, readImages, type Kept, type Reading, type RetirableReading} from './kernel/keeper.ts';
+export {keeper, type Kept, type Reading, type RetirableReading} from './kernel/keeper.ts';
+export {readOnce as readImages} from '../host/read-once.ts';
 export {said, type Said} from './kernel/waiting.ts';
 export type {Console, Far, Outside} from './kernel/parts.ts';
 
 /** A program of the tree given with its translation: its module, its data beside it, and whether it was made for memory shared between threads. */
-export interface Translated { path: string; module?: WebAssembly.Module | null; segments?: Segment[] | null; shared?: boolean }
+export interface Translated { path: string; module?: WebAssembly.Module | null; segments?: Image['segments']; shared?: boolean }
 /** What a Linux is started with: a kernel's own (its tree, its translator, its console, what is kept), and these. */
 export interface Options extends Apart {
   /** Programs given with their translations: each runs its own from its first run. */

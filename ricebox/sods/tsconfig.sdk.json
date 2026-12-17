@@ -1,0 +1,8 @@
+{
+  "extends": "../../tsconfig.json",
+  "include": ["src/sdk/**/*.ts", "src/build/emit-sdk.ts", "src/build/package.ts",
+    "test/package/install.test.ts", "test/process-tid.test.ts", "test/entry-code.test.ts", "test/runtime/startup-observation.ts", "test/runtime/startup-adapter.test.ts",
+    "test/runtime/resident-start.test.ts", "test/runtime/grouped-entry.test.ts",
+    "test/runtime/wasm.test.ts", "test/runtime/userspace-worker.ts", "test/runtime/mapped-worker.ts",
+    "test/runtime/emit-fixtures.ts"]
+}

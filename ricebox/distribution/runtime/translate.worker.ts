@@ -6,7 +6,7 @@
 //        packs are, where the program is in one, and its line of that pack's table of `lines`, as the index says)
 //   out: {wasm, segments} or {error}
 
-import {range} from '../../sods/runtime/host.ts';
+import {range} from '../../host/platform.ts';
 import {aheadOf, loadTranslator, type Held} from '../../sods/runtime/translate.ts';
 import {fetchStored, type Stored} from './pack-range.ts';
 

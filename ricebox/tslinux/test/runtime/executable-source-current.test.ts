@@ -4,10 +4,10 @@ import {mkdtempSync, readFileSync, rmSync, writeFileSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {test} from 'node:test';
-import {canRunApart} from '../../../sods/runtime/host.ts';
+import {canRunApart} from '../../../host/platform.ts';
 import {captureExecutableSource, Kernel, preparedLinux, RemoteKernel, Vfs, mountTarget} from '../../index.ts';
 import {E, FsError, MNT} from '../../kernel/fs.ts';
-import {prepare} from '../../../sods/runtime/translation/share.ts';
+import {prepareKernelImage} from '../../../host/wasm-image.ts';
 import {loadTranslator} from '../../../sods/runtime/translation/translator.ts';
 
 // Like the current translator regressions, CI supplies a source-built translator,
@@ -155,7 +155,7 @@ test('source-bound whole AOT runs without source, in both memory modes and the s
   const {elf, translator} = await fixture(), whole = translator.whole(elf);
   for (const profile of profiles) await t.test(profile.name, {skip: !profile.inline && !canRunApart()}, async () => {
     const r = root(elf, true), chunks: Uint8Array[] = [];
-    const {wasm, segments} = prepare(whole, {shared: profile.shared});
+    const {wasm, segments} = prepareKernelImage(whole, {shared: profile.shared});
     const {kernel, attached} = preparedLinux({vfs: r.vfs, inline: profile.inline, spares: 0, x87: translator.module,
       console: {write: (_, b) => chunks.push(b.slice()), read: () => new Uint8Array(0)},
       executables: [{key: 'program', source: r.source, module: new WebAssembly.Module(wasm), segments, shared: profile.shared}]});
@@ -173,7 +173,7 @@ test('source-bound whole AOT runs without source, in both memory modes and the s
 test('whole AOT later /proc/self/exe and ordinary reads demand the exact complete canonical ELF', {skip: !artifact}, async t => {
   const {elf, translator} = await fixture(), whole = translator.whole(elf);
   for (const profile of profiles) await t.test(profile.name, {skip: !profile.inline && !canRunApart()}, async () => {
-    const r = root(elf), chunks: Uint8Array[] = [], {wasm, segments} = prepare(whole, {shared: profile.shared});
+    const r = root(elf), chunks: Uint8Array[] = [], {wasm, segments} = prepareKernelImage(whole, {shared: profile.shared});
     const {kernel} = preparedLinux({vfs: r.vfs, inline: profile.inline, spares: 0, x87: translator.module,
       console: {write: (_, b) => chunks.push(b.slice()), read: () => new Uint8Array(0)},
       executables: [{key: 'program', source: r.source, module: new WebAssembly.Module(wasm), segments, shared: profile.shared}]});
@@ -193,7 +193,7 @@ test('the real RemoteKernel console origin follows the OFD, not the guest fd num
 }, async () => {
   const {elf, translator} = await fixture();
   const r = root(elf, true), records: {fd: number; text: string}[] = [];
-  const {wasm, segments} = prepare(translator.whole(elf), {shared: true});
+  const {wasm, segments} = prepareKernelImage(translator.whole(elf), {shared: true});
   const {kernel} = preparedLinux({vfs: r.vfs, inline: false, spares: 0, x87: translator.module,
     console: {write(fd, bytes) { records.push({fd, text: new TextDecoder().decode(bytes)}); }, read: () => new Uint8Array(0)},
     executables: [{key: 'program', source: r.source, module: new WebAssembly.Module(wasm), segments, shared: true}]});
@@ -213,7 +213,7 @@ test('source-bound incremental miss uses normal readLater once and attaches the 
       misses++; known.add(starts); return translator.more(bytes, seeds, starts, base);
     },
   });
-  const {wasm, segments} = prepare(translator(elf));
+  const {wasm, segments} = prepareKernelImage(translator(elf));
   const {kernel, attached} = preparedLinux({vfs: r.vfs, translate, inline: true, x87: translator.module,
     console: {write() {}, read: () => new Uint8Array(0)},
     executables: [{key: 'p', source: r.source, module: new WebAssembly.Module(wasm), segments}]});

@@ -15,7 +15,7 @@ import {MappedVm} from '../../kernel/mapped-vm.ts';
 import {Kernel, Process} from '../../kernel/process.ts';
 import {RET} from '../../kernel/seccomp.ts';
 import {loadTranslator} from '../../../sods/runtime/translate.ts';
-import type {MappedTranslate} from '../../../sods/runtime/translation/mapped.ts';
+import type {MappedTranslate} from '../../kernel/exec/mapped-code-space.ts';
 import type {Translate} from '../../../sods/runtime/translation/translator.ts';
 
 const wasm = process.env.SODS_TEST_MAPPED_WASM;

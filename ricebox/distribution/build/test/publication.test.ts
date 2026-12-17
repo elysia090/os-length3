@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import {spawnSync} from 'node:child_process';
-import {chmodSync, copyFileSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync} from 'node:fs';
+import {copyFileSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {test, type TestContext} from 'node:test';
@@ -18,8 +18,9 @@ function toolchain(t: TestContext) {
   const script = (name: string) => fileURLToPath(new URL(`../${name}`, import.meta.url));
   copyFileSync(script('distribution.sh'), launcher);
   copyFileSync(script('publish-tree.ts'), join(build, 'publish-tree.ts'));
-  writeFileSync(join(bin, 'cargo'), '#!/bin/sh\nexit 0\n');
-  chmodSync(join(bin, 'cargo'), 0o755);
+  // This test owns the publication/rollback boundary, not compiler semantics.
+  // Use real make, and require the named target/path before the fixture producer.
+  writeFileSync(join(work,'ricebox/sods/Makefile'),'compiler:\n\tmkdir -p "$(BUILD)"\n\tprintf compiled >"$(BUILD)/sods.wasm"\n');
   writeFileSync(join(build, 'distribution.ts'), `import {mkdirSync,writeFileSync} from 'node:fs';
 const [, , root, out, flag, translator] = process.argv;
 if (flag!=='--translator') throw new Error('translator argument missing');
@@ -31,7 +32,7 @@ writeFileSync(process.argv[2]+'/muk.json','complete');\n`);
   mkdirSync(out, {recursive: true});
   writeFileSync(join(out, 'webroot.json'), 'previous');
   writeFileSync(join(out, 'old-only'), 'only previous');
-  const env = {...process.env, PATH: `${bin}:${process.env.PATH}`, CARGO_TARGET_DIR: 'relative target', RICEBOX_STAGE_PARENT: staging};
+  const env = {...process.env, PATH: `${bin}:${process.env.PATH}`, SODS_BUILD: 'relative target', RICEBOX_STAGE_PARENT: staging};
   const run = (fail: boolean, preload?: string) => spawnSync('sh', [launcher, 'release root.tar.zst', out],
     {cwd: work, env: {...env, ...(preload ? {NODE_OPTIONS: `--import=${preload}`} : {}), FIXTURE_FAIL: fail ? '1' : '0'}, encoding: 'utf8'});
   return {work, out, staging, run};
@@ -50,7 +51,7 @@ test('publishing replaces the generation, rather than keeping its stale members'
   const {work, out, staging, run} = toolchain(t), result = run(false);
   assert.equal(result.status, 0, result.stderr);
   assert.deepEqual(readdirSync(out).sort(), ['muk.json', 'webroot.json']);
-  assert.deepEqual(JSON.parse(readFileSync(join(out, 'webroot.json'), 'utf8')), {root: 'release root.tar.zst', translator: join(work, 'relative target/wasm32-unknown-unknown/release/sods.wasm')});
+  assert.deepEqual(JSON.parse(readFileSync(join(out, 'webroot.json'), 'utf8')), {root: 'release root.tar.zst', translator: join(work, 'relative target/sods.wasm')});
   assert.equal(readFileSync(join(out, 'muk.json'), 'utf8'), 'complete');
   assert.deepEqual(readdirSync(staging), []);
 });

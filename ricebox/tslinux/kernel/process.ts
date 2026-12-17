@@ -1,5 +1,7 @@
+import {resourceLimits} from './resource-limits.ts';
 import {forkFailure, forkIdentity} from './fork-preparation.ts';
 export {ForkPreparationChangedError} from './fork-preparation.ts';
+import {retireRobustList} from './robust-list.ts';
 import {ReadLifetimeError, memoryEpoch, retireMemoryView} from './read-lifetime.ts';
 import {executableSourceFor, unchangedExecutableSource, type ExecutableSource} from './executable-source.ts';
 import {blockExecTree, captureExecCaller, checkExecTree, execMayRun, finishExecDescriptors, installExecLayout,
@@ -7,12 +9,12 @@ import {blockExecTree, captureExecCaller, checkExecTree, execMayRun, finishExecD
 import {prepareDynamicImage, reserveInitialImage, type DetachedDynamicImage, type InitialImageLease} from './exec/dynamic-image.ts';
 import type {DynamicSources} from './exec/dynamic-plan.ts';
 import type {ExecRequest} from './exec/plan.ts';
-import {MappedCodeChanged} from './exec/mapped-code-space.ts';
+import {MappedCodeChanged, type MappedTranslate} from './exec/mapped-code-space.ts';
 import {MAPPED_ARCH_PRCTL, MappedTaskCpu} from './exec/mapped-task.ts';
 import {MappedDispatcher} from './exec/mapped-dispatcher.ts';
 import {execScope, sourceRevision, ExecPreparationChangedError} from './exec/source.ts';
 import {WorkspaceImages, type WorkspaceExec} from './exec/workspace-image.ts';
-import {STACK_BYTES, WASM_PAGE} from './exec/stack.ts';
+import {WASM_PAGE} from './exec/stack.ts';
 export {ImageSourceChangedError} from './exec/source.ts';
 // Processes and threads for translated programs. There is no machine to
 // boot: a process starts at its ELF entry with a SysV stack and its system
@@ -56,17 +58,18 @@ import {mappedTidAddress, MappedVmCommitError} from './mapped-vm.ts';
 import {FILE_CALLS, MAPPED_FILE_CALLS} from './sys-file.ts';
 import {MAPPED_NET_CALLS, NET_CALLS} from './sys-net.ts';
 import {PROC_CALLS} from './sys-proc.ts';
-import {prepare, type Segment, type WholeImage} from '../../sods/runtime/translation/share.ts';
+import {prepareKernelImage} from '../../host/wasm-image.ts';
 import {initialPreparationFor, type InitialPreparationResult} from '../../sods/runtime/translation/translator.ts';
-import type {MappedTranslate} from '../../sods/runtime/translation/mapped.ts';
 import {answerTime, clocks} from './clock.ts';
 import {CLD, SA, SIG, SIGNAL_CALLS, Pending, SI, actionOf, bit, deliverable, send, take} from './signal.ts';
-import type {Taken} from '../../sods/runtime/translation/kept.ts';
+import type {Taken, WholeImage} from './kept-image.ts';
 import type {Machine} from './machine.ts';
 import {REG, keptImageRanges} from './parts.ts';
 import type {ForkOptions, AltStack, Call, Calls, Console, Outside, Cpu, Extra, Facts, Filter, FutexKey, FutexWaiter, Held, ImageEntry, Kern, Mem, Proc, Program, Range, SigAction, Slot, Thread, Timer, Tty} from './parts.ts';
 import {ARCH, RET, STRICT, verdict} from './seccomp.ts';
-import {said, steady} from '../../sods/runtime/host.ts';
+import {said, steady} from '../../host/platform.ts';
+
+type Segment = NonNullable<Program['segments']>[number];
 
 const terminalDimension = (n: number): boolean => Number.isInteger(n) && n > 0 && n <= 0xffff;
 /** Positive cell counts that can survive the root console's Linux winsize ABI. */
@@ -147,13 +150,6 @@ class MappedTaskOwnershipError extends Error {
 }
 
 const PAGE = 4096;
-/**
- * Resource limits a first process has ([soft, hard], RLIMIT_CPU on), as Linux gives them (systemd's descriptors: 1024,
- * raised to 524288 by whoever asks): unlimited is all ones.
- */
-const INF = 0xffffffffffffffffn;
-const RLIMITS: [bigint, bigint][] = [[INF, INF], [INF, INF], [INF, INF], [BigInt(STACK_BYTES), INF], [0n, INF], [INF, INF], [63432n, 63432n],
-  [1024n, 524288n], [8n << 20n, 8n << 20n], [INF, INF], [INF, INF], [63432n, 63432n], [819200n, 819200n], [0n, 0n], [0n, 0n], [INF, INF]];
 /** The kernel's clocks (clock.ts). */
 const CLOCK = clocks();
 
@@ -316,7 +312,7 @@ export class Image implements Program {
   declare changed?: boolean;
   constructor(module: WebAssembly.Module, source: (() => Uint8Array) | null = null, size = 0, segments: Segment[] | null = null) {
     this.module = module;
-    // Its data, when kept outside the module (share.ts): exec lays it in memory, and an instance writes nothing.
+    // Its data, when kept outside the module: exec lays it in memory, and an instance writes nothing.
     this.segments = segments;
     this.source = source; // () => the ELF's bytes, for code reached later
     this.size = size; // bytes of wasm made for it (what its translations hold, before the engine compiles them)
@@ -807,8 +803,8 @@ export class Kernel implements Kern {
     this.vfs.loaded.keepers.add(this);
   }
 
-  /** A translation as it is run here: {wasm, segments} (share.ts; shared memory when threads run apart). */
-  prepare(wasm: Uint8Array): {wasm: Uint8Array<ArrayBuffer>; segments: Segment[] | null} { return prepare(wasm, {shared: this.shared}); }
+  /** Prepare owned initial writes and choose memory sharing for this kernel. */
+  prepare(wasm: Uint8Array): {wasm: Uint8Array<ArrayBuffer>; segments: Segment[] | null} { return prepareKernelImage(wasm, {shared: this.shared}); }
   static readonly #standardPrepare = this.prototype.prepare;
 
   /** Custom preparers and accessors keep their own invocation after the translation fence. */
@@ -2205,23 +2201,11 @@ export class Kernel implements Kern {
 function robustExit(kernel: Kernel, t: Task): void {
   if (!t.robust) return;
   const p = t.proc, v = p.view;
-  const head = t.robust;
-  const offset = Number(v.getBigInt64(head + 8, true));
-  const pending = Number(v.getBigUint64(head + 16, true) & ~1n);
-  const mark = (entry: number): void => {
-    const at = entry + offset;
-    const word = v.getUint32(at, true);
-    if ((word & 0x3fffffff) !== t.tid) return;
-    v.setUint32(at, (word & 0x80000000) | 0x40000000, true); // FUTEX_OWNER_DIED, waiters kept
-    if (word & 0x80000000) kernel.futexWake(p.futexKey(at), 1, -1);
-  };
-  let entry = Number(v.getBigUint64(head, true) & ~1n);
-  for (let n = 0; entry !== head && entry && n < 2048; n++) {
-    const next = Number(v.getBigUint64(entry, true) & ~1n);
-    if (entry !== pending) mark(entry);
-    entry = next;
-  }
-  if (pending) mark(pending);
+  retireRobustList(BigInt(t.robust),t.tid,{
+    load64: at=>v.getBigUint64(Number(at),true), load32: at=>v.getUint32(Number(at),true),
+    store32: (at,word)=>v.setUint32(Number(at),word,true),
+    wake: at=>kernel.futexWake(p.futexKey(Number(at)),1,-1),
+  });
 }
 
 /** The parts of [from, to) outside the ranges `keep` ([[start, end]], any order). */
@@ -2375,7 +2359,7 @@ export class Process implements Proc {
     const group = cgroup ?? parent?.cgroup ?? kernel.cgroups.root;
     // How nice it is (-20 to 19), as getpriority says and a child takes: no scheduling here weighs it.
     this.nice = parent?.nice ?? 0;
-    this.limits = (parent?.limits ?? RLIMITS).map(([soft, hard]): [bigint, bigint] => [soft, hard]); // getrlimit's, kept across exec
+    this.limits = resourceLimits(parent?.limits); // getrlimit's, kept across exec
     this.comm = parent?.comm ?? null; // its name, when prctl(PR_SET_NAME) gave it one (else its program's)
     this.dumpable = parent?.dumpable ?? true;
     this.noNewPrivs = parent?.noNewPrivs ?? false; // PR_SET_NO_NEW_PRIVS: once said, for it and all it starts
@@ -3368,7 +3352,7 @@ export class Task implements Thread {
  * its parent's memory has the parent's copied over all of it (Process.copyLive); a thread's (or a vfork child's)
  * memory is its parent's, in use, which a new instance wrote the image's data over (and was put back after:
  * Task.load's keep); an exec (or a first process) lays the image's data itself when its module was made without it
- * (share.ts), and such a module writes nothing as it is instantiated.
+ * and such a module writes no data as it is instantiated.
  */
 export const goesOn = (image: Image, from: Task | null): boolean => !!from || !!image.segments;
 

@@ -1,6 +1,6 @@
 // Browser Cache Storage, quota policy and off-thread integrity checks for a
 // distribution's derived bytes. The loader owns which release assets are live.
-import type {Segment} from '../../sods/runtime/translate.ts';
+import type {Segment} from '../format/wasm-image.ts';
 import {checkAsset, checkPublishedAot, RejectedPublishedAot, storedParts, type AssetReply, type AssetRequest, type PublishedAotDescriptor,
   type PublishedAotResult} from './check-assets.ts';
 
@@ -134,7 +134,7 @@ export function createAssetCache({base, usedKey, oldKeys = [], oldCaches = [], c
    * buffer the check fails; without a Worker, the same check runs locally.
    */
   async function checked(bytes: Uint8Array, unpack: boolean, lend: boolean): Promise<{bytes: Uint8Array; sha256: string}>;
-  /** The same for a translation, given back as the kernel runs it (`as`: sods' share.ts prepare), with its size before. */
+  /** The same for a translation, given back as the kernel runs it (`as` selects memory sharing), with its size before. */
   async function checked(bytes: Uint8Array, unpack: boolean, lend: boolean, as: {shared: boolean}): Promise<{bytes: Uint8Array; sha256: string; size: number; segments: Segment[] | null}>;
   async function checked(bytes: Uint8Array, unpack: boolean, lend: boolean, as?: {shared: boolean}): Promise<{bytes: Uint8Array; sha256: string; size?: number; segments?: Segment[] | null}> {
     const w = worker();

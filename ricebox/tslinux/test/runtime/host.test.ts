@@ -1,10 +1,10 @@
 import assert from 'node:assert/strict';
 import {readdirSync, readFileSync} from 'node:fs';
 import {test} from 'node:test';
-import {began, builtin, canRunApart, epoch, isNode, isShared, kept, mayWait, memory, nodeThreads, processors, random, range, roomLater, roomNow, said, sha256, steady} from '../../../sods/runtime/host.ts';
+import {began, builtin, canRunApart, epoch, isNode, isShared, kept, mayWait, memory, nodeThreads, processors, random, range, roomLater, roomNow, said, sha256, steady} from '../../../host/platform.ts';
 import {randomBytes, uuid} from '../../kernel/flow.ts';
 
-// The host as sods answers for it (sods/runtime/host.ts), here where the host is node: what the runtime asks in place
+// The Ricebox platform adapter, here where the host is node: what the runtime asks in place
 // of looking for itself.
 test('node is known for node: its threads, its own modules, what was said to it', async () => {
   assert.equal(isNode, true);
@@ -27,6 +27,19 @@ test('memory shared between threads is told from memory that is not, and threads
   assert.equal(mayWait, true);
   const n = processors();
   assert.ok(Number.isInteger(n) && n >= 1 && n <= 64, String(n));
+});
+
+test('remote execution requires a real asynchronous atomics wait, not just shared memory', () => {
+  const waitAsync = Object.getOwnPropertyDescriptor(Atomics, 'waitAsync');
+  assert.ok(waitAsync);
+  try {
+    Object.defineProperty(Atomics, 'waitAsync', {...waitAsync, value: undefined});
+    assert.equal(isShared(new SharedArrayBuffer(4)), true);
+    assert.equal(canRunApart(), false);
+  } finally {
+    Object.defineProperty(Atomics, 'waitAsync', waitAsync);
+  }
+  assert.equal(canRunApart(), true);
 });
 
 test('the clocks: the steady one counts milliseconds and never goes back, and with when it began tells the calendar\'s time', async () => {
@@ -55,9 +68,9 @@ test('random bytes: as many as asked for, up to the most a browser gives at once
   assert.notEqual(uuid(), id);
 });
 
-// What has been taken on is asked of host.ts and nowhere else: sods' Linux runtime never looks at the host's own clocks,
+// What has been taken on is asked of host.ts and nowhere else: the TSLinux kernel does not look at the host's own clocks,
 // nor at its source of random bytes, its digests, what it keeps, how it fetches, or how many processors it has.
-test('sods\' Linux runtime asks the time, random bytes, digests, what is kept and what is fetched of host.ts: none of it reads the host\'s own', () => {
+test('TSLinux asks for time, random bytes, digests, cached bytes and fetches through the platform adapter: none of it reads the host\'s own', () => {
   const dir = new URL('../../kernel/', import.meta.url);
   for (const name of readdirSync(dir).filter((n) => n.endsWith('.ts') && !n.endsWith('.test.ts'))) {
     const found = /\bperformance\b|\bDate\.now\b|\bnew Date\b|\bcrypto\.(?:getRandomValues|randomUUID|subtle)\b|\bMath\.random\b|\bcaches\b|\bfetch\(|\bXMLHttpRequest\b|\bnavigator\b/.exec(readFileSync(new URL(name, dir), 'utf8'));

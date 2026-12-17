@@ -1,5 +1,5 @@
-import {readImages} from '../../tslinux/index.ts';
-import {prepare} from '../../sods/runtime/translate.ts';
+import {readOnce} from '../../host/read-once.ts';
+import {prepareImage} from './prepare-image.ts';
 import type {DeployedWasm, ExecutableArtifact} from '../format/manifest.ts';
 import {digest} from './download.ts';
 import {compileFramedAot, inflateExact} from './framed-aot.ts';
@@ -7,7 +7,7 @@ import {createAssetCache} from './asset-cache.ts';
 import {shardedAotResponse} from './aot-shards.ts';
 
 export async function compilePublished(wasm: Uint8Array, shared: boolean) {
-  const image = prepare(wasm, {shared});
+  const image = prepareImage(wasm, {shared});
   return {module: await WebAssembly.compile(image.wasm), segments: image.segments, size: image.wasm.byteLength};
 }
 
@@ -44,7 +44,7 @@ export function deployedCode(programs: ReadonlyMap<string, {program: ExecutableA
                              shared: boolean, ready: () => void, begin: () => {release(): void}, get: typeof fetch = fetch) {
   const retiring = new AbortController();
   const cache = createAssetCache({base, usedKey: '', checkSignal: retiring.signal, inlineCheck: true});
-  const reader = readImages(origin => programs.has(origin), async origin => {
+  const reader = readOnce(origin => programs.has(origin), async origin => {
     const {program} = programs.get(origin)!;
     const operation = begin();
     try {

@@ -74,6 +74,23 @@ test('a moment of server errors is waited out; a missing file is not', async () 
   t.close();
 });
 
+test('a terminal response cancels its body and preserves the one fatal status', async () => {
+  let reads = 0, cancels = 0, requests = 0, cancelledWith: unknown;
+  const response = new Response(new ReadableStream({
+    pull() { reads++; },
+    cancel(reason) {
+      cancels++;
+      cancelledWith = reason;
+      throw new Error('the transport could not finish cleanup');
+    },
+  }, {highWaterMark: 0}), {status: 404});
+  const url = 'https://download.test/missing';
+  await assert.rejects(download(url, {}, undefined, {...fast, fetch: async () => {
+    requests++; return response;
+  }}), error => error === cancelledWith && error instanceof Fatal && error.message === url + ': 404');
+  assert.deepEqual([requests, reads, cancels, response.bodyUsed], [1, 0, 1, true]);
+});
+
 test('a server that cannot continue sends all of it, and nothing is spliced', async () => {
   const s = await serve(body, ['cut', 'norange']);
   const seen: number[] = [];

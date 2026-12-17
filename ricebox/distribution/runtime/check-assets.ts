@@ -1,5 +1,6 @@
 // Byte verification and cache sealing are the same in the page and its Worker.
-import {prepare, type Segment} from '../../sods/runtime/translate.ts';
+import {prepareImage} from './prepare-image.ts';
+import type {Segment} from '../format/wasm-image.ts';
 import {digest} from './download.ts';
 
 export type AssetCheck = {bytes: ArrayBuffer; unpack: boolean; prepare?: {shared: boolean}};
@@ -28,7 +29,7 @@ export async function checkAsset(bytes: Uint8Array, unpack: boolean, translated?
   const body = unpack ? await inflate(bytes) : bytes;
   const sha256 = await digest(body);
   if (!translated) return {bytes: body, sha256};
-  const result = prepare(body, translated);
+  const result = prepareImage(body, translated);
   return {bytes: result.wasm, sha256, size: body.byteLength, segments: result.segments};
 }
 
@@ -42,7 +43,7 @@ export async function checkPublishedAot(bytes: Uint8Array, asset: PublishedAotDe
   try {
     const body = await inflate(bytes);
     if (body.byteLength !== asset.expanded) throw new Error('published Wasm decoded size disagrees with its index');
-    return {bytes, sha256, image: prepare(body, {shared: asset.shared})};
+    return {bytes, sha256, image: prepareImage(body, {shared: asset.shared})};
   } catch (cause) { throw new RejectedPublishedAot(String(cause), {cause}); }
 }
 

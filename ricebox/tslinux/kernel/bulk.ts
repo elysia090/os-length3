@@ -8,7 +8,7 @@
 //
 // What is small (a struct a call fills) stays a TypedArray's: a call into wasm costs more than a few bytes do.
 
-import {isShared as shared} from '../../sods/runtime/host.ts';
+import {isShared as shared} from '../../host/platform.ts';
 
 /** (memory "m" "m" (imported; shared or not)) (func fill (i32 i32 i32)) (func copy (i32 i32 i32)), exported as such. */
 const module = (shared: boolean): WebAssembly.Module => new WebAssembly.Module(new Uint8Array([

@@ -5,7 +5,7 @@ import {Dir, E, File, FsError, MNT, Mount, Super, Vfs} from '../../kernel/fs.ts'
 import {captureExecutableSource} from '../../kernel/executable-source.ts';
 import {copySpace, put, take} from '../../kernel/mount.ts';
 import {Kernel, Process, ImageSourceChangedError, type Keeper} from '../../kernel/process.ts';
-import type {WholeImage} from '../../../sods/runtime/translation/share.ts';
+import type {WholeImage} from '../../kernel/kept-image.ts';
 
 const quiet = {write() {}, read: () => new Uint8Array(0)};
 const enc = new TextEncoder(), name = enc.encode('sods.facts'), facts = enc.encode('{}');

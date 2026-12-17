@@ -30,6 +30,11 @@ export interface WebExecution {
   maker: StoredBlob;
   programs: (ExecutableArtifact & {association: TranslationAssociation})[];
 }
+/** An explicitly built decoder for stored original files, not an x86 engine. */
+export interface OriginalFileCodec {
+  name: 'zstd'; version: string; sourceSha256: string;
+  sdk: 'wasi-sdk-34'; module: StoredBlob; license: StoredBlob; sdkNotice: StoredBlob;
+}
 export interface Index {
   name: string; version: string; sha256: string; codec: string;
   packs: {name: string; owner: string; bytes: number}[];
@@ -38,6 +43,8 @@ export interface Index {
   files: {path: string; mode: number; size: number; pack: number; at: number; len: number; raw?: boolean}[];
   translator: Blob & {name: string; version: string; wasm: string};
   translations: Translation[];
+  /** Absent on existing distributions. Never interpret the translator as a decoder. */
+  originalFileCodec?: OriginalFileCodec;
   /** The published Wasm for the maker and each distinct executable source in the packs. */
   execution?: WebExecution;
 }
@@ -73,6 +80,7 @@ export function readReleaseIndex(bytes: Uint8Array, about: Pick<About, 'sha256' 
     throw new Error('ricebox: distribution and index disagree');
   }
   if ('execution' in value) validateWebExecution(value as Index);
+  if ('originalFileCodec' in value) checkOriginalFileCodec(value.originalFileCodec);
   return value as Index;
 }
 
@@ -101,4 +109,15 @@ export function blobAsset(value: unknown): StoredBlob {
     throw new Error('ricebox: invalid blob descriptor');
   }
   return {path: value.path, sha256: value.sha256, size: value.size};
+}
+
+export function checkOriginalFileCodec(value: unknown): asserts value is OriginalFileCodec {
+  if (typeof value !== 'object' || value === null || !('name' in value) || value.name !== 'zstd' ||
+      !('version' in value) || typeof value.version !== 'string' || !/^\d+\.\d+\.\d+$/.test(value.version) ||
+      !('sourceSha256' in value) || typeof value.sourceSha256 !== 'string' || !/^[a-f0-9]{64}$/.test(value.sourceSha256) ||
+      !('sdk' in value) || value.sdk!=='wasi-sdk-34' || !('module' in value) || !('license' in value) || !('sdkNotice' in value))
+    throw new Error('ricebox: invalid original-file decoder');
+  const wasm=blobAsset(value.module), notice=blobAsset(value.license), sdk=blobAsset(value.sdkNotice);
+  if (wasm.size<8 || wasm.size>1<<20 || notice.size>64<<10 || sdk.size>64<<10 || new Set([wasm.path,notice.path,sdk.path]).size!==3)
+    throw new Error('ricebox: invalid original-file decoder assets');
 }

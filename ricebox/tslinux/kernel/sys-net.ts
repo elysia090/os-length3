@@ -39,18 +39,11 @@ import {Wait, utf8} from './flow.ts';
 import {MAPPED_COPY_LIMIT, type MappedUserMemory} from './mapped-vm.ts';
 import type {Calls, Far, Kern, Outside, Proc} from './parts.ts';
 import {SIG, SI, send} from './signal.ts';
-import {epoch} from '../../sods/runtime/host.ts';
+import {epoch} from '../../host/platform.ts';
 
-declare module './fd.ts' {
-  interface Description {
-    /** A socket's: its end (sys-net.ts). */
-    sock?: Endpoint;
-  }
-}
-declare module './fs.ts' {
-  interface SocketName {
-    /** The socket bound to its path, while it is open. */
-    endpoint: Endpoint | null;
+declare module './socket-owner.ts' {
+  interface SocketProvider {
+    readonly local: Endpoint;
   }
 }
 declare module './space.ts' {

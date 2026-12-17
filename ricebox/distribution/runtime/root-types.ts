@@ -1,5 +1,5 @@
 // Prepared root values passed to execution workers; not the on-disk manifest.
-import type {Segment} from '../../sods/runtime/translate.ts';
+import type {Segment} from '../format/wasm-image.ts';
 import type {About, Index} from '../format/manifest.ts';
 export type {Segment};
 export type {Blob, About, Translation, Index} from '../format/manifest.ts';

@@ -6,16 +6,17 @@ import {type About, type Index} from '../../format/manifest.ts';
 import {pagePath, readNamespacePage, readPublishedNamespace} from '../../format/namespace.ts';
 import {mountPack} from '../../format/mount.ts';
 import {packOf} from '../../format/pack.ts';
-import {captureExecutableSource, indexedMount, mountTarget, Vfs} from '../../../tslinux/index.ts';
+import {mountTarget, Vfs, indexedMount, captureExecutableSource} from '../../../tslinux/files.ts';
 import {indexedTree} from '../indexed-tree.ts';
+import {authenticatePublishedSeed, publishedSeedBytes} from '../published-seed.ts';
 
 const enc = new TextEncoder(), dec = new TextDecoder();
 const hash = (b: Uint8Array) => new Uint8Array(createHash('sha256').update(b).digest());
 const sha = (b: Uint8Array) => Buffer.from(hash(b)).toString('hex');
 const mode = 0o755, generation = '0'.repeat(64), base = 'https://test.invalid/ricebox/';
 
-function fixture() {
-  const raw = enc.encode('begin'), packed = enc.encode('zip');
+function fixture(rawText = 'begin') {
+  const raw = enc.encode(rawText), packed = enc.encode('zip');
   const pack = packOf([raw, packed], hash);
   const f = (path: string, i: number | null) => ({
     path, mode, size: i === null ? 0 : raw.length, pack: 0, at: i === null ? 0 : pack.at[i]!,
@@ -51,16 +52,26 @@ test('boot spines touch no unrelated directory; an authenticated extent alone lo
     index.execution!.programs[0]!, path => pages.get(path)!);
   const body: {seed: Record<string, string>} = JSON.parse(pinned.body);
   const reads: [string, number, number][] = [];
-  let inflate = 0;
-  const root = indexedTree(namespace, new Uint8Array([7]), base, {sha256: hash, unzstd(b, size) {
+  let inflate = 0, syncHashes = 0;
+  const owner = new AbortController().signal;
+  const malformed = 'unused: the correct digest, but not a namespace page';
+  const seed = await authenticatePublishedSeed({...body.seed,
+    ['f'.repeat(64)]: 'unused and not its named digest', [sha(enc.encode(malformed))]: malformed}, owner);
+  const root = indexedTree(namespace, new Uint8Array([7]), base, {sha256(bytes) {
+    const sum = hash(bytes);
+    assert.equal(Object.hasOwn(body.seed, Buffer.from(sum).toString('hex')), false, 'a checked seed is never synchronously rehashed');
+    syncHashes++;
+    return sum;
+  }, unzstd(b, size) {
     inflate++; assert.deepEqual(b, packed); assert.equal(size, raw.length); return raw.slice();
-  }}, new AbortController().signal, (url, at, len) => {
+  }}, owner, (url, at, len) => {
     const p = url.slice(base.length);
     reads.push([p, at, len]);
     return {status: 206, bytes: new Uint8Array((p.startsWith('packs/') ? pack.bytes : pages.get(p))!.subarray(at, at + len))};
-  }, new Map(Object.entries(body.seed).map(([key, value]) => [key, enc.encode(value)])));
+  }, seed);
   const {vfs} = root, refs = root.materialized();
   assert.equal(reads.length, 0);
+  assert.equal(syncHashes, 0);
   assert.ok(refs < 9, 'boot must not allocate dormant entries');
   assert.equal(vfs.dir('/dev'), vfs.devices.root);
   const a = vfs.file('/bin/sh'), b = vfs.file('/etc/up'), c = vfs.file('/usr/bin/alias');
@@ -74,8 +85,167 @@ test('boot spines touch no unrelated directory; an authenticated extent alone lo
   assert.equal(dec.decode(vfs.readFile('/etc/file')), 'begin');
   assert.equal(inflate, 1);
   assert.deepEqual(reads.filter(([path]) => path.startsWith('packs/')).map(([,at,len]) => [at,len]), [[pack.at[0]!, raw.length],[pack.at[1]!, packed.length]]);
+  assert.ok(syncHashes >= 2, 'the subsequent members still require synchronous authentication');
   assert.deepEqual(root.fingerprints(raw.length), [sha(raw)]);
   assert.equal(root.fingerprints(6564), undefined);
+});
+
+test('a packed file with the same digest as an embedded page still reads its authenticated extent', async () => {
+  const page = JSON.stringify({v: 1, rows: [{kind: 'd', name: 'ordinary', mode, count: 0, nlink: 2, page: null}]});
+  const {raw, pack, pages, index, namespace} = fixture(page);
+  const pinned = await launchPublished(namespace, '/bin/program', '/bin/sh',
+    index.execution!.programs[0]!, path => pages.get(path)!);
+  const {seed}: {seed: Record<string, string>} = JSON.parse(pinned.body);
+  assert.ok(pack.at[0]! >= 32);
+  for (const content of [page, 'rejected content for the same key']) {
+    const owner = new AbortController().signal;
+    const checked = await authenticatePublishedSeed({...seed, [sha(raw)]: content}, owner);
+    const ranges: [string, number, number][] = [], digests: string[] = [];
+    const tree = indexedTree(namespace, Uint8Array.of(7), base, {sha256(bytes) {
+      const sum = hash(bytes);
+      digests.push(Buffer.from(sum).toString('hex'));
+      return sum;
+    }, unzstd() { throw new Error('unexpected decompression'); }}, owner, (url, at, len) => {
+      const path = url.slice(base.length);
+      ranges.push([path, at, len]);
+      assert.equal(path, 'packs/' + pack.name);
+      return {status: 206, bytes: pack.bytes.slice(at, at + len)};
+    }, checked);
+    assert.deepEqual(ranges, []);
+    assert.deepEqual(digests, []);
+    assert.deepEqual(tree.vfs.readFile('/bin/program'), raw);
+    assert.deepEqual(ranges, [['packs/' + pack.name, pack.at[0]!, raw.length]]);
+    assert.deepEqual(digests, [sha(raw)]);
+  }
+});
+
+test('only exact built-in range responses give their backing to a raw inode', async t => {
+  const {raw, packed, pack, pages, index, namespace} = fixture();
+  const pinned = await launchPublished(namespace, '/bin/program', '/bin/sh',
+    index.execution!.programs[0]!, path => pages.get(path)!);
+  const {seed: body}: {seed: Record<string, string>} = JSON.parse(pinned.body);
+  const responses: ArrayBuffer[] = [];
+  let whole = false;
+  class OneResponse {
+    status = 206;
+    response: ArrayBuffer | null = null;
+    #path = '';
+    #at = 0;
+    #len = 0;
+    open(method: string, url: string, asynchronous: boolean): void {
+      assert.equal(method, 'GET');
+      assert.equal(asynchronous, false);
+      this.#path = url.slice(base.length);
+    }
+    setRequestHeader(name: string, value: string): void {
+      assert.equal(name, 'Range');
+      const match = /^bytes=([0-9]+)-([0-9]+)$/.exec(value);
+      assert.ok(match);
+      this.#at = Number(match[1]);
+      this.#len = Number(match[2]) + 1 - this.#at;
+    }
+    send(): void {
+      const isPack = this.#path === 'packs/' + pack.name;
+      const source = isPack ? pack.bytes : pages.get(this.#path)!;
+      this.status = isPack && whole ? 200 : 206;
+      this.response = Uint8Array.from(this.status === 200 ? source
+        : source.subarray(this.#at, this.#at + this.#len)).buffer;
+      if (isPack) responses.push(this.response);
+    }
+  }
+  const descriptor = Object.getOwnPropertyDescriptor(globalThis, 'XMLHttpRequest');
+  Object.defineProperty(globalThis, 'XMLHttpRequest', {configurable: true, value: OneResponse});
+  t.after(() => {
+    if (descriptor) Object.defineProperty(globalThis, 'XMLHttpRequest', descriptor);
+    else Reflect.deleteProperty(globalThis, 'XMLHttpRequest');
+  });
+  let checks = 0, inflates = 0, afterHash: (() => void) | undefined;
+  const tools = {sha256(bytes: Uint8Array) {
+    checks++; const sum = hash(bytes); afterHash?.(); return sum;
+  },
+    unzstd(bytes: Uint8Array, size: number) {
+      inflates++; assert.deepEqual(bytes, packed); assert.equal(size, raw.length); return raw.slice();
+    }};
+  const owner = new AbortController();
+  const seed = await authenticatePublishedSeed(body, owner.signal);
+  const vfs = indexedTree(namespace, Uint8Array.of(7), base, tools, owner.signal, undefined, seed).vfs;
+  const file = vfs.file('/bin/program');
+  assert.deepEqual([responses.length, checks], [0, 0]);
+  assert.deepEqual(file.data, raw);
+  const accepted = responses[0]!;
+  assert.equal(file.data.buffer, accepted);
+  assert.equal(file.release(), raw.length);
+  assert.equal(file.heldBytes(), 0);
+  assert.deepEqual(file.data, raw);
+  assert.equal(file.data.buffer, responses[1]);
+  assert.notEqual(responses[1], accepted);
+  assert.deepEqual([responses.length, checks], [2, 2]);
+  assert.equal(file.release(), raw.length);
+
+  whole = true;
+  assert.deepEqual(file.data, raw);
+  assert.equal(responses[2]!.byteLength, pack.bytes.length);
+  assert.equal(file.data.buffer.byteLength, raw.length);
+  assert.notEqual(file.data.buffer, responses[2]);
+  new Uint8Array(responses[2]!).fill(0);
+  assert.deepEqual(file.data, raw, 'a full-pack view cannot keep or borrow its transport buffer');
+
+  whole = false;
+  const compressed = vfs.file('/etc/file');
+  assert.deepEqual(compressed.data, raw);
+  assert.equal(inflates, 1);
+  assert.notEqual(compressed.data.buffer, responses[3]);
+
+  const borrowed = raw.slice();
+  const other = new AbortController();
+  const otherSeed = await authenticatePublishedSeed(body, other.signal);
+  const second = indexedTree(namespace, Uint8Array.of(7), base, tools, other.signal, (url, at, len) => {
+    assert.equal(url, base + 'packs/' + pack.name);
+    assert.deepEqual([at, len], [pack.at[0], raw.length]);
+    return {status: 206, bytes: borrowed};
+  }, otherSeed).vfs.file('/bin/program');
+  assert.deepEqual(second.data, raw);
+  assert.notEqual(second.data.buffer, borrowed.buffer);
+  borrowed.fill(0);
+  assert.deepEqual(second.data, raw, 'an exact injected response is still borrowed');
+
+  assert.equal(file.release(), raw.length);
+  afterHash = () => owner.abort(new Error('retired native range owner'));
+  assert.throws(() => file.data, {errno: 5});
+  assert.equal(responses.length, 5, 'retired during an admitted exact read');
+  assert.equal(file.heldBytes(), 0, 'a verified range is still rejected after its owner retires');
+  assert.throws(() => file.data, {errno: 5});
+  assert.equal(responses.length, 5, 'the retired owner cannot request another range');
+  assert.deepEqual(second.data, raw);
+});
+
+test('a present bootstrap page can neither fall back nor change extent or activation owner', async () => {
+  const {namespace, pages} = fixture();
+  const ref = namespace.tree.page!;
+  const bytes = pages.get(pagePath(ref))!;
+  const body = bytes.toString('utf8'), owner = new AbortController();
+  const raw = {[ref.sha256]: body};
+  const checking = authenticatePublishedSeed(raw, owner.signal);
+  raw[ref.sha256] = 'changed while hashing';
+  const good = await checking;
+  const owned = publishedSeedBytes(good, owner.signal, ref)!;
+  assert.deepEqual(owned, new Uint8Array(bytes));
+  owned[0] ^= 1;
+  assert.deepEqual(publishedSeedBytes(good, owner.signal, ref), new Uint8Array(bytes));
+
+  const refused = await authenticatePublishedSeed(raw, owner.signal);
+  let hashes = 0, reads = 0;
+  const tools = {sha256(value: Uint8Array) { hashes++; return hash(value); }, unzstd() { throw new Error('unexpected inflate'); }};
+  const noRead = () => { reads++; throw new Error('unexpected fallback'); };
+  const maker = Uint8Array.of(7);
+  assert.throws(() => indexedTree(namespace, maker, base, tools, owner.signal, noRead, refused), /Wrong published namespace digest/);
+  const differentExtent = {...namespace, tree: {...namespace.tree, page: {...ref, size: ref.size + 1}}};
+  assert.throws(() => indexedTree(differentExtent, maker, base, tools, owner.signal, noRead, good), /Wrong published namespace digest/);
+  const replacement = new AbortController();
+  assert.throws(() => indexedTree(namespace, maker, base, tools, replacement.signal, noRead, good), /another activation/);
+  owner.abort(new Error('retired seed owner'));
+  assert.throws(() => indexedTree(namespace, maker, base, tools, owner.signal, noRead, good), /retired seed owner/);
+  assert.deepEqual([reads, hashes], [0, 0]);
 });
 
 test('page corruption, a broken pack member and abort are distinct from a proven missing path', () => {

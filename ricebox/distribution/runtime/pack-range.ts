@@ -2,7 +2,7 @@
 // they are first wanted, and used only once they are checked against the pack's table (distribution/pack.ts). In a Worker the
 // kernel reads inside a system call, where nothing can wait, so `syncRange` fetches synchronously (a synchronous
 // Range request); `fetchStored` is the same read where one can wait. How a host fetches is not known here: whoever
-// reads is given the host's way (sods' host.ts `rangeNow`, `range`) and hands it in. What puts a pack's tree in a
+// reads is given the host's way (the Ricebox host adapter `rangeNow`, `range`) and hands it in. What puts a pack's tree in a
 // kernel's is mount.ts.
 
 export interface Ranged { status: number; bytes: Uint8Array }

@@ -12,7 +12,7 @@ import {Device, E, FsError, S_IFCHR, Super} from './fs.ts';
 import type {Dir, Entry, Mount} from './fs.ts';
 import {idOf} from './cred.ts';
 import {Wait} from './flow.ts';
-import {steady} from '../../sods/runtime/host.ts';
+import {steady} from '../../host/platform.ts';
 import {Lazy, Listing} from './made.ts';
 import type {Proc, Termios} from './parts.ts';
 import {SI, SIG, actionOf, bit, send} from './signal.ts';
