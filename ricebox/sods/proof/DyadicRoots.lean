@@ -13318,6 +13318,197 @@ theorem funded_shadow_precision (w fuel stride degree rho : Nat) :
   unfold EffectiveDegree.facOrder
   omega
 
+
+/-- Even the funded, clipped polynomial is the actual doubled orbit of the
+certified carrier at that rank. The phase seed is a power of the same
+operator, not an independent entry semantics. -/
+theorem admitted_doubled_funded_observation
+    {M : Type u} [Lean.Grind.IntModule M] {A : DyadicReview.Linear M} {p w : Nat}
+    (word : DyadicReview.WordTorsion M w) (width : 0<w)
+    (half : ∀ x, DyadicReview.Layer 2 (DyadicReview.phaseDiff A p x))
+    (seed : M) {fuel rho j : Nat} (phase : rho<p+p) (paid : j*(p+p)+rho<fuel) :
+    let phaseOrbit := fun k => DyadicReview.power (DyadicReview.power A (p+p)) k
+      (DyadicReview.power A rho seed)
+    let d := (w+1)/2-1
+    DyadicReview.power A (j*(p+p)+rho) seed =
+      DyadicReview.newtonM (fun i => DyadicReview.differences i phaseOrbit 0)
+        (coefficientCount fuel (p+p) d rho) j := by
+  let n := (w+1)/2
+  let phaseSeed := DyadicReview.power A rho seed
+  let orbit := fun k => DyadicReview.power (DyadicReview.power A (p+p)) k phaseSeed
+  have powerLaw (k : Nat) :
+      DyadicReview.power (DyadicReview.power A (p+p)) k phaseSeed =
+        DyadicReview.power A (k*(p+p)) phaseSeed := by
+    induction k with
+    | zero => rw [Nat.zero_mul] <;> rfl
+    | succ k ih =>
+      change DyadicReview.power A (p+p) (orbit k) =
+        DyadicReview.power A ((k+1)*(p+p)) phaseSeed
+      rw [show orbit k=DyadicReview.power A (k*(p+p)) phaseSeed from ih,
+        Nat.succ_mul, Nat.add_comm (k*(p+p)) (p+p)]
+      exact (DyadicReview.power_add A (p+p) (k*(p+p)) phaseSeed).symm
+  have halted : DyadicReview.power (DyadicReview.diff (DyadicReview.power A (p+p))) n phaseSeed=0 :=
+    DyadicReview.doubled_phase_degree word half n (by dsimp [n]; omega) phaseSeed
+  have zero : ∀ k, DyadicReview.differences n orbit k=0 := by
+    intro k
+    change DyadicReview.differences n
+      (fun l => DyadicReview.power (DyadicReview.power A (p+p)) l phaseSeed) k=0
+    rw [DyadicReview.orbit_difference, halted, (DyadicReview.power _ k).onZero]
+  have clipped := funded_newton_exact (fun i => DyadicReview.differences i orbit 0)
+    (degree:=n-1) phase paid
+  rw [show n-1+1=n by dsimp [n]; omega] at clipped
+  dsimp only
+  change DyadicReview.power A (j*(p+p)+rho) seed =
+    DyadicReview.newtonM (fun i => DyadicReview.differences i orbit 0)
+      (coefficientCount fuel (p+p) (n-1) rho) j
+  rw [DyadicReview.power_add]
+  exact (powerLaw j).symm.trans ((DyadicReview.newton_representation n orbit zero j).trans clipped.symm)
+
+/-! ### Use the available precision, not the final precision, on each lift
+
+For a visible minimum-order lifted seed, the normalized shadow coefficient
+at index i has order at least i + popcount(i) minus the seed witness weight.
+This bounds the coefficients a precision-b stage needs before any Taylor
+shift, without assuming that the full polynomial has that small degree.
+-/
+
+/-- Keep even the constant slot at low precision. -/
+def precisionSlots (rank precision : Nat) : Nat :=
+  max 1 (rank-1+rank.log2+precision-1)
+
+theorem high_shadow_divisible_at_precision {w m d v j i content bits : Nat}
+    (wave : EffectiveDegree.Phase w m)
+    (minimum : ∀ k, k<m → HasseCentre.W v ∣ wave.lift k)
+    (witness : EffectiveDegree.Exact v (wave.lift j)) (rank : j<m)
+    (visible : v+2*j<w) (jIn : j≤d) (iIn : i≤d)
+    (common : ∀ k, k≤d → HasseCentre.W content ∣ EffectiveDegree.scaled wave.coeff d k)
+    (outside : precisionSlots m bits≤i) :
+    HasseCentre.W (content+bits) ∣ EffectiveDegree.scaled wave.coeff d i := by
+  have all := EffectiveDegree.recurrence_divisibility wave.recurrence minimum
+  have atSeed : EffectiveDegree.Exact (v+2*j) (wave.coeff j) := by
+    apply EffectiveDegree.exact_congruence visible _ (wave.congruent j)
+    simpa [Nat.add_comm] using
+      EffectiveDegree.exact_product (EffectiveDegree.exact_power (2*j)) witness
+  have order := EffectiveDegree.exact_scaled jIn atSeed
+  have bound : content ≤ EffectiveDegree.facOrder d+v+j+DegreeWeight.popcount j := by
+    by_cases holds : content≤EffectiveDegree.facOrder d+v+j+DegreeWeight.popcount j
+    · exact holds
+    · exact (order.2 (EffectiveDegree.div_weaken (by omega) (common j jIn))).elim
+  have popJ := EffectiveDegree.popcount_bound rank
+  have iPositive : 0<i := by unfold precisionSlots at outside; omega
+  have popI := EffectiveDegree.popcount_positive iPositive
+  have fits : content+bits ≤ EffectiveDegree.facOrder d+v+i+DegreeWeight.popcount i := by
+    unfold precisionSlots at outside
+    omega
+  by_cases alive : v+2*i≤w
+  · exact EffectiveDegree.div_weaken fits (EffectiveDegree.low_scaled iIn
+      (EffectiveDegree.coeff_div wave alive (all i)))
+  · rw [EffectiveDegree.scaled, EffectiveDegree.coeff_zero wave (by omega) (all i), Int.mul_zero]
+    exact Int.dvd_zero _
+
+/-- No entrance parity is a membership condition. If the least integer
+lift is clipped by the word modulus, every later index is already zero.
+Otherwise the same visible witness bounds each finite-precision sweep. -/
+theorem normalized_shadow_precision {w m d : Nat}
+    (wave : EffectiveDegree.Phase w m) (rank : 0<m) :
+    (∀ i, i≤d → EffectiveDegree.scaled wave.coeff d i=0) ∨
+    ∃ t, (∀ i, i≤d → HasseCentre.W t ∣ EffectiveDegree.scaled wave.coeff d i) ∧
+      (∃ j, j≤d ∧ EffectiveDegree.Exact t (EffectiveDegree.scaled wave.coeff d j)) ∧
+      (∀ b i, i≤d → precisionSlots m b≤i →
+        HasseCentre.W (t+b) ∣ EffectiveDegree.scaled wave.coeff d i) := by
+  rcases EffectiveDegree.doubled_phase_degree wave rank d with zeros | ⟨t,common,witness,_⟩
+  · exact Or.inl zeros
+  · refine Or.inr ⟨t,common,witness,?_⟩
+    intro bits i inside outside
+    have lower : m-1≤i := by
+      have degree := EffectiveDegree.cutoff_ge rank
+      by_cases singleton : m=1
+      · subst m
+        omega
+      · unfold EffectiveDegree.cutoff at degree
+        unfold precisionSlots at outside
+        omega
+    rcases EffectiveDegree.common_or_zero wave.lift m with zeros | ⟨v,j,early,order,minSeed⟩
+    · rw [EffectiveDegree.scaled, EffectiveDegree.all_coeff_zero wave zeros i, Int.mul_zero]
+      exact Int.dvd_zero _
+    · by_cases visible : v+2*j<w
+      · exact high_shadow_divisible_at_precision wave minSeed order early visible (by omega)
+          inside common outside
+      · have all := EffectiveDegree.recurrence_divisibility wave.recurrence minSeed
+        rw [EffectiveDegree.scaled, EffectiveDegree.coeff_zero wave (by omega) (all i), Int.mul_zero]
+        exact Int.dvd_zero _
+
+private theorem sweepSlots_le (degree rank : Nat) (widths : List Nat)
+    (positive : ∀ b, b ∈ widths → 0<b) :
+    (widths.map (fun b => min (degree+1) (precisionSlots rank b))).sum
+      ≤ min ((degree+1)*widths.length)
+        ((rank-1+rank.log2)*widths.length+widths.sum) := by
+  induction widths with
+  | nil => simp
+  | cons b rest ih =>
+    have old := ih (fun x hx => positive x (List.mem_cons_of_mem b hx))
+    have p := positive b (List.mem_cons_self ..)
+    have slot : precisionSlots rank b ≤ rank-1+rank.log2+b := by
+      unfold precisionSlots
+      omega
+    apply Nat.le_min.mpr
+    constructor
+    · simp only [List.map_cons, List.sum_cons, List.length_cons, Nat.mul_succ]
+      have sum := Nat.add_le_add (Nat.min_le_left (degree+1) (precisionSlots rank b))
+        (Nat.le_trans old (Nat.min_le_left _ _))
+      omega
+    · simp only [List.map_cons, List.sum_cons, List.length_cons, Nat.mul_succ]
+      have sum := Nat.add_le_add (Nat.le_trans (Nat.min_le_right (degree+1) (precisionSlots rank b)) slot)
+        (Nat.le_trans old (Nat.min_le_right _ _))
+      omega
+
+/-- Geometric lifting pays the sum of the needed slots, capped both by
+the full degree at each round and by the sum of its reached precisions. -/
+theorem capped_precision_sweep (degree rank seed prec : Nat) :
+    let widths := BitCost.liftScheduleFrom seed prec
+    (widths.map (fun b => min (degree+1) (precisionSlots rank b))).sum
+      ≤ min ((degree+1)*widths.length) ((rank-1+rank.log2)*widths.length+3*prec) := by
+  dsimp only
+  have step := sweepSlots_le degree rank (BitCost.liftScheduleFrom seed prec)
+    (fun b hb => (BitCost.liftSchedule_member b seed prec hb).1)
+  have total : (BitCost.liftScheduleFrom seed prec).sum≤3*prec := by
+    by_cases active : 1≤seed ∧ seed<prec
+    · have exactTotal := BitCost.liftSchedule_sum_add_lt seed prec active
+      omega
+    · simp [BitCost.liftScheduleFrom, active]
+  apply Nat.le_min.mpr
+  exact ⟨Nat.le_trans step (Nat.min_le_left _ _),
+    Nat.le_trans step (Nat.le_trans (Nat.min_le_right _ _) (Nat.add_le_add_left total _))⟩
+
+/-- Charge the factor sweep against the slots at each reached precision.
+A concrete implementation must still justify its per-slot factor cost. -/
+theorem counted_precision_factor (degree rank seed prec scale : Nat) (cost : Nat → Nat)
+    (perStage : ∀ b ∈ BitCost.liftScheduleFrom seed prec,
+      cost b ≤ scale*min (degree+1) (precisionSlots rank b)) :
+    let widths := BitCost.liftScheduleFrom seed prec
+    (widths.map cost).sum ≤
+      scale*min ((degree+1)*widths.length) ((rank-1+rank.log2)*widths.length+3*prec) := by
+  have added := BitCost.stage_sum_le cost (fun b => min (degree+1) (precisionSlots rank b))
+    scale (BitCost.liftScheduleFrom seed prec) perStage
+  exact Nat.le_trans added (Nat.mul_le_mul_left scale (capped_precision_sweep degree rank seed prec))
+
+private theorem doubledExampleSchedule :
+    BitCost.liftScheduleFrom 1 90 = [2,4,8,16,32,64,90] := by
+  rw [BitCost.liftScheduleFrom, dif_pos (by decide), dif_pos (by decide)]
+  rw [BitCost.liftScheduleFrom, dif_pos (by decide), dif_pos (by decide)]
+  rw [BitCost.liftScheduleFrom, dif_pos (by decide), dif_pos (by decide)]
+  rw [BitCost.liftScheduleFrom, dif_pos (by decide), dif_pos (by decide)]
+  rw [BitCost.liftScheduleFrom, dif_pos (by decide), dif_pos (by decide)]
+  rw [BitCost.liftScheduleFrom, dif_pos (by decide), dif_pos (by decide)]
+  rw [BitCost.liftScheduleFrom, dif_pos (by decide), dif_neg (by decide)]
+
+example :
+    ((BitCost.liftScheduleFrom 1 90).map (fun b => min 32 (precisionSlots 3 b))).sum = 134 ∧
+    ((BitCost.liftScheduleFrom 1 90).map (fun b => min 32 (precisionSlots 4 b))).sum = 142 := by
+  rw [doubledExampleSchedule]
+  decide
+
+
 /-! ## Select one earliest paid cut, then use the original Tick -/
 
 def PhaseHit (stride rho : Nat) (hit : Nat → Prop) (rank : Nat) : Prop :=
@@ -13595,6 +13786,11 @@ example :
 end
 
 #print axioms coefficientTotal_exact
+#print axioms admitted_doubled_funded_observation
+#print axioms high_shadow_divisible_at_precision
+#print axioms normalized_shadow_precision
+#print axioms capped_precision_sweep
+#print axioms counted_precision_factor
 #print axioms funded_newton_exact
 #print axioms funded_primitive_degree
 #print axioms select_funded_newton
