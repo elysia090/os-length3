@@ -30,6 +30,35 @@ index updates. Host allocation failure leaves memory and CPU state
 unpublished; it is not a guest exception. No revocable mapping nor
 external observation is hidden inside this owner transaction.
 
+At an ordinary task's current store head, bounded discovery can offer this
+series to the same verifier. On success the same owner Cover uses the
+existing write-series publication and projects the real exit RIP before
+any next fetch. Initial discovery looks only at code; it grants no data
+authority or preallocation. A rejected shape does not execute stores as a
+fallback. The owned adapter carries the actual flag facts across funded
+splits and uses the same live page and stack-index maintenance.
+
+The automatic route is covered-only. Within the funded bytes, permission
+ranks to the first denied *whole store*. Only the preceding fully authorized
+stores are searched for unbacked pages. The first one identifies an
+otherwise valid store that would require backing; it is an explicit resource
+refusal with no debit for that store. The earlier covered stores commit.
+Thus the earlier store wins, and a permission failure wins at the same
+store. No data step or page reservation happens for an unfunded store.
+The live owner's permissions and dirty-page set are stable across these
+cuts; the metadata search is proportional to touched authorized pages up
+to the resource boundary, independently of the permission extent search.
+Neither search is a guest instruction or an output byte.
+
+The separate raw write-series entry and ordinary verified single stores
+retain their existing allocation contract. A host `Capacity` refusal is
+not a guest write fault: with no dirty pages and quota one, a transaction
+touching two fresh pages can fail before publishing either page, while a
+grant split before the second write can commit the first page and then
+fail. The covered-only route's resource rank is not a claim that every
+caller would run out of capacity there. An exact first capacity-refusal
+rank with new page allocation would require a separate contract.
+
 The indexed register work is logarithmic in complete laps, with exact
 intra-lap cuts. A prepared stripe is bounded by static source stores;
 source verification also builds the finite interior operand table.

@@ -398,6 +398,18 @@ impl<'a> Memory<'a> {
         )
     }
 
+    /// Read-only metadata for an already-authorized, funded byte prefix.
+    /// The first uncovered page is not a guest permission fault. It
+    /// names the first byte of this prefix without materialized backing.
+    pub(super) fn first_unbacked_byte(&self,address:u64,length:u64)->(Option<u64>,u64) {
+        let mut checked=0;
+        let first=visit_pages(address,length,|at,_,_|{
+            checked+=1;
+            if self.dirty.contains_key(&page_start(at)) {Ok(())} else {Err(at)}
+        }).err();
+        (first,checked)
+    }
+
     fn stage_pages<'s>(
         &mut self, writes: impl Iterator<Item = Chunk<'s>>, staging: &mut Option<HashMap<u64, Vec<u8>>>,
     ) -> Result<(), WriteError> {

@@ -1,10 +1,10 @@
 //! Select existing checked cuts from this task's current immutable code.
 use crate::{
-    compiler::{self,elf::{Executable,Image,RangeError},x86::{self,DecodeError,Flow,Meaning,SystemEffect,read_series,read_window,ranked,word_cut::{self,Edge,Limits}}},
-    execution::{read_series as observe,read_window as acquire,memory::Memory,x86::{BindError,Boundary,FrontierGrantError,FrontierStop,RankedRun,State,WordBindError}},
+    compiler::{self,elf::{Executable,Image,RangeError},x86::{self,DecodeError,Flow,Meaning,SystemEffect,read_series,read_window,ranked,write_series,word_cut::{self,Edge,Limits}}},
+    execution::{read_series as observe,read_window as acquire,write_series as publish,memory::Memory,x86::{BindError,Boundary,FrontierGrantError,FrontierStop,RankedRun,State,WordBindError}},
     verifieder::{self,frontier},
 };
-use super::{Life,ReadSeriesWork,ReadWork,SyscallError,TaskCut,TaskStop,UserTask,Work};
+use super::{Life,ReadSeriesWork,ReadWork,SyscallError,TaskCut,TaskStop,UserTask,Work,WriteSeriesWork};
 
 #[derive(Clone,Debug,PartialEq,Eq)]
 pub enum OutsideCurrent {
@@ -28,6 +28,11 @@ pub enum OutsideCurrent {
     BindReads(acquire::Error),
     BindReadSeries(observe::BindError),
     ReadSeriesConditionUnknown,
+    PrepareWriteSeries(write_series::CompileSeriesError),
+    CheckWriteSeries(verifieder::write_series::SeriesError),
+    BindWriteSeries(publish::BindError),
+    WriteSeriesUnbacked{address:u64},
+    WriteSeriesConditionUnknown,
     // Nonzero in the declared reply-class certificate. Finer snapshot
     // relations can still admit a different certificate.
     ReadNeedsReply{producer:u64,coefficient:u64},
@@ -50,6 +55,7 @@ pub struct Preparation {
     pub ranked:Option<PreparedEffect>,
     pub reads:Option<PreparedReadWindow>,
     pub series:Option<PreparedEffect>,
+    pub writes:Option<PreparedEffect>,
     /// Prepared internal transfer effects, including pure conditionals.
     pub direct:Option<PreparedEffect>,
     pub syscall:Option<PreparedEffect>,
@@ -98,6 +104,7 @@ enum Interval<'a> {
     Words(verifieder::word_cut::Checked<'a>),
     Ranked(Box<RankedRun>),
     Series(Box<verifieder::read_series::Checked<'a>>),
+    Stripes(Box<verifieder::write_series::Checked<'a>>),
     Reads(verifieder::read_window::Checked<'a>),
     RootedReads(Box<acquire::Seal<'a>>),
 }
@@ -146,6 +153,22 @@ impl<'a> Cover<'a> {
         let end=discovered.end;
         if end==start && matches!(edge,Edge::Effect(m) if read_window::automatic_root(m)) {
             return Self::prepare_reads(image,state,code,limits,p);
+        }
+        if let Edge::Effect(m)=edge && end==start && write_series::head_store(m) {
+            let (exit,scanned)=write_series::discover_after_head(code,m,limits);
+            p.scanned_bytes+=scanned as u128;
+            if let Some(exit)=exit {
+                let n=(exit-start) as usize;
+                let cost=p.writes.get_or_insert_default();
+                cost.source_bytes+=n as u128;
+                let artifact=write_series::compile(&code.bytes()[..n],start)
+                    .map_err(|e|(start,OutsideCurrent::PrepareWriteSeries(e)))?;
+                cost.wasm_bytes+=artifact.kernel.len() as u128;
+                let checked=verifieder::write_series::verify(image,start,n,&artifact)
+                    .map_err(|e|(start,OutsideCurrent::CheckWriteSeries(e)))?;
+                return Ok(Self{start,end:exit,body:Some(Interval::Stripes(Box::new(checked))),
+                    tail:Tail::Renew,effect:None});
+            }
         }
         let mut tail=Tail::Code(edge);
         if let Edge::Effect(m)=edge && end>start && ranked::backedge(start,m) {
@@ -268,7 +291,8 @@ impl<'a> UserTask<'a> {
     /// Limits apply to each new quiet cover, not a retained checked permit.
     pub fn grant_current(&mut self,fuel:u64,limits:Limits)->TaskCut {
         let mut result=TaskCut{used:0,retired:0,work:Work::default(),reads:ReadWork::default(),
-            series:ReadSeriesWork::default(),preparation:Preparation::default(),stop:TaskStop::Budget};
+            series:ReadSeriesWork::default(),writes:WriteSeriesWork::default(),
+            preparation:Preparation::default(),stop:TaskStop::Budget};
         match self.life {
             Life::Exited(status)=>{result.stop=TaskStop::Exited{status};return result;}
             Life::Waiting(_)=>{result.stop=TaskStop::Awaiting;return result;}
@@ -328,6 +352,28 @@ impl<'a> UserTask<'a> {
                 result.charge(cut.used,cut.retired,cut.work);
                 Ok(match cut.boundary {
                     Boundary::OutsideXmmBank{rip}=>Some(TaskStop::Outside{rip,reason:OutsideCurrent::VectorBank}),
+                    _=>None,
+                })
+            }
+            Interval::Stripes(checked)=>{
+                if self.state.rip!=checked.entries()[0] && self.undefined_flags&(1<<6)!=0 {
+                    return Err(OutsideCurrent::WriteSeriesConditionUnknown);
+                }
+                let owned=publish::grant_owned(checked,&mut self.memory,&mut self.state,fund,self.undefined_flags)
+                    .map_err(OutsideCurrent::BindWriteSeries)?;
+                let cut=owned.cut;
+                self.undefined_flags=cut.undefined_rflags;
+                result.charge(cut.used,cut.retired,cut.work);
+                result.writes.checked_spans+=cut.checked_spans as u128;
+                result.writes.backing_pages+=owned.backing_pages as u128;
+                result.writes.published_chunks+=cut.published_chunks as u128;
+                result.writes.published_bytes+=cut.published_bytes as u128;
+                if let Some(address)=owned.first_unbacked {
+                    return Ok(Some(TaskStop::Outside{rip:self.state.rip,
+                        reason:OutsideCurrent::WriteSeriesUnbacked{address}}));
+                }
+                Ok(match cut.stop {
+                    publish::Stop::Memory(fault)=>Some(TaskStop::Memory{rip:self.state.rip,fault}),
                     _=>None,
                 })
             }
@@ -391,7 +437,8 @@ impl<'a> UserTask<'a> {
         let edge=match &cover.tail {
             Tail::Renew=>return Ok(None),
             Tail::Refused(reason)=>return Err(reason.clone()),
-            Tail::Code(Edge::Effect(m)) if read_window::automatic_root(*m)=>return Ok(None),
+            Tail::Code(Edge::Effect(m)) if read_window::automatic_root(*m)
+                || (cover.start!=cover.end && write_series::head_store(*m))=>return Ok(None),
             Tail::Code(edge)=>*edge,
             Tail::Reads(end)=>return match end {
                 read_window::End::Next|read_window::End::Series{..}=>Ok(None),
