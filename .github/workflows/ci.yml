@@ -353,6 +353,7 @@ jobs:
           node-version: 26
           package-manager-cache: false
       - name: Install locked Sods SDK build tools
+        id: sods_sdk_tools
         run: npm ci --prefix ricebox/sods/src/build/tools --ignore-scripts --include=optional --no-audit --no-fund
       # Cache only the upstream archive. Verify hits too, and always compile this checkout.
       - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
@@ -360,6 +361,7 @@ jobs:
           path: ${{ runner.temp }}/${{ env.SDK }}.tar.gz
           key: ${{ env.SDK }}-${{ env.SDK_SHA256 }}
       - name: Verify and unpack WASI SDK 34
+        id: sods_pinned_wasi
         run: |
           archive="$RUNNER_TEMP/$SDK.tar.gz"
           if [ ! -f "$archive" ]; then
@@ -390,6 +392,8 @@ jobs:
             ip link set lo up
             exec timeout --kill-after=2s 28s node --test ricebox/sods/test/browser-worker.test.mjs'
       - name: Verify current source-release assets in Node and a real isolated Chrome Worker
+        # This witness builds and installs its own package, independent of the native suite.
+        if: ${{ !cancelled() && steps.sods_sdk_tools.outcome == 'success' && steps.sods_pinned_wasi.outcome == 'success' }}
         # The normal producer reads only a checked upstream source archive, and
         # the installed consumers run with loopback as their only interface.
         run: |
