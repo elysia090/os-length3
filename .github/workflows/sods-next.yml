@@ -60,7 +60,12 @@ jobs:
           echo "056e2dc8564fc064a801e69f3eb18c044b9b546bc8b0e5a2c00247f8a1cb8ce6  $archive" | sha256sum --check
           tar --zstd -xf "$archive" -C "$RUNNER_TEMP"
           echo "$RUNNER_TEMP/lean-4.27.0-linux/bin" >> "$GITHUB_PATH"
-      - name: Verify the single proof
+      - name: Verify the Sods proof
+        working-directory: ricebox/sods
+        shell: bash
         run: |
-          test "$(git ls-files ricebox/sods/proof ricebox/sods/next/proof)" = ricebox/sods/proof/DyadicRoots.lean
-          lean -DwarningAsError=true ricebox/sods/proof/DyadicRoots.lean
+          test -z "$(git ls-files -- next/proof)"
+          diff -u \
+            <(git -C proof ls-files -- '*.lean' | sed -e '/^DyadicRoots\.lean$/d' -e 's/\.lean$//' -e 's#/#.#g' | LC_ALL=C sort) \
+            <(sed -n 's/^import \(DyadicRoots\.[[:alnum:]_.]*\)$/\1/p' proof/DyadicRoots.lean | LC_ALL=C sort)
+          lake -d proof --no-cache --wfail build

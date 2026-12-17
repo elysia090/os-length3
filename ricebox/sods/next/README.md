@@ -103,7 +103,7 @@ claiming every 32-bit expression is affine as a complete 64-bit value.
   and reach the post-initialization continuation at `0x4fae08`.
   The final `totalUsed=50372 totalRetired=50372` comes from exact per-grant
   `GRANT_ACCOUNT` lines. No Bash I/O or exit is claimed.
-- [Affine observation proof](../PROOF.md) and its [single Lean source](../proof/DyadicRoots.lean)
+- [Affine observation proof](../PROOF.md) and its [Lean proof package](../proof/DyadicRoots.lean)
   check the mathematical model for observation admission and root finding.
   Rust, native, and Wasm tests check the execution examples independently.
 

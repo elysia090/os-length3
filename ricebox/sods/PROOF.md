@@ -176,13 +176,16 @@ For an additional periodicity check, for \(d\ge1\) and \(w\ge1\), let \(H=w+\lfl
 
 ## Mechanically checked lemmas
 
-All of the Lean material is in one self-contained file. With Lean 4.27.0 on the path:
+[DyadicRoots.lean](proof/DyadicRoots.lean) is the single entry point for the
+proof modules. The only external Lean dependency is `Init`. From `ricebox/sods`,
+use the pinned Lean 4.27.0 toolchain to build the package with warnings treated
+as errors:
 
 ```sh
-lean -DwarningAsError=true proof/DyadicRoots.lean
+lake -d proof --no-cache --wfail build
 ```
 
-The file consists of one Lean source with an Init-only import:
+The modules follow the dependencies from arithmetic to execution:
 
 - **HasseCentre**, **DegreeWeight**, and **DyadicReview** check the Hasse
   translation and residual search, weighted degree bounds, finite-difference
@@ -208,6 +211,14 @@ The file consists of one Lean source with an Init-only import:
   fixed multiplier of modeled work, with regular bit multiplication and
   logarithmic width. **StageBounds** exposes the connection between an
   implementation's operation counts and the cost model.
+- **Observation**, **GuardIndex**, **FirstNonzero**, and **RankTwo** check
+  observation windows, sharing and selection of guards, and exact nonzero
+  queries. **Multiwidth** certifies capped valuations of an already
+  certified search tree at several precisions.
+- **PaidExecution** defines the canonical tick and checks the order of paid
+  cuts and exact resumption. **DispatchCost** accounts for routing marks in
+  the finite snapshot model. **FundedPhases** combines phase clipping,
+  observation, first-event selection, and precision-sensitive accounting.
 
 The Lean check does not establish refinement of the Rust decoder, runtime,
 or Wasm emitter, or a wall-clock bound. Required external observations and

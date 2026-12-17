@@ -1,0 +1,8 @@
+name = "sods-proof"
+defaultTargets = ["DyadicRoots"]
+
+[leanOptions]
+warningAsError = true
+
+[[lean_lib]]
+name = "DyadicRoots"
