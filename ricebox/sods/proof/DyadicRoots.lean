@@ -12528,3 +12528,438 @@ example : (run [true,false] [.look 0 false,.add 0,.look 0 false]).2 = (1,2) := b
 #print axioms snapshot_run_amortized
 
 end TraceDispatchAmortized
+
+/-! ## Ordered stops and exact reconstruction at a paid cut
+
+A candidate is the offset of the instruction to test, not the number of
+instructions already charged. A stop is observable only if that offset
+is inside the grant. Keep the stop test, the no-stop prefix and its one
+terminal transfer separate. The reference interpreter specifies these
+laws; the selector never searches by advancing the machine state.
+-/
+namespace SodsOrderedCut
+
+open SodsPaidPrefix
+
+def First (hit : Nat → Prop) (fuel : Nat) : Option Nat → Prop
+  | none => ∀ j, j < fuel → ¬ hit j
+  | some i => i < fuel ∧ hit i ∧ ∀ j, j < i → ¬ hit j
+
+def earlier (a b : Option Nat) : Option Nat :=
+  match a, b with
+  | none, other => other
+  | some i, none => some i
+  | some i, some j => some (min i j)
+
+theorem earlier_is_first {f g : Nat → Prop} {fuel : Nat} {a b : Option Nat}
+    (aOK : First f fuel a) (bOK : First g fuel b) :
+    First (fun k => f k ∨ g k) fuel (earlier a b) := by
+  cases a with
+  | none =>
+    cases b with
+    | none =>
+      intro k within h
+      exact h.elim (aOK k within) (bOK k within)
+    | some j =>
+      refine ⟨bOK.1, Or.inr bOK.2.1, ?_⟩
+      intro k low h
+      exact h.elim (aOK k (Nat.lt_trans low bOK.1)) (bOK.2.2 k low)
+  | some i =>
+    cases b with
+    | none =>
+      refine ⟨aOK.1, Or.inl aOK.2.1, ?_⟩
+      intro k low h
+      exact h.elim (aOK.2.2 k low) (bOK k (Nat.lt_trans low aOK.1))
+    | some j =>
+      by_cases order : i ≤ j
+      · simp only [earlier, Nat.min_eq_left order, First]
+        refine ⟨aOK.1, Or.inl aOK.2.1, ?_⟩
+        intro k low h
+        exact h.elim (aOK.2.2 k low) (bOK.2.2 k (Nat.lt_of_lt_of_le low order))
+      · have reverse : j ≤ i := by omega
+        simp only [earlier, Nat.min_eq_right reverse, First]
+        refine ⟨bOK.1, Or.inr bOK.2.1, ?_⟩
+        intro k low h
+        exact h.elim (aOK.2.2 k (Nat.lt_of_lt_of_le low reverse)) (bOK.2.2 k low)
+
+def select (seek : G → Option Nat) : List G → Option Nat
+  | [] => none
+  | g :: rest => earlier (seek g) (select seek rest)
+
+theorem select_is_first {fires : G → Nat → Prop} (gs : List G)
+    (seek : G → Option Nat) (fuel : Nat)
+    (check : ∀ g, g ∈ gs → First (fires g) fuel (seek g)) :
+    First (fun k => ∃ g, g ∈ gs ∧ fires g k) fuel (select seek gs) := by
+  induction gs with
+  | nil => simp [select, First]
+  | cons g rest ih =>
+    have restOK := ih (fun h seen => check h (List.mem_cons_of_mem _ seen))
+    have both := earlier_is_first (check g (List.mem_cons_self ..)) restOK
+    have equivalent : (fun k => (∃ h, h ∈ g :: rest ∧ fires h k)) =
+        (fun k => fires g k ∨ ∃ h, h ∈ rest ∧ fires h k) := by
+      funext k
+      apply propext
+      constructor
+      · intro h
+        cases h with
+        | intro h law =>
+          cases List.mem_cons.mp law.1 with
+          | inl same => exact Or.inl (same ▸ law.2)
+          | inr present => exact Or.inr ⟨h, present, law.2⟩
+      · intro h
+        cases h with
+        | inl here => exact ⟨g, List.mem_cons_self .., here⟩
+        | inr there =>
+          cases there with
+          | intro h res => exact ⟨h, List.mem_cons_of_mem _ res.1, res.2⟩
+    rw [select, equivalent]
+    exact both
+
+/-- Fixed-lap ranks preserve the original order, rather than the enumeration
+order of guard solvers or phase tables. -/
+theorem rank_lt_iff {span lap lap' pos pos' : Nat} (lo : pos < span)
+    (hi : pos' < span) :
+    lap*span + pos < lap'*span + pos' ↔ lap < lap' ∨ lap = lap' ∧ pos < pos' := by
+  have across (a b p q : Nat) (early : a < b) (fits : p < span) :
+      a*span+p < b*span+q := by
+    have h := Nat.mul_le_mul_right span (Nat.succ_le_of_lt early)
+    rw [Nat.succ_mul] at h
+    omega
+  constructor
+  · intro ranked
+    by_cases lower : lap < lap'
+    · exact Or.inl lower
+    · by_cases eq : lap = lap'
+      · exact Or.inr ⟨eq, by rw [eq] at ranked; omega⟩
+      · have opposite := across lap' lap pos' pos (by omega) hi
+        omega
+  · intro order
+    cases order with
+    | inl earlierLap => exact across lap lap' pos pos' earlierLap lo
+    | inr same =>
+      rw [same.1]
+      exact Nat.add_lt_add_left same.2 _
+
+structure Trace (S : Type u) (E : Type v) where
+  state : Nat → S
+  retires : Nat → Bool
+  emitted : Nat → List E
+
+def retired (t : Trace S E) (start : Nat) : Nat → Nat
+  | 0 => 0
+  | n+1 => (t.retires start).toNat + retired t (start+1) n
+
+def effects (t : Trace S E) (start : Nat) : Nat → List E
+  | 0 => []
+  | n+1 => t.emitted start ++ effects t (start+1) n
+
+def summarized (t : Trace S E) (start len : Nat) : Cut S E W :=
+  ⟨t.state (start+len), none, len, retired t start len, effects t start len⟩
+
+theorem run_quiet {step : S → Tick S E W} {t : Trace S E} {hit : Nat → Prop}
+    (sound : ∀ j, ¬hit j → step (t.state j) = .next (t.state (j+1)) (t.retires j) (t.emitted j))
+    (start len : Nat) (quiet : ∀ j, start ≤ j → j < start+len → ¬hit j) :
+    run step len (t.state start) = (summarized t start len : Cut S E W) := by
+  induction len generalizing start with
+  | zero => rfl
+  | succ len ih =>
+    have next := sound start (quiet start (Nat.le_refl _) (by omega))
+    have rest := ih (start+1) (fun j lower upper => quiet j (by omega) (by omega))
+    rw [run, next]
+    change (run step len (t.state (start+1))).before _ _ _ = _
+    rw [rest]
+    have idx : start+1+len = start+(len+1) := by omega
+    simp [summarized, Cut.before, retired, effects, idx, Nat.add_comm 1 len]
+
+/-- Reconstruct just the funded prefix, then compute a terminal tick only
+when the least stop is funded. The tick preserves its actual effects,
+retirement and charged/uncharged distinction. -/
+def execute (step : S → Tick S E W) (recover : Nat → Cut S E W)
+    (fuel : Nat) (candidate : Option Nat) : Cut S E W :=
+  match candidate with
+  | none => recover fuel
+  | some k =>
+    let pre := recover k
+    (run step 1 pre.state).before pre.effects pre.paid pre.retired
+
+theorem execute_exact {step : S → Tick S E W} {t : Trace S E} {hit : Nat → Prop}
+    (sound : ∀ j, ¬hit j → step (t.state j) = .next (t.state (j+1)) (t.retires j) (t.emitted j))
+    (stops : ∀ j, hit j → ∃ s w c r e, step (t.state j) = .stopped s w c r e)
+    (recover : Nat → Cut S E W)
+    (recovered : ∀ q, (∀ j, j < q → ¬hit j) → recover q = summarized t 0 q)
+    (fuel : Nat) (candidate : Option Nat) (first : First hit fuel candidate) :
+    execute step recover fuel candidate = run step fuel (t.state 0) := by
+  cases candidate with
+  | none =>
+    rw [execute, recovered fuel first]
+    exact (run_quiet sound 0 fuel (fun j _ hj => first j (by omega))).symm
+  | some k =>
+    have quiet : ∀ j, j < k → ¬hit j := first.2.2
+    have cut := run_quiet sound 0 k (fun j _ hj => quiet j (by omega))
+    have equation : fuel = k + (fuel-k) := by have funded := first.1; omega
+    have positive : 1 ≤ fuel-k := by have funded := first.1; omega
+    have here := stops k first.2.1
+    cases here with
+    | intro s h =>
+      cases h with
+      | intro w h =>
+        cases h with
+        | intro c h =>
+          cases h with
+          | intro r h =>
+            cases h with
+            | intro e tick =>
+              have once : run step (fuel-k) (t.state k) = run step 1 (t.state k) := by
+                have n : fuel-k = (fuel-k-1)+1 := by omega
+                conv => lhs; rw [n]
+                simp only [run, tick]
+              rw [execute, recovered k quiet]
+              conv => rhs; rw [equation, restart_at_paid_cut, cut]
+              simp [continuation, summarized, once]
+
+/-- The initial suffix uses the live incoming state, including flags.
+It is not replaced by a guard at the next aligned lap. This is the
+standalone executable definition; the suffix callback can itself be
+a checked bounded reconstruction. -/
+def enter (suffixCut : Nat → S → Cut S E W) (aligned : Nat → S → Cut S E W)
+    (suffix fuel : Nat) (s : S) : Cut S E W :=
+  let pre := suffixCut (min fuel suffix) s
+  if fuel ≤ suffix then pre
+  else match pre.stop with
+    | some _ => pre
+    | none => (aligned (fuel-suffix) pre.state).before pre.effects pre.paid pre.retired
+
+theorem interrupted_initial_suffix {suffixCut aligned : Nat → S → Cut S E W}
+    {suffix fuel : Nat} {s : S} (interrupted : fuel ≤ suffix) :
+    enter suffixCut aligned suffix fuel s = suffixCut fuel s := by
+  simp [enter, interrupted, Nat.min_eq_left interrupted]
+
+theorem enter_exact {step : S → Tick S E W}
+    {suffixCut aligned : Nat → S → Cut S E W} (suffix fuel : Nat) (s : S)
+    (suffixOK : ∀ q, q ≤ suffix → suffixCut q s = run step q s)
+    (alignedOK : (run step suffix s).stop = none →
+      aligned (fuel-suffix) (run step suffix s).state =
+        run step (fuel-suffix) (run step suffix s).state) :
+    enter suffixCut aligned suffix fuel s = run step fuel s := by
+  by_cases within : fuel ≤ suffix
+  · rw [interrupted_initial_suffix within, suffixOK fuel within]
+  · have small : suffix ≤ fuel := by omega
+    have equation : fuel = suffix + (fuel-suffix) := by omega
+    simp only [enter, within, if_false, Nat.min_eq_right small, suffixOK suffix (Nat.le_refl _)]
+    conv => rhs; rw [equation, restart_at_paid_cut]
+    unfold continuation
+    cases h : (run step suffix s).stop with
+    | none => rw [alignedOK h]
+    | some _ => rfl
+
+#print axioms select_is_first
+#print axioms rank_lt_iff
+#print axioms execute_exact
+#print axioms enter_exact
+
+end SodsOrderedCut
+
+/-! ### Positive variable-length blocks and two cuts around an attempt -/
+
+namespace SodsOrderedCut
+open SodsPaidPrefix
+
+/-- With strictly increasing cumulative cost, a within-block rank preserves
+the lexicographic order even when adjacent blocks take different lengths. -/
+theorem variable_rank_lt_iff {cost : Nat → Nat} (mono : ∀ i j, i < j → cost i < cost j)
+    {a b p q : Nat} (withinA : cost a+p < cost (a+1)) (withinB : cost b+q < cost (b+1)) :
+    cost a+p < cost b+q ↔ a < b ∨ a=b ∧ p<q := by
+  have crosses (i j x y : Nat) (e : i < j) (inside : cost i+x < cost (i+1)) :
+      cost i+x < cost j+y := by
+    by_cases next : i+1=j
+    · rw [next] at inside; omega
+    · have h := mono (i+1) j (by omega)
+      omega
+  constructor
+  · intro rank
+    by_cases le : a<b
+    · exact Or.inl le
+    · by_cases eq : a=b
+      · exact Or.inr ⟨eq,by rw [eq] at rank; omega⟩
+      · have h := crosses b a q p (by omega) withinB
+        omega
+  · intro order
+    cases order with
+    | inl sooner => exact crosses a b p q sooner withinA
+    | inr here =>
+      rw [here.1]
+      exact Nat.add_lt_add_left here.2 _
+
+/-- Search a funded lower bound and an unfunded upper bound. The test is
+evaluated once per midpoint; the function does not scan block indices. -/
+def bisect (allowed : Nat → Bool) (lo hi : Nat) : Nat :=
+  if hi ≤ lo+1 then lo
+  else
+    let mid := lo + (hi-lo)/2
+    if allowed mid then bisect allowed mid hi else bisect allowed lo mid
+termination_by hi-lo
+decreasing_by all_goals simp_wf; all_goals omega
+
+theorem bisect_brackets {allowed : Nat → Bool} {lo hi : Nat}
+    (bounds : lo < hi) (left : allowed lo = true) (right : allowed hi = false) :
+    let k := bisect allowed lo hi
+    lo ≤ k ∧ k < hi ∧ allowed k = true ∧ allowed (k+1) = false := by
+  rw [bisect.eq_def]
+  by_cases done : hi ≤ lo+1
+  · simp only [done, if_true]
+    have id : hi=lo+1 := by omega
+    exact ⟨Nat.le_refl _, bounds, left, id ▸ right⟩
+  · simp only [done, if_false]
+    let mid := lo+(hi-lo)/2
+    have l : lo<mid := by dsimp [mid]; omega
+    have r : mid<hi := by dsimp [mid]; omega
+    change let k := if allowed mid=true then bisect allowed mid hi else bisect allowed lo mid
+      lo ≤ k ∧ k < hi ∧ allowed k = true ∧ allowed (k+1) = false
+    by_cases funded : allowed mid=true
+    · rw [if_pos funded]
+      have claim := bisect_brackets r funded right
+      exact ⟨Nat.le_trans (Nat.le_of_lt l) claim.1, claim.2⟩
+    · rw [if_neg funded]
+      have empty : allowed mid=false := Bool.eq_false_iff.mpr funded
+      have claim := bisect_brackets l left empty
+      exact ⟨claim.1, Nat.lt_trans claim.2.1 r, claim.2.2⟩
+termination_by hi-lo
+decreasing_by all_goals simp_wf; all_goals omega
+
+/-- The finite horizon is represented by a sentinel, not an assumed value
+of the cost outside the available block certificate. -/
+def affordable (cost : Nat → Nat) (horizon fuel : Nat) : Nat :=
+  bisect (fun n => decide (n ≤ horizon ∧ cost n ≤ fuel)) 0 (horizon+1)
+
+theorem affordable_brackets {cost : Nat → Nat} (entry : cost 0=0) (horizon fuel : Nat) :
+    let k := affordable cost horizon fuel
+    k ≤ horizon ∧ cost k ≤ fuel ∧ (k=horizon ∨ fuel < cost (k+1)) := by
+  let allowed := fun n => decide (n ≤ horizon ∧ cost n ≤ fuel)
+  have first : allowed 0 = true := by simp [allowed, entry]
+  have beyond : allowed (horizon+1) = false := by
+    simp [allowed, show ¬ horizon+1 ≤ horizon by omega]
+  have law := bisect_brackets (by omega : 0 < horizon+1) first beyond
+  let k := affordable cost horizon fuel
+  change k ≤ horizon ∧ cost k ≤ fuel ∧ (k=horizon ∨ fuel < cost (k+1))
+  change _ ∧ k < horizon+1 ∧ allowed k = true ∧ allowed (k+1)=false at law
+  have yes : k ≤ horizon ∧ cost k ≤ fuel := of_decide_eq_true law.2.2.1
+  have no : ¬ (k+1 ≤ horizon ∧ cost (k+1) ≤ fuel) := of_decide_eq_false law.2.2.2
+  refine ⟨yes.1,yes.2,?_⟩
+  by_cases endOfCertificate : k = horizon
+  · exact Or.inl endOfCertificate
+  · exact Or.inr (by omega)
+
+theorem affordable_is_maximum {cost : Nat → Nat} (entry : cost 0=0)
+    (mono : ∀ i j, i < j → cost i < cost j) (horizon fuel n : Nat)
+    (within : n ≤ horizon) (funded : cost n ≤ fuel) :
+    n ≤ affordable cost horizon fuel := by
+  let k := affordable cost horizon fuel
+  have bracket := affordable_brackets entry horizon fuel
+  change k ≤ horizon ∧ cost k ≤ fuel ∧ (k=horizon ∨ fuel < cost (k+1)) at bracket
+  by_cases early : n ≤ k
+  · exact early
+  · cases bracket.2.2 with
+    | inl endReached => omega
+    | inr stops =>
+      by_cases next : k+1=n
+      · rw [next] at stops; omega
+      · have h := mono (k+1) n (by omega)
+        omega
+
+/-- Replay only the residual grant from the returned block boundary.
+The continuation preserves an already-recorded stop, not just the state.
+The interior proof must justify the actual charged/effectful prefix. -/
+def finishBlocks (step : S → Tick S E W) (cost : Nat → Nat)
+    (recover : Nat → Cut S E W) (horizon fuel : Nat) : Cut S E W :=
+  let k := affordable cost horizon fuel
+  continuation step (fuel-cost k) (recover k)
+
+theorem finishBlocks_exact {step : S → Tick S E W} {cost : Nat → Nat}
+    (entry : cost 0=0) (recover : Nat → Cut S E W) (horizon fuel : Nat) (s : S)
+    (checked : ∀ i, i ≤ horizon → cost i ≤ fuel → recover i = run step (cost i) s) :
+    finishBlocks step cost recover horizon fuel = run step fuel s := by
+  let k := affordable cost horizon fuel
+  have bracket := affordable_brackets entry horizon fuel
+  change k ≤ horizon ∧ cost k ≤ fuel ∧ (k=horizon ∨ fuel < cost (k+1)) at bracket
+  have eq : fuel = cost k + (fuel-cost k) := by have h := bracket.2.1; omega
+  change continuation step (fuel-cost k) (recover k) = _
+  rw [checked k bracket.1 bracket.2.1]
+  conv => rhs; rw [eq, restart_at_paid_cut]
+
+theorem finishBlocks_bounded_remainder {cost : Nat → Nat} (entry : cost 0=0)
+    (horizon fuel : Nat) (nonfinal : affordable cost horizon fuel < horizon) :
+    let k := affordable cost horizon fuel
+    fuel-cost k < cost (k+1)-cost k := by
+  let k := affordable cost horizon fuel
+  have bracket := affordable_brackets entry horizon fuel
+  change k ≤ horizon ∧ cost k ≤ fuel ∧ (k=horizon ∨ fuel < cost (k+1)) at bracket
+  change fuel-cost k < cost (k+1)-cost k
+  cases bracket.2.2 with
+  | inl eq => omega
+  | inr h => have funded := bracket.2.1; omega
+
+/-- Both observations require an attempted tick. The even stamp is its
+before-effect cut (a possible uncharged fault); the odd stamp is the
+after-effect cut of that _same_ attempt (a paid exit can already be
+visible at the full budget). The earlier stamp wins at equal offset. -/
+def beforeStamp (k : Nat) : Nat := 2*k
+def afterStamp (k : Nat) : Nat := 2*k+1
+
+theorem stamp_funding (k fuel : Nat) :
+    (beforeStamp k < 2*fuel ↔ k < fuel) ∧
+    (afterStamp k < 2*fuel ↔ k+1 ≤ fuel) := by
+  unfold beforeStamp afterStamp
+  omega
+
+theorem stamps_at_one_budget (k : Nat) :
+    afterStamp k < 2*(k+1) ∧ 2*(k+1) ≤ beforeStamp (k+1) := by
+  unfold beforeStamp afterStamp
+  omega
+
+def Attempt (event : Nat → Prop) (k : Nat) : Prop :=
+  event (beforeStamp k) ∨ event (afterStamp k)
+
+theorem first_stamp_picks_attempt {event : Nat → Prop} {fuel : Nat} {hit : Option Nat}
+    (exactStamp : First event (2*fuel) hit) :
+    First (Attempt event) fuel (hit.map (· / 2)) := by
+  cases hit with
+  | none =>
+    intro i funded h
+    have marks := stamp_funding i fuel
+    exact h.elim (exactStamp _ (marks.1.mpr funded)) (exactStamp _ (marks.2.mpr (by omega)))
+  | some p =>
+    change p/2 < fuel ∧ Attempt event (p/2) ∧
+      ∀ j, j < p/2 → ¬ Attempt event j
+    have pays := exactStamp.1
+    have order : p = beforeStamp (p/2) ∨ p = afterStamp (p/2) := by
+      unfold beforeStamp afterStamp; omega
+    refine ⟨by omega, ?_, ?_⟩
+    · cases order with
+      | inl before => exact Or.inl (before ▸ exactStamp.2.1)
+      | inr after => exact Or.inr (after ▸ exactStamp.2.1)
+    · intro i earlier h
+      unfold Attempt beforeStamp afterStamp at h
+      exact h.elim (exactStamp.2.2 _ (by omega)) (exactStamp.2.2 _ (by omega))
+
+/-- Stop semantics and both budget fences compose with every guard's
+independent exact candidate; no assumptions about affine arithmetic. -/
+theorem execute_ordered_exact
+    {step : S → Tick S E W} {t : Trace S E} {fires : G → Nat → Prop}
+    (gs : List G) (seek : G → Option Nat) (recover : Nat → Cut S E W)
+    (fuel : Nat)
+    (each : ∀ g, g ∈ gs → First (fires g) (2*fuel) (seek g))
+    (sound : ∀ j, ¬ Attempt (fun k => ∃ g, g ∈ gs ∧ fires g k) j →
+      step (t.state j) = .next (t.state (j+1)) (t.retires j) (t.emitted j))
+    (stops : ∀ j, Attempt (fun k => ∃ g, g ∈ gs ∧ fires g k) j →
+      ∃ s w c r e, step (t.state j) = .stopped s w c r e)
+    (recovered : ∀ q, (∀ j, j < q → ¬ Attempt (fun k => ∃ g, g ∈ gs ∧ fires g k) j) →
+      recover q = summarized t 0 q) :
+    execute step recover fuel ((select seek gs).map (· / 2)) = run step fuel (t.state 0) :=
+  execute_exact sound stops recover recovered fuel _ (first_stamp_picks_attempt (select_is_first gs seek _ each))
+
+#print axioms affordable_is_maximum
+#print axioms finishBlocks_exact
+#print axioms first_stamp_picks_attempt
+#print axioms execute_ordered_exact
+
+end SodsOrderedCut
