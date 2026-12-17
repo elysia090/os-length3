@@ -86,6 +86,7 @@ export async function range(url: string, offset: number, length: number): Promis
   const response = await fetch(url, {headers: {Range: rangeHeader(offset, length)}});
   return {status: response.status, bytes: new Uint8Array(await response.arrayBuffer())};
 }
+/** One native XHR, with its own response buffer. No response view is cached or shared by this host port. */
 export function rangeNow(url: string, offset: number, length: number): RangeResponse {
   // Blocking pack I/O belongs to the explicitly chosen browser execution worker.
   if (typeof XMLHttpRequest === 'undefined' || typeof document !== 'undefined')

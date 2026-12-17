@@ -12,17 +12,20 @@ function nameRow(row: Row): Exclude<Row, {kind:'h'}> {
   return row;
 }
 interface ArchiveTools {
+  /** Synchronously inspect the supplied view without keeping or mutating it. */
   sha256(bytes: Uint8Array): Uint8Array<ArrayBuffer>;
   unzstd(bytes: Uint8Array, size: number): Uint8Array<ArrayBuffer>;
 }
 
 export function indexedTree(root: PublishedNamespace, maker: Uint8Array, base: string,
     tools: ArchiveTools, signal: AbortSignal,
-    input: typeof rangeNow = rangeNow, seed?: PublishedSeed) {
+    input?: typeof rangeNow, seed?: PublishedSeed) {
+  // The built-in XHR gives us its buffer. Any supplied reader lends a view.
+  const ownsRangeBytes = input === undefined, read = ownsRangeBytes ? rangeNow : input;
   const once = new Set<string>();
   function checked(path: string, at: number, len: number, whole: number, digest: string): Uint8Array<ArrayBuffer> {
     signal.throwIfAborted();
-    const {status, bytes} = input(new URL(path, base).href, at, len);
+    const {status, bytes} = read(new URL(path, base).href, at, len);
     let view: Uint8Array<ArrayBuffer>;
     if (status === 206 && bytes.byteLength === len) view = bytes;
     else if (status === 200 && bytes.byteLength === whole && at <= whole && len <= whole - at) view = bytes.subarray(at, at + len);
@@ -68,8 +71,10 @@ export function indexedTree(root: PublishedNamespace, maker: Uint8Array, base: s
           if (!entry.member) return new Uint8Array(0);
           const {pack, at, len, packBytes, sha256, raw} = entry.member;
           const stored = checked('packs/' + pack, at, len, packBytes, sha256);
-          // The IO range can borrow its caller's whole response; do not retain that backing store.
-          const bytes = raw ? Uint8Array.from(stored) : tools.unzstd(stored, entry.size);
+          // Adopt an exact, owned response only, never a view into a whole pack.
+          const bytes = !raw ? tools.unzstd(stored, entry.size)
+            : ownsRangeBytes && stored.byteOffset === 0 && stored.byteLength === stored.buffer.byteLength
+              ? stored : Uint8Array.from(stored);
           if (bytes.byteLength !== entry.size) throw new Error('Wrong published payload length');
           return bytes;
         });

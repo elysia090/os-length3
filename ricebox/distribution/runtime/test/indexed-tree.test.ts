@@ -119,6 +119,106 @@ test('a packed file with the same digest as an embedded page still reads its aut
   }
 });
 
+test('only exact built-in range responses give their backing to a raw inode', async t => {
+  const {raw, packed, pack, pages, index, namespace} = fixture();
+  const pinned = await launchPublished(namespace, '/bin/program', '/bin/sh',
+    index.execution!.programs[0]!, path => pages.get(path)!);
+  const {seed: body}: {seed: Record<string, string>} = JSON.parse(pinned.body);
+  const responses: ArrayBuffer[] = [];
+  let whole = false;
+  class OneResponse {
+    status = 206;
+    response: ArrayBuffer | null = null;
+    #path = '';
+    #at = 0;
+    #len = 0;
+    open(method: string, url: string, asynchronous: boolean): void {
+      assert.equal(method, 'GET');
+      assert.equal(asynchronous, false);
+      this.#path = url.slice(base.length);
+    }
+    setRequestHeader(name: string, value: string): void {
+      assert.equal(name, 'Range');
+      const match = /^bytes=([0-9]+)-([0-9]+)$/.exec(value);
+      assert.ok(match);
+      this.#at = Number(match[1]);
+      this.#len = Number(match[2]) + 1 - this.#at;
+    }
+    send(): void {
+      const isPack = this.#path === 'packs/' + pack.name;
+      const source = isPack ? pack.bytes : pages.get(this.#path)!;
+      this.status = isPack && whole ? 200 : 206;
+      this.response = Uint8Array.from(this.status === 200 ? source
+        : source.subarray(this.#at, this.#at + this.#len)).buffer;
+      if (isPack) responses.push(this.response);
+    }
+  }
+  const descriptor = Object.getOwnPropertyDescriptor(globalThis, 'XMLHttpRequest');
+  Object.defineProperty(globalThis, 'XMLHttpRequest', {configurable: true, value: OneResponse});
+  t.after(() => {
+    if (descriptor) Object.defineProperty(globalThis, 'XMLHttpRequest', descriptor);
+    else Reflect.deleteProperty(globalThis, 'XMLHttpRequest');
+  });
+  let checks = 0, inflates = 0, afterHash: (() => void) | undefined;
+  const tools = {sha256(bytes: Uint8Array) {
+    checks++; const sum = hash(bytes); afterHash?.(); return sum;
+  },
+    unzstd(bytes: Uint8Array, size: number) {
+      inflates++; assert.deepEqual(bytes, packed); assert.equal(size, raw.length); return raw.slice();
+    }};
+  const owner = new AbortController();
+  const seed = await authenticatePublishedSeed(body, owner.signal);
+  const vfs = indexedTree(namespace, Uint8Array.of(7), base, tools, owner.signal, undefined, seed).vfs;
+  const file = vfs.file('/bin/program');
+  assert.deepEqual([responses.length, checks], [0, 0]);
+  assert.deepEqual(file.data, raw);
+  const accepted = responses[0]!;
+  assert.equal(file.data.buffer, accepted);
+  assert.equal(file.release(), raw.length);
+  assert.equal(file.heldBytes(), 0);
+  assert.deepEqual(file.data, raw);
+  assert.equal(file.data.buffer, responses[1]);
+  assert.notEqual(responses[1], accepted);
+  assert.deepEqual([responses.length, checks], [2, 2]);
+  assert.equal(file.release(), raw.length);
+
+  whole = true;
+  assert.deepEqual(file.data, raw);
+  assert.equal(responses[2]!.byteLength, pack.bytes.length);
+  assert.equal(file.data.buffer.byteLength, raw.length);
+  assert.notEqual(file.data.buffer, responses[2]);
+  new Uint8Array(responses[2]!).fill(0);
+  assert.deepEqual(file.data, raw, 'a full-pack view cannot keep or borrow its transport buffer');
+
+  whole = false;
+  const compressed = vfs.file('/etc/file');
+  assert.deepEqual(compressed.data, raw);
+  assert.equal(inflates, 1);
+  assert.notEqual(compressed.data.buffer, responses[3]);
+
+  const borrowed = raw.slice();
+  const other = new AbortController();
+  const otherSeed = await authenticatePublishedSeed(body, other.signal);
+  const second = indexedTree(namespace, Uint8Array.of(7), base, tools, other.signal, (url, at, len) => {
+    assert.equal(url, base + 'packs/' + pack.name);
+    assert.deepEqual([at, len], [pack.at[0], raw.length]);
+    return {status: 206, bytes: borrowed};
+  }, otherSeed).vfs.file('/bin/program');
+  assert.deepEqual(second.data, raw);
+  assert.notEqual(second.data.buffer, borrowed.buffer);
+  borrowed.fill(0);
+  assert.deepEqual(second.data, raw, 'an exact injected response is still borrowed');
+
+  assert.equal(file.release(), raw.length);
+  afterHash = () => owner.abort(new Error('retired native range owner'));
+  assert.throws(() => file.data, {errno: 5});
+  assert.equal(responses.length, 5, 'retired during an admitted exact read');
+  assert.equal(file.heldBytes(), 0, 'a verified range is still rejected after its owner retires');
+  assert.throws(() => file.data, {errno: 5});
+  assert.equal(responses.length, 5, 'the retired owner cannot request another range');
+  assert.deepEqual(second.data, raw);
+});
+
 test('a present bootstrap page can neither fall back nor change extent or activation owner', async () => {
   const {namespace, pages} = fixture();
   const ref = namespace.tree.page!;

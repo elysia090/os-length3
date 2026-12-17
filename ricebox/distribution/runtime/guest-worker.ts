@@ -317,7 +317,7 @@ async function activated(content: Awaited<ReturnType<typeof loadPublishedActivat
   const {base, shared, maker, launch, image, seed, owner} = content;
   const translate = await loadTranslator(content.translator);
   lifetime.check();
-  const r = indexedTree(launch.root, maker.bytes, base, translate, owner, rangeNow, seed);
+  const r = indexedTree(launch.root, maker.bytes, base, translate, owner, undefined, seed);
   const file = r.vfs.file(launch.program);
   const indexed = file.origin ? r.known.get(file.origin)?.program : undefined;
   let initial: SourceBoundExecutable | undefined;
