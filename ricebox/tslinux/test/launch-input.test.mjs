@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
 import {test} from 'node:test';
-import {openUserspace} from '../../sods/src/sdk/userspace.ts';
+import {openUserspace,startUserspace} from '../../sods/src/sdk/userspace.ts';
 import {assemble,guest} from '../../sods/test/elf-fixture.mjs';
 import {runFileProcess} from '../file-process.ts';
 import {Description,FdTable,Vfs} from '../files.ts';
@@ -54,7 +54,7 @@ test('launch selects the argv and env vectors before yielding but reads their el
     mov $37,%edi; mov $60,%eax; syscall`)).elf;
   const {fd,read}=output(t),image=(await openUserspace(compiler))(sample);
   const argv=['/tool','a'],env=['b=1'],options={argv,env,randomBytes:new Uint8Array(16)};
-  const completion=runFileProcess(image,fd,options);
+  const completion=runFileProcess(()=>startUserspace(image,options),fd);
   options.argv=['/tool','X'];options.env=['Y=1'];
   argv[1]='C';env[0]='D=1';
   assert.equal(await completion,37);assert.equal(read().toString(),'CD');

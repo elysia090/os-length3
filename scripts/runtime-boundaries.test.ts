@@ -3,7 +3,8 @@ import {references} from './imports.ts';
 import test from 'node:test';
 import {readFileSync} from 'node:fs';
 import {fileURLToPath} from 'node:url';
-import {ROOTS, SODS_USERSPACE_SOURCE, allowed, runtimeSources, violations} from './runtime-boundaries.ts';
+import {ROOTS, allowed, runtimeSources, violations} from './runtime-boundaries.ts';
+import {SODS_USERSPACE_SOURCE, TSLINUX_FILE_COMMANDS_ENTRY} from './units.ts';
 
 test('runtime module boundaries hold in the actual source tree', () => {
   const sources = runtimeSources(fileURLToPath(new URL('..', import.meta.url)));
@@ -178,13 +179,31 @@ test('the system overlay has one portable Sods loader and a distinct transport-f
   assert.equal(allowed('ricebox/distribution/runtime/prompt-system-worker.ts', 'esbuild'), false);
 });
 
-test('the real TSLinux file owner uses only the public Sods userspace entry', () => {
-  const paths = ['ricebox/tslinux/file-process.ts',SODS_USERSPACE_SOURCE];
-  const live = Object.fromEntries(paths.map(path => [path,readFileSync(new URL('../' + path, import.meta.url),'utf8')]));
-  assert.deepEqual(violations(live),[]);
-  assert.equal(allowed(paths[0]!, '../sods/userspace.mjs'), true);
+test('the real static file owner uses the authored Sods entry, outside the default Worker', () => {
+  const fileProcess = 'ricebox/tslinux/file-process.ts', packed = 'ricebox/distribution/runtime/packed-file.ts';
+  const paths = [packed, 'ricebox/tslinux/files.ts', TSLINUX_FILE_COMMANDS_ENTRY, fileProcess, SODS_USERSPACE_SOURCE];
+  const live = Object.fromEntries(paths.map(path => [path, readFileSync(new URL('../' + path, import.meta.url), 'utf8')]));
+  assert.deepEqual(violations(live), []);
+  const sdk = '../sods/src/sdk/userspace.ts', adapter = '../../tslinux/file-commands.ts';
+  assert.ok(references(live[packed]!).includes(adapter));
+  assert.ok(references(live[TSLINUX_FILE_COMMANDS_ENTRY]!).includes(sdk));
+  assert.equal(allowed(TSLINUX_FILE_COMMANDS_ENTRY, sdk), true);
+  assert.equal(allowed(fileProcess, sdk), false);
+  assert.match(live[fileProcess]!, /import type \{Syscall, UserStop\} from '\.\.\/sods\/userspace\.d\.mts'/);
+  for (const owner of [fileProcess, TSLINUX_FILE_COMMANDS_ENTRY]) {
+    assert.equal(allowed(owner, '../sods/userspace.mjs'), false);
+    for (const leaf of ['engine', 'image', 'index', 'launch', 'mapped'])
+      assert.equal(allowed(owner, '../sods/src/sdk/' + leaf + '.ts'), false);
+  }
+  assert.equal(allowed('ricebox/tslinux/files.ts', './file-commands.ts'), false);
+  assert.equal(allowed('ricebox/tslinux/index.ts', sdk), false);
+  for (const caller of ['ricebox/distribution/runtime/root.ts', 'ricebox/distribution/runtime/guest-worker.ts']) {
+    assert.equal(allowed(caller, adapter), false);
+    assert.equal(allowed(caller, './packed-file.ts'), false);
+    assert.equal(allowed(caller, '../../sods/src/sdk/userspace.ts'), false);
+  }
   for (const leaf of ['image','index','launch','mapped','user-stop','userspace'])
-    assert.equal(allowed(paths[0]!, '../sods/src/' + leaf + '.mjs'), false);
+    assert.equal(allowed(fileProcess, '../sods/src/' + leaf + '.mjs'), false);
   assert.equal(allowed('ricebox/distribution/runtime/root.ts', '../../sods/userspace.mjs'),false);
 });
 

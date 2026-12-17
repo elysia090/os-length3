@@ -1,6 +1,6 @@
 // Explicit single-task static ELF operation with already-open regular files.
 // Not a fallback for the ordinary kernel scheduler or a Linux-machine boot.
-import {startUserspace, type ProcessInput, type Syscall, type UserImage} from '../sods/src/sdk/userspace.ts';
+import type {Syscall, UserStop} from '../sods/userspace.d.mts';
 import type {FdTable} from './kernel/fd.ts';
 import {HOST} from './kernel/cred.ts';
 import {PidNs, number} from './kernel/space.ts';
@@ -71,12 +71,14 @@ export function fileSyscall(owner: FileOwner, call: FileCall): bigint {
     : transfer.read(length, position, bytes => user.copyOut(address, bytes)));
 }
 
-export async function runFileProcess(image: UserImage, inherited: FdTable, options?: ProcessInput): Promise<number> {
+/** The caller owns the image and its launcher as a pair. The file owner
+ * supplies the OS services after its child descriptor table is ready. */
+export async function runFileProcess(start: () => Promise<UserStop>, inherited: FdTable): Promise<number> {
   const space = new PidNs(null, HOST);
   const owner: FileOwner = {tid: number(space)[0], clearTid: 0n, fds: inherited.fork()}; // child slots, shared open file descriptions/offsets, as on Linux
   try {
     owner.fds.exec(); // close-on-exec belongs to the child only
-    let state = await startUserspace(image, options);
+    let state = await start();
     while (state.kind !== 'exit') {
       if (state.kind === 'need-code') { state = await state.resume(); continue; }
       const nr = Number(BigInt.asIntN(32, state.number));

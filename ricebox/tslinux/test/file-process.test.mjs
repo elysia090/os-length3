@@ -4,7 +4,7 @@ import {closeSync, mkdtempSync, openSync, readFileSync, rmSync, writeFileSync} f
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {test} from 'node:test';
-import {openUserspace} from '../../sods/src/sdk/userspace.ts';
+import {openUserspace, startUserspace} from '../../sods/src/sdk/userspace.ts';
 import {assemble, guest} from '../../sods/test/elf-fixture.mjs';
 import {compilerBytes} from './package-compiler.mjs';
 import {runFileProcess} from '../file-process.ts';
@@ -13,6 +13,7 @@ import {E, File, mountTarget, Vfs} from '../kernel/fs.ts';
 import {ReadLifetimeError} from '../kernel/read-lifetime.ts';
 
 const translate = await openUserspace(compilerBytes(process.env.SODS_WASM));
+const run = (image, table, options) => runFileProcess(() => startUserspace(image, options), table);
 const halt = 'mov $60,%eax; syscall';
 const copy = assemble(guest(`
   lea transfer(%rip),%r10; call *%r10; mov %eax,%edi; ${halt}; ud2
@@ -49,7 +50,7 @@ test('the same cold x86 ELF copies regular files on Linux and through the actual
   const vfs=new Vfs(),table=files(vfs,input,initial);
   const image=translate(vfs.writeFile('/tool',copy.elf,0o755).bytes());
   try {
-    assert.equal(await runFileProcess(image,table,{argv:['/tool']}),result.status);
+    assert.equal(await run(image,table,{argv:['/tool']}),result.status);
     assert.deepEqual(Buffer.from(vfs.readFile('/output')),result.bytes);
     assert.equal(table.get(0).offset,input.length); assert.equal(table.get(1).offset,input.length);
     assert.equal(table.get(0).refs,1,'guest close only retires its own slot');
@@ -69,7 +70,7 @@ test('pread/pwrite do not move offsets; partial mapped ranges and errno retire e
     mov $37,%edi; jmp quit; fail: mov $91,%edi; quit: ${halt}`,'.data\nstorage: .space 3'));
   const vfs=new Vfs(), table=files(vfs,'ABCDE','.....');
   try {
-    assert.equal(await runFileProcess(translate(f.elf),table),37);
+    assert.equal(await run(translate(f.elf),table),37);
     assert.equal(new TextDecoder().decode(vfs.readFile('/output')),'.CDE.');
     assert.equal(table.get(0).offset,1); assert.equal(table.get(1).offset,0);
   } finally { table.letGo(); }
@@ -82,16 +83,16 @@ test('closed-on-exec, bad access, unsupported syscalls, and lazy-read lifetime f
     const bad=assemble(guest(`xor %eax,%eax; xor %edi,%edi; mov $-1,%rsi; mov $1,%edx; syscall
       cmp $-${E.BADF},%rax; jne bad; mov $1,%eax; mov $8,%edi; syscall; cmp $-${E.BADF},%rax; jne bad
       mov $37,%edi; jmp quit; bad: mov $91,%edi; quit: ${halt}`));
-    assert.equal(await runFileProcess(translate(bad.elf),table),37);
+    assert.equal(await run(translate(bad.elf),table),37);
     assert.equal(table.get(0).closed,false);
     // ioctl on a regular descriptor is not implemented by the standalone pipe/tty service.
     const unknown=assemble(guest(`mov $16,%eax; syscall; mov $99,%edi; ${halt}`));
-    await assert.rejects(runFileProcess(translate(unknown.elf),table),/unsupported regular-file process syscall: 16/);
+    await assert.rejects(run(translate(unknown.elf),table),/unsupported regular-file process syscall: 16/);
     const d=new Description('file');
     d.node=mountTarget(vfs).file('/lazy',0o444,4,()=>{ d.offset=2; d.offset=0; return Uint8Array.of(1,2,3,4); },'pinned');
     assert.ok(d.node instanceof File);
     table.install(d,{fd:0});
-    await assert.rejects(runFileProcess(translate(copy.elf),table),ReadLifetimeError);
+    await assert.rejects(run(translate(copy.elf),table),ReadLifetimeError);
     assert.equal(d.offset,0); assert.equal(d.refs,1); assert.equal(vfs.readFile('/output').length,0);
   } finally { table.letGo(); }
 });
@@ -103,7 +104,7 @@ test('Linux append pwrite uses EOF without changing the file offset', async()=>{
   const vfs=new Vfs(),table=files(vfs,'','ABC',0x401);
   try {
     assert.equal(oracle.status,37); assert.equal(oracle.bytes.toString(),'ABCZ');
-    assert.equal(await runFileProcess(translate(f.elf),table),oracle.status);
+    assert.equal(await run(translate(f.elf),table),oracle.status);
     assert.deepEqual(Buffer.from(vfs.readFile('/output')),oracle.bytes);
     assert.equal(table.get(1).offset,0);
   } finally { table.letGo(); }
@@ -118,7 +119,7 @@ test('sendfile observes a live source through a lazy destination, without publis
   },'deferred-original');
   table.install(new Description('file',{node:sink,flags:1}),{fd:1});
   try {
-    await assert.rejects(runFileProcess(translate(f.elf),table),ReadLifetimeError);
+    await assert.rejects(run(translate(f.elf),table),ReadLifetimeError);
     assert.deepEqual([...vfs.readFile('/deferred')],[0x77,0x77]);
     assert.equal(source.offset,0); assert.equal(table.get(1).offset,0);
   } finally { table.letGo(); }

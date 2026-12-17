@@ -1,5 +1,5 @@
 // Static file execution in the caller's TSLinux namespace.
-import {openUserspace, type ProcessInput, type UserTranslator} from '../sods/src/sdk/userspace.ts';
+import {openUserspace, startUserspace, type ProcessInput, type UserTranslator} from '../sods/src/sdk/userspace.ts';
 import {runFileProcess} from './file-process.ts';
 import {Cred, HOST, NOBODY} from './kernel/cred.ts';
 import {FdTable} from './kernel/fd.ts';
@@ -51,7 +51,8 @@ export function fileCommands(translate: UserTranslator) {
       return (fds, options = {}) => {
         if (!(fds instanceof FdTable)) throw new TypeError('expected a TSLinux descriptor table');
         current();
-        return runFileProcess(image, fds, {...options, argv: options.argv ?? [path]});
+        const input = {...options, argv: options.argv ?? [path]};
+        return runFileProcess(() => startUserspace(image, input), fds);
       };
     }
     // The mount may stage this particular file asynchronously, but only after

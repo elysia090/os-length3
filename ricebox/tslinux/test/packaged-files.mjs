@@ -2,7 +2,7 @@
 import assert from 'node:assert/strict';
 import {spawnSync} from 'node:child_process';
 import {createHash} from 'node:crypto';
-import {closeSync, mkdtempSync, openSync, readFileSync, rmSync, writeFileSync} from 'node:fs';
+import {closeSync, mkdtempSync, openSync, readFileSync, realpathSync, rmSync, writeFileSync} from 'node:fs';
 import {createServer} from 'node:http';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
@@ -14,6 +14,12 @@ import {exercise} from './busybox-files.mjs';
 const pin = '5b10f1705ad5250b74aa56548d72263db52c9737061db005c8186c8c295e4d63';
 const sha = bytes => createHash('sha256').update(bytes).digest('hex');
 if (!process.argv[2] || !process.env.SODS_WASM) throw Error('Set BUSYBOX_ELF and build Sods first (make check-files-package)');
+const profile=process.argv[3];
+if (profile!==undefined && profile!=='--installed') throw Error('Expected the optional --installed profile');
+const sdkEntry=import.meta.resolve(profile==='--installed'?'sods/userspace':'../../sods/src/sdk/userspace.ts');
+if (profile==='--installed') assert.equal(realpathSync(process.env.SODS_WASM),
+  realpathSync(fileURLToPath(import.meta.resolve('sods/compiler.wasm'))), 'the installed SDK and compiler must come from the same package');
+const sdk=await import(sdkEntry);
 const elf = new Uint8Array(readFileSync(process.argv[2])), compiler = new Uint8Array(readFileSync(process.env.SODS_WASM));
 assert.equal(sha(elf), pin, 'wrong original Ricebox BusyBox');
 const input = Uint8Array.from([0,1,2,127,128,255,...new TextEncoder().encode('packaged-BusyBox-Cat-Input\n')]);
@@ -35,11 +41,16 @@ function linux() {
   } finally { rmSync(folder,{force:true,recursive:true}); }
 }
 const native=linux(); assert.deepEqual(native,{status:[0,0],stdout:[...input],stderr:[]});
-const node=await exercise(compiler,elf,input);
+const node=await exercise(sdk,compiler,elf,input);
 for (const [field,value] of Object.entries(native)) assert.deepEqual(node[field],value,field);
 assert.deepEqual(node.offsets,[input.length,input.length,0]); assert.ok(node.code.units>0);
-const worker=(await build({entryPoints:[fileURLToPath(new URL('busybox-files-worker.mjs',import.meta.url))],
-  bundle:true,write:false,platform:'browser',format:'esm'})).outputFiles[0].contents;
+// Bundle precisely the SDK that supplied the Node launch. In the installed
+// profile it is the archive's own public export, not staged source or a shim.
+const worker=(await build({stdin: {
+  contents:`import * as sdk from ${JSON.stringify(fileURLToPath(sdkEntry))};
+import {serveFileWitness} from './busybox-files-worker.mjs'; serveFileWitness(sdk);`,
+  sourcefile:'busybox-file-entry.mjs',resolveDir:fileURLToPath(new URL('./',import.meta.url)),
+}, bundle:true,write:false,platform:'browser',format:'esm'})).outputFiles[0].contents;
 const server=createServer((req,res)=>{
   if (req.url==='/') res.writeHead(200,{'content-type':'text/html'}).end('<!doctype html><title>TSLinux Worker</title>');
   else if (req.url==='/worker.mjs') res.writeHead(200,{'content-type':'application/javascript'}).end(worker);

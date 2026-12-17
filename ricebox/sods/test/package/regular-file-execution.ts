@@ -29,8 +29,9 @@ const work=await mkdtemp(join(tmpdir(),'sods-regular-file-package-'));
 try {
   await installArchive(archive, work, join(work, 'empty-cache'), {lock: false, timeout: 30_000});
   const installed=createRequire(join(work,'package.json')), compiler=installed.resolve('sods/compiler.wasm');
-  // TSLinux's existing relative imports resolve to exactly the installed SDK.
-  await symlink(dirname(compiler),join(work,'sods'),'dir');
+  // The older, separately scoped mapped image witness still imports the
+  // installed SDK by relative path; the file witness uses its package export.
+  if (witness===image) await symlink(dirname(compiler),join(work,'sods'),'dir');
   for (const dep of ['esbuild','playwright'])
     await symlink(dirname(tools.resolve(dep+'/package.json')),join(work,'node_modules',dep),'dir');
   await cp(join(ricebox,'host'),join(work,'host'),{recursive:true});
@@ -43,7 +44,7 @@ try {
     await copyFile(join(sourceTest,f),join(tests,f));
   const hash=async (file: string)=>createHash('sha256').update(await readFile(file)).digest('hex');
   console.log(JSON.stringify({rustArchive:await hash(archive),installedCompiler:await hash(compiler)}));
-  execFileSync(process.execPath,[join(tests,witness[0]),elf],{
+  execFileSync(process.execPath,[join(tests,witness[0]),elf,...(witness===file?['--installed']:[])],{
     cwd:work,env:{...process.env,SODS_WASM:compiler},stdio:'inherit',...(witness===file?{timeout:120000}:{}),
   });
 } finally { await rm(work,{recursive:true,force:true}); }
