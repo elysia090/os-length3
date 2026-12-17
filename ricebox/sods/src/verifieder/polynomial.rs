@@ -11,6 +11,8 @@ use crate::{
 use super::{CutRefusal, observation::{Event, Grant, Window}};
 mod newton_clock;
 mod order_clock;
+mod paid_weights;
+use paid_weights::Weighted;
 
 const UNIT: u8 = 16;
 const ONE: (u8, u8) = (UNIT, UNIT);
@@ -74,6 +76,10 @@ type Term = (Monomial, u64);
 /// ones spill without changing the algebra or the set of forms that fit.
 #[derive(Clone, Default)]
 struct Form(InlineBuf<Term, 4>);
+impl PartialEq for Form {
+    fn eq(&self, rhs: &Self) -> bool { self.0.as_slice() == rhs.0.as_slice() }
+}
+impl Eq for Form {}
 impl Form {
     fn single(key: (u8, u8), c: u64) -> Self {
         let mut f = Self::default();
@@ -134,6 +140,13 @@ impl Form {
             }
         }
         Some(out)
+    }
+    fn constant(&self) -> Option<u64> {
+        match self.0.as_slice() {
+            [] => Some(0),
+            [(ONE, word)] => Some(*word),
+            _ => None,
+        }
     }
     fn is_variable(&self, r: usize) -> bool {
         self.0.as_slice() == [((r as u8, UNIT), 1)]
@@ -204,7 +217,7 @@ impl Divergence {
 /// After CMP/SUB the ordered predicates are unsigned or signed, strict
 /// or weak. Reverse the operands to express the weak forms as complements
 /// of strict order. Bias signed words by 2^63 before comparing unsigned.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 struct OrderTest { bias: u64, reverse: bool, want_less: bool }
 impl OrderTest {
     fn from_flags(flags: FlagTest, inverted: bool) -> Option<Self> {
@@ -223,10 +236,15 @@ impl OrderTest {
         ((x ^ self.bias) < (y ^ self.bias)) == self.want_less
     }
 
-    fn first(self, mut lhs: [u64; 2], mut rhs: [u64; 2], count: u64) -> Option<u64> {
+    fn words(self, mut lhs: [u64; 2], mut rhs: [u64; 2]) -> ([u64; 2], [u64; 2]) {
         if self.reverse { std::mem::swap(&mut lhs, &mut rhs); }
         lhs[0] ^= self.bias;
         rhs[0] ^= self.bias;
+        (lhs, rhs)
+    }
+
+    fn first(self, lhs: [u64; 2], rhs: [u64; 2], count: u64) -> Option<u64> {
+        let (lhs, rhs) = self.words(lhs, rhs);
         order_clock::first(lhs, rhs, count, self.want_less)
     }
 }
@@ -248,6 +266,11 @@ struct Relation {
     rhs: ObservationRow,
 }
 impl Relation {
+    fn verify(test: OrderTest, [lhs,rhs]: [Form; 2], transfer: &[Form; 16]) -> Option<Self> {
+        Some(Self { test, lhs: ObservationRow::verify(lhs, transfer, 2)?,
+            rhs: ObservationRow::verify(rhs, transfer, 2)? })
+    }
+
     fn first(&self, window: Window, evaluate: &mut impl FnMut(&Form) -> u64) -> Option<u64> {
         let from = window.lo.max(self.lhs.series.origin).max(self.rhs.series.origin);
         if from != window.lo && self.test.order(evaluate(&self.lhs.initial), evaluate(&self.rhs.initial)) {
@@ -265,9 +288,84 @@ impl Relation {
     }
 }
 
+#[derive(PartialEq, Eq)]
 enum ObservedForm {
     Zero(Divergence, Form),
     Order(OrderTest, Box<[Form; 2]>),
+}
+impl ObservedForm {
+    fn unchanged_by(&self, shift: &[Form; 16]) -> bool {
+        let fixed = |form: &Form| form.after(shift).as_ref() == Some(form);
+        match self {
+            Self::Zero(_, form) => fixed(form),
+            Self::Order(_, pair) => pair.iter().all(fixed),
+        }
+    }
+}
+
+/// Apply symbolic canonical effects independently of the ordered control
+/// decision. The same transition is used when checking either arm.
+struct Symbols {
+    forms: [Form; 16],
+    last_zero: Option<Form>,
+    last_order: Option<[Form; 2]>,
+    killed_flags: u64,
+    uses_order: bool,
+}
+impl Symbols {
+    fn new(uses_order: bool) -> Self {
+        Self { forms: std::array::from_fn(Form::variable), last_zero: None, last_order: None,
+            killed_flags: 0, uses_order }
+    }
+
+    fn apply(&mut self, effect: RegisterEffect) -> Option<()> {
+        let written = effect.written_arithmetic_flags();
+        self.killed_flags |= written;
+        if written & ZF != 0 { self.last_zero = None; }
+        if written != 0 { self.last_order = None; }
+        match effect {
+            RegisterEffect::Move(_, dst, src) =>
+                self.forms[usize::from(dst.index)] = Form::read(src, &self.forms),
+            RegisterEffect::Product(_, dst, a, b) => {
+                self.forms[usize::from(dst.index)] =
+                    Form::read(a, &self.forms).multiply(&Form::read(b, &self.forms))?;
+            }
+            RegisterEffect::Arithmetic(op, _, dst, src) => {
+                let rhs = Form::read(src, &self.forms);
+                let lhs = &mut self.forms[usize::from(dst.index)];
+                if self.uses_order && matches!(op, Alu::Compare | Alu::Sub) {
+                    self.last_order = Some([lhs.clone(), rhs.clone()]);
+                }
+                match op {
+                    Alu::Compare => {
+                        let mut z = lhs.clone();
+                        z.update(&rhs, true);
+                        self.last_zero = Some(z);
+                    }
+                    Alu::Add | Alu::Sub | Alu::Dec => {
+                        if op == Alu::Dec && !matches!(src, RegisterValue::Immediate(1)) { return None; }
+                        lhs.update(&rhs, op != Alu::Add);
+                        self.last_zero = Some(lhs.clone());
+                    }
+                    _ => return None,
+                }
+            }
+            RegisterEffect::Branch { .. } => {}
+        }
+        Some(())
+    }
+
+    fn departure(&self, cc: u8, quiet_taken: bool) -> Option<ObservedForm> {
+        let flags = FlagTest::for_condition(cc);
+        let inverted = (cc & 1 != 0) ^ quiet_taken;
+        if flags == FlagTest::Zero {
+            let sense = if inverted { Divergence::Nonzero } else { Divergence::Zero };
+            Some(ObservedForm::Zero(sense, self.last_zero.clone()?))
+        } else {
+            Some(ObservedForm::Order(OrderTest::from_flags(flags, inverted)?,
+                Box::new(self.last_order.as_ref()?.clone())))
+        }
+    }
 }
 enum Observation {
     Zero(Divergence, ObservationRow),
@@ -282,11 +380,7 @@ impl Observer {
         let observation = match claim {
             ObservedForm::Zero(sense, initial) =>
                 Observation::Zero(sense, ObservationRow::verify(initial, transfer, TERMS)?),
-            ObservedForm::Order(test, forms) => {
-                let [lhs,rhs] = *forms;
-                Observation::Order(Box::new(Relation { test, lhs: ObservationRow::verify(lhs, transfer, 2)?,
-                    rhs: ObservationRow::verify(rhs, transfer, 2)? }))
-            }
+            ObservedForm::Order(test, forms) => Observation::Order(Box::new(Relation::verify(test, *forms, transfer)?)),
         };
         Some(Self { position, observation })
     }
@@ -328,20 +422,26 @@ pub(crate) struct Polynomial {
     pub steps: Vec<Step>,
     rows: [Option<Series>; 16],
     observers: Vec<Observer>,
+    weighted: Option<Box<Weighted>>,
+}
+
+pub(crate) struct PrefixPlan {
+    pub paid: u32,
+    pub skipped_paid: u32,
+    pub skipped_laps: u64,
+    pub skipped_short_laps: u64,
+    pub leaves: bool,
 }
 
 impl Polynomial {
     pub(super) fn verify(trace: &[EntryDecode], head: u64, end: u64) -> Option<Self> {
         if trace.is_empty() || trace.len() > MAX_TRACE { return None; }
-        let mut forms = std::array::from_fn(Form::variable);
         let mut steps = Vec::new();
         let mut observers = Vec::new();
-        let mut last_zero = None;
-        let mut last_order = None;
         // Equalities do not need a pair of operand snapshots.
         let uses_order = trace.iter().any(|d| matches!(d.record().rule.instruction, Instruction::Branch(cc, _)
             if OrderTest::from_flags(FlagTest::for_condition(cc), false).is_some()));
-        let mut killed_flags = 0;
+        let mut symbols = Symbols::new(uses_order);
         for (position, decoded) in trace.iter().enumerate() {
             let ins = decoded.record().rule;
             let next = decoded.pc().checked_add(u64::from(ins.length))?;
@@ -349,60 +449,19 @@ impl Polynomial {
             let successor = trace.get(position + 1);
             let continuing = successor.map_or(head, EntryDecode::pc);
             if !matches!(effect, RegisterEffect::Branch { .. }) && next != continuing { return None; }
-            let written = effect.written_arithmetic_flags();
-            killed_flags |= written;
-            if written & ZF != 0 { last_zero = None; }
-            if written != 0 { last_order = None; }
-            match effect {
-                RegisterEffect::Move(_, dst, src) => forms[usize::from(dst.index)] = Form::read(src, &forms),
-                RegisterEffect::Product(_, dst, a, b) => {
-                    forms[usize::from(dst.index)] = Form::read(a, &forms).multiply(&Form::read(b, &forms))?;
-                }
-                RegisterEffect::Arithmetic(op, _, dst, src) => {
-                    let rhs = Form::read(src, &forms);
-                    let lhs = &mut forms[usize::from(dst.index)];
-                    if uses_order && matches!(op, Alu::Compare | Alu::Sub) {
-                        last_order = Some([lhs.clone(), rhs.clone()]);
-                    }
-                    match op {
-                        Alu::Compare => {
-                            let mut z = lhs.clone();
-                            z.update(&rhs, true);
-                            last_zero = Some(z);
-                        }
-                        Alu::Add | Alu::Sub | Alu::Dec => {
-                            if op == Alu::Dec && !matches!(src, RegisterValue::Immediate(1)) { return None; }
-                            lhs.update(&rhs, op != Alu::Add);
-                            last_zero = Some(lhs.clone());
-                        }
-                        _ => return None,
-                    }
-                }
-                RegisterEffect::Branch { cc, displacement } => {
-                    let target = Cpu::branch_destination(next, displacement);
-                    if target != continuing && next != continuing { return None; }
-                    // A branch with identical successors cannot change the
-                    // paid trace, even if its entry flags are not modeled.
-                    if target != next {
-                        let quiet_taken = target == continuing;
-                        let actual_other = if quiet_taken { next } else { target };
-                        // A departure within the owned bytes must land at an
-                        // exact witnessed start. No step beyond this edge is
-                        // inferred; the owner must reauthorize at that PC.
-                        if (head..end).contains(&actual_other)
-                            && trace.binary_search_by_key(&actual_other, EntryDecode::pc).is_err()
-                        { return None; }
-                        let flags = FlagTest::for_condition(cc);
-                        let inverted = (cc & 1 != 0) ^ quiet_taken;
-                        let claim = if flags == FlagTest::Zero {
-                            let sense = if inverted { Divergence::Nonzero } else { Divergence::Zero };
-                            ObservedForm::Zero(sense, last_zero.clone()?)
-                        } else {
-                            ObservedForm::Order(OrderTest::from_flags(flags, inverted)?,
-                                Box::new(last_order.as_ref()?.clone()))
-                        };
-                        observers.push((position as u32, claim));
-                    }
+            symbols.apply(effect)?;
+            if let RegisterEffect::Branch { cc, displacement } = effect {
+                let target = Cpu::branch_destination(next, displacement);
+                if target != continuing && next != continuing { return None; }
+                if target != next {
+                    let quiet_taken = target == continuing;
+                    let actual_other = if quiet_taken { next } else { target };
+                    // An internal departure must land at an exact witness.
+                    // Unless certified below, that cut reauthorizes there.
+                    if (head..end).contains(&actual_other)
+                        && trace.binary_search_by_key(&actual_other, EntryDecode::pc).is_err()
+                    { return None; }
+                    observers.push((position as u32, symbols.departure(cc, quiet_taken)?));
                 }
             }
             steps.push(Step { next, continuing, completes_lap: successor.is_none(), effect });
@@ -410,23 +469,55 @@ impl Polynomial {
         // These accepted arithmetic transfers never read an incoming flag
         // as a data input. All arithmetic flags must be overwritten in a
         // quiet lap so only one preceding lap is needed on restoration.
-        if killed_flags != ARITHMETIC { return None; }
+        if symbols.killed_flags != ARITHMETIC { return None; }
 
+        let forms = &symbols.forms;
         let mut rows = std::array::from_fn(|_| None);
         for (r, form) in forms.iter().enumerate() {
-            if !form.is_variable(r) { rows[r] = Some(Series::verify(&Form::variable(r), &forms)?); }
+            if !form.is_variable(r) { rows[r] = Some(Series::verify(&Form::variable(r), forms)?); }
         }
-        let mut observers = observers.into_iter().map(|(position, claim)|
-            Observer::verify(position, claim, &forms)).collect::<Option<Vec<_>>>()?;
+        let weighted = Weighted::verify(trace, &steps, &observers, forms).map(Box::new);
+        let mut observers = observers.into_iter()
+            .filter(|(position, _)| weighted.as_ref().is_none_or(|w| w.fork != *position))
+            .map(|(position, claim)| Observer::verify(position, claim, forms))
+            .collect::<Option<Vec<_>>>()?;
         // Cheap certificates can bound expensive ones. Grant still selects
         // the first pair (lap, position), not the first query.
         if observers.iter().any(|o| o.priority() == 0) {
             observers.sort_unstable_by_key(|o| (o.priority(), o.position));
         }
-        Some(Self { steps, rows, observers })
+        Some(Self { steps, rows, observers, weighted })
     }
 
-    pub(crate) fn advance(&self, state: &[u64; 16], rank: u64) -> [u64; 16] {
+    pub(crate) fn join(&self, at: u32, pc: u64) -> Option<u32> {
+        let weighted = self.weighted.as_ref()?;
+        (weighted.fork == at && weighted.join_pc == pc).then_some(weighted.join)
+    }
+
+    pub(crate) fn prefix(&self, state: &[u64; 16], budget: u32) -> Result<PrefixPlan, CutRefusal> {
+        let length = self.steps.len() as u32;
+        if let Some(weighted) = &self.weighted {
+            return weighted.prefix(&self.observers[0], state, length, budget);
+        }
+        let grant = Grant { length, start: 0, budget };
+        let event = self.first_event(state, grant)?;
+        let paid = event.map_or(budget, |hit| grant.paid(hit));
+        let skip = (paid.saturating_sub(1) / length).saturating_sub(1);
+        Ok(PrefixPlan { paid, skipped_paid: skip * length, skipped_laps: u64::from(skip),
+            skipped_short_laps: 0, leaves: event.is_some() })
+    }
+
+    pub(crate) fn advance_prefix(&self, state: &[u64; 16], prefix: &PrefixPlan) -> [u64; 16] {
+        let mut result = self.advance(state, prefix.skipped_laps);
+        if let Some(weighted) = &self.weighted {
+            for (word, delta) in result.iter_mut().zip(weighted.delta) {
+                *word = word.wrapping_add(delta.wrapping_mul(prefix.skipped_short_laps));
+            }
+        }
+        result
+    }
+
+    fn advance(&self, state: &[u64; 16], rank: u64) -> [u64; 16] {
         if rank == 0 { return *state; }
         debug_assert!(rank <= u64::from(u32::MAX));
         let binomials = |k: u64| {
@@ -439,7 +530,7 @@ impl Polynomial {
             law.evaluate(state, &at[law.origin as usize])))
     }
 
-    pub(crate) fn first_event(&self, state: &[u64; 16], grant: Grant) -> Result<Option<Event>, CutRefusal> {
+    fn first_event(&self, state: &[u64; 16], grant: Grant) -> Result<Option<Event>, CutRefusal> {
         self.first_event_with(grant, |form| form.value(state))
     }
 
@@ -463,7 +554,7 @@ mod tests {
             zero.add(ONE, 0u64.wrapping_sub(target));
             Observer::verify(position, ObservedForm::Zero(Divergence::Zero, zero), &transfer).unwrap()
         }).collect();
-        Polynomial { steps: Vec::new(), rows: std::array::from_fn(|_| None), observers }
+        Polynomial { steps: Vec::new(), rows: std::array::from_fn(|_| None), observers, weighted: None }
     }
 
     #[test]
@@ -554,7 +645,7 @@ mod tests {
             Observer::verify(3, ObservedForm::Zero(Divergence::Nonzero, Form::variable(0)), &transfer).unwrap(),
             Observer::verify(1, ObservedForm::Zero(Divergence::Zero, earlier), &transfer).unwrap(),
         ];
-        let p = Polynomial { steps: Vec::new(), rows: std::array::from_fn(|_| None), observers };
+        let p = Polynomial { steps: Vec::new(), rows: std::array::from_fn(|_| None), observers, weighted: None };
         assert_eq!(p.first_event(&[0;16], Grant { length: 4, start: 0, budget: 5 }).unwrap(), None);
         assert_eq!(p.first_event(&[0;16], Grant { length: 4, start: 0, budget: 8 }).unwrap(),
             Some(Event { lap: 1, position: 1 }));
@@ -580,6 +671,7 @@ mod tests {
             steps: Vec::new(),
             rows: std::array::from_fn(|_| None),
             observers: vec![observer],
+            weighted: None,
         };
         let mut state = [0; 16];
         state[1] = 27;

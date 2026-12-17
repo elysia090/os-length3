@@ -120,19 +120,22 @@ struct Patch {
 }
 
 impl Patch {
-    fn fragment(&mut self, plan: &Polynomial, at: u32, count: u32) {
-        let steps = &plan.steps[at as usize..(at + count) as usize];
-        for s in steps {
+    fn fragment(&mut self, plan: &Polynomial, mut at: u32, count: u32) {
+        for _ in 0..count {
+            let Some(step) = plan.steps.get(at as usize) else { return; };
             self.paid.paid += 1;
-            match s.apply(&mut self.cpu) {
-                AfterStep::Continue => {}
+            match step.apply(&mut self.cpu) {
+                AfterStep::Continue => at += 1,
                 AfterStep::Reenter => {
                     self.paid.returned = true;
                     return;
                 }
                 AfterStep::Diverge => {
-                    self.paid.exit = true;
-                    return;
+                    if let Some(join) = plan.join(at, self.cpu.pc) { at = join; }
+                    else {
+                        self.paid.exit = true;
+                        return;
+                    }
                 }
             }
         }
@@ -153,25 +156,20 @@ fn polynomial(cut: &Authorized<'_>, plan: &Polynomial, cpu: &Cpu, budget: u32) -
         patch.fragment(plan, cut.position, budget.min(length - cut.position));
     }
     if patch.paid.exit || patch.paid.paid == budget { return Ok(patch.into_transition()); }
-    let grant = Grant { length, start: 0, budget: budget - patch.paid.paid };
-    let event = plan.first_event(&patch.cpu.registers, grant)?;
-    let count = event.map_or(grant.budget, |hit| grant.paid(hit));
-    // Keep one preceding full lap, when present, to materialize the flags
-    // entering the final partial lap. Each admitted full lap kills incoming
-    // arithmetic flags, and no branch consumes them before its own producer.
-    let skip = ((count - 1) / length).saturating_sub(1);
-    if skip != 0 {
-        patch.cpu.registers = plan.advance(&patch.cpu.registers, u64::from(skip));
-        patch.paid.paid += skip * length;
+    let prefix = plan.prefix(&patch.cpu.registers, budget - patch.paid.paid)?;
+    // One preceding actual lap recovers flags before the final cut. Both
+    // uniform and weighted proofs leave at most two bounded fragments.
+    if prefix.skipped_laps != 0 {
+        patch.cpu.registers = plan.advance_prefix(&patch.cpu.registers, &prefix);
+        patch.paid.paid += prefix.skipped_paid;
         patch.paid.returned = true;
     }
-    let remaining = count - skip * length;
-    let prior = patch.paid.paid;
-    patch.fragment(plan, 0, remaining.min(length));
-    if remaining > length && !patch.paid.exit {
-        patch.fragment(plan, 0, remaining - length);
+    let target = patch.paid.paid + (prefix.paid - prefix.skipped_paid);
+    for _ in 0..2 {
+        if patch.paid.paid == target || patch.paid.exit { break; }
+        patch.fragment(plan, 0, target - patch.paid.paid);
     }
-    if patch.paid.paid - prior != remaining || patch.paid.exit != event.is_some() {
+    if patch.paid.paid != target || patch.paid.exit != prefix.leaves {
         return Err(CutRefusal::Meaning);
     }
     Ok(patch.into_transition())

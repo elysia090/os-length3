@@ -705,3 +705,122 @@ test('the ordered cut crosses full-width wrap without scanning a million funded 
     assert.deepEqual(Buffer.concat(stdout),image.native.stdout);
   }
 });
+
+const weightReport = [
+  'pushfq','push %rcx','push %r14','push %r13','push %r9','push %r8',
+  'mov %rsp,%rsi','mov $48,%edx','mov $1,%edi','mov $1,%eax','syscall',
+  'mov $37,%edi','mov $60,%eax','syscall',
+];
+const weightProgram = (laps: number, high = false, complement = false, changesInput = false) => {
+  const start=['nop','movabs $'+(high?1n<<63n:0n)+',%r8','mov $-4,%r9',
+    'movabs $9223372036854775808,%r10','mov $-6,%r13','mov $1,%r14',
+    'mov $'+laps+',%ecx','jmp h0'];
+  const steps=['add %r10,%r8','add $1,%r14','cmp %r14,%r8',
+    complement?'jae h6':'jb h6','add $7,%r9',
+    changesInput?'add $1,%r14':'add $11,%r13','dec %rcx','jnz h0'];
+  const short=(i: number)=>(Number(high)+i)%2!==Number(complement);
+  const text=[...start,...steps.flatMap((op,i)=>['h'+i+':',op]),'done:',...weightReport].join('\n');
+  return {start,steps,short,text};
+};
+
+test('opposite returning arms use one weighted paid prefix and exact flags', async t => {
+  const watch=captureDirect(t);
+  for(const [laps,high,complement,changesInput] of [
+    [4,false,false,false],[4,true,false,false],[5,false,true,false],[5,true,true,false],
+    [4,false,false,true], // The arm now changes the next comparison. No weighted proof.
+  ] as const) {
+    const {start,steps,short,text}=weightProgram(laps,high,complement,changesInput);
+    const image=await assemble(text);
+    assert.ifError(image.native.error);
+    assert.equal(image.native.status,37);
+    const path:number[]=[];
+    const departures:number[]=[];
+    for(let i=0;i<laps;++i){
+      if(short(i)) { departures.push(path.length+4); path.push(0,1,2,3,6,7); }
+      else path.push(0,1,2,3,4,5,6,7);
+    }
+    const terminal=path.length;
+    const wantedDepartures=(q:number)=>BigInt(Number(q===terminal)+
+      (changesInput?departures.filter(rank=>rank<=q).length:0));
+    for(let q=0;q<=terminal;++q) {
+      const nativePrefix=path.slice(0,q).flatMap(i=>steps[i]!.startsWith('j')
+        ?[steps[i]!.split(' ')[0]+' 1f','1:']:[steps[i]!]);
+      const oracle=await assemble([...start.slice(0,-1),...nativePrefix,...weightReport].join('\n'));
+      assert.ifError(oracle.native.error);
+      assert.equal(oracle.native.status,37);
+      const stdout:Buffer[]=[];
+      const owner=bootDirect(module,image.bytes,(fd,bytes)=>{
+        assert.equal(fd,1);stdout.push(Buffer.from(bytes));return bytes.length;
+      });
+      owner.enableEntry();
+      owner.linkedEntries();
+      const e=watch.owner();
+      assert.equal(owner.run(start.length).code,0);
+      assert.equal(owner.run(q).code,0);
+      const live=owner.context();
+      assert.equal(live.pc,image.symbols.get(q===terminal?'done':'h'+path[q]));
+      for(const [i,r] of [8,9,13,14,1].entries()) {
+        assert.equal(u64(live.gpr[r]!),oracle.native.stdout.readBigUInt64LE(8*i));
+      }
+      assert.equal(live.rflags&0x8d5n,oracle.native.stdout.readBigUInt64LE(40)&0x8d5n);
+      assert.equal(owner.work().retired,BigInt(start.length+q));
+      assert.equal(wasmWord(e,'sods_work',48),BigInt(q));
+      assert.equal(wasmWord(e,'sods_work',49),wantedDepartures(q));
+      assert.equal(owner.run(terminal-q).code,0);
+      assert.equal(owner.context().pc,image.symbols.get('done'));
+      assert.equal(owner.work().retired,BigInt(start.length+terminal));
+      assert.equal(wasmWord(e,'sods_work',48),BigInt(terminal));
+      assert.equal(wasmWord(e,'sods_work',49),wantedDepartures(terminal));
+      assert.equal(wasmWord(e,'sods_work',50),0n);
+      if(!changesInput) assert.equal(wasmWord(e,'sods_work',47),q===0||q===terminal?1n:2n);
+      assert.equal(owner.run(100).exit,37);
+      assert.deepEqual(Buffer.concat(stdout),image.native.stdout);
+    }
+    const run=await openDirect(module);
+    const stdout:Buffer[]=[];
+    assert.equal(await run(image.bytes,(fd,bytes)=>{
+      assert.equal(fd,1);stdout.push(Buffer.from(bytes));return bytes.length;
+    }),37);
+    assert.deepEqual(Buffer.concat(stdout),image.native.stdout);
+    assert.equal(wasmWord(watch.owner(),'sods_work',48),BigInt(terminal));
+    assert.equal(wasmWord(watch.owner(),'sods_work',49),wantedDepartures(terminal));
+  }
+});
+
+test('a million alternating weighted laps do not redispatch at each join', async t => {
+  const watch=captureDirect(t);
+  const laps=1_048_889;
+  const shortCount=Math.floor(laps/2);
+  const paid=8*laps-2*shortCount;
+  const {start,text}=weightProgram(laps);
+  const image=await assemble(text);
+  assert.ifError(image.native.error);
+  assert.equal(image.native.status,37);
+  assert.equal(image.native.stdout.readBigUInt64LE(8),u64(-4n+7n*BigInt(laps-shortCount)));
+  assert.equal(image.native.stdout.readBigUInt64LE(16),u64(-6n+11n*BigInt(laps-shortCount)));
+  for(const [first,landing] of [[0,'h0'],[12,'h6'],[paid-1,'h7'],[paid,'done']] as const) {
+    const stdout:Buffer[]=[];
+    const owner=bootDirect(module,image.bytes,(fd,bytes)=>{
+      assert.equal(fd,1);stdout.push(Buffer.from(bytes));return bytes.length;
+    });
+    owner.enableEntry();
+    owner.linkedEntries();
+    const e=watch.owner();
+    assert.equal(owner.run(start.length).code,0);
+    assert.equal(owner.run(first).code,0);
+    assert.equal(owner.context().pc,image.symbols.get(landing));
+    assert.equal(owner.work().retired,BigInt(start.length+first));
+    assert.equal(wasmWord(e,'sods_work',48),BigInt(first));
+    assert.equal(wasmWord(e,'sods_work',49),BigInt(first===paid));
+    assert.equal(owner.run(paid-first).code,0);
+    assert.equal(owner.context().pc,image.symbols.get('done'));
+    assert.equal(owner.work().retired,BigInt(start.length+paid));
+    assert.equal(wasmWord(e,'sods_work',47),first===0||first===paid?1n:2n);
+    assert.equal(wasmWord(e,'sods_work',48),BigInt(paid));
+    assert.equal(wasmWord(e,'sods_work',49),1n);
+    assert.equal(wasmWord(e,'sods_work',50),0n);
+    assert.equal(owner.context().rflags&0x8d5n,image.native.stdout.readBigUInt64LE(40)&0x8d5n);
+    assert.equal(owner.run(100).exit,37);
+    assert.deepEqual(Buffer.concat(stdout),image.native.stdout);
+  }
+});

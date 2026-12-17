@@ -6,6 +6,13 @@ pub(super) fn first(lhs: [u64; 2], rhs: [u64; 2], count: u64, want_less: bool) -
     first_in_word(lhs, rhs, count, want_less, 64)
 }
 
+/// Count the same ordered hits in a funded prefix without locating each hit.
+pub(super) fn count(lhs: [u64; 2], rhs: [u64; 2], ranks: u64, want_less: bool) -> u64 {
+    assert!(ranks <= 1 << 32);
+    let less = less_count(lhs, rhs, ranks, 1u128 << 64) as u64;
+    if want_less { less } else { ranks - less }
+}
+
 fn first_in_word(lhs: [u64; 2], rhs: [u64; 2], count: u64, want_less: bool, width: u32) -> Option<u64> {
     if count == 0 { return None; }
     if (lhs[0] < rhs[0]) == want_less { return Some(0); }
