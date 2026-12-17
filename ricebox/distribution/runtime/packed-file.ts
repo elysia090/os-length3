@@ -1,6 +1,7 @@
 // Original static executable, not a system boot, dynamic loader or AOT fallback.
 // Its own pinned index supplies the namespace, mode, hard links and stored bytes.
-import {Vfs,mountTarget,openFileCommands} from '../../tslinux/files.ts';
+import {Vfs,mountTarget} from '../../tslinux/files.ts';
+import {openFileCommands} from '../../tslinux/file-commands.ts';
 import {canonicalPackedFileSet} from '../format/executable-source.ts';
 import {blobAsset,releaseIndexAsset,readReleaseIndex,type About,type Index,type StoredBlob} from '../format/manifest.ts';
 import {mountPackFiles} from '../format/mount.ts';

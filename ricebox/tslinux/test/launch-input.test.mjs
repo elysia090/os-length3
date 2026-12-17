@@ -1,10 +1,11 @@
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
 import {test} from 'node:test';
-import {openUserspace} from '../../sods/userspace.mjs';
+import {openUserspace} from '../../sods/src/sdk/userspace.ts';
 import {assemble,guest} from '../../sods/test/elf-fixture.mjs';
 import {runFileProcess} from '../file-process.ts';
-import {Description,FdTable,Vfs,openFileCommands} from '../files.ts';
+import {Description,FdTable,Vfs} from '../files.ts';
+import {openFileCommands} from '../file-commands.ts';
 import {compilerBytes} from './package-compiler.mjs';
 
 const compiler=compilerBytes(process.env.SODS_USERSPACE_WASM ?? process.env.SODS_WASM);
@@ -18,7 +19,10 @@ function output(t) {
 
 test('an explicit 16-byte replay seed belongs to the launch that accepted it',async t=>{
   const {vfs,fd,read}=output(t);vfs.writeFile('/tool',entropy,0o755);
-  const prepare=await openFileCommands(compiler),run=prepare(vfs,'/tool');
+  const lentCompiler=Uint8Array.from(compiler);
+  const opening=openFileCommands(lentCompiler);
+  lentCompiler.fill(0xfd); // This caller may reuse its compiler input before await.
+  const run=(await opening)(vfs,'/tool');
   const pool=Buffer.from(Array.from({length:18},(_,i)=>(31+17*i)&255));
   const bytes=pool.subarray(1,17), want=Buffer.from(bytes);
   const completion=run(fd,{randomBytes:bytes});

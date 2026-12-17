@@ -23,11 +23,13 @@ async function buildPackage(out: string, bundled: boolean) {
   const modules = packageTypeScript(repository, out, [
     entry, display, assets, 'ricebox/distribution/integrations/vite.ts', 'ricebox/distribution/build/prepare.ts',
     'ricebox/distribution/starter/stage.ts', 'ricebox/distribution/starter/shell.ts',
+    // The explicit static-file command adapter is not a dependency of the default Worker.
+    'ricebox/tslinux/file-commands.ts',
     // CLI roots invoked by prepare.ts and assemble.sh, not static imports.
     'ricebox/distribution/build/distribution.ts', 'ricebox/distribution/build/package-database.ts',
     'ricebox/distribution/build/script-interpreters.ts',
   ], path => {
-    if (!['ricebox/host/platform.ts', 'ricebox/host/read-once.ts'].includes(path) && (!/^ricebox\/(distribution\/(?:runtime|format|build|deployment|integrations|starter|host\/node)|sods\/runtime|tslinux|everyday\/(?:src|terminal))\//.test(path) || !path.endsWith('.ts') || /\/(?:test|verification|site|demos?|examples?|playground)\/|\.(?:test|spec)\.ts$/.test(path))) {
+    if (!['ricebox/host/platform.ts', 'ricebox/host/read-once.ts'].includes(path) && (!/^ricebox\/(distribution\/(?:runtime|format|build|deployment|integrations|starter|host\/node)|sods\/(?:runtime|src\/sdk)|tslinux|everyday\/(?:src|terminal))\//.test(path) || !path.endsWith('.ts') || /\/(?:test|verification|site|demos?|examples?|playground)\/|\.(?:test|spec)\.ts$/.test(path))) {
       throw new Error(`Unexpected dependency outside ricebox and sods: ${path}`);
     }
   });
@@ -40,8 +42,11 @@ async function buildPackage(out: string, bundled: boolean) {
     mkdirSync(dirname(join(out, name)), {recursive: true});
     writeFileSync(join(out, name), readFileSync(join(repository, name)));
   }
-  mkdirSync(join(out, 'ricebox/sods'), {recursive:true});
-  writeFileSync(join(out, 'ricebox/sods/package.json'), readFileSync(join(repository, 'ricebox/sods/package.json')));
+  // The static adapter's SDK source has type-only imports of these public declarations.
+  for (const name of ['ricebox/sods/package.json', 'ricebox/sods/userspace.d.mts', 'ricebox/sods/src/mapped.d.mts']) {
+    mkdirSync(dirname(join(out, name)), {recursive: true});
+    writeFileSync(join(out, name), readFileSync(join(repository, name)));
+  }
   writeFileSync(join(out, 'package.json'), JSON.stringify({
     name: 'ricebox', version, private: true, type: 'module',
     description: 'The product-independent ricebox distribution loader',

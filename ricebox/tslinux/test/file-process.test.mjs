@@ -4,14 +4,15 @@ import {closeSync, mkdtempSync, openSync, readFileSync, rmSync, writeFileSync} f
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {test} from 'node:test';
-import {openUserspace} from '../../sods/userspace.mjs';
-import {assemble, guest, translator} from '../../sods/test/native-oracle.mjs';
+import {openUserspace} from '../../sods/src/sdk/userspace.ts';
+import {assemble, guest} from '../../sods/test/elf-fixture.mjs';
+import {compilerBytes} from './package-compiler.mjs';
 import {runFileProcess} from '../file-process.ts';
 import {Description, FdTable} from '../kernel/fd.ts';
 import {E, File, mountTarget, Vfs} from '../kernel/fs.ts';
 import {ReadLifetimeError} from '../kernel/read-lifetime.ts';
 
-const translate = await openUserspace(translator);
+const translate = await openUserspace(compilerBytes(process.env.SODS_WASM));
 const halt = 'mov $60,%eax; syscall';
 const copy = assemble(guest(`
   lea transfer(%rip),%r10; call *%r10; mov %eax,%edi; ${halt}; ud2
