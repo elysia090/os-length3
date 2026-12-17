@@ -8,6 +8,7 @@ import DyadicRoots.Characteristic
 import DyadicRoots.AffineLifts
 import DyadicRoots.Observation
 import DyadicRoots.PaidExecution
+import DyadicRoots.WeightedPaid
 import DyadicRoots.GuardIndex
 import DyadicRoots.FirstNonzero
 import DyadicRoots.RankTwo
