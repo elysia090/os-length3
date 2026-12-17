@@ -247,3 +247,94 @@ fn closed_rank_proof_failure_keeps_the_funded_prefix_but_never_replays_laps() {
     let b=t.grant_current(100,LIMITS);
     assert_eq!((b.retired,b.stop,b.preparation),(0,a.stop,Preparation::default()));
 }
+
+#[cfg(all(target_arch="x86_64",target_os="linux"))]
+#[test]
+fn ordinary_linux_folded_cubic_uses_verified_paid_cuts() {
+    let (image,native)=assemble(r#"
+.text
+.global _start
+_start:
+    mov $-4235,%rax
+    mov $1415,%rcx
+    mov $-88,%rdx
+    jmp head
+head:
+    add %rcx,%rax
+    lea 2(%rcx,%rdx,4),%rcx
+    add $12,%rdx
+    cmp $0,%rax
+    jne head
+    jne wrong
+    jc wrong
+    jo wrong
+    js wrong
+    jnp wrong
+    mov $37,%edi
+    mov $60,%eax
+    syscall
+wrong:
+    ud2
+.section .note.GNU-stack,"",@progbits
+"#,true);
+    let native=native.unwrap();
+    assert_eq!((native.status.code(),native.stdout,native.stderr),(Some(37),vec![],vec![]));
+    let entry=image.entry();
+    let mut all=owner(&image);
+    let initial=all.state();
+    let start_flags=initial.rflags.read(u64::MAX).unwrap();
+    let expected_at=|q:u64| {
+        if q<4 {
+            let mut regs=initial.gpr;
+            if q>=1 {regs[0]=(-4235i64) as u64;}
+            if q>=2 {regs[1]=1415;}
+            if q>=3 {regs[2]=(-88i64) as u64;}
+            return (entry+[0,7,14,21][q as usize],regs,start_flags);
+        }
+        let (laps,part)=((q-4)/5,(q-4)%5);
+        let (mut value,mut delta,mut z)=((-4235i64) as u64,1415u64,(-88i64) as u64);
+        let mut flags=start_flags&STATUS;
+        for _ in 0..laps {
+            value=value.wrapping_add(delta);
+            delta=delta.wrapping_add(4u64.wrapping_mul(z).wrapping_add(2));
+            z=z.wrapping_add(12);
+            flags=status(value,0,true);
+        }
+        if part>=1 { flags=status(value,delta,false);value=value.wrapping_add(delta); }
+        if part>=2 { delta=delta.wrapping_add(4u64.wrapping_mul(z).wrapping_add(2)); }
+        if part>=3 { flags=status(z,12,false);z=z.wrapping_add(12); }
+        if part>=4 { flags=status(value,0,true); }
+        let mut regs=initial.gpr; regs[0]=value;regs[1]=delta;regs[2]=z;
+        (entry+if laps==7 {41} else {[23,26,31,35,39][part as usize]},
+            regs,(start_flags&!STATUS)|flags)
+    };
+    let end=4+7*5;
+    let full=all.grant_current(end,LIMITS);
+    assert_eq!((full.used,full.retired,full.stop,full.work.root_solves,full.work.service_bytes),
+        (end,end,TaskStop::Budget,1,0));
+    let ranked=full.preparation.ranked.unwrap();
+    assert_eq!(ranked.source_bytes,18);
+    assert!(ranked.wasm_bytes>0);
+    println!("cubic-fold: retired={end} source_bytes={} wasm_bytes={} roots={} root_work={}",ranked.source_bytes,ranked.wasm_bytes,full.work.root_solves,full.work.root_work);
+    assert!(full.work.root_work>0 && full.work.root_work<=134);
+    let mut expected=owner(&image).state().gpr;
+    expected[0]=0;
+    expected[1]=(-27i64) as u64;
+    expected[2]=(-4i64) as u64;
+    assert_eq!((all.state().gpr,all.state().rflags.read(STATUS)),(expected,Some(0x44)));
+    for q in 0..=end {
+        let mut task=owner(&image);
+        let paid=task.grant_current(q,LIMITS);
+        assert_eq!((paid.used,paid.retired,paid.stop),(q,q,TaskStop::Budget),"{q}");
+        let st=task.state();
+        let expected=expected_at(q);
+        assert_eq!((st.rip,st.gpr,st.rflags.read(u64::MAX)),(expected.0,expected.1,Some(expected.2)),"cut {q}");
+        let tail=task.grant_current(end-q,LIMITS);
+        assert_eq!((tail.used,tail.retired,tail.stop,task.state()),
+            (end-q,end-q,TaskStop::Budget,all.state()),"{q}");
+    }
+    let last=all.grant_current(8,LIMITS);
+    let TaskStop::Offer(exit)=last.stop else {panic!("first external offer: {last:?}")};
+    assert_eq!((last.used,last.retired,exit.number(),exit.arguments()[0]),(8,7,60,37));
+    assert_eq!(all.ack_syscall(&exit).unwrap().completion,Completion::Exit{status:37});
+}

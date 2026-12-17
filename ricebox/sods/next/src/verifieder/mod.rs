@@ -51,6 +51,11 @@ pub enum VerificationError {
     Orbit(usize),
     RedirectCycle {phase:usize,at:usize,target:usize},
     NewtonAnalysis { phase:usize,at:usize,cause:NewtonError },
+    CubicFoldPrecision { phase:usize, at:usize, constant:u64 },
+    OutsideCubicFold {
+        phase: usize, at: usize, power: usize, lane: usize,
+        mask: u64, value: u64, required: u64,
+    },
     OutsideNewtonCap {
         phase: usize,
         at: usize,
@@ -85,6 +90,7 @@ pub(crate) struct Checked {
     pub lifetimes: Option<Vec<Option<usize>>>,
     pub orbits: Vec<Orbit>,
     pub guards: Vec<Vec<RankedGuard>>,
+    pub has_cubic: bool,
     pub bound: Bound,
 }
 
@@ -124,7 +130,7 @@ pub fn verify(source: &Source, artifact: &Artifact) -> Result<CheckedPlan, Verif
     let identity: Matrix = (0..d*d).map(|i| if i%d == i/d { unit(source.algebra) } else { 0 }).collect();
     let trees = check_trees(source, artifact, d, &identity)?;
     let jumps = check_jumps(source, artifact, &trees, d)?;
-    let observations::CheckedObservations { orbits, guards, lifetimes, max_redirects } =
+    let observations::CheckedObservations { orbits, guards, lifetimes, max_redirects, has_cubic } =
         observations::check(source, artifact, &trees, &jumps, d, &identity)?;
     let (kernel, lowered) = wasm::check(&artifact.kernel, d, source.algebra)?;
     let bound = Bound {
@@ -141,7 +147,7 @@ pub fn verify(source: &Source, artifact: &Artifact) -> Result<CheckedPlan, Verif
         levels: LEVELS,
     };
     Ok(CheckedPlan(Arc::new(Checked {
-        source: source.clone(), trees, jumps, lifetimes, kernel, lowered, orbits, guards, bound,
+        source: source.clone(), trees, jumps, lifetimes, kernel, lowered, orbits, guards, has_cubic, bound,
     })))
 }
 
@@ -444,19 +450,20 @@ mod tests {
     }
 
     #[test]
-    fn third_difference_witness_is_exact_for_bad_shape() {
+    fn fourth_difference_witness_is_exact_for_bad_shape() {
         for c in [0,1u64] {
             let source = Source { words: 2, algebra: Algebra::Affine, phases: vec![Phase {
                 next: Some(0), cells: vec![request(&[1,0,0], &[1,0,0]), write(0, &[2,1,c])],
             }] };
             let fail = verify(&source, &compile(&source).unwrap()).unwrap_err();
-            let Error::OutsideNewtonCap { phase: 0, at: 0, order:3, input, difference } = fail else {
+            let Error::OutsideNewtonCap { phase: 0, at: 0, order:4, input, difference } = fail else {
                 panic!("unexpected rejection: {fail:?}");
             };
             let f = |x: u64| x.wrapping_mul(2).wrapping_add(input[1]).wrapping_add(c);
             let x = input[0];
-            let (a,b,z) = (f(x), f(f(x)), f(f(f(x))));
-            assert_eq!(z.wrapping_sub(3*b).wrapping_add(3*a).wrapping_sub(x), difference);
+            let a=f(x);let b=f(a);let z=f(b);let u=f(z);
+            assert_eq!(u.wrapping_sub(z.wrapping_mul(4)).wrapping_add(b.wrapping_mul(6))
+                .wrapping_sub(a.wrapping_mul(4)).wrapping_add(x),difference);
             assert_ne!(difference, 0);
         }
     }

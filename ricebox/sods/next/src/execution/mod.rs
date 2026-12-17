@@ -17,6 +17,7 @@ pub mod write_series;
 pub mod x86;
 pub(crate) mod wasm;
 mod rank;
+mod rank_cubic;
 
 use crate::model::{Bound, Cursor, Matrix, Row};
 use crate::verifieder::{Checked, CheckedPlan, GuardAction, Observation, RankedGuard};
@@ -100,7 +101,9 @@ fn bit_length(n: u64) -> usize { (u64::BITS-n.leading_zeros()) as usize }
 /// Application ceilings implied by checked shape. Construction, checking, and
 /// Rust's owner bookkeeping are separate from these kernel and selection units.
 pub fn limits(plan: &CheckedPlan, budget:u64) -> Work {
-    let Bound {dimensions,guards,max_depth,levels,max_service_bytes,max_redirects,..}=plan.inspect().bound;
+    let checked=plan.inspect();
+    let Bound {dimensions,guards,max_depth,levels,max_service_bytes,max_redirects,..}=checked.bound;
+    let (guard_rows,root_cap)=if checked.has_cubic {(5,134.max(u128::from(rank_cubic::MAX_WORK)))} else {(4,134)};
     let redirects=u128::from(budget).min(max_redirects as u128);
     let segments=1+redirects;
     let g=guards as u128;
@@ -111,7 +114,7 @@ pub fn limits(plan: &CheckedPlan, budget:u64) -> Work {
     Work {
         jump_lookups:jump*segments, terminal_lookups:levels as u128*segments,
         range_lookups:range*segments, guard_sites:2*g*segments, guard_search:(max_depth as u128+1)*segments,
-        guard_terms:d*(4*g+1)*segments, root_solves:g*segments, root_work:134*g*segments, zero_lanes:d-1,
+        guard_terms:d*(guard_rows*g+1)*segments, root_solves:g*segments, root_work:root_cap*g*segments, zero_lanes:d-1,
         wasm_calls:calls*segments, wasm_terms:calls*d*d*segments,
         publication_words:d-1, service_bytes:max_service_bytes as u128, redirects,
     }
@@ -273,6 +276,20 @@ impl Scope {
                         work.root_solves+=1;
                         work.root_work+=u128::from(root.work);
                         root.at
+                    }
+                    Observation::CubicFold {rows,shift} => {
+                        assert!(orbit.cycle_cost>0);
+                        let end=1+(best-1-here)/orbit.cycle_cost;
+                        let a=dot(&rows[0],&state,work);
+                        work.root_solves+=1;
+                        if a==0 || end==1 {
+                            (a==0).then_some(0)
+                        } else {
+                            let terms=[a,dot(&rows[1],&state,work),dot(&rows[2],&state,work),dot(&rows[3],&state,work)];
+                            let root=rank_cubic::proved(terms,*shift).first(0,end);
+                            work.root_work+=u128::from(root.work.units());
+                            root.at
+                        }
                     }
                     Observation::Newton(rows) => {
                         let mut terms=[0;3];

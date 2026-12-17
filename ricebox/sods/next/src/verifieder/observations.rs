@@ -32,6 +32,7 @@ pub(crate) enum Observation {
     Once(Row),
     Feedback {row: Row,multiplier:u64,increment:u64},
     Newton(Vec<Row>),
+    CubicFold { rows: Vec<Row>, shift: u32 },
 }
 
 pub(super) struct CheckedObservations {
@@ -39,6 +40,7 @@ pub(super) struct CheckedObservations {
     pub(super) guards: Vec<Vec<RankedGuard>>,
     pub(super) lifetimes: Option<Vec<Option<usize>>>,
     pub(super) max_redirects: usize,
+    pub(super) has_cubic: bool,
 }
 
 pub(super) fn check(
@@ -58,9 +60,9 @@ pub(super) fn check(
     } else {
         Vec::new()
     };
-    let guards = check_guards(source, jumps, &orbits, &watches, d, identity)?;
+    let (guards,has_cubic) = check_guards(source, jumps, &orbits, &watches, d, identity)?;
     let lifetimes = check_lifetimes(source, artifact, trees, d)?;
-    Ok(CheckedObservations { orbits, guards, lifetimes, max_redirects })
+    Ok(CheckedObservations { orbits, guards, lifetimes, max_redirects, has_cubic })
 }
 
 /// The true action is not a departure when it is exactly the same
@@ -228,11 +230,42 @@ pub(super) fn quiet_cycle(source:&Source,jumps:&[Vec<Option<Jump>>],phase:usize,
 }
 
 
+// For all homogeneous entry words, the live observation after clearing
+// the Newton denominators is 2^shift times an even-tail cubic with an odd
+// quadratic coefficient. The u64 rows suffice to check its low residues.
+fn cubic_fold_shift(rows:&[Row],phase:usize,at:usize)->Result<u32,Error> {
+    debug_assert_eq!(rows.len(),4);
+    let len=rows[0].len();
+    let [a,b,c,d]=[&rows[0],&rows[1],&rows[2],&rows[3]];
+    let p2=|i:usize| c[i].wrapping_sub(d[i]).wrapping_mul(3);
+    let witness=|power,lane,mask,value,required| Error::OutsideCubicFold {
+        phase,at,power,lane,mask,value,required
+    };
+    let constant=p2(len-1);
+    let shift=constant.trailing_zeros();
+    if !(1..64).contains(&shift) {return Err(Error::CubicFoldPrecision {phase,at,constant});}
+    let low=u64::MAX>>(64-shift);
+    let parity=low|(1u64<<shift);
+    for i in 0..len {
+        let p0=a[i].wrapping_mul(6);
+        let p1=b[i].wrapping_mul(6).wrapping_sub(c[i].wrapping_mul(3))
+            .wrapping_add(d[i].wrapping_mul(2));
+        let required=if i+1==len {1u64<<shift} else {0};
+        for (power,mask,value,expect) in [
+            (0,low,p0,0), (1,low,p1,0), (2,parity,p2(i),required), (3,parity,d[i],0)
+        ] {
+            if value&mask!=expect {return Err(witness(power,i,mask,value&mask,expect));}
+        }
+    }
+    Ok(shift)
+}
+
 fn check_guards(
     source: &Source, jumps: &[Vec<Option<Jump>>], orbits: &[Orbit], watches: &[bool],
     d: usize, identity: &Matrix,
-) -> Result<Vec<Vec<RankedGuard>>, Error> {
-    source.phases.iter().enumerate().map(|(phase,p)| {
+) -> Result<(Vec<Vec<RankedGuard>>,bool), Error> {
+    let mut has_cubic=false;
+    let guards=source.phases.iter().enumerate().map(|(phase,p)| {
         if !watches[phase] {
             return Ok(Vec::new());
         }
@@ -261,7 +294,7 @@ fn check_guards(
                     let observer = if let Some(cycle)=&cycle {
                         // Arity of today's exact first-zero solver; it is
                         // not an x86 meaning or a hypothesized input family.
-                        const ROOT_TERMS:usize=3;
+                        const ROOT_TERMS:usize=4;
                         let next=after_row(&anchor,cycle,d,Algebra::Affine);
                         if let Some(Factorization::Factors {coefficients,constant})=
                             factor_observation(std::slice::from_ref(&anchor),&next)
@@ -271,6 +304,11 @@ fn check_guards(
                             let classified=classify_newton(cycle,&anchor,ROOT_TERMS)
                                 .map_err(|cause|Error::NewtonAnalysis {phase,at,cause})?;
                             match classified {
+                                NewtonEvidence::Closed(rows) if rows.len()==ROOT_TERMS=>{
+                                    let shift=cubic_fold_shift(&rows,phase,at)?;
+                                    has_cubic=true;
+                                    Observation::CubicFold {rows,shift}
+                                }
                                 NewtonEvidence::Closed(rows)=>Observation::Newton(rows),
                                 NewtonEvidence::Outside{order,input,difference}=>{
                                     return Err(Error::OutsideNewtonCap {
@@ -285,7 +323,8 @@ fn check_guards(
             }
         }
         Ok(ranked)
-    }).collect()
+    }).collect::<Result<Vec<_>,Error>>()?;
+    Ok((guards,has_cubic))
 }
 
 fn check_lifetimes(source: &Source, claim: &Artifact, trees: &[Tree], d: usize) -> Result<Option<Vec<Option<usize>>>, Error> {
@@ -317,4 +356,19 @@ fn check_lifetimes(source: &Source, claim: &Artifact, trees: &[Tree], d: usize) 
         }
     }
     Ok(Some(existing.clone()))
+}
+
+#[cfg(test)]
+mod cubic_tests {
+    use super::*;
+
+    #[test]
+    fn gate_names_the_nonconstant_residue_that_invalidates_the_fold() {
+        let mut rows=[vec![1,1],vec![1,0],vec![4,2],vec![0,48]];
+        assert_eq!(cubic_fold_shift(&rows,3,7),Ok(1));
+        rows[2][0]=2;
+        assert_eq!(cubic_fold_shift(&rows,3,7),Err(Error::OutsideCubicFold{
+            phase:3,at:7,power:2,lane:0,mask:3,value:2,required:0,
+        }));
+    }
 }
