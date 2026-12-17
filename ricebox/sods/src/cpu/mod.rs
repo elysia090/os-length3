@@ -11,6 +11,43 @@ pub const ZF: u64 = 64;
 pub const SF: u64 = 128;
 pub const OF: u64 = 2048;
 pub const ARITHMETIC: u64 = CF | PF | AF | ZF | SF | OF;
+
+/// The non-inverted flag expression of a decoded condition code. The
+/// low condition bit negates it. Both concrete and symbolic control use
+/// this classification, without assigning branch roles by opcode.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum FlagTest {
+    Overflow, Borrow, Zero, BorrowOrZero, Sign, Parity, SignedLess, SignedLessOrZero,
+}
+impl FlagTest {
+    #[inline]
+    pub(crate) fn for_condition(cc: u8) -> Self {
+        match cc >> 1 {
+            0 => Self::Overflow,
+            1 => Self::Borrow,
+            2 => Self::Zero,
+            3 => Self::BorrowOrZero,
+            4 => Self::Sign,
+            5 => Self::Parity,
+            6 => Self::SignedLess,
+            _ => Self::SignedLessOrZero,
+        }
+    }
+
+    #[inline]
+    fn reads(self, flags: u64) -> bool {
+        match self {
+            Self::Overflow => flags & OF != 0,
+            Self::Borrow => flags & CF != 0,
+            Self::Zero => flags & ZF != 0,
+            Self::BorrowOrZero => flags & (CF | ZF) != 0,
+            Self::Sign => flags & SF != 0,
+            Self::Parity => flags & PF != 0,
+            Self::SignedLess => (flags & SF != 0) != (flags & OF != 0),
+            Self::SignedLessOrZero => (flags & ZF != 0) || ((flags & SF != 0) != (flags & OF != 0)),
+        }
+    }
+}
 #[repr(C)]
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Cpu {
@@ -51,18 +88,7 @@ impl Cpu {
         };
     }
     pub fn condition(&self, cc: u8) -> bool {
-        let f = self.flags;
-        let base = match cc >> 1 {
-            0 => f & OF != 0,
-            1 => f & CF != 0,
-            2 => f & ZF != 0,
-            3 => f & (CF | ZF) != 0,
-            4 => f & SF != 0,
-            5 => f & PF != 0,
-            6 => (f & SF != 0) != (f & OF != 0),
-            _ => (f & ZF != 0) || ((f & SF != 0) != (f & OF != 0)),
-        };
-        base ^ (cc & 1 != 0)
+        FlagTest::for_condition(cc).reads(self.flags) ^ (cc & 1 != 0)
     }
     pub(crate) fn branch_destination(next: u64, displacement: i64) -> u64 {
         next.wrapping_add_signed(displacement)

@@ -3,13 +3,14 @@
 //! A vanishing higher difference proves the Newton series for every
 //! entry, without recognizing any instruction sequence or probing ranks.
 use crate::{
-    cpu::{ARITHMETIC, Cpu, ZF, effect::{RegisterEffect, RegisterValue}},
+    cpu::{ARITHMETIC, Cpu, FlagTest, ZF, effect::{RegisterEffect, RegisterValue}},
     inline::InlineBuf,
     rule::EntryDecode,
     x86::{Alu, Instruction, Register, Width},
 };
-use super::{CutRefusal, observation::{Event, Grant}};
+use super::{CutRefusal, observation::{Event, Grant, Window}};
 mod newton_clock;
+mod order_clock;
 
 const UNIT: u8 = 16;
 const ONE: (u8, u8) = (UNIT, UNIT);
@@ -47,8 +48,8 @@ fn plain(value: RegisterValue) -> bool {
     }
 }
 
-/// The ring proof currently describes full-width bits and ZF. Other
-/// canonical effects remain executable, but have no certificate here.
+/// Extract canonical effects whose data and observations have a verifier
+/// representation. A branch still needs the corresponding flag producer.
 pub(crate) fn normalize(instruction: Instruction) -> Option<RegisterEffect> {
     let effect = RegisterEffect::from_decoded(instruction)?;
     let modeled = match effect {
@@ -57,7 +58,10 @@ pub(crate) fn normalize(instruction: Instruction) -> Option<RegisterEffect> {
             Alu::Add | Alu::Sub | Alu::Compare | Alu::Dec, Width::Qword, dst, src,
         ) => low_word(dst) && plain(src),
         RegisterEffect::Product(Width::Qword, dst, a, b) => low_word(dst) && plain(a) && plain(b),
-        RegisterEffect::Branch { cc: 4 | 5, .. } => true,
+        RegisterEffect::Branch { cc, .. } => {
+            let flags = FlagTest::for_condition(cc);
+            cc < 16 && (flags == FlagTest::Zero || OrderTest::from_flags(flags, false).is_some())
+        }
         _ => false,
     };
     modeled.then_some(effect)
@@ -148,10 +152,10 @@ struct Series {
 }
 
 impl Series {
-    fn differences(mut form: Form, transfer: &[Form; 16]) -> Option<Vec<Form>> {
+    fn differences(mut form: Form, transfer: &[Form; 16], limit: usize) -> Option<Vec<Form>> {
         let mut terms = Vec::new();
         while !form.0.is_empty() {
-            if terms.len() == TERMS { return None; }
+            if terms.len() == limit { return None; }
             let mut next = form.after(transfer)?;
             for &(key, coefficient) in form.0.iter() { next.add(key, coefficient.wrapping_neg()); }
             terms.push(form);
@@ -160,14 +164,29 @@ impl Series {
         Some(terms)
     }
 
-    fn verify(form: &Form, transfer: &[Form; 16]) -> Option<Self> {
-        if let Some(terms) = Self::differences(form.clone(), transfer) {
+    fn bounded(form: &Form, transfer: &[Form; 16], limit: usize) -> Option<Self> {
+        if let Some(terms) = Self::differences(form.clone(), transfer, limit) {
             return Some(Self { origin: 0, terms });
         }
         // First step need not preserve an incoming scratch value. Certify
         // the orbit one lap later and retain a separate exact rank zero.
-        let terms = Self::differences(form.after(transfer)?, transfer)?;
+        let terms = Self::differences(form.after(transfer)?, transfer, limit)?;
         Some(Self { origin: 1, terms })
+    }
+
+    fn verify(form: &Form, transfer: &[Form; 16]) -> Option<Self> {
+        Self::bounded(form, transfer, TERMS)
+    }
+
+    fn coefficient(&self, i: usize, from: u64, evaluate: &mut impl FnMut(&Form) -> u64) -> u64 {
+        debug_assert!(from >= self.origin && from - self.origin <= 1);
+        let Some(term) = self.terms.get(i) else { return 0; };
+        if from != self.origin && let Some(next) = self.terms.get(i + 1) {
+            // Translation by one, only for a funded coefficient.
+            let mut shifted = term.clone();
+            shifted.update(next, false);
+            evaluate(&shifted)
+        } else { evaluate(term) }
     }
 
     fn evaluate(&self, state: &[u64; 16], binomials: &[u64; TERMS]) -> u64 {
@@ -182,16 +201,126 @@ impl Divergence {
     fn holds(self, value: u64) -> bool { (value == 0) == (self == Self::Zero) }
 }
 
-struct Observer {
-    position: u32,
-    divergence: Divergence,
+/// After CMP/SUB the ordered predicates are unsigned or signed, strict
+/// or weak. Reverse the operands to express the weak forms as complements
+/// of strict order. Bias signed words by 2^63 before comparing unsigned.
+#[derive(Clone, Copy)]
+struct OrderTest { bias: u64, reverse: bool, want_less: bool }
+impl OrderTest {
+    fn from_flags(flags: FlagTest, inverted: bool) -> Option<Self> {
+        let (signed, reverse) = match flags {
+            FlagTest::Borrow => (false, false),
+            FlagTest::BorrowOrZero => (false, true),
+            FlagTest::SignedLess => (true, false),
+            FlagTest::SignedLessOrZero => (true, true),
+            _ => return None,
+        };
+        Some(Self { bias: u64::from(signed) << 63, reverse, want_less: inverted == reverse })
+    }
+
+    fn order(self, lhs: u64, rhs: u64) -> bool {
+        let (x, y) = if self.reverse { (rhs, lhs) } else { (lhs, rhs) };
+        ((x ^ self.bias) < (y ^ self.bias)) == self.want_less
+    }
+
+    fn first(self, mut lhs: [u64; 2], mut rhs: [u64; 2], count: u64) -> Option<u64> {
+        if self.reverse { std::mem::swap(&mut lhs, &mut rhs); }
+        lhs[0] ^= self.bias;
+        rhs[0] ^= self.bias;
+        order_clock::first(lhs, rhs, count, self.want_less)
+    }
+}
+
+struct ObservationRow {
     initial: Form,
     series: Series,
 }
+impl ObservationRow {
+    fn verify(initial: Form, transfer: &[Form; 16], terms: usize) -> Option<Self> {
+        let series = Series::bounded(&initial, transfer, terms)?;
+        Some(Self { initial, series })
+    }
+}
+
+struct Relation {
+    test: OrderTest,
+    lhs: ObservationRow,
+    rhs: ObservationRow,
+}
+impl Relation {
+    fn first(&self, window: Window, evaluate: &mut impl FnMut(&Form) -> u64) -> Option<u64> {
+        let from = window.lo.max(self.lhs.series.origin).max(self.rhs.series.origin);
+        if from != window.lo && self.test.order(evaluate(&self.lhs.initial), evaluate(&self.rhs.initial)) {
+            return Some(window.lo);
+        }
+        if from > window.hi { return None; }
+        let lhs = self.lhs.series.coefficient(0, from, evaluate);
+        let rhs = self.rhs.series.coefficient(0, from, evaluate);
+        // Read slopes only after the actual first funded rank fails.
+        if self.test.order(lhs, rhs) { return Some(from); }
+        if from == window.hi { return None; }
+        let left = [lhs, self.lhs.series.coefficient(1, from, evaluate)];
+        let right = [rhs, self.rhs.series.coefficient(1, from, evaluate)];
+        self.test.first(left, right, window.hi - from + 1).map(|local| from + local)
+    }
+}
+
+enum ObservedForm {
+    Zero(Divergence, Form),
+    Order(OrderTest, Box<[Form; 2]>),
+}
+enum Observation {
+    Zero(Divergence, ObservationRow),
+    Order(Box<Relation>),
+}
+struct Observer {
+    position: u32,
+    observation: Observation,
+}
 impl Observer {
-    fn verify(position: u32, divergence: Divergence, initial: Form, transfer: &[Form; 16]) -> Option<Self> {
-        let series = Series::verify(&initial, transfer)?;
-        Some(Self { position, divergence, initial, series })
+    fn verify(position: u32, claim: ObservedForm, transfer: &[Form; 16]) -> Option<Self> {
+        let observation = match claim {
+            ObservedForm::Zero(sense, initial) =>
+                Observation::Zero(sense, ObservationRow::verify(initial, transfer, TERMS)?),
+            ObservedForm::Order(test, forms) => {
+                let [lhs,rhs] = *forms;
+                Observation::Order(Box::new(Relation { test, lhs: ObservationRow::verify(lhs, transfer, 2)?,
+                    rhs: ObservationRow::verify(rhs, transfer, 2)? }))
+            }
+        };
+        Some(Self { position, observation })
+    }
+
+    fn priority(&self) -> u8 {
+        match &self.observation {
+            Observation::Zero(Divergence::Nonzero, _) => 0,
+            Observation::Zero(Divergence::Zero, _) => 1,
+            Observation::Order(_) => 2,
+        }
+    }
+
+    fn first(&self, mut window: Window, evaluate: &mut impl FnMut(&Form) -> u64) -> Option<u64> {
+        let (sense, row) = match &self.observation {
+            Observation::Zero(sense, row) => (*sense, row),
+            Observation::Order(relation) => return relation.first(window, evaluate),
+        };
+        if window.lo < row.series.origin {
+            if sense.holds(evaluate(&row.initial)) { return Some(0); }
+            window.lo = row.series.origin;
+            if window.lo > window.hi { return None; }
+        }
+        let length = row.series.terms.len();
+        let count = window.coefficients(length.saturating_sub(1) as u8).min(length);
+        let values = (0..count).map(|i| row.series.coefficient(i, window.lo, evaluate));
+        let relative = match sense {
+            Divergence::Nonzero => newton_clock::first_nonzero(values),
+            Divergence::Zero => {
+                let mut coefficients = [0; TERMS];
+                for (out, value) in coefficients.iter_mut().zip(values) { *out = value; }
+                newton_clock::first_zero(coefficients, 0, window.hi - window.lo)
+            }
+        };
+        relative.map(|relative| window.lo + relative)
     }
 }
 
@@ -208,6 +337,10 @@ impl Polynomial {
         let mut steps = Vec::new();
         let mut observers = Vec::new();
         let mut last_zero = None;
+        let mut last_order = None;
+        // Equalities do not need a pair of operand snapshots.
+        let uses_order = trace.iter().any(|d| matches!(d.record().rule.instruction, Instruction::Branch(cc, _)
+            if OrderTest::from_flags(FlagTest::for_condition(cc), false).is_some()));
         let mut killed_flags = 0;
         for (position, decoded) in trace.iter().enumerate() {
             let ins = decoded.record().rule;
@@ -219,6 +352,7 @@ impl Polynomial {
             let written = effect.written_arithmetic_flags();
             killed_flags |= written;
             if written & ZF != 0 { last_zero = None; }
+            if written != 0 { last_order = None; }
             match effect {
                 RegisterEffect::Move(_, dst, src) => forms[usize::from(dst.index)] = Form::read(src, &forms),
                 RegisterEffect::Product(_, dst, a, b) => {
@@ -227,6 +361,9 @@ impl Polynomial {
                 RegisterEffect::Arithmetic(op, _, dst, src) => {
                     let rhs = Form::read(src, &forms);
                     let lhs = &mut forms[usize::from(dst.index)];
+                    if uses_order && matches!(op, Alu::Compare | Alu::Sub) {
+                        last_order = Some([lhs.clone(), rhs.clone()]);
+                    }
                     match op {
                         Alu::Compare => {
                             let mut z = lhs.clone();
@@ -255,9 +392,16 @@ impl Polynomial {
                         if (head..end).contains(&actual_other)
                             && trace.binary_search_by_key(&actual_other, EntryDecode::pc).is_err()
                         { return None; }
-                        let divergence = if (cc == 4) != quiet_taken { Divergence::Zero }
-                            else { Divergence::Nonzero };
-                        observers.push((position as u32, divergence, last_zero.clone()?));
+                        let flags = FlagTest::for_condition(cc);
+                        let inverted = (cc & 1 != 0) ^ quiet_taken;
+                        let claim = if flags == FlagTest::Zero {
+                            let sense = if inverted { Divergence::Nonzero } else { Divergence::Zero };
+                            ObservedForm::Zero(sense, last_zero.clone()?)
+                        } else {
+                            ObservedForm::Order(OrderTest::from_flags(flags, inverted)?,
+                                Box::new(last_order.as_ref()?.clone()))
+                        };
+                        observers.push((position as u32, claim));
                     }
                 }
             }
@@ -272,12 +416,12 @@ impl Polynomial {
         for (r, form) in forms.iter().enumerate() {
             if !form.is_variable(r) { rows[r] = Some(Series::verify(&Form::variable(r), &forms)?); }
         }
-        let mut observers = observers.into_iter().map(|(position, divergence, zero)|
-            Observer::verify(position, divergence, zero, &forms)).collect::<Option<Vec<_>>>()?;
-        // Cheap nonzero certificates bound zero-root queries. Grant still
-        // selects the first pair (lap, position), not the first query.
-        if observers.iter().any(|o| o.divergence == Divergence::Nonzero) {
-            observers.sort_unstable_by_key(|o| (o.divergence == Divergence::Zero, o.position));
+        let mut observers = observers.into_iter().map(|(position, claim)|
+            Observer::verify(position, claim, &forms)).collect::<Option<Vec<_>>>()?;
+        // Cheap certificates can bound expensive ones. Grant still selects
+        // the first pair (lap, position), not the first query.
+        if observers.iter().any(|o| o.priority() == 0) {
+            observers.sort_unstable_by_key(|o| (o.priority(), o.position));
         }
         Some(Self { steps, rows, observers })
     }
@@ -302,35 +446,8 @@ impl Polynomial {
     fn first_event_with(
         &self, grant: Grant, mut evaluate: impl FnMut(&Form) -> u64,
     ) -> Result<Option<Event>, CutRefusal> {
-        grant.earliest(self.observers.iter().map(|o| (o.position, o)), |o, mut window| {
-            if window.lo < o.series.origin {
-                if o.divergence.holds(evaluate(&o.initial)) { return Some(0); }
-                window.lo = o.series.origin;
-                if window.lo > window.hi { return None; }
-            }
-            // The interrupted entry has a local lower bound of at most
-            // one. The bound is fixed before even evaluating the forms.
-            let terms = &o.series.terms;
-            let degree = terms.len().saturating_sub(1) as u8;
-            let count = window.coefficients(degree);
-            let values = terms.iter().take(count).enumerate().map(|(i, term)| {
-                if window.lo != o.series.origin && let Some(next) = terms.get(i + 1) {
-                    // Newton translation by one, materialized only for a funded coefficient.
-                    let mut shifted = term.clone();
-                    shifted.update(next, false);
-                    evaluate(&shifted)
-                } else { evaluate(term) }
-            });
-            let relative = match o.divergence {
-                Divergence::Nonzero => newton_clock::first_nonzero(values),
-                Divergence::Zero => {
-                    let mut coefficients = [0; TERMS];
-                    for (out, value) in coefficients.iter_mut().zip(values) { *out = value; }
-                    newton_clock::first_zero(coefficients, 0, window.hi - window.lo)
-                }
-            };
-            relative.map(|relative| window.lo + relative)
-        })
+        grant.earliest(self.observers.iter().map(|o| (o.position, o)),
+            |observer, window| observer.first(window, &mut evaluate))
     }
 }
 
@@ -344,9 +461,53 @@ mod tests {
         let observers = [(1,0,1), (3,1,0)].into_iter().map(|(position, reg, target)| {
             let mut zero = Form::variable(reg);
             zero.add(ONE, 0u64.wrapping_sub(target));
-            Observer::verify(position, Divergence::Zero, zero, &transfer).unwrap()
+            Observer::verify(position, ObservedForm::Zero(Divergence::Zero, zero), &transfer).unwrap()
         }).collect();
         Polynomial { steps: Vec::new(), rows: std::array::from_fn(|_| None), observers }
+    }
+
+    #[test]
+    fn ordered_flags_are_the_same_after_compare_and_subtract() {
+        let edges = [0, 1, 2, (1u64 << 63)-1, 1u64 << 63, (1u64 << 63)+1, u64::MAX-1, u64::MAX];
+        for op in [Alu::Compare, Alu::Sub] {
+            for lhs in edges { for rhs in edges {
+                let (_, flags) = Cpu::arithmetic_result(0x8d7, op, Width::Qword, lhs, rhs);
+                let cpu = Cpu { flags, ..Cpu::default() };
+                for cc in [2,3,6,7,12,13,14,15] {
+                    for quiet_taken in [false,true] {
+                        let test = OrderTest::from_flags(FlagTest::for_condition(cc), (cc & 1 != 0) ^ quiet_taken).unwrap();
+                        assert_eq!(test.order(lhs,rhs), cpu.condition(cc) != quiet_taken);
+                    }
+                }
+            }}
+        }
+    }
+
+    #[test]
+    fn ordered_clock_keeps_live_rank_zero_and_only_funded_coefficients() {
+        let mut transfer = std::array::from_fn(Form::variable);
+        transfer[0].add(ONE, 1);
+        transfer[1] = Form::variable(0);
+        transfer[1].add(ONE, 2);
+        let test = OrderTest::from_flags(FlagTest::Borrow, false).unwrap();
+        let claim = || ObservedForm::Order(test, Box::new([Form::variable(0), Form::variable(1)]));
+        let observer = Observer::verify(1, claim(), &transfer).unwrap();
+        let mut state = [0;16];
+        state[0] = 2;
+        state[1] = 1;
+        let mut seen = 0;
+        assert_eq!(observer.first(Window { lo: 0, hi: 0 }, &mut |f| { seen += 1; f.value(&state) }), None);
+        assert_eq!(seen,2);
+        assert_eq!(observer.first(Window { lo: 0, hi: 1 }, &mut |f| f.value(&state)), Some(1));
+        assert_eq!(observer.first(Window { lo: 1, hi: 1 }, &mut |f| f.value(&state)), Some(1));
+        state[1] = 7;
+        assert_eq!(observer.first(Window { lo: 0, hi: 1 }, &mut |f| f.value(&state)), Some(0));
+
+        transfer[0] = Form::variable(0);
+        transfer[0].update(&Form::variable(2), false);
+        transfer[2].add(ONE, 1);
+        // Order needs affine words, not merely a quadratic modular row.
+        assert!(Observer::verify(1, claim(), &transfer).is_none());
     }
 
     #[test]
@@ -390,8 +551,8 @@ mod tests {
         let mut earlier = Form::variable(0);
         earlier.add(ONE, u64::MAX);
         let observers = vec![
-            Observer::verify(3, Divergence::Nonzero, Form::variable(0), &transfer).unwrap(),
-            Observer::verify(1, Divergence::Zero, earlier, &transfer).unwrap(),
+            Observer::verify(3, ObservedForm::Zero(Divergence::Nonzero, Form::variable(0)), &transfer).unwrap(),
+            Observer::verify(1, ObservedForm::Zero(Divergence::Zero, earlier), &transfer).unwrap(),
         ];
         let p = Polynomial { steps: Vec::new(), rows: std::array::from_fn(|_| None), observers };
         assert_eq!(p.first_event(&[0;16], Grant { length: 4, start: 0, budget: 5 }).unwrap(), None);
@@ -412,8 +573,9 @@ mod tests {
         let mut transfer = std::array::from_fn(Form::variable);
         transfer[1] = Form::variable(0);
         transfer[0].add(ONE, 1);
-        let observer = Observer::verify(1, Divergence::Zero, Form::variable(1), &transfer).unwrap();
-        assert_eq!(observer.series.origin, 1);
+        let observer = Observer::verify(1, ObservedForm::Zero(Divergence::Zero, Form::variable(1)), &transfer).unwrap();
+        let Observation::Zero(_, row) = &observer.observation else { panic!("expected equality row") };
+        assert_eq!(row.series.origin, 1);
         let plan = Polynomial {
             steps: Vec::new(),
             rows: std::array::from_fn(|_| None),
