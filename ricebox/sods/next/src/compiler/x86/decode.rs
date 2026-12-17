@@ -24,6 +24,8 @@ impl<'a> Reader<'a> {
         Self { bytes, start: 0, next: 0, base: u64::from(base), mode: Mode::Protected32 }
     }
 
+    pub(super) fn consumed(&self)->usize {self.next}
+
     pub fn read(&mut self) -> Result<Option<Meaning>, DecodeError> {
         if self.next == self.bytes.len() {
             return Ok(None);

@@ -62,6 +62,41 @@ exit 37 with trailing bytes not run, both exit encodings and funded splits.
 `proof/OwnerProcess.lean` checks the output/termination laws on the
 abstract owned snapshot, not ELF parsing or Rust.
 
+## Current-PC entry
+
+`UserTask::grant_current` requires only fuel and the existing preparation
+limits. From the task's actual RIP, the Compiler reads the remainder of one
+immutable executable load through the typed decoder until the first edge.
+No symbols or preselected PC ranges are part of the input. It compiles the
+complete recognized quiet prefix once and the Verifieder independently
+binds all covered instructions and actual Wasm graph to that same image.
+The same task retains this checked cover across short grants; one funded
+slice is one existing WordCut evaluation, not an instruction dispatch.
+
+Only when fuel remains after the quiet prefix may a decoded SYSCALL be
+compiled and independently verified as the existing one-ticket frontier.
+An unsupported edge is reported at the exact current RIP, with the paid
+prefix already committed, not as an x86 fault or a second execution path.
+The known scalar profile covers quiet flag-preserving instructions and
+fully defining arithmetic. Loosely defined flags, vector/other effects,
+arbitrary raw state changes, and an end beyond the authorized load are
+named refusals. An unknown flag is never supplied as a chosen value.
+A preparation-cap rejection cannot take an individual-instruction route.
+
+Preparation reports actual scanner bytes, source bytes per artifact,
+checked word span/term counts and emitted Wasm sizes separately from
+guest fuel and evaluator work. A zero grant starts neither scanner nor
+preparation. A retained checked word permit incurs no new preparation,
+even when the next call sets a different limit. The initial scan takes
+at most 15 bytes for each accepted cell plus the first boundary or rejected
+cell; borrowing the complete immutable slice does not read it all.
+For N quiet cells the existing all-interval representation has
+N(N+1)/2 spans and is bounded by its explicit limits. Derivation may walk
+more intermediate nodes than emitted live terms (up to cubic work in N
+for this existing bounded builder); this is not a linear-time whole-ELF
+compiler. There is at most one word interval and one request per grant.
+The independent Linux test strips all ELF symbols at link time.
+`proof/OwnedCurrentCut.lean` covers exact funding, stop rank and splitting.
 
 The pinned Bash example issues the actual `0f 05` at `0x5192d5`.
 The owned operation installs FS base `0x5a4b18` and returns zero with

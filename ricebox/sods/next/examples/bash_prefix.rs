@@ -4,7 +4,7 @@ use std::{env,fs,num::NonZeroU64};
 
 use sods_verifieder::{
     compiler::{compile,elf::Image,x86},
-    execution::{initial_stack::{AuxInputs,Request},linux_thread::{SyscallStop,Tid,UserTask},memory::Memory,
+    execution::{initial_stack::{AuxInputs,Request},linux_thread::{TaskStop,Tid,UserTask},memory::Memory,
         counted_read as run_counted,ordered_records as run_records,repeated as run_rep,read_series as run_series,read_window as run_window,scatter as run_scatter,write_series as run_writes,x86::{FrontierStop,XmmBank,XmmValue,bind,grant_frontier}},
     verifieder::{counted_read as check_counted,ordered_records as check_records,repeated as check_rep,elf::verify_entry,frontier,read_series as check_series,read_window as check_window,scatter as check_scatter,write_series as check_writes,x86::verify_image},
 };
@@ -849,10 +849,10 @@ fn grant_linux(image:&Image,guest:&mut UserTask<'_>,totals:&mut Totals)
     let permit=prepare_frontier(image,saved.rip)?;
     let thread=guest.thread_state();
     let zero=guest.grant_syscall(&permit,0).map_err(|e|format!("request zero: {e:?}"))?;
-    assert_eq!((zero.used,zero.retired,zero.stop),(0,0,SyscallStop::Budget));
+    assert_eq!((zero.used,zero.retired,zero.stop),(0,0,TaskStop::Budget));
     let request=guest.grant_syscall(&permit,u64::MAX).map_err(|e|format!("request grant: {e:?}"))?;
     totals.account(request.used,request.retired);
-    let SyscallStop::Offer(offer)=request.stop else {return Err("missing owner offer".into());};
+    let TaskStop::Offer(offer)=request.stop else {return Err("missing owner offer".into());};
     assert_eq!((request.used,request.retired),(1,0));
     assert_eq!(guest.state(),&saved);
     assert_eq!(guest.thread_state(),thread);

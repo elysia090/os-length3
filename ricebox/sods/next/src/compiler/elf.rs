@@ -265,6 +265,16 @@ impl Image {
         }
         let length = u64::try_from(length).map_err(|_| RangeError::AddressOverflow)?;
         let end = start.checked_add(length).ok_or(RangeError::AddressOverflow)?;
+        self.executable_window(start,Some(end))
+    }
+
+    /// Borrow the remaining immutable file-backed bytes of this load.
+    /// The decoder, not this view, decides how much is actually examined.
+    pub(crate) fn executable_tail(&self,start:u64)->Result<Executable<'_>,RangeError> {
+        self.executable_window(start,None)
+    }
+
+    fn executable_window(&self,start:u64,end:Option<u64>)->Result<Executable<'_>,RangeError> {
         let load = self.locate(start).ok_or(RangeError::Outside { at: start })?;
         if !load.permissions.execute() {
             return Err(RangeError::NonExecutable { at: start });
@@ -273,6 +283,7 @@ impl Image {
         if start >= file_end {
             return Err(RangeError::ZeroFill { at: start });
         }
+        let end=end.unwrap_or(file_end);
         if end > file_end {
             return Err(if file_end < load.addresses.end {
                 RangeError::ZeroFill { at: file_end }

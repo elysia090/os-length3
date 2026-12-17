@@ -10,6 +10,10 @@ const WRITE:i32=1;
 const EXIT:i32=60;
 const EXIT_GROUP:i32=231;
 
+mod current;
+pub use current::{OutsideCurrent,Preparation,PreparedWords,PreparedSyscall};
+use current::Current;
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Call {
     SetFsBase { base: u64 },
@@ -140,14 +144,18 @@ impl Offer {
 }
 
 #[derive(Clone,Debug,PartialEq,Eq)]
-pub enum SyscallStop { Budget, Awaiting, Offer(Offer), Exited { status:u8 } }
+pub enum TaskStop {
+    Budget, Awaiting, Offer(Offer), Exited { status:u8 },
+    Outside { rip:u64, reason:OutsideCurrent },
+}
 
 #[derive(Clone,Debug,PartialEq,Eq)]
-pub struct SyscallCut {
+pub struct TaskCut {
     pub used:u64,
     pub retired:u64,
     pub work:Work,
-    pub stop:SyscallStop,
+    pub preparation:Preparation,
+    pub stop:TaskStop,
 }
 
 #[derive(Clone,Copy,Debug,PartialEq,Eq)]
@@ -233,6 +241,7 @@ pub struct UserTask<'a> {
     xmm:XmmBank,
     thread:Thread,
     life:Life,
+    current:Current<'a>,
     // None describes a live thread witness, not a launched single process.
     output_left:Option<usize>,
 }
@@ -250,12 +259,13 @@ impl<'a> UserTask<'a> {
         let entry=memory.initial_state();
         let mut task=Self::from_live(memory,entry,tid);
         task.output_left=Some(output_limit);
+        task.current=Current::Empty;
         Ok(task)
     }
 
     pub fn from_live(memory:Memory<'a>,state:State,tid:Tid)->Self {
         Self{memory,state,xmm:XmmBank::Unavailable,thread:Thread::new(tid),
-            life:Life::Running,output_left:None}
+            life:Life::Running,current:Current::Unavailable,output_left:None}
     }
 
     pub fn state(&self)->&State {&self.state}
@@ -285,6 +295,7 @@ impl<'a> UserTask<'a> {
         let cut=run.grant(fund);
         self.state=cut.state.clone();
         self.xmm=run.xmm().clone();
+        if cut.undefined_rflags!=0 {self.current=Current::Unavailable;}
         Ok(cut)
     }
 
@@ -294,26 +305,30 @@ impl<'a> UserTask<'a> {
             Life::Exited(status)=>return Err(FrontierGrantError::TaskExited{status}),
             Life::Running=>{},
         }
-        grant_frontier_with_owner(checked,&mut self.memory,&mut self.state,fund,&self.xmm,Some(self.thread.state().fs_base))
+        let cut=grant_frontier_with_owner(checked,&mut self.memory,&mut self.state,fund,&self.xmm,Some(self.thread.state().fs_base))?;
+        if cut.undefined_rflags!=0 {self.current=Current::Unavailable;}
+        Ok(cut)
     }
 
     pub fn live_mut(&mut self)->Option<(&mut Memory<'a>,&mut State)> {
-        matches!(self.life,Life::Running).then_some((&mut self.memory,&mut self.state))
+        if !matches!(self.life,Life::Running) {return None;}
+        self.current=Current::Unavailable;
+        Some((&mut self.memory,&mut self.state))
     }
 
     /// Fuel first. Capture one authenticated core request and withhold
     /// the complete architectural publication on the wait boundary.
-    pub fn grant_syscall(&mut self,checked:&Checked<'_>,fund:u64)->Result<SyscallCut,SyscallError> {
-        let empty=|stop|SyscallCut{used:0,retired:0,work:Work::default(),stop};
-        if let Life::Exited(status)=self.life {return Ok(empty(SyscallStop::Exited{status}));}
+    pub fn grant_syscall(&mut self,checked:&Checked<'_>,fund:u64)->Result<TaskCut,SyscallError> {
+        let empty=|stop|TaskCut{used:0,retired:0,work:Work::default(),preparation:Preparation::default(),stop};
+        if let Life::Exited(status)=self.life {return Ok(empty(TaskStop::Exited{status}));}
         let (image,effect,plan)=checked.parts();
         if !self.memory.belongs_to(image) {return Err(SyscallError::WrongOwner);}
         if self.state.rip!=effect.pc {
             return Err(SyscallError::WrongRip{expected:effect.pc,actual:self.state.rip});
         }
         if effect.system!=Some(SystemEffect::SystemCall64) {return Err(SyscallError::WrongEffect);}
-        if matches!(self.life,Life::Waiting(_)) {return Ok(empty(SyscallStop::Awaiting));}
-        if fund==0 {return Ok(empty(SyscallStop::Budget));}
+        if matches!(self.life,Life::Waiting(_)) {return Ok(empty(TaskStop::Awaiting));}
+        if fund==0 {return Ok(empty(TaskStop::Budget));}
         if effect.next_rip>=USER_END {return Err(SyscallError::OutsideReturnAddress{rip:effect.next_rip});}
         // This user ABI profile omits debug, virtual-8086, alignment
         // traps and privilege transitions. The supported preserved flags
@@ -339,7 +354,8 @@ impl<'a> UserTask<'a> {
         let offer=Offer{number_word:argument,arguments:[rdi,rsi,rdx,r10,r8,r9],ticket};
         self.life=Life::Waiting(Pending{core,next_rip:effect.next_rip,offer:offer.clone()});
         work+=request.work;
-        Ok(SyscallCut{used:request.used,retired:request.retired,work,stop:SyscallStop::Offer(offer)})
+        Ok(TaskCut{used:request.used,retired:request.retired,work,
+            preparation:Preparation::default(),stop:TaskStop::Offer(offer)})
     }
 
     /// Plan using the frozen owner and its authenticated arguments.

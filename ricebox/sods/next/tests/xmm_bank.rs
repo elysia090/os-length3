@@ -163,7 +163,7 @@ fn extended_register_indices_distinguish_source_from_destination() {
 fn checked_bank_and_pending_linux_offer_share_one_owner() {
     use sods_verifieder::{
         compiler::{compile as compile_kernel,x86},
-        execution::{linux_thread::{SyscallStop,Tid,UserTask},x86::WordBindError},
+        execution::{linux_thread::{TaskStop,Tid,UserTask},x86::WordBindError},
         verifieder::frontier,
     };
     let raw=[&[0x0f,0x05][..],&RAW].concat();
@@ -176,7 +176,7 @@ fn checked_bank_and_pending_linux_offer_share_one_owner() {
     let mut entry=state(BASE,0x6aa0,0x202);
     entry.gpr[0]=158;entry.gpr[7]=0x1002;entry.gpr[6]=0x7000_0010;
     let mut task=UserTask::from_live(owner(&image),entry,Tid::new(3).unwrap());
-    let SyscallStop::Offer(offer)=task.grant_syscall(&call,1).unwrap().stop else {panic!("offer")};
+    let TaskStop::Offer(offer)=task.grant_syscall(&call,1).unwrap().stop else {panic!("offer")};
     assert_eq!(task.grant_words(&vector,1),Err(WordBindError::RequestPending));
     assert!(!task.attach_xmm(XmmBank::unobserved()));
     assert_eq!(task.thread_state().fs_base,0);

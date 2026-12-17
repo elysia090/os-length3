@@ -27,7 +27,57 @@ pub(crate) struct Derived {
     pub(crate) spans:Vec<Span>,
     pub(crate) first_xmm:Vec<usize>,
     pub(crate) has_xmm:bool,
+    pub(crate) first_undefined_flags:Option<u64>,
+    pub(crate) terms:usize,
 }
+
+#[derive(Clone,Copy,Debug,PartialEq,Eq)]
+pub(crate) enum Edge {
+    Syscall(Meaning),
+    Decode(DecodeError),
+    OtherEffect,
+    UndefinedFlags,
+    FileEnd,
+}
+
+pub(crate) struct Discovery {
+    pub end:u64,
+    pub scanned_bytes:usize,
+    pub edge:Result<Edge,Error>,
+}
+
+fn next_span_count(count:usize,steps:usize,limits:Limits)->Result<usize,Error> {
+    count.checked_add(steps)
+        .filter(|&count|count<=limits.spans && count<=u32::MAX as usize)
+        .ok_or(Error::SpanLimit)
+}
+
+/// Find the same-image scalar quiet scope and its first boundary. Failing
+/// an explicit preparation limit is a refusal, never a scalar detour.
+pub(crate) fn discover(code:crate::compiler::elf::Executable<'_>,limits:Limits)->Discovery {
+    let mut reader=decode::Reader::new(code.bytes(),code.base());
+    let (mut end,mut steps,mut count)=(code.base(),0,0);
+    let edge=loop {
+        let m=match reader.read() {
+            Ok(Some(m))=>m,
+            Ok(None)=>break Ok(Edge::FileEnd),
+            Err(err)=>break Ok(Edge::Decode(err)),
+        };
+        if m.system==Some(SystemEffect::SystemCall64) {break Ok(Edge::Syscall(m));}
+        if !m.is_quiet() {break Ok(Edge::OtherEffect);}
+        if may_undefine_flags(m) {break Ok(Edge::UndefinedFlags);}
+        steps+=1;
+        count=match next_span_count(count,steps,limits) {
+            Ok(n)=>n,
+            Err(err)=>break Err(err),
+        };
+        if count>limits.terms {break Err(Error::TermLimit);}
+        end=m.next_rip;
+    };
+    Discovery{end,scanned_bytes:reader.consumed(),edge}
+}
+
+fn may_undefine_flags(m:Meaning)->bool {m.flags.mask().undefined!=0}
 
 /// Prepare every funded interval of a quiet source range, including
 /// independent re-entry at any architectural instruction boundary.
@@ -41,13 +91,15 @@ pub(crate) fn derive(bytes:&[u8],base:u64,limits:Limits)->Result<Derived,Error> 
     let mut decode=decode::Reader::new(bytes,base);
     let mut effects=Vec::new();
     let mut cardinality=0usize;
+    let mut first_undefined_flags=None;
     while let Some(effect)=decode.read().map_err(Error::Source)? {
         if !effect.is_quiet() && !matches!(effect.system,Some(SystemEffect::XmmWords(_))) {
             return Err(Error::Source(DecodeError::EffectBoundary{pc:effect.pc}));
         }
-        cardinality=cardinality.checked_add(effects.len()+1)
-            .filter(|&count|count<=limits.spans && count<=u32::MAX as usize)
-            .ok_or(Error::SpanLimit)?;
+        cardinality=next_span_count(cardinality,effects.len()+1,limits)?;
+        if first_undefined_flags.is_none() && may_undefine_flags(effect) {
+            first_undefined_flags=Some(effect.pc);
+        }
         effects.push(effect);
     }
     if cardinality>limits.terms {return Err(Error::TermLimit);}
@@ -77,7 +129,7 @@ pub(crate) fn derive(bytes:&[u8],base:u64,limits:Limits)->Result<Derived,Error> 
     }
     let mut pcs=effects.iter().map(|m|m.pc).collect::<Vec<_>>();
     pcs.push(end);
-    Ok(Derived{pcs,spans,first_xmm,has_xmm})
+    Ok(Derived{pcs,spans,first_xmm,has_xmm,first_undefined_flags,terms:charged})
 }
 
 #[derive(Default)]

@@ -4,7 +4,7 @@ use sods_verifieder::{
     compiler::{compile,elf::Image,x86},
     execution::{
         initial_stack::{AuxInputs,Request},
-        linux_thread::{SyscallError,SyscallStop,ThreadState,Tid,UserTask},
+        linux_thread::{SyscallError,TaskStop,ThreadState,Tid,UserTask},
         memory::Memory,
         x86::State,
     },
@@ -57,12 +57,12 @@ fn offer_captures_all_six_arguments_and_only_acknowledgment_publishes_state() {
     let mut a=UserTask::from_live(memory(&image),start.clone(),Tid::new(17).unwrap());
     let empty=a.grant_syscall(&effect,0).unwrap();
     assert_eq!((empty.used,empty.retired),(0,0));
-    assert!(matches!(empty.stop,SyscallStop::Budget));
+    assert!(matches!(empty.stop,TaskStop::Budget));
     assert_eq!(a.state(),&start);
     assert!(a.live_mut().is_some());
     let cut=a.grant_syscall(&effect,u64::MAX).unwrap();
     assert_eq!((cut.used,cut.retired),(1,0));
-    let SyscallStop::Offer(offer)=cut.stop else {panic!("missing offer");};
+    let TaskStop::Offer(offer)=cut.stop else {panic!("missing offer");};
     assert_eq!((offer.number(),offer.arguments()),(158,args));
     assert_eq!(a.state(),&start);
     assert_eq!(a.thread_state(),ThreadState::default());
@@ -70,12 +70,12 @@ fn offer_captures_all_six_arguments_and_only_acknowledgment_publishes_state() {
     for fund in [0,1,u64::MAX] {
         let paused=a.grant_syscall(&effect,fund).unwrap();
         assert_eq!((paused.used,paused.retired),(0,0));
-        assert!(matches!(paused.stop,SyscallStop::Awaiting));
+        assert!(matches!(paused.stop,TaskStop::Awaiting));
     }
 
     // Even within the same verified image the second task is a distinct owner.
     let mut b=UserTask::from_live(memory(&image),start.clone(),Tid::new(18).unwrap());
-    let SyscallStop::Offer(foreign)=b.grant_syscall(&effect,1).unwrap().stop else {panic!("missing foreign offer");};
+    let TaskStop::Offer(foreign)=b.grant_syscall(&effect,1).unwrap().stop else {panic!("missing foreign offer");};
     assert!(a.ack_syscall(&foreign).is_err());
     assert!(b.ack_syscall(&offer).is_err());
     assert_eq!(a.state(),&start);
@@ -100,7 +100,7 @@ fn out_of_scope_offer_is_not_host_dispatched_and_stays_pending() {
     assert!(other.grant_syscall(&effect,1).is_err());
     assert_eq!(other.state(),&start);
     let mut task=UserTask::from_live(memory(&image),start.clone(),Tid::new(11).unwrap());
-    let SyscallStop::Offer(offer)=task.grant_syscall(&effect,1).unwrap().stop else {panic!("missing offer");};
+    let TaskStop::Offer(offer)=task.grant_syscall(&effect,1).unwrap().stop else {panic!("missing offer");};
     let before=task.memory().read::<8>(STACK).unwrap();
     assert_eq!((offer.number(),offer.arguments()),(1,args));
     for _ in 0..2 {
@@ -111,7 +111,7 @@ fn out_of_scope_offer_is_not_host_dispatched_and_stays_pending() {
         assert!(task.live_mut().is_none());
         let next=task.grant_syscall(&effect,1).unwrap();
         assert_eq!((next.used,next.retired),(0,0));
-        assert!(matches!(next.stop,SyscallStop::Awaiting));
+        assert!(matches!(next.stop,TaskStop::Awaiting));
     }
 }
 
@@ -124,7 +124,7 @@ fn signed_return_and_clear_tid_pointer_do_not_touch_guest_memory() {
     ] {
         let before=initial(ENTRY,call,args,0x257);
         let mut task=UserTask::from_live(memory(&image),before.clone(),Tid::new(23).unwrap());
-        let SyscallStop::Offer(offer)=task.grant_syscall(&effect,1).unwrap().stop else {panic!("missing offer");};
+        let TaskStop::Offer(offer)=task.grant_syscall(&effect,1).unwrap().stop else {panic!("missing offer");};
         let ack=task.ack_syscall(&offer).unwrap();
         assert_eq!((ack.used,ack.retired,ack.reply().unwrap(),ack.thread),(0,1,reply,thread));
         assert_eq!(task.state(),&after(before,reply));
@@ -204,7 +204,7 @@ words: .skip 48
     let effect=checked(&image,symbol("site"));
     let start=initial(symbol("site"),ARCH_PRCTL,[ARCH_SET_FS,symbol("tls"),0,0,0,0],observed[0]);
     let mut task=UserTask::from_live(memory(&image),start.clone(),Tid::new(91).unwrap());
-    let SyscallStop::Offer(offer)=task.grant_syscall(&effect,1).unwrap().stop else {panic!("missing offer");};
+    let TaskStop::Offer(offer)=task.grant_syscall(&effect,1).unwrap().stop else {panic!("missing offer");};
     assert_eq!(task.state(),&start);
     let ack=task.ack_syscall(&offer).unwrap();
     assert_eq!(ack.reply().unwrap(),observed[1] as i64);
