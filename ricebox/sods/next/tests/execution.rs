@@ -59,6 +59,13 @@ fn oracle(src:&Source,mut pc:Cursor,mut xs:Vec<u64>,mut budget:u64)
                 }
                 xs=next;
             }
+            Cell::Redirect{when,target}=>{
+                if checked_word(&xs,when)==0 {
+                    pc=Cursor{phase:*target,at:0};
+                    used+=1;budget-=1;
+                    continue;
+                }
+            }
             Cell::Request{when,arg,service,..}=>{
                 if checked_word(&xs,when)==0 {
                     let value=checked_word(&xs,arg);
@@ -86,6 +93,7 @@ fn same_cut(src:&Source,plan:&sods_verifieder::verifieder::CheckedPlan,pc:Cursor
     assert!(cut.work.zero_lanes<=l.zero_lanes);
     assert!(cut.work.wasm_terms<=l.wasm_terms);
     assert!(cut.work.service_bytes<=l.service_bytes);
+    assert!(cut.work.redirects<=l.redirects);
 }
 fn next_rand(s:&mut u64)->u64 {
     *s^=*s<<13; *s^=*s>>7; *s^=*s<<17; *s

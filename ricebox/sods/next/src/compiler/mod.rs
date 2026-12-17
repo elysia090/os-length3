@@ -15,6 +15,7 @@ pub enum CompileError {
     ColumnCount,
     Destination,
     Request,
+    Redirect,
     Homogeneous,
     Relation,
     RelationShape,
@@ -109,6 +110,10 @@ fn leaf(cell: &Cell, id: &Matrix, d: usize, algebra: &Algebra) -> Result<Matrix,
             // to cross an observation. Only the verified clock can grant it.
             Ok(id.clone())
         }
+        Cell::Redirect{when,..}=>{
+            if *algebra!=Algebra::Affine || when.len()!=d {return Err(CompileError::Redirect);}
+            Ok(id.clone())
+        }
     }
 }
 
@@ -194,7 +199,9 @@ pub fn compile(source: &Source) -> Result<Artifact, CompileError> {
     let mut trees = Vec::with_capacity(phases.len());
     let mut jumps = Vec::with_capacity(phases.len());
     for phase in phases {
-        if phase.next.is_some_and(|p| p >= phases.len()) {
+        if phase.next.is_some_and(|p| p >= phases.len())
+            || phase.cells.iter().any(|c|matches!(c,Cell::Redirect{target,..} if *target>=phases.len()))
+        {
             return Err(CompileError::PhaseEdge);
         }
         let tree = tree(&phase.cells, &id, d, algebra)?;

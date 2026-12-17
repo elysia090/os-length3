@@ -24,6 +24,9 @@ pub enum Cell {
     Write { dst: usize, row: Row },
     Transfer { matrix: Matrix },
     Request { when: Row, arg: Row, service: String, reply: usize },
+    /// Pure conditional transfer to another same-plan phase entry.
+    /// The non-selected continuation always falls through.
+    Redirect { when: Row, target: usize },
 }
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Phase {
@@ -70,4 +73,6 @@ pub struct Bound {
     pub max_depth: usize,
     pub levels: usize,
     pub max_service_bytes: usize,
+    /// Exact maximum number of redirects along the checked graph, not laps.
+    pub max_redirects: usize,
 }

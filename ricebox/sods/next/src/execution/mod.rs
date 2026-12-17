@@ -19,7 +19,7 @@ pub(crate) mod wasm;
 mod rank;
 
 use crate::model::{Bound, Cursor, Matrix, Row};
-use crate::verifieder::{Checked, CheckedPlan, Observation, RankedGuard};
+use crate::verifieder::{Checked, CheckedPlan, GuardAction, Observation, RankedGuard};
 use rank::{affine_first_zero, first_zero};
 
 #[derive(Clone, Debug)]
@@ -49,6 +49,7 @@ pub struct Work {
     pub wasm_terms: u128,
     pub publication_words: u128,
     pub service_bytes: u128,
+    pub redirects: u128,
 }
 impl std::ops::AddAssign for Work {
     fn add_assign(&mut self,rhs:Self) {
@@ -65,6 +66,7 @@ impl std::ops::AddAssign for Work {
         self.wasm_terms+=rhs.wasm_terms;
         self.publication_words+=rhs.publication_words;
         self.service_bytes+=rhs.service_bytes;
+        self.redirects+=rhs.redirects;
     }
 }
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -98,18 +100,20 @@ fn bit_length(n: u64) -> usize { (u64::BITS-n.leading_zeros()) as usize }
 /// Application ceilings implied by checked shape. Construction, checking, and
 /// Rust's owner bookkeeping are separate from these kernel and selection units.
 pub fn limits(plan: &CheckedPlan, budget:u64) -> Work {
-    let Bound {dimensions,guards,max_depth,levels,max_service_bytes,..}=plan.inspect().bound;
+    let Bound {dimensions,guards,max_depth,levels,max_service_bytes,max_redirects,..}=plan.inspect().bound;
+    let redirects=u128::from(budget).min(max_redirects as u128);
+    let segments=1+redirects;
     let g=guards as u128;
     let d=dimensions as u128;
     let jump=g*levels as u128 + bit_length(budget) as u128;
     let range=2*(max_depth as u128+1)*(g+3);
     let calls=jump+range;
     Work {
-        jump_lookups:jump, terminal_lookups:levels as u128,
-        range_lookups:range, guard_sites:2*g, guard_search:max_depth as u128+1,
-        guard_terms:d*(4*g+1), root_solves:g, root_work:134*g, zero_lanes:d-1,
-        wasm_calls:calls, wasm_terms:calls*d*d,
-        publication_words:d-1, service_bytes:max_service_bytes as u128,
+        jump_lookups:jump*segments, terminal_lookups:levels as u128*segments,
+        range_lookups:range*segments, guard_sites:2*g*segments, guard_search:(max_depth as u128+1)*segments,
+        guard_terms:d*(4*g+1)*segments, root_solves:g*segments, root_work:134*g*segments, zero_lanes:d-1,
+        wasm_calls:calls*segments, wasm_terms:calls*d*d*segments,
+        publication_words:d-1, service_bytes:max_service_bytes as u128, redirects,
     }
 }
 fn admissible(c: &Checked, pc:Cursor, include_exit:bool) -> bool {
@@ -212,7 +216,7 @@ impl Scope {
 
     /// Rank only real guards on the quiet counterfactual; publish no events
     /// here. Only the globally first funded observation is later committed.
-    fn first_request(&self,start:Cursor,entry:&[u64],budget:u64,work:&mut Work)
+    fn first_event(&self,start:Cursor,entry:&[u64],budget:u64,work:&mut Work)
         -> Option<(u64,Cursor,&RankedGuard)>
     {
         let c=self.plan.inspect();
@@ -371,21 +375,39 @@ impl Execution {
             }
         }
         if budget==0 {return self.result(0,0,Stop::Budget,work);}
-        let hit=scope.first_request(self.pc,&self.state,budget,&mut work);
-        let effective=hit.map_or(budget,|(n,_,_)|n);
-        let cut=scope.funded(self.pc,self.state.clone(),effective,&mut work);
-        self.pc=cut.position.pc;
-        self.state=cut.words;
-        if let Some((_,where_,g))=hit {
-            assert!(!cut.position.ended&&self.pc==where_);
-            let ticket=Ticket(Arc::new(()));
-            let resume=after(c,self.pc.phase,self.pc.at+1);
-            let argument=dot(&g.arg,&self.state,&mut work);
-            self.pending=Some(Pending {resume,reply:g.reply,ticket:ticket.clone()});
-            work.service_bytes+=g.service.len() as u128;
-            return self.result(cut.used+1,cut.used,Stop::Request {service:g.service.clone(),argument,ticket},work);
+        let mut paid=0;
+        loop {
+            let left=budget-paid;
+            let hit=scope.first_event(self.pc,&self.state,left,&mut work);
+            let effective=hit.map_or(left,|(n,_,_)|n);
+            let cut=scope.funded(self.pc,self.state.clone(),effective,&mut work);
+            self.pc=cut.position.pc;
+            self.state=cut.words;
+            paid+=cut.used;
+            let Some((_,where_,g))=hit else {
+                let stop=if cut.position.ended {self.halt=Some(Stop::Exit);Stop::Exit} else {Stop::Budget};
+                return self.result(paid,paid,stop,work);
+            };
+            assert!(!cut.position.ended&&self.pc==where_&&paid<budget);
+            match &g.action {
+                GuardAction::Request{arg,service,reply}=>{
+                    let ticket=Ticket(Arc::new(()));
+                    let resume=after(c,self.pc.phase,self.pc.at+1);
+                    let argument=dot(arg,&self.state,&mut work);
+                    self.pending=Some(Pending{resume,reply:*reply,ticket:ticket.clone()});
+                    work.service_bytes+=service.len() as u128;
+                    return self.result(paid+1,paid,Stop::Request{service:service.clone(),argument,ticket},work);
+                }
+                GuardAction::Redirect{target}=>{
+                    // Already owned and checked phase entry. No data,
+                    // host ticket, or external observation is produced.
+                    self.pc=Cursor{phase:*target,at:0};
+                    paid+=1;
+                    work.redirects+=1;
+                    debug_assert!(work.redirects<=c.bound.max_redirects as u128);
+                    if paid==budget {return self.result(paid,paid,Stop::Budget,work);}
+                }
+            }
         }
-        let status=if cut.position.ended {self.halt=Some(Stop::Exit);Stop::Exit} else {Stop::Budget};
-        self.result(cut.used,cut.used,status,work)
     }
 }

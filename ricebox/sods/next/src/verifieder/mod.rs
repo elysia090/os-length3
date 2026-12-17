@@ -27,7 +27,7 @@ pub mod x86;
 
 pub use closure::{Factorization, Recurrence, factor_observation};
 pub use newton::{NewtonEvidence, NewtonError, classify_newton};
-pub(crate) use observations::{Observation, Orbit, RankedGuard};
+pub(crate) use observations::{GuardAction, Observation, Orbit, RankedGuard};
 
 const LEVELS: usize = u64::BITS as usize;
 const WORD_BYTES: usize = 8;
@@ -48,6 +48,7 @@ pub enum VerificationError {
     JumpShape(usize),
     JumpTransfer { phase: usize, level: usize },
     Orbit(usize),
+    RedirectCycle {phase:usize,at:usize,target:usize},
     NewtonAnalysis { phase:usize,at:usize,cause:NewtonError },
     OutsideNewtonCap {
         phase: usize,
@@ -122,7 +123,7 @@ pub fn verify(source: &Source, artifact: &Artifact) -> Result<CheckedPlan, Verif
     let identity: Matrix = (0..d*d).map(|i| if i%d == i/d { unit(source.algebra) } else { 0 }).collect();
     let trees = check_trees(source, artifact, d, &identity)?;
     let jumps = check_jumps(source, artifact, &trees, d)?;
-    let observations::CheckedObservations { orbits, guards, lifetimes } =
+    let observations::CheckedObservations { orbits, guards, lifetimes, max_redirects } =
         observations::check(source, artifact, &trees, &jumps, d, &identity)?;
     let (kernel, lowered) = wasm::check(&artifact.kernel, d, source.algebra)?;
     let bound = Bound {
@@ -130,7 +131,11 @@ pub fn verify(source: &Source, artifact: &Artifact) -> Result<CheckedPlan, Verif
         phases: source.phases.len(),
         cells: source.phases.iter().map(|p| p.cells.len()).sum(),
         guards: guards.iter().map(Vec::len).sum(),
-        max_service_bytes: guards.iter().flatten().map(|g| g.service.len()).max().unwrap_or(0),
+        max_service_bytes: guards.iter().flatten().filter_map(|g|match &g.action {
+            GuardAction::Request{service,..}=>Some(service.len()),
+            GuardAction::Redirect{..}=>None,
+        }).max().unwrap_or(0),
+        max_redirects,
         max_depth: trees.iter().map(|t| t.size.trailing_zeros() as usize).max().unwrap_or(0),
         levels: LEVELS,
     };
@@ -179,6 +184,8 @@ fn check_source(source: &Source, d: usize) -> Result<(), Error> {
                 Cell::Write { dst, row } if *dst < source.words && row.len() == d => {}
                 Cell::Request { when, arg, service, reply }
                     if source.algebra==Algebra::Affine && when.len() == d && arg.len() == d && !service.is_empty() && *reply < source.words => {}
+                Cell::Redirect {when,target}
+                    if source.algebra==Algebra::Affine && when.len()==d && *target<phases.len()=>{}
                 Cell::Transfer { matrix } if matrix.len() == d*d => {
                     let (payload, last) = matrix.split_at(d*(d-1));
                     if last[d-1] != unit(source.algebra) || last[..d-1].iter().any(|&c| c != 0) {
@@ -255,7 +262,7 @@ fn check_trees(source: &Source, claim: &Artifact, d: usize, identity: &Matrix) -
                 Cell::Write { dst, row } => nodes[size+i][dst*d..(dst+1)*d].copy_from_slice(row),
                 Cell::Transfer { matrix } => nodes[size+i].clone_from(matrix),
                 // Request leaves describe only the transfer when not observed.
-                Cell::Request { .. } => {}
+                Cell::Request { .. } | Cell::Redirect { .. } => {}
             }
         }
         for node in (1..size).rev() {

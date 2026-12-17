@@ -1,5 +1,5 @@
 //! Pull first-stop observations back to checked phase entries.
-use crate::model::{Algebra, Artifact, Cell, Jump, Matrix, Row, Source, Tree};
+use crate::model::{Algebra, Artifact, Cell, Jump, Matrix, Phase, Row, Source, Tree};
 
 use super::{after_row, classify_newton, compose, factor_observation, Error, Factorization, NewtonEvidence};
 
@@ -15,10 +15,14 @@ pub(crate) struct Orbit {
 pub(crate) struct RankedGuard {
     pub at: usize,
     pub when: Row,
-    pub arg: Row,
-    pub service: String,
-    pub reply: usize,
     pub observer: Observation,
+    pub action: GuardAction,
+}
+
+#[derive(Clone, Debug)]
+pub(crate) enum GuardAction {
+    Request {arg:Row,service:String,reply:usize},
+    Redirect {target:usize},
 }
 
 /// Pulled back from the same observation expression across the checked prefix.
@@ -33,6 +37,7 @@ pub(super) struct CheckedObservations {
     pub(super) orbits: Vec<Orbit>,
     pub(super) guards: Vec<Vec<RankedGuard>>,
     pub(super) lifetimes: Option<Vec<Option<usize>>>,
+    pub(super) max_redirects: usize,
 }
 
 pub(super) fn check(
@@ -43,11 +48,8 @@ pub(super) fn check(
     d: usize,
     identity: &Matrix,
 ) -> Result<CheckedObservations, Error> {
-    let watches: Vec<_> = source
-        .phases
-        .iter()
-        .map(|p| p.cells.iter().any(|c| matches!(c, Cell::Request { .. })))
-        .collect();
+    let (watches,has_redirects)=watches(source);
+    let max_redirects=if has_redirects {redirect_bound(source)?} else {0};
     let orbits = if watches.contains(&true) {
         (0..source.phases.len())
             .map(|p| orbit(source, p, &watches))
@@ -57,7 +59,109 @@ pub(super) fn check(
     };
     let guards = check_guards(source, jumps, &orbits, &watches, d, identity)?;
     let lifetimes = check_lifetimes(source, artifact, trees, d)?;
-    Ok(CheckedObservations { orbits, guards, lifetimes })
+    Ok(CheckedObservations { orbits, guards, lifetimes, max_redirects })
+}
+
+/// The true action is not a departure when it is exactly the same
+/// continuation as the identity fall-through at the phase end.
+fn departure(p:&Phase,at:usize,cell:&Cell)->Option<usize> {
+    match cell {
+        Cell::Redirect{target,..} if at+1!=p.cells.len() || p.next!=Some(*target)=>Some(*target),
+        _=>None,
+    }
+}
+
+fn watches(source:&Source)->(Vec<bool>,bool) {
+    let mut has_redirects=false;
+    let mut guards=Vec::with_capacity(source.phases.len());
+    for p in &source.phases {
+        let mut watched=false;
+        for (at,cell) in p.cells.iter().enumerate() {
+            let redirect=departure(p,at,cell).is_some();
+            has_redirects|=redirect;
+            watched|=redirect || matches!(cell,Cell::Request{..});
+        }
+        guards.push(watched);
+    }
+    (guards,has_redirects)
+}
+
+/// Kosaraju on the owned chart graph, not on dynamic laps. Local
+/// fall-through is implicit and only the phase-ending miss edge appears
+/// here. Including all effective redirects is conservative irrespective
+/// of entry data. In the condensation, a redirect has edge weight 1
+/// and a miss edge has weight 0.
+fn redirect_bound(source:&Source)->Result<usize,Error> {
+    let n=source.phases.len();
+    let mut edges=vec![Vec::new();n];
+    let mut reverse=vec![Vec::new();n];
+    for (phase,p) in source.phases.iter().enumerate() {
+        if let Some(next)=p.next {
+            edges[phase].push((next,None));
+            reverse[next].push(phase);
+        }
+        for (at,c) in p.cells.iter().enumerate() {
+            if let Some(target)=departure(p,at,c) {
+                edges[phase].push((target,Some(at)));
+                reverse[target].push(phase);
+            }
+        }
+    }
+    let mut order=Vec::with_capacity(n);
+    let mut visited=vec![false;n];
+    let mut dfs=Vec::new();
+    for root in 0..n {
+        if visited[root] {continue;}
+        dfs.push((root,false));
+        while let Some((p,finish))=dfs.pop() {
+            if finish {order.push(p);continue;}
+            if std::mem::replace(&mut visited[p],true) {continue;}
+            dfs.push((p,true));
+            for &(q,_) in &edges[p] {
+                if !visited[q] {dfs.push((q,false));}
+            }
+        }
+    }
+    let mut component=vec![usize::MAX;n];
+    let mut count=0;
+    let mut todo=Vec::new();
+    for p in order.into_iter().rev() {
+        if component[p]!=usize::MAX {continue;}
+        component[p]=count;
+        todo.push(p);
+        while let Some(q)=todo.pop() {
+            for &r in &reverse[q] {
+                if component[r]==usize::MAX {
+                    component[r]=count;
+                    todo.push(r);
+                }
+            }
+        }
+        count+=1;
+    }
+    let mut dag=vec![Vec::new();count];
+    for (p,out) in edges.into_iter().enumerate() {
+        let from=component[p];
+        for (q,redirect) in out {
+            let to=component[q];
+            if let Some(at)=redirect && from==to {
+                return Err(Error::RedirectCycle{phase:p,at,target:q});
+            }
+            // Independently check the monotone-level law used by Execution.
+            if from>to {return Err(Error::Orbit(p));}
+            if from!=to {dag[from].push((to,usize::from(redirect.is_some())));}
+        }
+    }
+    let mut height=vec![0;count];
+    for p in (0..count).rev() {
+        for &(q,weight) in &dag[p] {height[p]=height[p].max(height[q]+weight);}
+    }
+    // Connect the computed grades to the local arithmetic proof, even
+    // if the generation of the longest-path values changes later.
+    for (p,out) in dag.iter().enumerate() {
+        if out.iter().any(|&(q,w)|height[p]<height[q]+w) {return Err(Error::Orbit(p));}
+    }
+    Ok(height.into_iter().max().unwrap_or(0))
 }
 
 fn orbit(source: &Source, start: usize, watches: &[bool]) -> Orbit {
@@ -115,8 +219,7 @@ pub(super) fn quiet_cycle(source:&Source,jumps:&[Vec<Option<Jump>>],phase:usize,
     -> Option<Matrix>
 {
     source.phases.get(phase)?;
-    let watches:Vec<_>=source.phases.iter().map(|p|
-        p.cells.iter().any(|c|matches!(c,Cell::Request{..}))).collect();
+    let (watches,_)=watches(source);
     let cycle=orbit(source,phase,&watches);
     if !cycle.watched.is_empty() {return None;}
     let identity=(0..d*d).map(|i|u64::from(i%d==i/d)).collect();
@@ -142,7 +245,16 @@ fn check_guards(
                     prefix[dst*d..(dst+1)*d].copy_from_slice(&changed);
                 }
                 Cell::Transfer { matrix } => prefix = compose(matrix, &prefix, d, Algebra::Affine),
-                Cell::Request { when, arg, service, reply } => {
+                Cell::Request { when,.. } | Cell::Redirect{when,..} => {
+                    let action=match cell {
+                        Cell::Request{arg,service,reply,..}=>GuardAction::Request{
+                            arg:arg.clone(),service:service.clone(),reply:*reply},
+                        Cell::Redirect{..}=>match departure(p,at,cell) {
+                            Some(target)=>GuardAction::Redirect{target},
+                            None=>continue,
+                        },
+                        _=>unreachable!("guard cell"),
+                    };
                     let anchor = after_row(when, &prefix, d, Algebra::Affine);
                     let observer = if let Some(cycle)=&cycle {
                         // Arity of today's exact first-zero solver; it is
@@ -166,10 +278,7 @@ fn check_guards(
                             }
                         }
                     } else {Observation::Once(anchor)};
-                    ranked.push(RankedGuard {
-                        at,when:when.clone(),arg:arg.clone(),service:service.clone(),
-                        reply:*reply,observer,
-                    });
+                    ranked.push(RankedGuard{at,when:when.clone(),observer,action});
                 }
             }
         }
