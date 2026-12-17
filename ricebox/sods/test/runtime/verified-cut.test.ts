@@ -220,3 +220,59 @@ test('the ordinary grouped prefix redispatches at a later checked start', async 
   assert.equal(owner.work().retired, 27n);
   assert.equal(owner.run(100).exit, 37);
 });
+
+
+test('mixed immediate ADD/SUB encodings use the same checked path at every paid boundary', async t => {
+  const observation = captureDirect(t);
+  const ops = ['add $-1,%r8d', 'add $-1,%r8d', 'sub $0x108,%r8d',
+    'sub $1,%r8d', 'add $0x109,%r8d', 'dec %ecx'];
+  const places = ops.map((_, i) => 'step' + i);
+  const lap = ops.length + 1;
+  const counter = 0x1234567800000003n;
+  const complete = await assemble([...setup(counter),
+    ...ops.flatMap((instruction, i) => [places[i] + ':', instruction]),
+    'latch:', 'jnz step0', 'finish:', ...report].join('\n'));
+  assert.ifError(complete.native.error);
+  assert.equal(complete.native.status, 37);
+  const pcs = places.concat('latch').map(name => complete.symbols.get(name)!);
+  assert.ok(pcs[2]! - pcs[1]! < pcs[3]! - pcs[2]!);
+  const finish = complete.symbols.get('finish')!;
+
+  for (let funded = 0; funded <= 3 * lap; funded++) {
+    const chunks: Buffer[] = [];
+    const owner = bootDirect(module, complete.bytes, (fd, bytes) => {
+      assert.equal(fd, 1);
+      chunks.push(Buffer.from(bytes));
+      return bytes.length;
+    });
+    owner.enableEntry();
+    owner.linkedEntries();
+    const e = observation.owner();
+    assert.equal(owner.run(4).code, 0);
+    const before = owner.context();
+    assert.equal(before.pc, pcs[0]);
+    const oracle = await assemble([...setup(counter),
+      ...Array.from({length: Math.floor(funded / lap)}, () => [...ops, 'jnz 1f', '1:']).flat(),
+      ...ops.slice(0, funded % lap), ...report].join('\n'));
+    assert.ifError(oracle.native.error);
+    assert.equal(oracle.native.status, 37);
+    assert.equal(owner.run(funded).code, 0);
+    const actual = owner.context(), expected = oracle.native.stdout;
+    assert.equal(actual.pc, funded === 3 * lap ? finish : pcs[funded % lap]);
+    assert.equal(u64(actual.gpr[8]!), expected.readBigUInt64LE());
+    assert.equal(u64(actual.gpr[1]!), expected.readBigUInt64LE(8));
+    assert.equal(actual.rflags & 0x8d5n, expected.readBigUInt64LE(16) & 0x8d5n);
+    assert.deepEqual(actual.gpr.filter((_, i) => i !== 8 && i !== 1),
+      before.gpr.filter((_, i) => i !== 8 && i !== 1));
+    assert.equal(wasmWord(e, 'sods_work', 48), BigInt(funded));
+    assert.equal(wasmWord(e, 'sods_work', 50), 0n);
+    assert.equal(owner.run(3 * lap - funded).code, 0);
+    assert.equal(owner.context().pc, finish);
+    assert.equal(wasmWord(e, 'sods_work', 48), BigInt(3 * lap));
+    assert.equal(wasmWord(e, 'sods_work', 49), 1n);
+    assert.equal(wasmWord(e, 'sods_work', 9), 0n);
+    assert.equal(owner.work().retired, BigInt(4 + 3 * lap));
+    assert.equal(owner.run(100).exit, 37);
+    assert.deepEqual(Buffer.concat(chunks), complete.native.stdout);
+  }
+});

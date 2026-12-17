@@ -6,7 +6,7 @@ use crate::hot::HotLoops;
 #[cfg(any(target_arch = "wasm32", test))]
 use crate::{
     cache::{CodeIndexOwner, SpanIndex},
-    compiler::affine_cut::Countdown,
+    compiler::affine_cut::{Countdown, Translation, WitnessedRun},
     inline::InlineBuf,
     memory::CodeOwner,
     rule::EntryDecode,
@@ -32,8 +32,7 @@ pub(super) struct RegisterSpans {
 
 pub(super) struct Draft {
     span: Span,
-    first: EntryDecode,
-    uniform: bool,
+    body: Option<InlineBuf<WitnessedRun, 1>>,
     tail: Option<Tail>,
 }
 
@@ -148,11 +147,10 @@ impl RegisterSpans {
         let pc = draft.span.head;
         if let Some(&reason) = self.refused.get(&pc) { return Err(reason); }
         let tail = draft.tail.take().filter(|tail| tail.permits(memory));
-        if checked && draft.uniform && draft.span.runs.len() == 1
+        if checked && let Some(body) = draft.body.as_ref()
             && let Some(tail) = tail.as_ref().filter(|tail| matches!(tail.backedge, Backedge::Direct))
         {
-            let source = [&draft.first, &tail.source[0], &tail.source[1]];
-            let meaning = match CutMeaning::from_decoded(draft.span.starts, source) {
+            let meaning = match CutMeaning::from_decoded(body, tail.source.each_ref()) {
                 Ok(meaning) => meaning,
                 Err(reason) => return Err(self.refuse(pc, reason, memory, index)),
             };
@@ -404,8 +402,7 @@ impl Span {
         let address = memory.address_view();
         let mut pc = head;
         let mut tail = None;
-        let mut first: Option<EntryDecode> = None;
-        let mut uniform = true;
+        let mut body = Some(InlineBuf::<WitnessedRun, 1>::default());
         loop {
             let (decoded, first_page) = if let Some((witness, page)) = head_decode.take() {
                 (witness, Some(page))
@@ -438,21 +435,28 @@ impl Span {
             }
             work.fetched += (size - len) as u64;
             work.rule_hits += (count - 1) as u64;
-            // The scanner already proved every byte within the repeated
-            // run. Compare its representative exactly once at each seam.
-            uniform &= first.as_ref().is_none_or(|initial| initial.record().bytes == record.bytes);
             if pc == head {
                 // This exact run needs its bytes once, followed by the
                 // short control tail. Avoid copying the whole run to grow.
                 span.bytes.reserve_exact(size + 3 * 15);
             }
             span.push(record, op, src, (count > 1).then(|| &page[..size]));
-            if pc == head { first = Some(decoded); }
+            if let Some(runs) = &mut body {
+                if Translation::from_decoded(record.rule.instruction).is_none() {
+                    body = None;
+                } else if let Some(prior) = runs.last_mut().filter(|prior| prior.first.record().bytes == record.bytes) {
+                    // The scanner advances contiguously. One identical
+                    // representative can describe both sides of a page seam.
+                    prior.count = prior.count.checked_add(count as u32)?;
+                } else {
+                    runs.push(WitnessedRun { first: decoded, count: count as u32 });
+                }
+            }
             pc = pc.checked_add(size as u64)?;
         }
-        let first = first?;
+        if span.starts == 0 { return None; }
         let tail = tail.and_then(|tail| span.observe_latch(memory, tail, work));
-        Some(Draft { span, first, uniform, tail })
+        Some(Draft { span, body, tail })
     }
 
     // Sources other than the destination are unchanged inside one payload.

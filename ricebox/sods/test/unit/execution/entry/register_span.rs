@@ -422,7 +422,7 @@ fn an_overlapping_ordinary_span_cannot_supersede_a_checked_cut() {
 }
 
 #[test]
-fn equal_semantics_do_not_mask_a_different_encoding_at_a_run_seam() {
+fn a_different_encoding_at_a_run_seam_requires_its_own_witness() {
     let bytes: [&[u8]; 4] = [
         &[0x48, 0x83, 0xe8, 3], &[0x48, 0x83, 0xe8, 3],
         // REX.X here changes no register form, but the exact bytes differ.
@@ -436,16 +436,19 @@ fn equal_semantics_do_not_mask_a_different_encoding_at_a_run_seam() {
     assert_eq!(first.rule, other.rule);
     assert_ne!(first.bytes, other.bytes);
     let draft = Span::discover(&memory, head, first.rule.instruction, &mut work, None).unwrap();
-    assert!(!draft.uniform);
+    assert_eq!(draft.body.as_ref().unwrap().iter().map(|run| run.count).collect::<Vec<_>>(), [2, 1, 1]);
     let mut index = SpanIndex::new(8);
     let mut registry = RegisterSpans::default();
     registry.admit(draft, &memory, &mut index).unwrap();
-    let Some(Reached::Other(span)) = registry.at(head) else {
-        panic!("a source seam must not manufacture equal encodings");
+    let Some(Reached::Checked(cut)) = registry.at(head) else {
+        panic!("equal meanings at separate encodings must each use their own witness");
     };
-    assert_eq!(span.bytes, ordinary.bytes);
-    assert_eq!(span.end(), Some(end));
-    assert_eq!(index.live(), 0);
+    let mut cpu = Cpu { pc: head, ..Cpu::default() };
+    cpu.registers[1] = 2;
+    let mut expected = cpu.clone();
+    let applied = crate::runtime::affine_cut::publish(cut.authorize(&memory, &index, &cpu).unwrap(), &mut cpu, 64);
+    assert_eq!(applied.paid, scalar_budget(&memory, &mut expected, end, 64));
+    assert_eq!(cpu, expected);
 }
 
 #[test]
@@ -462,7 +465,7 @@ fn the_local_seed_eliminates_one_decode_but_cannot_authorize_changed_bytes() {
     let old = Span::discover(&memory, head, meaning, &mut direct, None).unwrap();
     let mut reused = Work::default();
     let new = Span::discover(&memory, head, meaning, &mut reused, known).unwrap();
-    assert_eq!(new.first.record(), old.first.record());
+    assert_eq!(new.body.as_ref().unwrap()[0].first.record(), old.body.as_ref().unwrap()[0].first.record());
     assert_eq!(new.span.bytes, old.span.bytes);
     assert_eq!(new.span.starts, old.span.starts);
     assert_eq!(direct.decoded, reused.decoded + 1);
@@ -474,7 +477,7 @@ fn the_local_seed_eliminates_one_decode_but_cannot_authorize_changed_bytes() {
     memory.write(head + 5, 1, 4, &mut index).unwrap();
     let mut later = Work::default();
     let changed = Span::discover(&memory, head, meaning, &mut later, known).unwrap();
-    assert_eq!(changed.first.record().bytes.as_slice(), [0x83, 0xc0, 4]);
+    assert_eq!(changed.body.as_ref().unwrap()[0].first.record().bytes.as_slice(), [0x83, 0xc0, 4]);
     assert_eq!(later.decoded, direct.decoded);
     let mut registry = RegisterSpans::default();
     registry.admit(changed, &memory, &mut index).unwrap();
@@ -656,4 +659,87 @@ fn resident_funding_checks_real_prefix_starts_not_nearby_bytes() {
     assert_eq!(cpu.pc, BASE + 6);
     assert!(spans.protects(cpu.pc));
     assert_eq!(cpu.registers[0], 2);
+}
+
+
+#[test]
+fn variable_byte_lengths_keep_paid_prefixes_and_every_true_start() {
+    let cases: &[&[&[u8]]] = &[
+        &[&[0x83, 0xc0, 0xff], &[0x83, 0xc0, 0xff], &[0x2d, 1, 0, 0, 0],
+            &[0x83, 0xe8, 1], &[0x05, 9, 1, 0, 0]],
+        &[&[0x48, 0x83, 0xc0, 0xff], &[0x48, 0x83, 0xc0, 0xff], &[0x48, 0x2d, 1, 0, 0, 0],
+            &[0x48, 0x83, 0xe8, 1], &[0x48, 0x05, 9, 1, 0, 0]],
+    ];
+    for &instructions in cases {
+        for width in [Width::Dword, Width::Qword] {
+            let (memory, old_span, end) = closed_payload(instructions, width, true);
+            let head = old_span.head;
+            let mut index = SpanIndex::new(8);
+            let mut work = Work::default();
+            let first = decode_for_entry(&memory, head, &mut work).unwrap().rule.instruction;
+            let mut reached = RegisterSpans::default();
+            let draft = Span::discover(&memory, head, first, &mut work, None).unwrap();
+            reached.admit(draft, &memory, &mut index).unwrap();
+            let Some(Reached::Checked(cut)) = reached.at(head) else { panic!("lost ordered cut"); };
+            let starts = (0..old_span.starts).map(|i| old_span.pc(i)).collect::<Vec<_>>();
+
+            for low in head - 1..=end {
+                for high in low..=end + 1 {
+                    for stride in 1..=15 {
+                        assert_eq!(cut.first_on(low, high, stride), starts.iter().copied()
+                            .find(|&pc| low <= pc && pc <= high && (pc - low) % stride == 0));
+                    }
+                }
+            }
+            for &pc in &starts {
+                assert!(matches!(reached.at(pc), Some(Reached::Checked(_))));
+                for seed in [0, 1, 0x7654_3210_ffff_fffe, 0x7fff_ffff_7fff_ffff, u64::MAX] {
+                    for counter in [0, 1, 2, 5] {
+                        for flags in [0x202, 0x203, 0x247] {
+                            let mut initial = Cpu { pc, flags, ..Cpu::default() };
+                            initial.registers[0] = seed;
+                            initial.registers[1] = counter;
+                            for split in 0..=21 {
+                                let mut actual = initial.clone();
+                                let mut expected = initial.clone();
+                                for q in [split, 31 - split] {
+                                    if actual.pc == end { break; }
+                                    let grant = cut.authorize(&memory, &index, &actual).unwrap();
+                                    let result = crate::runtime::affine_cut::publish(grant, &mut actual, q);
+                                    assert_eq!(result.paid, scalar_budget(&memory, &mut expected, end, q));
+                                    assert_eq!(actual, expected, "pc={pc:x} seed={seed:x} count={counter} split={split}");
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn a_missing_or_forged_run_never_subscribes_to_the_owner() {
+    let first = &[0x83, 0xc0, 3][..];
+    let last = &[0x2d, 1, 0, 0, 0][..];
+    let (memory, old_span, _) = closed_payload(&[first, first, last, last], Width::Dword, true);
+    let head = old_span.head;
+    let mut work = Work::default();
+    let instruction = decode_for_entry(&memory, head, &mut work).unwrap().rule.instruction;
+    for omit_ordinal in [true, false] {
+        let mut draft = Span::discover(&memory, head, instruction, &mut work, None).unwrap();
+        let mut table = RegisterSpans::default();
+        let mut index = SpanIndex::new(8);
+        if omit_ordinal {
+            draft.body.as_mut().unwrap()[0].count -= 1;
+        } else {
+            // Keep the claimed first record correct; the later copy must
+            // independently be seen to have those same executable bytes.
+            let last = draft.span.bytes.last_mut().unwrap();
+            *last ^= 1;
+        }
+        assert_eq!(table.admit(draft, &memory, &mut index), Err(CutRefusal::Meaning));
+        assert_eq!(index.live(), 0);
+        assert!(matches!(table.at(head), Some(Reached::Refused(CutRefusal::Meaning))));
+    }
 }

@@ -52,7 +52,6 @@ fn first_exit_within(c: u64, start: u64, lap: u64, flags: u64, budget: u32) -> O
 }
 
 fn evaluate(cut: Authorized<'_>, cpu: &Cpu, budget: u32) -> Transition {
-    let body = cut.body();
     let clock = cut.clock();
     let b = u64::from(cut.body_count());
     let lap = b + 2;
@@ -74,12 +73,24 @@ fn evaluate(cut: Authorized<'_>, cpu: &Cpu, budget: u32) -> Transition {
     let suffix = used.min(distance);
     let complete = (used - suffix) / lap;
     let remainder = (used - suffix) % lap;
-    let add_count = (start + suffix).min(b) - start.min(b) + complete * b + remainder.min(b);
+    let first_body = start.min(b) as u32;
+    let end_body = (start + suffix).min(b) as u32;
+    let final_prefix = remainder.min(b) as u32;
+    let last_body = if final_prefix != 0 { Some(final_prefix - 1) }
+        else if complete != 0 { Some(cut.body_count() - 1) }
+        else if first_body < end_body { Some(end_body - 1) }
+        else { None };
     let dec_count = u64::from(start <= b && b < start + suffix) + complete + u64::from(b < remainder);
     let last = (start + used - 1) % lap;
     let mut flags = cpu.flags;
-    let write_body = (add_count != 0).then(|| {
-        let before = body.by(cpu.read(body.register, body.width), add_count - 1);
+    let write_body = last_body.map(|ordinal| {
+        let body = cut.producer(ordinal);
+        // The paid payload is suffix + whole laps + prefix. Invert only
+        // the final real producer to recover its inputs for precise flags.
+        let change = cut.prefix_delta(end_body).wrapping_sub(cut.prefix_delta(first_body))
+            .wrapping_add(cut.prefix_delta(cut.body_count()).wrapping_mul(complete))
+            .wrapping_add(cut.prefix_delta(final_prefix));
+        let before = cpu.read(body.register, body.width).wrapping_add(change).wrapping_sub(body.delta(1));
         let (value, next_flags) = Cpu::arithmetic_result(flags, body.producer, body.width, before, body.operand);
         flags = next_flags;
         (body.register, body.width, value)
@@ -131,10 +142,10 @@ mod tests {
         bytes.extend_from_slice(&[0x75, -((bytes.len() + 2) as i8) as u8]);
         let candidate = Candidate {
             head: HEAD,
-            body: Translation::from_meaning(
+            body: Translation::from_decoded(Instruction::Alu(
                 if body_width == Width::Dword { Alu::Add } else { Alu::Sub },
-                body_width, Register { index: 0, high: false }, Operand::Immediate(3),
-            ).unwrap(),
+                body_width, Operand::Register(Register { index: 0, high: false }), Operand::Immediate(3),
+            )).unwrap(),
             body_len: body.len() as u8, body_count: 2,
             clock: Countdown { register: Register { index: 1, high: false }, width: clock_width },
             branch, exit: HEAD + bytes.len() as u64, bytes,

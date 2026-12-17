@@ -1,6 +1,13 @@
 //! The first cut family is translation of one word with an independent
 //! decrementing clock. The input here is decoded meaning, not opcode bytes.
-use crate::x86::{Alu, Instruction, Operand, Register, Width};
+use crate::{rule::EntryDecode, x86::{Alu, Instruction, Operand, Register, Width}};
+
+/// One decoder witness and a proposed contiguous repetition count. The count
+/// grants nothing until the verifier compares the actual bytes of the run.
+pub(crate) struct WitnessedRun {
+    pub first: EntryDecode,
+    pub count: u32,
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct Translation {
@@ -13,20 +20,18 @@ pub(crate) struct Translation {
 }
 
 impl Translation {
-    pub(crate) fn from_meaning(producer: Alu, width: Width, register: Register, operand: Operand) -> Option<Self> {
-        let Operand::Immediate(operand) = operand else { return None };
-        if !matches!(producer, Alu::Add | Alu::Sub)
-            || !matches!(width, Width::Dword | Width::Qword) || register.high
-        {
-            return None;
-        }
-        Some(Self { register, width, producer, operand })
+    pub(crate) fn from_decoded(instruction: Instruction) -> Option<Self> {
+        let Instruction::Alu(
+            producer @ (Alu::Add | Alu::Sub), width @ (Width::Dword | Width::Qword),
+            Operand::Register(register), Operand::Immediate(operand),
+        ) = instruction else { return None };
+        (!register.high && register.index < 16).then_some(Self { register, width, producer, operand })
     }
 
-    pub(crate) fn by(self, value: u64, count: u64) -> u64 {
+    // Reduction to the guest width can be delayed: both word sizes divide 2^64.
+    pub(crate) fn delta(self, count: u64) -> u64 {
         let delta = self.operand.wrapping_mul(count);
-        let next = if self.producer == Alu::Add { value.wrapping_add(delta) } else { value.wrapping_sub(delta) };
-        next & self.width.mask()
+        if self.producer == Alu::Add { delta } else { delta.wrapping_neg() }
     }
 }
 
