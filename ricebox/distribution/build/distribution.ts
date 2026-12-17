@@ -190,7 +190,9 @@ function blob(bytes: Uint8Array, level = 9): Blob {
 const {name: compilerName, version: compilerVersion} = JSON.parse(readFileSync(join(repo, 'ricebox/sods/package.json'), 'utf8'));
 if (compilerName !== 'sods' || typeof compilerVersion !== 'string' || !/^\d+\.\d+\.\d+(?:-[\w.-]+)?$/.test(compilerVersion))
   throw new Error('ricebox: invalid Sods package identity');
-const support = wasm ?? compilerCode(readFileSync(translatorWasm));
+// Only a release declaring the original-file codec supplies the staged
+// userspace compiler. Other profiles still carry the existing support module.
+const support = wasm ?? compilerCode(readFileSync(translatorWasm), decoderSource === null ? 'support' : 'original-file');
 const translator = {name: compilerName, version: compilerVersion, wasm: sha256(support), ...blob(support)};
 // Each hot program translated whole by the native build of the same translator (it gives the bytes the wasm one
 // does): what it reaches only through a pointer (BusyBox's applets and its shell's builtins) is there from its first

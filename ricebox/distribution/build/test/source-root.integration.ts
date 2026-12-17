@@ -21,12 +21,12 @@ const digest=(bytes:Uint8Array)=>createHash('sha256').update(bytes).digest('hex'
 test('a real source-layer archive retains the original ELF and matching compiler for an offline consumer',async t=>{
   const consumer=process.env.SODS_INSTALLED_CONSUMER, compiled=process.env.SODS_WASM, zstd=process.env.RICEBOX_ZSTD_SOURCE;
   assert.ok(consumer && compiled,'requires the separately installed Sods npm tarball and its source build');
-  assert.ok(zstd,'requires the pinned official zstd source archive');
   const resolvePackage=createRequire(join(resolve(consumer),'package.json')).resolve;
   const {open,run}=await import(pathToFileURL(resolvePackage('sods')).href);
   const compiler=readFileSync(resolvePackage('sods/compiler.wasm'));
   assert.equal(digest(compiler),digest(readFileSync(compiled)));
-  assert.strictEqual(compilerCode(compiler),compiler,'the actual SDK release compiler has no custom sections: zero extra output buffer');
+  assert.strictEqual(compilerCode(compiler,'original-file'),compiler,'the source producer retains the full shipped Image compiler');
+  assert.ok(zstd,'requires the pinned official zstd source archive');
   const work=mkdtempSync(join(tmpdir(),'ricebox-source-'));
   t.after(()=>rmSync(work,{recursive:true,force:true}));
   const tree=join(work,'root'),out=join(work,'publish'),name='proof',elf=join(tree,'usr/bin',name);
