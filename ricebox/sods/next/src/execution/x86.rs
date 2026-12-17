@@ -300,7 +300,7 @@ pub(super) fn project_flags(entry:u64,snapshot:&[u64])->(u64,u64) {
     (value,mask.undefined)
 }
 
-fn flag_effect(entry:u64,snapshot:&[u64])->(u64,crate::compiler::x86::FlagMask) {
+pub(super) fn flag_effect(entry:u64,snapshot:&[u64])->(u64,crate::compiler::x86::FlagMask) {
     use crate::compiler::x86::FlagMask;
     match *snapshot {
         [] | [0,0,0] => (entry,FlagMask::PRESERVE),

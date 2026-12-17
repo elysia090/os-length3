@@ -12,7 +12,7 @@ const EXIT:i32=60;
 const EXIT_GROUP:i32=231;
 
 mod current;
-pub use current::{OutsideCurrent,Preparation,PreparedWords,PreparedEffect};
+pub use current::{OutsideCurrent,Preparation,PreparedWords,PreparedEffect,PreparedReadWindow};
 use current::Current;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -152,11 +152,19 @@ pub enum TaskStop {
     Outside { rip:u64, reason:OutsideCurrent },
 }
 
+#[derive(Clone,Copy,Debug,Default,PartialEq,Eq)]
+pub struct ReadWork {
+    pub windows:u128,
+    pub attempts:u128,
+    pub bytes:u128,
+}
+
 #[derive(Clone,Debug,PartialEq,Eq)]
 pub struct TaskCut {
     pub used:u64,
     pub retired:u64,
     pub work:Work,
+    pub reads:ReadWork,
     pub preparation:Preparation,
     pub stop:TaskStop,
 }
@@ -355,7 +363,7 @@ impl<'a> UserTask<'a> {
     /// Fuel first. Capture one authenticated core request and withhold
     /// the complete architectural publication on the wait boundary.
     pub fn grant_syscall(&mut self,checked:&Checked<'_>,fund:u64)->Result<TaskCut,SyscallError> {
-        let empty=|stop|TaskCut{used:0,retired:0,work:Work::default(),preparation:Preparation::default(),stop};
+        let empty=|stop|TaskCut{used:0,retired:0,work:Work::default(),reads:ReadWork::default(),preparation:Preparation::default(),stop};
         if let Life::Exited(status)=self.life {return Ok(empty(TaskStop::Exited{status}));}
         let (image,effect,plan)=checked.parts();
         if !self.memory.belongs_to(image) {return Err(SyscallError::WrongOwner);}
@@ -391,7 +399,7 @@ impl<'a> UserTask<'a> {
         let offer=Offer{number_word:argument,arguments:[rdi,rsi,rdx,r10,r8,r9],ticket};
         self.life=Life::Waiting(Pending{core,next_rip:effect.next_rip,offer:offer.clone()});
         work+=request.work;
-        Ok(TaskCut{used:request.used,retired:request.retired,work,
+        Ok(TaskCut{used:request.used,retired:request.retired,work,reads:ReadWork::default(),
             preparation:Preparation::default(),stop:TaskStop::Offer(offer)})
     }
 

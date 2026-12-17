@@ -1,10 +1,10 @@
 //! Select existing checked cuts from this task's current immutable code.
 use crate::{
-    compiler::{self,elf::{Image,RangeError},x86::{self,DecodeError,Flow,Meaning,SystemEffect,word_cut::{self,Edge,Limits}}},
-    execution::x86::{Boundary,FrontierGrantError,FrontierStop,WordBindError},
+    compiler::{self,elf::{Executable,Image,RangeError},x86::{self,DecodeError,Flow,Meaning,SystemEffect,read_window,word_cut::{self,Edge,Limits}}},
+    execution::{read_window as acquire,x86::{Boundary,FrontierGrantError,FrontierStop,WordBindError}},
     verifieder::{self,frontier},
 };
-use super::{Life,SyscallError,TaskCut,TaskStop,UserTask,Work};
+use super::{Life,ReadWork,SyscallError,TaskCut,TaskStop,UserTask,Work};
 
 #[derive(Clone,Debug,PartialEq,Eq)]
 pub enum OutsideCurrent {
@@ -20,6 +20,12 @@ pub enum OutsideCurrent {
     CheckWords(verifieder::word_cut::Error),
     BindWords(WordBindError),
     VectorBank,
+    PrepareReads(read_window::WindowError),
+    CheckReads(verifieder::read_window::Verification),
+    BindReads(acquire::Error),
+    // Nonzero in the declared free-reply certificate. Actual alias or
+    // fixed-memory relations can still admit a different certificate.
+    ReadNeedsReply{producer:u64,coefficient:u64},
     PrepareEffect(DecodeError),
     CompileEffect(compiler::CompileError),
     CheckEffect(frontier::FrontierError),
@@ -35,6 +41,7 @@ pub struct Preparation {
     /// Bytes taken by each new Reader, including its first decoded edge.
     pub scanned_bytes:u128,
     pub words:Option<PreparedWords>,
+    pub reads:Option<PreparedReadWindow>,
     pub direct:Option<PreparedEffect>,
     pub syscall:Option<PreparedEffect>,
 }
@@ -53,6 +60,15 @@ pub struct PreparedEffect {
     pub wasm_bytes:u128,
 }
 
+#[derive(Clone,Copy,Debug,Default,PartialEq,Eq)]
+pub struct PreparedReadWindow {
+    pub source_bytes:u128,
+    pub wasm_bytes:u128,
+    pub verified_windows:u128,
+    /// Terms in the forward reply-independence recognition pass only.
+    pub coefficient_terms:u128,
+}
+
 pub(super) enum Current<'a> {
     Unavailable,
     Empty,
@@ -61,9 +77,19 @@ pub(super) enum Current<'a> {
 
 pub(super) struct Cover<'a> {
     start:u64,end:u64,
-    words:Option<verifieder::word_cut::Checked<'a>>,
-    edge:Edge,
+    body:Option<Interval<'a>>,
+    tail:Tail,
     effect:Option<frontier::Checked<'a>>,
+}
+
+enum Interval<'a> {
+    Words(verifieder::word_cut::Checked<'a>),
+    Reads(verifieder::read_window::Checked<'a>),
+}
+
+enum Tail {
+    Code(Edge),
+    Reads(read_window::End),
 }
 
 /// Only an immutable successor or an existing typed request enters this
@@ -96,7 +122,10 @@ impl<'a> Cover<'a> {
         p.scanned_bytes+=discovered.scanned_bytes as u128;
         let edge=discovered.edge.map_err(|e|(start,OutsideCurrent::PrepareWords(e)))?;
         let end=discovered.end;
-        let words=if end==start {None} else {
+        if end==start && matches!(edge,Edge::Effect(m) if read_window::automatic_root(m)) {
+            return Self::prepare_reads(image,code,limits,p);
+        }
+        let body=if end==start {None} else {
             let n=(end-start) as usize;
             let cost=p.words.get_or_insert_default();
             cost.source_bytes+=n as u128;
@@ -107,9 +136,33 @@ impl<'a> Cover<'a> {
                 .map_err(|e|(start,OutsideCurrent::CheckWords(e)))?;
             cost.spans+=checked.module.spans().len() as u128;
             cost.terms+=checked.terms as u128;
-            Some(checked)
+            Some(Interval::Words(checked))
         };
-        Ok(Self{start,end,words,edge,effect:None})
+        Ok(Self{start,end,body,tail:Tail::Code(edge),effect:None})
+    }
+
+    fn prepare_reads(image:&'a Image,code:Executable<'a>,limits:Limits,p:&mut Preparation)
+        ->Result<Self,(u64,OutsideCurrent)>
+    {
+        let start=code.base();
+        let found=read_window::discover(code,limits);
+        p.scanned_bytes+=found.scanned_bytes as u128;
+        let report=p.reads.get_or_insert_default();
+        report.coefficient_terms+=found.coefficient_terms;
+        let tail=found.stop.map_err(|e|(start,OutsideCurrent::PrepareReads(e)))?;
+        let n=(found.end-start) as usize;
+        if n==0 {
+            let why=if let read_window::End::Outside(e)=tail {e} else {read_window::WindowError::NoReads};
+            return Err((start,OutsideCurrent::PrepareReads(why)));
+        }
+        report.source_bytes+=n as u128;
+        let artifact=read_window::compile(&code.bytes()[..n],start)
+            .map_err(|e|(start,OutsideCurrent::PrepareReads(e)))?;
+        report.wasm_bytes+=artifact.kernel.len() as u128;
+        let checked=verifieder::read_window::verify(image,start,n,&artifact)
+            .map_err(|e|(start,OutsideCurrent::CheckReads(e)))?;
+        report.verified_windows+=1;
+        Ok(Self{start,end:found.end,body:Some(Interval::Reads(checked)),tail:Tail::Reads(tail),effect:None})
     }
 
     fn covers(&self,pc:u64)->bool {self.start<=pc && pc<=self.end}
@@ -131,13 +184,13 @@ impl<'a> Cover<'a> {
 }
 
 impl<'a> UserTask<'a> {
-    /// Continue through verified quiet intervals and fresh internal direct
+    /// Continue through verified intervals and fresh internal direct
     /// effects until a real observation, refusal, or the remaining fuel is
     /// zero. The effect does not fetch its destination. The next iteration
     /// starts from its published RIP, only if that fetch is funded.
     /// Limits apply to each new quiet cover, not a retained checked permit.
     pub fn grant_current(&mut self,fuel:u64,limits:Limits)->TaskCut {
-        let mut result=TaskCut{used:0,retired:0,work:Work::default(),
+        let mut result=TaskCut{used:0,retired:0,work:Work::default(),reads:ReadWork::default(),
             preparation:Preparation::default(),stop:TaskStop::Budget};
         match self.life {
             Life::Exited(status)=>{result.stop=TaskStop::Exited{status};return result;}
@@ -161,23 +214,15 @@ impl<'a> UserTask<'a> {
                 },
             };
             if pc!=cover.end {
-                let checked=cover.words.as_ref().expect("checked nonempty quiet range");
-                match self.grant_words(checked,fuel-result.used) {
-                    Ok(cut)=>{
-                        result.used+=cut.used;
-                        result.retired+=cut.retired;
-                        result.work+=cut.work;
-                        if let Boundary::OutsideXmmBank{rip}=cut.boundary {
-                            result.stop=TaskStop::Outside{rip,reason:OutsideCurrent::VectorBank};
-                            self.current=Current::Checked(cover);
-                            break;
-                        }
-                    }
-                    Err(e)=>{
-                        result.stop=TaskStop::Outside{rip:pc,reason:OutsideCurrent::BindWords(e)};
-                        self.current=Current::Checked(cover);
-                        break;
-                    }
+                let checked=cover.body.as_ref().expect("checked nonempty interval");
+                let observed=match self.grant_interval(checked,fuel-result.used,&mut result) {
+                    Ok(stop)=>stop,
+                    Err(reason)=>Some(TaskStop::Outside{rip:pc,reason}),
+                };
+                if let Some(stop)=observed {
+                    result.stop=stop;
+                    self.current=Current::Checked(cover);
+                    break;
                 }
                 if result.used==fuel {
                     self.current=Current::Checked(cover);
@@ -197,12 +242,52 @@ impl<'a> UserTask<'a> {
         result
     }
 
-    // None means an internal transition, never a public stop or hidden replay.
+    fn grant_interval(&mut self,checked:&Interval<'a>,fund:u64,result:&mut TaskCut)
+        ->Result<Option<TaskStop>,OutsideCurrent>
+    {
+        match checked {
+            Interval::Words(words)=>{
+                let cut=self.grant_words(words,fund).map_err(OutsideCurrent::BindWords)?;
+                result.charge(cut.used,cut.retired,cut.work);
+                Ok(match cut.boundary {
+                    Boundary::OutsideXmmBank{rip}=>Some(TaskStop::Outside{rip,reason:OutsideCurrent::VectorBank}),
+                    _=>None,
+                })
+            }
+            Interval::Reads(reads)=>{
+                let cut=acquire::grant_owned(reads,&self.memory,&mut self.state,fund,self.undefined_flags)
+                    .map_err(OutsideCurrent::BindReads)?;
+                self.undefined_flags=cut.undefined_rflags;
+                result.charge(cut.used,cut.retired,cut.work);
+                result.reads.windows+=1;
+                result.reads.attempts+=cut.read_attempts as u128;
+                result.reads.bytes+=cut.read_bytes as u128;
+                Ok(match cut.stop {
+                    acquire::Stop::Memory(fault)=>Some(TaskStop::Memory{rip:self.state.rip,fault}),
+                    _=>None,
+                })
+            }
+        }
+    }
+
+    // None passes to another verified interval, never a public stop or replay.
     fn grant_edge(&mut self,image:&'a Image,cover:&mut Cover<'a>,fund:u64,result:&mut TaskCut)
         ->Result<Option<TaskStop>,OutsideCurrent>
     {
         debug_assert!(fund>0);
-        let (action,meaning)=Action::at(cover.edge)?;
+        let edge=match &cover.tail {
+            Tail::Code(Edge::Effect(m)) if read_window::automatic_root(*m)=>return Ok(None),
+            Tail::Code(edge)=>*edge,
+            Tail::Reads(end)=>return match end {
+                read_window::End::Next=>Ok(None),
+                read_window::End::FileEnd=>Err(OutsideCurrent::FileEnd),
+                read_window::End::Decode(e)=>Err(OutsideCurrent::Decode(*e)),
+                read_window::End::Outside(e)=>Err(OutsideCurrent::PrepareReads(e.clone())),
+                read_window::End::NeedsReply{producer,coefficient}=>
+                    Err(OutsideCurrent::ReadNeedsReply{producer:*producer,coefficient:*coefficient}),
+            },
+        };
+        let (action,meaning)=Action::at(edge)?;
         let rip=cover.end;
         let cost=match action {
             Action::Direct=>{
@@ -221,9 +306,7 @@ impl<'a> UserTask<'a> {
                 // Reserve before the transaction, publish history only with retirement.
                 self.direct_pcs.try_reserve(1).map_err(|_|OutsideCurrent::DirectHistoryCapacity)?;
                 let cut=self.grant_frontier(effect,fund).map_err(OutsideCurrent::BindFrontier)?;
-                result.used+=cut.used;
-                result.retired+=cut.retired;
-                result.work+=cut.work;
+                result.charge(cut.used,cut.retired,cut.work);
                 match cut.stop {
                     FrontierStop::Continue=>{
                         debug_assert_eq!((cut.used,cut.retired),(1,1));
@@ -236,11 +319,17 @@ impl<'a> UserTask<'a> {
             }
             Action::Request=>{
                 let cut=self.grant_syscall(effect,fund).map_err(OutsideCurrent::BindSyscall)?;
-                result.used+=cut.used;
-                result.retired+=cut.retired;
-                result.work+=cut.work;
+                result.charge(cut.used,cut.retired,cut.work);
                 Ok(Some(cut.stop))
             }
         }
+    }
+}
+
+impl TaskCut {
+    fn charge(&mut self,used:u64,retired:u64,work:Work) {
+        self.used+=used;
+        self.retired+=retired;
+        self.work+=work;
     }
 }

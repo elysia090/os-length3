@@ -6,7 +6,7 @@ use crate::{
     verifieder::read_window::Checked,
 };
 
-use super::{Execution,ExecutionError,Work,dot,memory::{Fault,Memory,WriteError},x86::{State,project_flags}};
+use super::{Execution,ExecutionError,Work,dot,memory::{Fault,Memory,WriteError},x86::{FlagFacts,State,flag_effect}};
 
 #[derive(Clone,Copy,Debug,PartialEq,Eq)]
 pub enum Stop { Budget, ScopeEnd, Memory(Fault) }
@@ -36,8 +36,14 @@ struct Prefix {
 pub fn grant(
     checked:&Checked<'_>,memory:&Memory<'_>,state:&mut State,budget:u64,
 )->Result<Cut,Error> {
+    grant_owned(checked,memory,state,budget,0)
+}
+
+pub(super) fn grant_owned(
+    checked:&Checked<'_>,memory:&Memory<'_>,state:&mut State,budget:u64,unknown:u64,
+)->Result<Cut,Error> {
     if checked.store.is_some() {return Err(Error::RequiresWritableOwner);}
-    let prefix=acquire(checked,memory,state,budget)?;
+    let prefix=acquire(checked,memory,state,budget,unknown)?;
     *state=prefix.state;
     Ok(prefix.cut)
 }
@@ -45,7 +51,7 @@ pub fn grant(
 pub fn grant_with_store(
     checked:&Checked<'_>,memory:&mut Memory<'_>,state:&mut State,budget:u64,
 )->Result<Cut,Error> {
-    let mut prefix=acquire(checked,memory,state,budget)?;
+    let mut prefix=acquire(checked,memory,state,budget,0)?;
     if let Some((address,word,size,pc))=prefix.store {
         if address.checked_add(size as u64).is_none_or(|end|end>1<<47) {
             return Err(Error::OutsideStoreAddress{address});
@@ -67,16 +73,19 @@ pub fn grant_with_store(
 }
 
 fn acquire(
-    checked:&Checked<'_>,memory:&Memory<'_>,entry:&State,budget:u64,
+    checked:&Checked<'_>,memory:&Memory<'_>,entry:&State,budget:u64,unknown:u64,
 )->Result<Prefix,Error> {
     let mut state=entry.clone();
     if !memory.belongs_to(checked.origin) {return Err(Error::WrongOwner);}
     let entries=checked.entries();
     let from=entries.binary_search(&state.rip).map_err(|_|Error::OutsideEntry{rip:state.rip})?;
     let mut cut=Cut{used:0,retired:0,read_attempts:0,read_bytes:0,written_bytes:0,stop:Stop::Budget,
-        work:Work::default(),undefined_rflags:0};
+        work:Work::default(),undefined_rflags:unknown};
     if budget==0 {return Ok(Prefix{cut,state,store:None});}
-    if state.rflags&((1<<8)|(1<<16)|(1<<18))!=0 {return Err(Error::OutsideDebugProfile);}
+    const TF_RF_AC:u64=(1<<8)|(1<<16)|(1<<18);
+    if FlagFacts::from_raw(state.rflags,unknown).read(TF_RF_AC)!=Some(0) {
+        return Err(Error::OutsideDebugProfile);
+    }
     let end=from+(entries.len()-from).min(usize::try_from(budget).unwrap_or(usize::MAX));
     let mut out_end=end;
     let mut words=vec![0;checked.words];
@@ -109,8 +118,8 @@ fn acquire(
             .map_err(Error::Checked)?.grant(cut.retired);
         debug_assert_eq!(out.pc.at,out_end);
         cut.work+=out.work;
-        let (flags,undefined)=project_flags(state.rflags,&out.words[GPRS..WORDS_WITH_FLAGS]);
-        cut.undefined_rflags=undefined;
+        let (flags,mask)=flag_effect(state.rflags,&out.words[GPRS..WORDS_WITH_FLAGS]);
+        cut.undefined_rflags=mask.unknown_after(unknown);
         state.gpr.copy_from_slice(&out.words[..GPRS]);
         state.rflags=flags;
         state.rip=checked.pcs[out_end];
