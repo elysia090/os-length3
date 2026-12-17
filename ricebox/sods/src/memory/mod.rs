@@ -21,6 +21,12 @@ pub const PAGE: usize = 4096;
 pub const READ: u8 = 1;
 pub const WRITE: u8 = 2;
 pub use crate::fetch::{EXECUTE, Fault};
+
+#[cfg(any(target_arch = "wasm32", test))]
+pub(crate) enum CommittedWrite {
+    UnchangedDependencies,
+    RevokedDependencies,
+}
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct FrameHandle {
     slot: u32,
@@ -1211,6 +1217,26 @@ impl Memory {
         }
         Ok(())
     }
+    /// Record what this synchronous write revoked in the current index.
+    /// A successful receipt does not authorize the next operation.
+    #[cfg(any(target_arch = "wasm32", test))]
+    #[inline]
+    pub(crate) fn write_with_disposition(
+        &mut self,
+        address: u64,
+        length: usize,
+        value: u64,
+        index: &mut SpanIndex,
+    ) -> Result<CommittedWrite, Fault> {
+        let before = index.work().invalidated;
+        self.write(address, length, value, index)?;
+        Ok(if before == index.work().invalidated {
+            CommittedWrite::UnchangedDependencies
+        } else {
+            CommittedWrite::RevokedDependencies
+        })
+    }
+
     // A resident vector read contained in one page needs a single lookup.
     fn vector_source(&self, address: u64, access: u8) -> Result<Option<ByteSource>, Fault> {
         let offset = address as usize & (PAGE - 1);

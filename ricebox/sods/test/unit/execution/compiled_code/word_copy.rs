@@ -145,6 +145,94 @@ fn a_split_store_fault_keeps_the_load_and_leaves_both_pages_untouched() {
 }
 
 #[test]
+fn denied_second_page_preserves_the_first_page_watch_at_every_store_cut() {
+    for grant in 0..=4u32 {
+        let mut m = Memory::default();
+        let mut ix = SpanIndex::new(16);
+        let source = m.new_frame(&[0x19; 8]);
+        let writable = m.new_frame(&[0xf1; PAGE as usize]);
+        let denied = m.new_frame(&[0x88; 8]);
+        m.map(0x1000, source, READ, &mut ix).unwrap();
+        m.map(0x2000, writable, READ | WRITE, &mut ix).unwrap();
+        m.map(0x3000, denied, READ, &mut ix).unwrap();
+        m.map(0x5000, writable, READ | EXECUTE, &mut ix).unwrap();
+        let (_, byte) = m.fetch(0x5ffc).unwrap();
+        let watch = ix.insert(0x5ffc, 42, &[byte]).unwrap();
+        let invalidated = ix.work().invalidated;
+
+        let mut cpu = Cpu::default();
+        cpu.flags |= CF;
+        let flags = cpu.flags;
+        let mut run = at(&mut cpu, 0x1000, 0x2ffc, 1, grant);
+        let fault = Fault { address: 0x3000, access: WRITE, present: true };
+        let load = grant.min(1);
+        let first = run.run(&mut m, &mut ix);
+        assert_eq!(first, if grant > 1 { Err(fault) } else { Ok(()) });
+        assert_eq!(run.left, grant - load);
+        assert_eq!(run.phase, load as usize);
+        assert_eq!(run.cpu.pc, run.pc(load as usize));
+        assert_eq!(m.read(0x2ffc, 8), Ok(0x88888888f1f1f1f1));
+        assert_eq!(ix.get(watch), Some(42));
+
+        if first.is_ok() {
+            run.left = 2;
+            run.last = 0;
+            assert_eq!(run.run(&mut m, &mut ix), Err(fault));
+            assert_eq!(run.left, 1 + load);
+        }
+        assert_eq!((run.phase, run.cpu.pc), (1, ENTRY + 3));
+        assert_eq!(run.cpu.registers[0], 0x1919191919191919);
+        assert_eq!((run.cpu.registers[6], run.cpu.registers[7]), (0x1000, 0x2ffc));
+        assert_eq!(run.cpu.flags, flags);
+        assert_eq!(m.read(0x2ffc, 8), Ok(0x88888888f1f1f1f1));
+        assert_eq!(ix.get(watch), Some(42));
+        assert_eq!(ix.work().invalidated, invalidated);
+    }
+}
+
+#[test]
+fn only_a_revoked_dependency_returns_early_at_the_committed_store_successor() {
+    for revoked in [false, true] {
+        for first_grant in 0..=7u32 {
+            let mut m = Memory::default();
+            let mut ix = SpanIndex::new(16);
+            let source = m.new_frame(&[0x19; 8]);
+            let writable = m.new_frame(&[0xf1; 16]);
+            m.map(0x1000, source, READ, &mut ix).unwrap();
+            m.map(0x2000, writable, READ | WRITE, &mut ix).unwrap();
+            m.map(0x5000, writable, READ | EXECUTE, &mut ix).unwrap();
+            let watched_pc = if revoked { 0x5000 } else { 0x5008 };
+            let (_, byte) = m.fetch(watched_pc).unwrap();
+            let watch = ix.insert(watched_pc, 42, &[byte]).unwrap();
+
+            let mut cpu = Cpu::default();
+            let mut run = at(&mut cpu, 0x1000, 0x2000, 1, 0);
+            for grant in [first_grant, 8, 8] {
+                let limit = if revoked && run.phase < 2 { 2 } else { 6 };
+                let spent = (grant as usize).min(limit - run.phase);
+                let next = run.phase + spent;
+                run.left = grant;
+                run.last = 0;
+                assert_eq!(run.run(&mut m, &mut ix), Ok(()));
+                assert_eq!(run.left, grant - spent as u32);
+                assert_eq!((run.phase, run.cpu.pc), (next, run.pc(next)));
+                assert_eq!(run.last, if spent == 0 { 0 } else { run.pc(next - 1) });
+                let stored = next >= 2;
+                let expected = if stored { 0x1919191919191919 } else { 0xf1f1f1f1f1f1f1f1 };
+                assert_eq!(m.read(0x2000, 8), Ok(expected));
+                assert_eq!(ix.get(watch), if revoked && stored { None } else { Some(42) });
+                if next == 6 {
+                    break;
+                }
+            }
+            assert_eq!((run.phase, run.cpu.pc), (6, ENTRY + 18));
+            assert_eq!((run.cpu.registers[1], run.cpu.registers[6], run.cpu.registers[7]), (0, 0x1008, 0x2008));
+            assert_eq!(run.cpu.flags & (CF | ZF), ZF);
+        }
+    }
+}
+
+#[test]
 fn width_wrap_and_carry_belong_to_the_last_dec_and_second_add() {
     let mut m = Memory::default();
     let mut ix = SpanIndex::new(16);

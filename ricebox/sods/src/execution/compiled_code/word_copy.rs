@@ -1,7 +1,7 @@
 //! Execute one authorized physical span at a time. A cut, refusal or split
 //! operand uses the original instruction order with the same memory authority.
 use super::{Cpu, Memory, SpanIndex};
-use crate::{cpu::ZF, memory::Fault, tier::word_copy::{Transfer, WordCopy}, x86::{Alu, Width}};
+use crate::{cpu::ZF, memory::{CommittedWrite, Fault}, tier::word_copy::{Transfer, WordCopy}, x86::{Alu, Width}};
 
 struct Run<'a> {
     cpu: &'a mut Cpu,
@@ -79,10 +79,9 @@ impl Run<'_> {
                         Transfer::Store => {
                             let dst = self.cpu.registers[s.destination as usize];
                             let word = self.cpu.registers[s.scratch as usize];
-                            let before = index.work().invalidated;
-                            memory.write(dst, 8, word, index)?;
-                            if index.work().invalidated != before {
-                                // This store revoked code. Resume at its actual successor.
+                            let committed = memory.write_with_disposition(dst, 8, word, index)?;
+                            if matches!(committed, CommittedWrite::RevokedDependencies) {
+                                // This store revoked dependencies. Resume at its actual successor.
                                 self.commit(self.phase, self.phase + 1, 1);
                                 break;
                             }
