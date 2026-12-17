@@ -33,6 +33,17 @@ attempt, but that load does not publish a register or retire. Reading the
 terminator with an unfunded branch gives an interior budget cut, not a
 fallthrough. No destination code is read by this effect.
 
+At the ordinary `UserTask` entry, the existing read window's decoded
+one-load backedge can nominate this series. The verifier still checks
+its exact ELF window and the same data/transfer premises. A failed
+nomination leaves the existing finite read window and control boundary
+unchanged. A funded branch publishes the selected RIP; obtaining code
+there is a separate funded operation. Interior grants resume using the
+owner's actual suffix state and exact flag knowledge, not a fresh
+load or guessed result. In task reports, `series` distinguishes paid
+logical attempts, index queries, indexed words, and physical owner
+read attempts. `reads` counts actual copies and attempts.
+
 ## Costs and evidence
 
 For `k` completed laps, body length `L`, and row dimension `d`, indexed
@@ -50,7 +61,7 @@ so no scalar owner read is necessary. Coverage never grants bytes beyond
 the named prefix. Actual successful writes update every affected word;
 a denied or unfunded data access publishes no partial word.
 
-This standalone prototype currently constructs the index eagerly in
+The owner currently constructs the index eagerly in
 `O(N)` during memory preparation and updates touched words in
 `O(log₆₄ N)` each. No wall-time benefit has been measured. For one small
 or uncertain scan without reuse, a full eager index cannot be presumed

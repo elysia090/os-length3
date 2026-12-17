@@ -31,6 +31,11 @@ pub(crate) struct Normalized {
     pub zero_stops:bool,
 }
 
+pub(crate) fn backedge(base:u64,m:super::Meaning)->Option<(Condition,bool)> {
+    let (target,condition)=m.pure_condition()?;
+    (target==base).then_some((condition,condition.zero_stops()?))
+}
+
 pub fn compile(bytes:&[u8],base:u64)->Result<Artifact,CompileSeriesError> {
     let normalized=normalize(bytes,base)?;
     compiler::compile(&normalized.source).map_err(CompileSeriesError::Compile)
@@ -47,26 +52,20 @@ pub(crate) fn normalize(bytes:&[u8],base:u64)->Result<Normalized,CompileSeriesEr
     let address=affine::address(WORDS,load.address,first.next_rip);
     let mut pcs=vec![base];
     let mut cells=vec![affine::lower_sample(first,WORDS,SAMPLE).map_err(CompileSeriesError::Decode)?];
-    let condition=loop {
+    let (condition,zero_stops)=loop {
         let m=dec.read().map_err(CompileSeriesError::Decode)?.ok_or(CompileSeriesError::Backedge)?;
         pcs.push(m.pc);
         if m.is_quiet() {
             cells.push(affine::lower(m,WORDS,Algebra::Affine).map_err(CompileSeriesError::Decode)?);
             continue;
         }
-        let Flow::Conditional{target,condition}=m.flow else {
-            return Err(CompileSeriesError::ExtraEffect{pc:m.pc});
-        };
-        if m.load.is_some() || m.store.is_some() || m.flags!=Flags::Preserve || m.writes!=[None,None] || m.system.is_some() {
-            return Err(CompileSeriesError::ExtraEffect{pc:m.pc});
-        }
-        if target!=base || m.next_rip!=end {return Err(CompileSeriesError::Backedge);}
+        if m.pure_condition().is_none() {return Err(CompileSeriesError::ExtraEffect{pc:m.pc});}
+        let exit=backedge(base,m).filter(|_|m.next_rip==end).ok_or(CompileSeriesError::Backedge)?;
         // For data transfer only; control retirement is verified separately.
         cells.push(affine::lower(m,WORDS,Algebra::Affine).map_err(CompileSeriesError::Decode)?);
         pcs.push(end);
-        break condition;
+        break exit;
     };
-    let zero_stops=condition.zero_stops().ok_or(CompileSeriesError::Backedge)?;
     let algebra=Algebra::Affine;
     let id=compiler::identity(DIMENSION,&algebra);
     let tree=compiler::tree(&cells,&id,DIMENSION,&algebra).map_err(CompileSeriesError::Compile)?;

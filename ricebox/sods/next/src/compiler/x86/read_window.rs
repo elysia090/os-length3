@@ -104,7 +104,7 @@ pub(crate) fn automatic_root(m:Meaning)->bool {
 
 #[derive(Clone,Debug,PartialEq,Eq)]
 pub(crate) enum End {
-    Next, FileEnd, Decode(DecodeError), Outside(WindowError),
+    Next, Series{exit:u64}, FileEnd, Decode(DecodeError), Outside(WindowError),
     NeedsReply{producer:u64,coefficient:u64},
 }
 
@@ -247,7 +247,14 @@ fn recognize<const ROOT:bool>(code:Executable<'_>,limits:Limits)->Discovery {
             let Ok(cell)=affine::lower(m,FIRST_REPLY,Algebra::Affine) else {break Ok(End::Next);};
             advance(&mut cols,&cell,&mut terms);
             if let Some(a)=alias.as_mut() {a.advance(&cell,&mut terms);}
-        } else {break Ok(End::Next);}
+        } else {
+            // The same decoded edge can close a one-load recurrence. Its
+            // live reply and all rank conditions are independently proved.
+            if logical_reads==1 && super::read_series::backedge(code.base(),m).is_some_and(|(_,zero)|zero) {
+                break Ok(End::Series{exit:m.next_rip});
+            }
+            break Ok(End::Next);
+        }
         cells+=1;
         // Count committed source cells and the exact per-entry address rows
         // that the existing verifier stores. Word dimensions are checked

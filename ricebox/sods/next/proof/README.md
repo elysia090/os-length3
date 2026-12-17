@@ -5,7 +5,7 @@ Lean 4.27, standard library only. From the crate root:
 ```sh
 build="$(mktemp -d)"
 export LEAN_PATH="$build"
-for name in Model Verifieder ComposeBuffer CheckedCut BitImage FlagsEffect Affine Growth MatrixTransfer WasmTransfer MatrixPayload BitMatrix CutAdmission AdmitCut ReplayBodies ReadSeries WriteSeries ScatterSeries PermissionRun ReadWindow ReadCohort CountedRead OrderedRecords RepeatedStore PaidTail ExprCut MaskProjection LoadedTargetCut OwnerRequest OwnerProcess OwnedCurrentCut OwnedRankedExit RankedRedirect OwnedFrontier DirectChain StaticPieEntry TypedBank OwnerVectorStore OwnerStorageCut TrailingStore QualifiedAddress CapabilityContract ProtectedControl ProtectedCpuId ProtectedException ProtectedFar ProtectedFetch ProtectedFlags ProtectedLong ProtectedLongRead ProtectedLongSegments ProtectedInterruptReturn ProtectedCondition ProtectedX87Control; do
+for name in Model Verifieder ComposeBuffer CheckedCut BitImage FlagsEffect Affine Growth MatrixTransfer WasmTransfer MatrixPayload BitMatrix CutAdmission AdmitCut ReplayBodies ReadSeries OwnedReadSeries WriteSeries ScatterSeries PermissionRun ReadWindow ReadCohort CountedRead OrderedRecords RepeatedStore PaidTail ExprCut MaskProjection LoadedTargetCut OwnerRequest OwnerProcess OwnedCurrentCut OwnedRankedExit RankedRedirect OwnedFrontier DirectChain StaticPieEntry TypedBank OwnerVectorStore OwnerStorageCut TrailingStore QualifiedAddress CapabilityContract ProtectedControl ProtectedCpuId ProtectedException ProtectedFar ProtectedFetch ProtectedFlags ProtectedLong ProtectedLongRead ProtectedLongSegments ProtectedInterruptReturn ProtectedCondition ProtectedX87Control; do
   lean -DwarningAsError=true -o "$build/$name.olean" "proof/$name.lean" || exit
 done
 cargo run --locked --offline --release --example replay_bodies -- "$build/bodies"
@@ -37,6 +37,11 @@ lean -DwarningAsError=true --run proof/ReplayBodies.lean "$build/bodies"
   whole-lap funding, and the unindexed observation probe bound. The
   source-to-matrix extraction, memory backend and interior-retirement
   integration are tested separately, not machine-proved here.
+- **OwnedReadSeries:** funded loads and branches have different ranks,
+  an interior resume first subtracts its paid suffix, and a clipped
+  index supplies only its certified prefix. Slot refresh preserves
+  exact zero assertions when the owner supplies the new word. This
+  does not prove the Rust byte decoder or the concrete index hierarchy.
 - **WriteSeries:** in the declared permission snapshot/stripe model,
   one funded coalesced update equals the source-order all-or-nothing
   whole stores up to the first denied access or earlier branch. It also

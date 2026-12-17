@@ -6,7 +6,7 @@ use crate::{
     verifieder::read_series::Checked,
 };
 
-use super::{Execution,ExecutionError,Work,memory::{Fault,Memory},x86::{State,project_flags}};
+use super::{Execution,ExecutionError,Work,memory::{Fault,Memory},x86::{State,flag_effect}};
 
 #[derive(Clone,Copy,Debug,PartialEq,Eq)]
 pub enum Stop { Budget, Fallthrough, Memory(Fault) }
@@ -114,12 +114,12 @@ fn take(
     Ok(out.words)
 }
 
-fn publish(state:&mut State,words:&[u64],rip:u64)->u64 {
-    let (flags,undefined)=project_flags(state.rflags,&words[GPRS..WORDS_WITH_FLAGS]);
+fn publish(state:&mut State,words:&[u64],rip:u64,unknown:u64)->u64 {
+    let (flags,mask)=flag_effect(state.rflags,&words[GPRS..WORDS_WITH_FLAGS]);
     state.gpr.copy_from_slice(&words[..GPRS]);
     state.rflags=flags;
     state.rip=rip;
-    undefined
+    mask.unknown_after(unknown)
 }
 
 /// Any declared interior PC can start a quiet suffix with its own live
@@ -127,21 +127,30 @@ fn publish(state:&mut State,words:&[u64],rip:u64)->u64 {
 pub fn grant(
     checked:&Checked<'_>,memory:&Memory<'_>,state:&mut State,budget:u64,
 )->Result<Cut,BindError> {
+    grant_owned(checked,memory,state,budget,0)
+}
+
+pub(super) fn grant_owned(
+    checked:&Checked<'_>,memory:&Memory<'_>,state:&mut State,budget:u64,unknown:u64,
+)->Result<Cut,BindError> {
     if !memory.belongs_to(checked.image) {return Err(BindError::WrongCodeOwner);}
     let at=checked.entries().binary_search(&state.rip)
         .map_err(|_|BindError::OutsideEntries{rip:state.rip})?;
     let mut result=Cut{used:0,retired:0,stop:Stop::Budget,probes:0,
-        data:DataWork::default(),work:Work::default(),undefined_rflags:0};
+        data:DataWork::default(),work:Work::default(),undefined_rflags:unknown};
     if budget==0 {return Ok(result);}
     const TF_RF_AC:u64=(1<<8)|(1<<16)|(1<<18);
-    if state.rflags&TF_RF_AC!=0 {return Err(BindError::OutsideDebugProfile);}
+    if (state.rflags|unknown)&TF_RF_AC!=0 {return Err(BindError::OutsideDebugProfile);}
+    // A raw caller supplies fully known flags. The owning adapter
+    // checks the restored interior's needed ZF before entering here.
+    debug_assert!(at==0 || unknown&(1<<6)==0);
     let count=checked.entries().len();
     let mut next=state.clone();
     if at!=0 {
         let length=(count-at) as u64;
         let fuel=length.min(budget);
         let suffix=take(checked,BODY,at,&initial(&next),fuel,&mut result.work)?;
-        result.undefined_rflags=publish(&mut next,&suffix,checked.pcs[at+fuel as usize]);
+        result.undefined_rflags=publish(&mut next,&suffix,checked.pcs[at+fuel as usize],result.undefined_rflags);
         result.used=fuel;
         result.retired=fuel;
         if fuel==length {
@@ -177,12 +186,9 @@ pub fn grant(
         endpoint=take(checked,BODY,0,&endpoint,s.tail,&mut result.work)?;
     }
     let rip=if s.stop==Stop::Fallthrough {checked.pcs[count]} else {checked.pcs[s.tail as usize]};
-    let undefined=publish(&mut next,&endpoint,rip);
-    // A denied first read publishes no new flags. Retain any mask already
-    // produced in the paid interior suffix of this exact call.
-    if s.complete!=0||s.tail!=0 {
-        if endpoint[WORDS_WITH_FLAGS-1]!=0 {result.undefined_rflags=undefined;}
-    }
+    // A denied first read carries the identity snapshot and preserves
+    // any mask already produced by the funded interior suffix.
+    result.undefined_rflags=publish(&mut next,&endpoint,rip,result.undefined_rflags);
     *state=next;
     Ok(result)
 }

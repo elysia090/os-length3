@@ -1,10 +1,10 @@
 //! Select existing checked cuts from this task's current immutable code.
 use crate::{
-    compiler::{self,elf::{Executable,Image,RangeError},x86::{self,DecodeError,Flow,Meaning,SystemEffect,read_window,ranked,word_cut::{self,Edge,Limits}}},
-    execution::{read_window as acquire,memory::Memory,x86::{BindError,Boundary,FrontierGrantError,FrontierStop,RankedRun,State,WordBindError}},
+    compiler::{self,elf::{Executable,Image,RangeError},x86::{self,DecodeError,Flow,Meaning,SystemEffect,read_series,read_window,ranked,word_cut::{self,Edge,Limits}}},
+    execution::{read_series as observe,read_window as acquire,memory::Memory,x86::{BindError,Boundary,FrontierGrantError,FrontierStop,RankedRun,State,WordBindError}},
     verifieder::{self,frontier},
 };
-use super::{Life,ReadWork,SyscallError,TaskCut,TaskStop,UserTask,Work};
+use super::{Life,ReadSeriesWork,ReadWork,SyscallError,TaskCut,TaskStop,UserTask,Work};
 
 #[derive(Clone,Debug,PartialEq,Eq)]
 pub enum OutsideCurrent {
@@ -26,6 +26,8 @@ pub enum OutsideCurrent {
     PrepareReads(read_window::WindowError),
     CheckReads(verifieder::read_window::Verification),
     BindReads(acquire::Error),
+    BindReadSeries(observe::BindError),
+    ReadSeriesConditionUnknown,
     // Nonzero in the declared reply-class certificate. Finer snapshot
     // relations can still admit a different certificate.
     ReadNeedsReply{producer:u64,coefficient:u64},
@@ -47,6 +49,7 @@ pub struct Preparation {
     pub words:Option<PreparedWords>,
     pub ranked:Option<PreparedEffect>,
     pub reads:Option<PreparedReadWindow>,
+    pub series:Option<PreparedEffect>,
     /// Prepared internal transfer effects, including pure conditionals.
     pub direct:Option<PreparedEffect>,
     pub syscall:Option<PreparedEffect>,
@@ -94,6 +97,7 @@ pub(super) struct Cover<'a> {
 enum Interval<'a> {
     Words(verifieder::word_cut::Checked<'a>),
     Ranked(Box<RankedRun>),
+    Series(Box<verifieder::read_series::Checked<'a>>),
     Reads(verifieder::read_window::Checked<'a>),
     RootedReads(Box<acquire::Seal<'a>>),
 }
@@ -202,6 +206,20 @@ impl<'a> Cover<'a> {
         let rooted=alias.is_some();
         let found=alias.unwrap_or(free);
         let tail=found.stop.map_err(|e|(start,OutsideCurrent::PrepareReads(e)))?;
+        if let read_window::End::Series{exit}=tail {
+            let n=(exit-start) as usize;
+            let cost=p.series.get_or_insert_default();
+            cost.source_bytes+=n as u128;
+            if let Ok(artifact)=read_series::compile(&code.bytes()[..n],start) {
+                cost.wasm_bytes+=artifact.kernel.len() as u128;
+                if let Ok(checked)=verifieder::read_series::verify(image,start,n,&artifact) {
+                    return Ok(Self{start,end:exit,body:Some(Interval::Series(Box::new(checked))),
+                        tail:Tail::Renew,effect:None});
+                }
+            }
+            // An unavailable series proof does not invalidate the same
+            // finite read window or give it new recurrence authority.
+        }
         let n=(found.end-start) as usize;
         if n==0 {
             let why=if let read_window::End::Outside(e)=tail {e} else {read_window::WindowError::NoReads};
@@ -250,7 +268,7 @@ impl<'a> UserTask<'a> {
     /// Limits apply to each new quiet cover, not a retained checked permit.
     pub fn grant_current(&mut self,fuel:u64,limits:Limits)->TaskCut {
         let mut result=TaskCut{used:0,retired:0,work:Work::default(),reads:ReadWork::default(),
-            preparation:Preparation::default(),stop:TaskStop::Budget};
+            series:ReadSeriesWork::default(),preparation:Preparation::default(),stop:TaskStop::Budget};
         match self.life {
             Life::Exited(status)=>{result.stop=TaskStop::Exited{status};return result;}
             Life::Waiting(_)=>{result.stop=TaskStop::Awaiting;return result;}
@@ -313,6 +331,26 @@ impl<'a> UserTask<'a> {
                     _=>None,
                 })
             }
+            Interval::Series(checked)=>{
+                // Starting at the header produces ZF before observing it;
+                // an interior cut may already sit on its preserving branch.
+                if self.state.rip!=checked.entries()[0] && self.undefined_flags&(1<<6)!=0 {
+                    return Err(OutsideCurrent::ReadSeriesConditionUnknown);
+                }
+                let cut=observe::grant_owned(checked,&self.memory,&mut self.state,fund,self.undefined_flags)
+                    .map_err(OutsideCurrent::BindReadSeries)?;
+                self.undefined_flags=cut.undefined_rflags;
+                result.charge(cut.used,cut.retired,cut.work);
+                result.series.logical_attempts+=cut.probes as u128;
+                result.series.index_queries+=cut.data.index_queries as u128;
+                result.series.indexed_words+=cut.data.indexed_words as u128;
+                result.series.owner_reads+=cut.data.owner_reads as u128;
+                let fault=match cut.stop {observe::Stop::Memory(f)=>Some(f),_=>None};
+                result.reads.windows+=1;
+                result.reads.attempts+=cut.data.owner_reads as u128;
+                result.reads.bytes+=8*(cut.data.owner_reads as u128-u128::from(fault.is_some()));
+                Ok(fault.map(|fault|TaskStop::Memory{rip:self.state.rip,fault}))
+            }
             Interval::Ranked(ranked)=>{
                 let cut=ranked.grant(fund);
                 self.state=cut.state;
@@ -356,7 +394,7 @@ impl<'a> UserTask<'a> {
             Tail::Code(Edge::Effect(m)) if read_window::automatic_root(*m)=>return Ok(None),
             Tail::Code(edge)=>*edge,
             Tail::Reads(end)=>return match end {
-                read_window::End::Next=>Ok(None),
+                read_window::End::Next|read_window::End::Series{..}=>Ok(None),
                 read_window::End::FileEnd=>Err(OutsideCurrent::FileEnd),
                 read_window::End::Decode(e)=>Err(OutsideCurrent::Decode(*e)),
                 read_window::End::Outside(e)=>Err(OutsideCurrent::PrepareReads(e.clone())),
