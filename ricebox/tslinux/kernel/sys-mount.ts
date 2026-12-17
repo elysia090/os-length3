@@ -6,7 +6,7 @@ import {CAP, MAY, capable, idOf, may, type UserNs} from './cred.ts';
 import {Description} from './fd.ts';
 import {Dir, E, FsError, MNT, Mount, Super, WALK, down, walk} from './fs.ts';
 import type {Entry, Found, Place} from './fs.ts';
-import {SPREAD_MASK, allowsMountFlags, applyMountAttributeChange, copy, mountAttributeChange, pivot, put, setSpread, take, tree} from './mount.ts';
+import {SPREAD_MASK, allowsMountFlags, applyMountAttributeChange, copy, mountAttributeChange, moveMount, pivot, put, setSpread, take, tree} from './mount.ts';
 import type {Space} from './mount.ts';
 import type {Calls, Proc} from './parts.ts';
 import {procfs} from './procfs.ts';
@@ -175,7 +175,7 @@ function mount(p: Proc, sourceAt: bigint, targetAt: bigint, kindAt: bigint, flag
     const from = walk(p, text(p, sourceAt) || fail(E.NOENT), p.fs.pwd);
     if (typeof from === 'number') return fail(from);
     if (!from.node) return fail(E.NOENT);
-    return moved(p, {mnt: from.mnt, node: from.node}, at, r);
+    return done(moveMount(p.ns.mnt, {mnt: from.mnt, node: from.node}, at, r));
   }
   // A file system mounted anew.
   const name = text(p, kindAt), kind = KINDS[name] ?? fail(E.NODEV);
@@ -198,30 +198,6 @@ function mount(p: Proc, sourceAt: bigint, targetAt: bigint, kindAt: bigint, flag
   return done(errno);
 }
 const done = (errno: number): number => (errno ? fail(errno) : 0);
-
-/**
- * A mount moved (mount(2)'s MS_MOVE, move_mount): `from`, a mount's root, onto `at`. One in the caller's namespace,
- * from a parent that is not shared, and not onto itself or under itself; or a copy open_tree made, put somewhere.
- */
-function moved(p: Proc, from: Place, at: Place, r: {parent: Dir; name: string}): number {
-  const old = from.mnt;
-  if (!mine(p, at.mnt)) fail(E.INVAL);
-  const attached = old.parent !== null;
-  if (attached ? !mine(p, old) : old.space !== null) fail(E.INVAL);
-  if (old.locked || from.node !== old.root) fail(E.INVAL);
-  if ((old.root instanceof Dir) !== (at.node instanceof Dir)) fail(E.INVAL);
-  if (attached && old.parent!.group) fail(E.INVAL);
-  if (at.mnt.group && tree(old).some((x) => x.unbindable)) fail(E.INVAL);
-  for (let up: Mount | null = at.mnt; up; up = up.parent) if (up === old) fail(E.LOOP);
-  if (attached) {
-    const over = old.point!.covered!;
-    over.splice(over.indexOf(old), 1);
-    if (!over.length) old.point!.covered = null;
-    old.parent!.children.delete(old);
-    old.parent = old.point = old.pointDir = null;
-  }
-  return done(put(old, at, r.parent, r.name));
-}
 
 /** What a call names by a descriptor and a path from it (the descriptor itself, with an empty path where `empty` allows): where it came to. */
 function fromFd(p: MountPathCaller, dirfd: bigint, address: bigint, follow: boolean, empty: boolean, how = 0): Found {
@@ -278,18 +254,10 @@ export const MOUNT_CALLS: Calls = {
     const fresh = walk(this, text(this, freshAt) || fail(E.NOENT), this.fs.pwd), old = typeof fresh === 'number' ? fail(fresh) : walk(this, text(this, oldAt) || fail(E.NOENT), this.fs.pwd);
     if (typeof fresh === 'number' || typeof old === 'number') return fail(typeof old === 'number' ? old : E.NOENT);
     if (!fresh.node || !old.node) return fail(E.NOENT);
-    const root = this.fs.root, to = {mnt: fresh.mnt, node: fresh.node};
-    done(pivot(root, to, {mnt: old.mnt, node: old.node}, old.parent, old.name));
-    // Everyone whose root, or the place it works, was the old root is at the new one.
-    const seen = new Set<object>();
-    for (const t of this.kernel.tasks.values()) {
-      const fs = t.fs;
-      if (seen.has(fs)) continue;
-      seen.add(fs);
-      if (fs.pwd.mnt === root.mnt && fs.pwd.node === root.node) fs.go(to);
-      if (fs.root.mnt === root.mnt && fs.root.node === root.node) fs.turn(to);
-    }
-    return 0;
+    const root = this.fs.root, caller = this;
+    // Read the task registry lazily, after the topology has been published.
+    function* liveFs() { for (const task of caller.kernel.tasks.values()) yield task.fs; }
+    return done(pivot(root, {mnt: fresh.mnt, node: fresh.node}, {mnt: old.mnt, node: old.node}, old.parent, old.name, liveFs()));
   },
   161(nameAt) { // chroot: its root a directory it may search, by one who may (CAP_SYS_CHROOT in its user namespace)
     const r = walk(this, text(this, nameAt) || fail(E.NOENT), this.fs.pwd);
@@ -326,7 +294,7 @@ export const MOUNT_CALLS: Calls = {
     if (!mayMount(this)) fail(E.PERM);
     const from = fromFd(this, fromFdNr, fromName, (flags & F_SYMLINKS) !== 0, (flags & F_EMPTY) !== 0);
     const to = fromFd(this, toFd, toName, (flags & T_SYMLINKS) !== 0, (flags & T_EMPTY) !== 0);
-    return moved(this, {mnt: from.mnt, node: from.node!}, topOf(to), to);
+    return done(moveMount(this.ns.mnt, {mnt: from.mnt, node: from.node!}, topOf(to), to));
   },
   442: mountSetattr,
 };
