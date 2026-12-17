@@ -431,7 +431,7 @@ export function attach(e: EngineExports, {realtimeMilliseconds = Date.now, priva
     pendingModule() {
       return new Uint8Array(memory.buffer, e.sods_loop_pointer() >>> 0, e.sods_loop_length() >>> 0).slice();
     },
-    async compilePending() {
+    async compilePending(check?: () => void) {
       collect();
       const owner=e.sods_owner(), request = e.sods_loop_request();
       if (request === 0n) return false;
@@ -450,10 +450,14 @@ export function attach(e: EngineExports, {realtimeMilliseconds = Date.now, priva
         compiled=ready.module;retained=ready.id;
       }
       if (e.sods_owner() !== owner || e.sods_loop_request() !== request) return false;
+      // A mapped owner may have revoked its executable generation during
+      // native compilation. A private reply must not bind after revocation.
+      check?.();
       if(retained && e.sods_retain_preparation?.(request,retained)!==1)learning!.refused();
       const scoped = e.sods_region_scoped_read && hasScopedRead(compiled);
       const region = new WebAssembly.Instance(compiled, { engine: { memory,
         read: scoped ? e.sods_region_scoped_read! : e.sods_region_read, stack:e.sods_region_stack } });
+      check?.();
       const slot = freeSlots.length ? freeSlots.pop()! : e.__indirect_function_table.grow(1);
       // Fill the owner-private slot first. Only successful, current Rust bind
       // makes it callable. Holding the immutable recipe never grants authority.

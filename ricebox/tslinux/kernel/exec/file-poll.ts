@@ -6,7 +6,7 @@ import {E,FsError} from '../fs.ts';
 import type {clocks} from '../clock.ts';
 import {unblockable} from '../signal-options.ts';
 import type {FileSignals} from './file-signals.ts';
-interface PollOwner {readonly fds:FdTable;readonly clocks:ReturnType<typeof clocks>;readonly signals:FileSignals;signalMask:bigint}
+interface PollOwner {readonly fds:FdTable;readonly clocks:ReturnType<typeof clocks>;readonly signals:FileSignals;readonly signal?:AbortSignal;signalMask:bigint}
 
 export async function pollFiles(owner:PollOwner,call:MappedSyscall,ms=Number(BigInt.asIntN(32,call.args[2]!))):Promise<bigint> {
   const [ptr,n]=call.args;
@@ -26,10 +26,11 @@ export async function pollFiles(owner:PollOwner,call:MappedSyscall,ms=Number(Big
     for(;;){
       if(owner.signals.interruptsWait())throw new FsError(E.INTR);
       const left=end-performance.now();if(left<=0)break;
-      await owner.signals.wait(ms<0?-1:Math.min(0x7ffffffe,Math.ceil(left)));
+      await owner.signals.wait(ms<0?-1:Math.min(0x7ffffffe,Math.ceil(left)),owner.signal);
     }
   }
   // Only publish each revents short; poll does not own the caller's fd/events.
+  owner.signal?.throwIfAborted();
   for(let i=0;i<bytes;i+=8) call.memory.copyOut(ptr+BigInt(i+6),entries.subarray(i+6,i+8));
   return BigInt(ready);
 }
@@ -50,7 +51,7 @@ export async function ppollFiles(owner:PollOwner,call:MappedSyscall) {
   catch(cause){interrupted=cause instanceof FsError&&cause.errno===E.INTR;throw cause;}
   finally{
     if(!interrupted)owner.signals.restoreMask();
-    if(when&&duration!==undefined){
+    if(when&&duration!==undefined&&!owner.signal?.aborted){
       const left=duration-(owner.clocks.read(1)!-begin),n=left>0n?left:0n,b=new Uint8Array(16),v=new DataView(b.buffer);
       v.setBigInt64(0,n/1000000000n,true);v.setBigInt64(8,n%1000000000n,true);
       // Linux returns the poll result even if copying remaining time fails.

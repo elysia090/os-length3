@@ -21,14 +21,24 @@ export async function openMapped(compiler: CompilerInput,options: {readTsc?: () 
     if(!(space?.memory instanceof WebAssembly.Memory)||(['find','permits','beginRead','beginWrite'] as const).some(name=>typeof space[name]!=='function'))throw new TypeError('invalid mapped address space');
     const engine=instantiate(module,()=>{throw new Error('external OS must receive all process services');});
     stats.instances++;
-    engine.mapped(space,entry!,stack!,(name,n)=>{stats[name]+=n;});
-    let active=true,lastBindings=0n,lastBuilds=0,closed=false;
+    let active=true,lastBindings=0n,lastBuilds=0,closed=false,closing=false;
+    let retirementError: {cause:unknown}|undefined;
     function account() {
       const work=engine.work();
       const builds=engine.resources().compilations;stats.compilations+=builds-lastBuilds;lastBuilds=builds;
       stats.links+=Number(work.regionBindings-lastBindings);lastBindings=work.regionBindings;
     }
-    function dispose() {if(!closed){account();engine.discard();active=false;closed=true;}}
+    function dispose() {
+      if(retirementError)throw retirementError.cause;
+      if(closed)return;
+      if(closing)throw new Error('mapped process retirement is in progress');
+      active=false;closing=true;
+      try {
+        try {account();} finally {engine.discard();}
+        closed=true;
+      }catch(cause){retirementError={cause};throw cause;}
+      finally{closing=false;}
+    }
     function live(){if(!active)throw new Error('mapped process owner is retired');}
     function enter(state: MappedContext) {
       live();word(state?.pc,'context pc');
@@ -36,15 +46,18 @@ export async function openMapped(compiler: CompilerInput,options: {readTsc?: () 
       if(!grant||typeof grant.window!=='function'||space.generation!==g)throw new RangeError('context entry lacks a current executable grant');
       engine.enter(state);
     }
+    function advance(): MappedStop {
+      try{return next();}catch(error){dispose();throw error;}
+    }
     function next(): MappedStop {
       live();
       const stop=engine.run(budget);account();
       if(stop.code===10) {
-        const call=engine.syscall(next),check=call.memory.check;
+        const call=engine.syscall(advance),check=call.memory.check;
         return Object.freeze({...call,stackPointer:engine.register(4),
           context(result: bigint){check();word(BigInt.asUintN(64,result),'syscall result');const s=engine.context();const gpr=[...s.gpr];gpr[0]=BigInt.asUintN(64,result);return Object.freeze({...s,gpr:Object.freeze(gpr)});},
-          enter(state: MappedContext){check();enter(state);return next();},
-          discard(){check();dispose();},
+          enter(state: MappedContext){check();enter(state);return advance();},
+          discard(){if(active)check();dispose();},
           exit(code: number){check();const result=call.exit(code);dispose();return result;}
         });
       }
@@ -52,28 +65,31 @@ export async function openMapped(compiler: CompilerInput,options: {readTsc?: () 
       if(stop.code===0||stop.code===6) {
         let current=true;
         const check=()=>{live();if(!current)throw new Error('mapped stop already consumed');};
-        const discard=()=>{check();current=false;dispose();};
+        const discard=()=>{if(active)check();current=false;dispose();};
         if(stop.code===6) {
           const generation=space.generation;
+          const checkGeneration=()=>{if(space.generation!==generation)throw new Error('execute generation changed during compilation request');};
           return Object.freeze({kind:'need-code',pc:stop.pc,discard,async resume(){
             check();current=false;
             try {
-              if(space.generation!==generation)throw new Error('execute generation changed during compilation request');
-              await engine.compilePending();
-              if(space.generation!==generation)throw new Error('execute generation changed during compilation request');
-              return next();
+              checkGeneration();
+              await engine.compilePending(checkGeneration);
+              checkGeneration();
+              return advance();
             }catch(error){dispose();throw error;}
           }});
         }
         return Object.freeze({kind:'timeslice',pc:stop.pc,discard,
           context(){check();return engine.context();},
-          enter(state: MappedContext){check();enter(state);current=false;return next();},
-          resume(){check();current=false;return next();}
+          enter(state: MappedContext){check();enter(state);current=false;return advance();},
+          resume(){check();current=false;return advance();}
         });
       }
       dispose();throw new WebAssembly.RuntimeError(`mapped execution stopped (${stop.code}) at 0x${stop.pc.toString(16)}`);
     }
-    try{return next();}catch(error){dispose();throw error;}
+    try {engine.mapped(space,entry!,stack!,(name,n)=>{stats[name]+=n;});}
+    catch(error){dispose();throw error;}
+    return advance();
   };
   return Object.assign(create,{cacheStats:()=>Object.freeze({...stats})});
 }

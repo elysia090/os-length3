@@ -29,7 +29,9 @@ export interface MappedSyscall {
   context(result:bigint):MappedContext;
   /** Consume the stop and enter this user context through its current RX grant. */
   enter(state:MappedContext):MappedStop;
-  /** Consume a terminated task's stop without manufacturing a normal exit. */
+  /** Consume a terminated task's stop without manufacturing a normal exit.
+   * Cleanup is a no-op after confirmed CPU retirement; a stale stop cannot
+   * discard a live successor. */
   discard():void;
   resume(result: bigint, change?: {fsBase?: bigint}): MappedStop;
   exit(code: number): {readonly kind:'exit'; readonly status:number};

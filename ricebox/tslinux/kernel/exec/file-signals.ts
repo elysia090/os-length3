@@ -10,7 +10,7 @@ import {onUserAlt,signalFrame,returnSignalFrame} from './user-signal-frame.ts';
 import type {MappedUserMemory} from '../mapped-vm.ts';
 import type {MappedContext,MappedStop} from '../../../sods/userspace.mjs';
 
-type Stop=Extract<MappedStop,{kind:'syscall'|'timeslice'}>;
+type Stop=Pick<Extract<MappedStop,{kind:'syscall'|'timeslice'}>,'discard'|'enter'>;
 interface Owner {readonly tid:number;readonly pgid:number;readonly sid:number;readonly cred:Cred;readonly actions:Map<number,SigAction>;signalMask:bigint;altstack:AltStack}
 const groups=new WeakMap<PidNs,Map<number,FileSignals>>();
 const stops=bit(SIG.STOP)|bit(SIG.TSTP)|bit(SIG.TTIN)|bit(SIG.TTOU);
@@ -56,16 +56,20 @@ export class FileSignals {
     }
   }
   notify(){for(const finish of this.#listeners)finish();}
-  async wait(ms:number):Promise<void>{
+  async wait(ms:number, signal?:AbortSignal):Promise<void>{
+    signal?.throwIfAborted();
     if(this.ready&&!this.stopped)return;
-    return new Promise<void>(done=>{
+    return new Promise<void>((done,reject)=>{
       let timer:ReturnType<typeof setTimeout>|undefined;
-      const finish=()=>{
+      const cleanup=()=>{
         this.#listeners.delete(finish);
         if(timer!==undefined)clearTimeout(timer);
-        done();
+        signal?.removeEventListener('abort',cancel);
       };
+      const finish=()=>{cleanup();done();};
+      const cancel=()=>{cleanup();reject(signal!.reason);};
       this.#listeners.add(finish);
+      signal?.addEventListener('abort',cancel,{once:true});
       if(ms>=0)timer=setTimeout(finish,ms);
     });
   }
@@ -105,11 +109,13 @@ export class FileSignals {
     (nr===62?dest.process:dest.thread).add(sig,info);
     if(!blocked)dest.notify();
   }
-  async deliver(ticket:Stop,memory:()=>MappedUserMemory,context:()=>MappedContext,normal:()=>MappedStop):Promise<MappedStop|number>{
+  async deliver(ticket:Stop,memory:()=>MappedUserMemory,context:()=>MappedContext,normal:()=>MappedStop,
+      signal?:AbortSignal):Promise<MappedStop|number>{
     const own=this.owner;
     for(;;) {
+      signal?.throwIfAborted();
       if(this.killed){ticket.discard();return this.killed;}
-      if(this.stopped){await this.wait(-1);continue;}
+      if(this.stopped){await this.wait(-1,signal);continue;}
       const next=nextPending(this.thread,this.process,own.signalMask);
       if(!next){this.restoreMask();return normal();}
       const {sig,info}=next,a=actionOf(own,sig);

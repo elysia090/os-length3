@@ -3,9 +3,9 @@
 // performs its own relocations and initializes its actual PT_TLS block.
 import type {MappedCpu, MappedContext} from '../sods/userspace.mjs';
 import {fileSyscall, type FileOwner} from './file-process.ts';
-import {ROOT, shownIn, type Cred} from './kernel/cred.ts';
+import {MAY, ROOT, may, shownIn, type Cred} from './kernel/cred.ts';
 import type {FdTable} from './kernel/fd.ts';
-import {E, FsError, type Vfs} from './kernel/fs.ts';
+import {Dir, E, FsError, walk, type Place, type Vfs} from './kernel/fs.ts';
 import {planDynamicExec, planStaticMappedExec} from './kernel/exec/dynamic-plan.ts';
 import type {MappedLibraries} from './kernel/mapped-libraries.ts';
 import type {ExecutableSource} from './kernel/executable-source.ts';
@@ -20,6 +20,7 @@ import {Fs, PidNs, Uts, number, unameBytes} from './kernel/space.ts';
 import {limitAt,resourceLimits,setLimit} from './kernel/resource-limits.ts';
 import {pollFiles,ppollFiles,checkedCopyOut} from './kernel/exec/file-poll.ts';
 import {FileSignals} from './kernel/exec/file-signals.ts';
+import {MappedTaskStops} from './kernel/exec/mapped-task-stop.ts';
 import {SIG} from './kernel/signal-queue.ts';
 import {threadFs} from './kernel/thread-fs.ts';
 import {regularPathCall} from './kernel/regular-path.ts';
@@ -33,6 +34,10 @@ interface ProcessInput {
   readonly vfs: Vfs; readonly mnt: Space; readonly fds: FdTable; readonly cred?: Cred;
   readonly pids?: PidNs; // optional common root namespace for concurrently running file processes
   readonly path: string; readonly argv: readonly string[]; readonly env?: readonly string[];
+  readonly cwd?: string;
+  readonly signal?: AbortSignal;
+  /** Maximum guest work in one CPU turn. A host operation is not paid again on resume. */
+  readonly budget?: number;
 }
 /** Only a source-linked launch may enter here. Even an empty DSO catalogue
  * must be deliberately issued by the same VFS that owns the initial objects. */
@@ -55,6 +60,7 @@ class FileProcess implements FileOwner {
   readonly clocks = clocks();
   readonly limits=resourceLimits();
   readonly signals:FileSignals;
+  readonly signal?:AbortSignal;
   readonly actions = new Map<number,SigAction>();
   signalMask = 0n;
   altstack:AltStack = {sp:0n,size:0n,flags:2};
@@ -63,13 +69,26 @@ class FileProcess implements FileOwner {
   state: 'live' | 'zombie' = 'live';
   memory: ReturnType<typeof MappedVm.allocate> | null = null;
   get root() { return this.fs.root; }
-  constructor({vfs, mnt, fds, cred = ROOT, pids = new PidNs(null,cred.ns)}: ProcessInput) {
+  constructor({vfs, mnt, fds, cred = ROOT, pids = new PidNs(null,cred.ns), cwd, signal}: ProcessInput) {
     if (vfs.mount.space !== mnt) throw new TypeError('process mount namespace does not own the executable tree');
     if (pids.parent || pids.owner!==cred.ns || pids.ended) throw new TypeError('unsupported file-process PID namespace');
+    this.signal=signal && AbortSignal.any([signal]);
+    this.signal?.throwIfAborted();
+    const root=vfs.who.root;
+    let pwd:Place=root;
+    if(cwd!==undefined){
+      const at=walk({root,cred},cwd,root);
+      if(typeof at==='number')throw new FsError(at);
+      if(!at.node)throw new FsError(E.NOENT);
+      if(!(at.node instanceof Dir))throw new FsError(E.NOTDIR);
+      if(!may(cred,at.node,MAY.EXEC))throw new FsError(E.ACCES);
+      pwd={mnt:at.mnt,node:at.node};
+    }
+    this.signal?.throwIfAborted();
     this.kernel = {vfs, executionEpoch: Object.freeze({})};
     this.cred=cred; this.ns={mnt,uts:new Uts(cred.ns)}; this.tid=number(pids)[0]!; this.pgid=this.sid=this.tid; this.signals=new FileSignals(this,pids);
     this.fds=fds.fork(); this.limits[7]=[BigInt(this.fds.limit),BigInt(Math.max(this.fds.limit,Number(this.limits[7]![1])))];
-    this.fs=new Fs(vfs.who.root);
+    this.fs=new Fs(root,pwd);
   }
   readIdentity() {
     const {memory,state} = this;
@@ -99,6 +118,8 @@ class FileProcess implements FileOwner {
 // Keep full wait status at the OS boundary. The older file-command entry
 // deliberately presents the shell's numeric status for its caller.
 const shellStatus=(raw:number)=>raw&127 ? 128+(raw&127) : raw>>>8;
+// Inability to retire a CPU leaves its exact backing owned by the failure.
+const failedRetirements=new WeakMap<Error,{task:MappedTaskStops;owner:FileProcess}>();
 export async function runMappedFiles(cpu: MappedCpu, input: MappedFileInput): Promise<number> {
   return shellStatus(await waitMappedFiles(cpu,input));
 }
@@ -120,6 +141,7 @@ export async function waitStaticMappedFiles(cpu: MappedCpu, input: StaticMappedF
 async function runInitial(cpu: MappedCpu, input: ProcessInput,
     prepare: (owner: FileProcess, path: string) => ReturnType<typeof planDynamicExec> | ReturnType<typeof planStaticMappedExec>): Promise<number> {
   const owner = new FileProcess(input);
+  let task:MappedTaskStops|undefined;
   try {
     const {path} = input, argv = [...input.argv], env = [...input.env ?? []];
     if (!argv.length) argv.push('');
@@ -127,7 +149,8 @@ async function runInitial(cpu: MappedCpu, input: ProcessInput,
     const dynamic = 'interpreter' in plan ? plan : undefined;
     const interpreter = dynamic?.interpreter;
     const interpreterPermissions=interpreter ? captureExecPermissions(interpreter.source) : () => {};
-    const verify = () => { plan.check(); identity.check(false); interpreterPermissions(); };
+    const verify = () => { owner.signal?.throwIfAborted(); plan.check(); identity.check(false);
+      interpreterPermissions(); owner.signal?.throwIfAborted(); };
     const stack=mappedStack({imageEnd:(interpreter ?? plan.main).end,...plan.aux},argv,env,path,identity.cred);
     if (stack.mapBase >= MAPPED_VM_LIMIT) throw new FsError(E.NOMEM);
     const staged=MappedVm.stage({vfs:owner.kernel.vfs,base:stack.mapBase,pages:stack.mapBase/WASM_PAGE,libraries:dynamic?.libraries,
@@ -148,10 +171,12 @@ async function runInitial(cpu: MappedCpu, input: ProcessInput,
     // A syscall may grow the Wasm memory and replace its backing buffer.
     // Capture a short-lived kernel copy lease only at the actual signal frame.
     const user=()=>vm.userMemory(owner);
-    let state=cpu(vm.code,{entry,stack:sp}), yieldAfter=performance.now()+8;
+    const stops=task=new MappedTaskStops(cpu,vm.code,{entry,stack:sp,budget:input.budget},()=>vm.checkTaskOwner(owner),owner.signal);
+    let state=stops.start(), yieldAfter=performance.now()+8;
     while (state.kind !== 'exit') {
-      if (signals.killed){state.discard();return signals.killed;}
-      if (state.kind === 'need-code') { state=await state.resume(); continue; }
+      owner.signal?.throwIfAborted();
+      if (signals.killed){stops.retire();return signals.killed;}
+      if (state.kind === 'need-code') { state=await stops.supply(state); continue; }
       if (state.kind === 'timeslice') {
         const slice=state;
         // Registered peers and timers need real host turns, including a peer
@@ -159,17 +184,18 @@ async function runInitial(cpu: MappedCpu, input: ProcessInput,
         if(signals.peers>1||performance.now()>=yieldAfter){
           await new Promise<void>(done=>setTimeout(done,0));yieldAfter=performance.now()+8;
         }
-        if(!signals.ready){state=slice.resume();continue;}
-        const next=await signals.deliver(slice,user,()=>slice.context(),()=>slice.resume());
+        if(!signals.ready){state=stops.next(slice);continue;}
+        const next=await signals.deliver({discard:()=>stops.retire(slice),enter:s=>stops.redirect(slice,s)},
+          user,()=>slice.context(),()=>stops.next(slice),owner.signal);
         if(typeof next==='number')return next;state=next;continue;
       }
       const call=state, nr=Number(BigInt.asIntN(32,call.number)), a=call.args;
-      if (nr===60 || nr===231) { state=call.exit(Number(a[0]&255n)); continue; }
+      if (nr===60 || nr===231) { state=stops.exit(call,Number(a[0]&255n)); continue; }
       let result: bigint, fsBase: bigint|undefined, restored:MappedContext|undefined;
       try {
         if(nr===15) {
           try {restored=signals.restore(user(),call.context(0n));}
-          catch(cause){if(!(cause instanceof FsError)||cause.errno!==E.FAULT)throw cause;call.discard();return SIG.SEGV;}
+          catch(cause){if(!(cause instanceof FsError)||cause.errno!==E.FAULT)throw cause;stops.retire(call);return SIG.SEGV;}
           result=0n;
         } else if(nr===62||nr===200||nr===234)result=signals.send(nr,a);
         else if(nr===127){
@@ -291,13 +317,21 @@ async function runInitial(cpu: MappedCpu, input: ProcessInput,
           fsBase=threadFs(a[0],a[1],BigInt(MAPPED_VM_LIMIT),()=>call.fsBase,(ptr,b)=>checkedCopyOut(call,ptr,b));
           result=0n;
         } else result=fileSyscall(owner,call);
-      } catch (cause) { if (!(cause instanceof FsError)) throw cause; result=-BigInt(cause.errno); }
-      const normal=()=>restored?call.enter(restored):call.resume(result,{fsBase});
+      } catch (cause) { owner.signal?.throwIfAborted(); if (!(cause instanceof FsError)) throw cause; result=-BigInt(cause.errno); }
+      const normal=()=>restored?stops.redirect(call,restored):stops.reply(call,result,fsBase);
       if(!signals.ready){state=normal();continue;}
       const saved=()=>{const s=restored??call.context(result);return fsBase===undefined?s:{...s,fsBase};};
-      const next=await signals.deliver(call,user,saved,normal);
+      const next=await signals.deliver({discard:()=>stops.retire(call),enter:s=>stops.redirect(call,s)},
+        user,saved,normal,owner.signal);
       if(typeof next==='number')return next;state=next;
     }
     return state.status<<8;
-  } finally { owner.close(); }
+  } finally {
+    if(task)try {task.retire();}
+    catch(cause){
+      const error=new Error('Mapped task retirement was not confirmed; its owners were retained',{cause});
+      failedRetirements.set(error,{task,owner});throw error;
+    }
+    owner.close();
+  }
 }
