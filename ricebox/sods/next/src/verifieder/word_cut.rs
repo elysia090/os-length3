@@ -25,7 +25,6 @@ pub struct Checked<'a> {
     pub(crate) pcs:Vec<u64>,
     pub(crate) module:WordModule,
     pub(crate) first_xmm:Vec<usize>,
-    pub(crate) first_undefined_flags:Option<u64>,
     pub(crate) terms:usize,
     // For each output lane, retain the exact opaque source if it is
     // a direct XMM copy. Everything else is scalar-known.
@@ -71,5 +70,5 @@ pub fn verify<'a>(image:&'a Image,pc:u64,n:usize,candidate:&[u8],limits:Limits)-
         }
     }
     Ok(Checked{origin:image,pcs:source.pcs,module,first_xmm:source.first_xmm,
-        first_undefined_flags:source.first_undefined_flags,terms:source.terms,xmm_copies,code:candidate.into()})
+        terms:source.terms,xmm_copies,code:candidate.into()})
 }

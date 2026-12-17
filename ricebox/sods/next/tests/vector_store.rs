@@ -68,7 +68,7 @@ use sods_verifieder::{
     compiler::{compile,elf::Image,x86},
     execution::{
         initial_stack::{AuxInputs,Request},
-        linux_thread::{Tid,UserTask},
+        linux_thread::{TaskState,Tid,UserTask},
         memory::{Access,Memory},
         x86::{FrontierGrantError,FrontierStop,State,XmmBank,XmmValue},
     },
@@ -119,12 +119,12 @@ fn checked_store_publishes_both_words_together_and_only_when_funded() {
         assert!(us.attach_xmm(payload));
         let zero=us.grant_frontier(&check,0).unwrap();
         assert_eq!((zero.used,zero.retired,zero.written_bytes,zero.stop),(0,0,0,FrontierStop::Budget));
-        assert_eq!(us.state(),&start);
+        assert_eq!(us.state(),start);
         assert_eq!(us.memory().read::<24>(address-4).unwrap(),[0xa5;24]);
         let cut=us.grant_frontier(&check, u64::MAX).unwrap();
         assert_eq!((cut.used,cut.retired,cut.read_bytes,cut.written_bytes,cut.stop),(1,1,0,16,FrontierStop::Continue));
         assert_eq!(cut.undefined_rflags,0);
-        assert_eq!(us.state(), &State{rip:ENTRY+4,..start});
+        assert_eq!(us.state(), TaskState{rip:ENTRY+4,..start});
         let mut want=[0xa5;24];
         want[4..12].copy_from_slice(&LOW.to_le_bytes());
         want[12..20].copy_from_slice(&HIGH.to_le_bytes());
@@ -150,7 +150,7 @@ fn checked_first_denied_byte_wins_over_opaque_data_and_preserves_every_prior_byt
             assert_eq!((cut.used,cut.retired,cut.read_bytes,cut.written_bytes),(1,0,0,0));
             let FrontierStop::Memory(fault)=cut.stop else {panic!("expected memory fault: {:?}",cut.stop)};
             assert_eq!((fault.address,fault.access),(first_denied,Access::Write));
-            assert_eq!(us.state(),&start);
+            assert_eq!(us.state(),start);
             assert_eq!(us.xmm().word(1),Some(high));
             assert_eq!(us.memory().read::<32>(END-32).unwrap(),[0xa5;32]);
         }
@@ -172,7 +172,7 @@ fn unavailable_and_unresolved_banks_never_publish_a_partial_legal_store() {
             let stop=us.grant_frontier(&check,1).unwrap_err();
             assert_eq!(stop,if has_bank {FrontierGrantError::UnresolvedXmm{word:1}}
                 else {FrontierGrantError::OutsideXmmBank{rip:ENTRY}});
-            assert_eq!(us.state(),&start);
+            assert_eq!(us.state(),start);
             assert_eq!(us.memory().read::<24>(address-4).unwrap(),[0xa5;24]);
             assert_eq!(us.xmm().word(1),has_bank.then_some(XmmValue::Origin(1)));
         }
@@ -193,7 +193,7 @@ fn byte_immediate_does_not_claim_the_adjacent_denied_page_or_need_a_vector_bank(
     let before=owned.state().clone();
     let cut=owned.grant_frontier(&permit,1).unwrap();
     assert_eq!((cut.used,cut.retired,cut.written_bytes),(1,1,1));
-    assert_eq!(owned.state(),&State{rip:ENTRY+4,..before});
+    assert_eq!(owned.state(),TaskState{rip:ENTRY+4,..before});
     assert_eq!(owned.memory().read::<4>(END-4).unwrap(),[0xa5,0xa5,0xa5,0x81]);
 
     // Do not reinterpret a legacy high-byte destination as a low GPR.

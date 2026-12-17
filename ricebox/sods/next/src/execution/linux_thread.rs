@@ -127,7 +127,7 @@ use crate::{
 };
 use super::{Execution,ExecutionError,Scope,Stop,Ticket,Work,initial_stack::Request,
     memory::{Fault,MapError,Memory},
-    x86::{Cut,FrontierCut,FrontierGrantError,State,WordBindError,XmmBank,bind_word_with_xmm,grant_frontier_with_owner}};
+    x86::{Cut,FrontierCut,FrontierGrantError,State,WordBindError,XmmBank,bind_word_with_flags,grant_frontier_with_owner}};
 
 /// Signed Linux x86-64 syscall number and exact captured argument words.
 /// The sole authentication is the existing Execution request ticket.
@@ -189,10 +189,37 @@ impl SyscallAck {
     }
 }
 
+/// A flags word is observable only through its proven bits.
+#[derive(Clone,Copy,Debug,PartialEq,Eq)]
+pub struct FlagFacts {
+    bits:u64,
+    known:u64,
+}
+
+impl FlagFacts {
+    pub fn known(&self)->u64 {self.known}
+    pub fn read(&self,mask:u64)->Option<u64> {
+        (mask&!self.known==0).then(|| self.bits&mask)
+    }
+}
+
+#[derive(Clone,Copy,Debug,PartialEq,Eq)]
+pub struct TaskState {
+    pub rip:u64,
+    pub gpr:[u64;WORDS],
+    pub rflags:FlagFacts,
+}
+
+impl TaskState {
+    pub fn exact(&self)->Option<State> {
+        Some(State{rip:self.rip,gpr:self.gpr,rflags:self.rflags.read(u64::MAX)?})
+    }
+}
+
 #[derive(Clone,Copy,Debug,PartialEq,Eq)]
 pub enum SyscallError {
     WrongOwner, WrongRip{expected:u64,actual:u64}, WrongEffect,
-    OutsideFlags, OutsideReturnAddress{rip:u64}, Ticket,
+    OutsideFlags, UnknownFlags{missing:u64}, OutsideReturnAddress{rip:u64}, Ticket,
     Unsupported(Outside), Execution(ExecutionError),
     NoProcess, OutputDescriptor { fd:i32 }, ZeroWrite,
     OutputLimit { count:u64, remaining:usize }, OutputCapacity,
@@ -237,6 +264,7 @@ impl Resolution<'_> {
 pub struct UserTask<'a> {
     memory:Memory<'a>,
     state:State,
+    undefined_flags:u64,
     xmm:XmmBank,
     thread:Thread,
     life:Life,
@@ -262,11 +290,18 @@ impl<'a> UserTask<'a> {
     }
 
     pub fn from_live(memory:Memory<'a>,state:State,tid:Tid)->Self {
-        Self{memory,state,xmm:XmmBank::Unavailable,thread:Thread::new(tid),
+        Self{memory,state,undefined_flags:0,xmm:XmmBank::Unavailable,thread:Thread::new(tid),
             life:Life::Running,current:Current::Unavailable,output_left:None}
     }
 
-    pub fn state(&self)->&State {&self.state}
+    fn flag_facts(&self)->FlagFacts {
+        let known=!self.undefined_flags;
+        FlagFacts{bits:self.state.rflags&known,known}
+    }
+
+    pub fn state(&self)->TaskState {
+        TaskState{rip:self.state.rip,gpr:self.state.gpr,rflags:self.flag_facts()}
+    }
     pub fn thread_state(&self)->ThreadState {self.thread.state()}
     pub fn memory(&self)->&Memory<'a> {&self.memory}
 
@@ -283,18 +318,18 @@ impl<'a> UserTask<'a> {
 
     pub fn grant_words(
         &mut self,checked:&crate::verifieder::word_cut::Checked<'a>,fund:u64,
-    )->Result<Cut,WordBindError> {
+    )->Result<Cut<TaskState>,WordBindError> {
         match self.life {
             Life::Waiting(_)=>return Err(WordBindError::RequestPending),
             Life::Exited(status)=>return Err(WordBindError::TaskExited{status}),
             Life::Running=>{},
         }
-        let mut run=bind_word_with_xmm(checked,&self.memory,&self.state,self.xmm.clone())?;
+        let mut run=bind_word_with_flags(checked,&self.memory,&self.state,self.xmm.clone(),self.undefined_flags)?;
         let cut=run.grant(fund);
         self.state=cut.state.clone();
+        self.undefined_flags=cut.undefined_rflags;
         self.xmm=run.xmm().clone();
-        if cut.undefined_rflags!=0 {self.current=Current::Unavailable;}
-        Ok(cut)
+        Ok(cut.project(self.state()))
     }
 
     pub fn grant_frontier(&mut self,checked:&Checked<'_>,fund:u64)->Result<FrontierCut,FrontierGrantError> {
@@ -303,15 +338,24 @@ impl<'a> UserTask<'a> {
             Life::Exited(status)=>return Err(FrontierGrantError::TaskExited{status}),
             Life::Running=>{},
         }
-        let cut=grant_frontier_with_owner(checked,&mut self.memory,&mut self.state,fund,&self.xmm,Some(self.thread.state().fs_base))?;
-        if cut.undefined_rflags!=0 {self.current=Current::Unavailable;}
+        let cut=grant_frontier_with_owner(checked,&mut self.memory,&mut self.state,fund,
+            &self.xmm,Some(self.thread.state().fs_base),self.undefined_flags)?;
+        if cut.retired!=0 {
+            self.undefined_flags=cut.undefined_rflags;
+            if self.undefined_flags!=0 {self.current=Current::Unavailable;}
+        }
         Ok(cut)
     }
 
     pub fn live_mut(&mut self)->Option<(&mut Memory<'a>,&mut State)> {
-        if !matches!(self.life,Life::Running) {return None;}
+        if !matches!(self.life,Life::Running) || self.undefined_flags!=0 {return None;}
         self.current=Current::Unavailable;
         Some((&mut self.memory,&mut self.state))
+    }
+
+    fn saved_flags(&self)->Result<u64,SyscallError> {
+        self.flag_facts().read(u64::MAX)
+            .ok_or(SyscallError::UnknownFlags{missing:self.undefined_flags})
     }
 
     /// Fuel first. Capture one authenticated core request and withhold
@@ -332,12 +376,13 @@ impl<'a> UserTask<'a> {
         // traps and privilege transitions. The supported preserved flags
         // are the ordinary arithmetic flags plus IF and DF.
         const USER_FLAGS:u64=0xed7;
-        if self.state.rflags&!USER_FLAGS!=0 || self.state.rflags&2==0 {
+        let saved_flags=self.saved_flags()?;
+        if saved_flags&!USER_FLAGS!=0 || saved_flags&2==0 {
             return Err(SyscallError::OutsideFlags);
         }
         let mut input=[0;REQUEST_WORDS];
         input[..WORDS].copy_from_slice(&self.state.gpr);
-        input[SAVED_FLAGS]=self.state.rflags;
+        input[SAVED_FLAGS]=saved_flags;
         let mut work=Work::default();
         let scope=Scope{plan};
         let save=&scope.plan.inspect().trees[0].nodes[1];

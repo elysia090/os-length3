@@ -8,12 +8,11 @@ use super::{Life,SyscallError,TaskCut,TaskStop,UserTask,Work};
 
 #[derive(Clone,Debug,PartialEq,Eq)]
 pub enum OutsideCurrent {
-    /// No admitted startup state, or external mutation/undefined flags.
+    /// No admitted startup state or external mutation.
     EntryKnowledge,
     Code(RangeError),
     Decode(DecodeError),
     OtherEffect,
-    UndefinedFlags,
     FileEnd,
     PrepareWords(word_cut::Error),
     CheckWords(verifieder::word_cut::Error),
@@ -76,9 +75,6 @@ impl<'a> Cover<'a> {
             cost.wasm_bytes=bytes.len();
             let checked=verifieder::word_cut::verify(image,start,n,&bytes,limits)
                 .map_err(|e|(start,OutsideCurrent::CheckWords(e)))?;
-            if let Some(pc)=checked.first_undefined_flags {
-                return Err((pc,OutsideCurrent::UndefinedFlags));
-            }
             cost.spans=checked.module.spans().len();
             cost.terms=checked.terms;
             Some(checked)
@@ -147,11 +143,12 @@ impl<'a> UserTask<'a> {
         let reason=match cover.edge {
             Edge::Decode(e)=>OutsideCurrent::Decode(e),
             Edge::OtherEffect=>OutsideCurrent::OtherEffect,
-            Edge::UndefinedFlags=>OutsideCurrent::UndefinedFlags,
             Edge::FileEnd=>OutsideCurrent::FileEnd,
             Edge::Syscall(m)=>{
                 let remaining=fuel-result.used;
                 let offered=(|| {
+                    // R11 would disclose the exact pre-call flags word.
+                    self.saved_flags().map_err(OutsideCurrent::BindSyscall)?;
                     let n=(m.next_rip-rip) as usize;
                     let cost=result.preparation.syscall.insert(PreparedSyscall{source_bytes:n,wasm_bytes:0});
                     let source=x86::frontier_source(m).map_err(OutsideCurrent::PrepareSyscall)?;

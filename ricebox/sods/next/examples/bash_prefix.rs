@@ -854,14 +854,14 @@ fn grant_linux(image:&Image,guest:&mut UserTask<'_>,totals:&mut Totals)
     totals.account(request.used,request.retired);
     let TaskStop::Offer(offer)=request.stop else {return Err("missing owner offer".into());};
     assert_eq!((request.used,request.retired),(1,0));
-    assert_eq!(guest.state(),&saved);
+    assert_eq!(guest.state(),saved);
     assert_eq!(guest.thread_state(),thread);
     let ack=guest.ack_syscall(&offer).map_err(|e|format!("request ack: {e:?}"))?;
     totals.account(ack.used,ack.retired);
     assert_eq!((ack.used,ack.retired),(0,1));
     let next=guest.state();
     assert_eq!((next.rip,next.gpr[0],next.gpr[1],next.gpr[11],next.rflags),
-        (permit.meaning().next_rip,ack.reply().unwrap() as u64,permit.meaning().next_rip,saved.rflags,saved.rflags));
+        (permit.meaning().next_rip,ack.reply().unwrap() as u64,permit.meaning().next_rip,saved.rflags.read(u64::MAX).ok_or("unknown syscall flags")?,saved.rflags));
     println!("AUTHORIZED LINUX REQUEST pc={:#x} next={:#x} number={} reply={} fsBase={:#x} clearTid={:#x} grant={}/{} ack={}/{}",
         saved.rip,next.rip,offer.number(),ack.reply().unwrap(),ack.thread.fs_base,ack.thread.clear_child_tid,
         request.used,request.retired,ack.used,ack.retired);

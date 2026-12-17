@@ -2,7 +2,7 @@
 use std::sync::Arc;
 
 use crate::{
-    compiler::x86::{ADD_FLAG, AF, Arithmetic, FRONTIER_ADDRESS, FRONTIER_READ, FRONTIER_VALUE, Image, LOGICAL_FLAG, SystemEffect,
+    compiler::x86::{ADD_FLAG, Arithmetic, FRONTIER_ADDRESS, FRONTIER_READ, FRONTIER_VALUE, Image, LOGICAL_FLAG, SystemEffect,
         Width, WORDS, WORDS_WITH_FLAGS, WORDS_WITH_FRONTIER, XMM_WORDS, arithmetic_flags, frontier_words, logical_flags},
     model::Cursor,
     verifieder::{frontier::Checked as Frontier, x86::VerifiedImage},
@@ -36,8 +36,8 @@ pub enum Boundary {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Cut {
-    pub state: State,
+pub struct Cut<S=State> {
+    pub state: S,
     pub used: u64,
     pub retired: u64,
     pub total_used: u128,
@@ -45,6 +45,14 @@ pub struct Cut {
     pub boundary: Boundary,
     pub work: Work,
     pub undefined_rflags: u64,
+}
+
+impl<S> Cut<S> {
+    pub(super) fn project<T>(self, state: T) -> Cut<T> {
+        Cut{state,used:self.used,retired:self.retired,total_used:self.total_used,
+            total_retired:self.total_retired,boundary:self.boundary,work:self.work,
+            undefined_rflags:self.undefined_rflags}
+    }
 }
 
 pub struct Run {
@@ -100,6 +108,7 @@ pub enum FrontierGrantError {
     WrongCodeOwner,
     WrongRip { expected:u64, actual:u64 },
     OutsideDebugOrAlignmentProfile,
+    UnknownFlags{missing:u64},
     RequestRequiresOwner,
     TaskExited{status:u8},
     OutsideXmmBank{rip:u64},
@@ -138,11 +147,12 @@ pub struct FrontierCut {
 pub fn grant_frontier(
     checked:&Frontier, memory:&mut Memory<'_>, state:&mut State, fund:u64,
 )->Result<FrontierCut,FrontierGrantError> {
-    grant_frontier_with_owner(checked,memory,state,fund,&XmmBank::Unavailable,None)
+    grant_frontier_with_owner(checked,memory,state,fund,&XmmBank::Unavailable,None,0)
 }
 
 pub(super) fn grant_frontier_with_owner(
-    checked:&Frontier,memory:&mut Memory<'_>,state:&mut State,fund:u64,xmm:&XmmBank,fs:Option<u64>,
+    checked:&Frontier,memory:&mut Memory<'_>,state:&mut State,fund:u64,xmm:&XmmBank,
+    fs:Option<u64>,unknown_flags:u64,
 )->Result<FrontierCut,FrontierGrantError> {
     let (image,effect,plan)=checked.parts();
     if !memory.belongs_to(image) {return Err(FrontierGrantError::WrongCodeOwner);}
@@ -152,6 +162,9 @@ pub(super) fn grant_frontier_with_owner(
     if fund==0 {
         return Ok(FrontierCut{used:0,retired:0,stop:FrontierStop::Budget,work:Work::default(),read_bytes:0,written_bytes:0,undefined_rflags:0});
     }
+    // Explicit frontier admission does not yet prove that a partial flags
+    // state determines its conditions or all of its saved observations.
+    if unknown_flags!=0 {return Err(FrontierGrantError::UnknownFlags{missing:unknown_flags});}
     let wide=match effect.system {
         Some(SystemEffect::XmmStore{low,..})=>Some(low.index()),
         Some(SystemEffect::FsQualifiedLoad)|None=>None,
@@ -261,13 +274,19 @@ fn checked_span(address:u64,size:usize)->Result<usize,FrontierGrantError> {
 }
 
 pub(super) fn project_flags(entry:u64,snapshot:&[u64])->(u64,u64) {
+    let (value,mask)=flag_effect(entry,snapshot);
+    (value,mask.undefined)
+}
+
+fn flag_effect(entry:u64,snapshot:&[u64])->(u64,crate::compiler::x86::FlagMask) {
+    use crate::compiler::x86::FlagMask;
     match *snapshot {
-        [] | [0,0,0] => (entry,0),
+        [] | [0,0,0] => (entry,FlagMask::PRESERVE),
         [left,0,bits] if bits&LOGICAL_FLAG!=0 => (logical_flags(entry,left,
-            Width::from_bits(bits&!LOGICAL_FLAG).expect("checked logical width")),AF),
+            Width::from_bits(bits&!LOGICAL_FLAG).expect("checked logical width")),FlagMask::LOGIC),
         [left,right,bits] => (arithmetic_flags(
             if bits&ADD_FLAG!=0 {Arithmetic::Add} else {Arithmetic::Subtract},entry,left,right,
-            Width::from_bits(bits&!ADD_FLAG).expect("checked arithmetic width")),0),
+            Width::from_bits(bits&!ADD_FLAG).expect("checked arithmetic width")),FlagMask::ARITHMETIC),
         _ => unreachable!("checked snapshot width"),
     }
 }
@@ -326,13 +345,20 @@ pub fn bind_word<'c,'a>(
 pub fn bind_word_with_xmm<'c,'a>(
     checked:&'c crate::verifieder::word_cut::Checked<'a>,owner:&Memory<'a>,state:&State,xmm:XmmBank,
 )->Result<WordRun<'c,'a>,WordBindError> {
+    bind_word_with_flags(checked,owner,state,xmm,0)
+}
+
+pub(super) fn bind_word_with_flags<'c,'a>(
+    checked:&'c crate::verifieder::word_cut::Checked<'a>,owner:&Memory<'a>,state:&State,xmm:XmmBank,
+    undefined:u64,
+)->Result<WordRun<'c,'a>,WordBindError> {
     if !owner.belongs_to(checked.origin) {return Err(WordBindError::WrongCodeOwner);}
-    if state.rflags&((1<<8)|(1<<16))!=0 {
+    if (state.rflags|undefined)&((1<<8)|(1<<16))!=0 {
         return Err(WordBindError::OutsideDebugProfile{rip:state.rip});
     }
     let at=checked.entries().binary_search(&state.rip)
         .map_err(|_|WordBindError::OutsideEntries{rip:state.rip})?;
-    Ok(WordRun {checked,state:state.clone(),xmm,at,total:0,undefined:0})
+    Ok(WordRun {checked,state:state.clone(),xmm,at,total:0,undefined})
 }
 
 impl WordRun<'_, '_> {
@@ -363,7 +389,12 @@ impl WordRun<'_, '_> {
             let result=self.checked.module.apply(interval,&input[..width]);
             let snapshot=&result[WORDS..WORDS_WITH_FLAGS];
             if snapshot!=[0,0,0] {
-                (self.state.rflags,self.undefined)=project_flags(self.state.rflags,snapshot);
+                // The checked scalar graph uses only GPRs for its defining
+                // operands. Both arithmetic and logic overwrite all the
+                // arithmetic-status positions, so the last snapshot suffices.
+                let (flags,mask)=flag_effect(self.state.rflags,snapshot);
+                self.undefined=(self.undefined&mask.preserved)|mask.undefined;
+                self.state.rflags=flags;
             }
             self.state.gpr.copy_from_slice(&result[..WORDS]);
             self.state.rip=self.checked.pcs[end];

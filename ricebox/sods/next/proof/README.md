@@ -111,7 +111,9 @@ lean -DwarningAsError=true --run proof/ReplayBodies.lean "$build/bodies"
 - **OwnedCurrentCut:** the first checked service or out-of-scope edge is
   eligible exactly when fuel remains after its quiet prefix. Splitting that
   prefix preserves the retirement, debit and terminal observation, without
-  inventing a second request. Code acquisition and ownership are Rust checks.
+  inventing a second request. For scalar flag-independent cuts, it also
+  checks unknown-mask composition and the opposite-AF witness against a
+  raw word. Code acquisition and ownership are Rust checks.
 - **PaidTail:** splitting the exact action window at its paid cursor
   preserves attempts, retirements, first fault and the final state.
   Earlier paid slots are disjoint from the new window. The formal

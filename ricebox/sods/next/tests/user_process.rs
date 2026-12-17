@@ -6,7 +6,7 @@ use sods_verifieder::{
         linux_thread::{Completion,OutsideCurrent,Preparation,StartError,Stream,SyscallError,TaskStop,Tid,UserTask},
         memory::{Access,Fault,FaultCause,MapError},
     },
-    verifieder::{frontier,word_cut},
+    verifieder::frontier,
 };
 #[cfg(all(target_arch="x86_64",target_os="linux"))]
 use sods_verifieder::{
@@ -37,15 +37,6 @@ fn task(image:&Image, limit:usize)->UserTask<'_> {
 
 const LIMITS:Limits=Limits{spans:4*5/2,terms:256};
 const ZERO_LIMITS:Limits=Limits{spans:0,terms:0};
-
-fn quiet(image:&Image,start:u64,end:u64)->word_cut::Checked<'_> {
-    let n=(end-start) as usize;
-    let bytes=image.executable(start,n).unwrap();
-    // All declared quiet slices in this exact fixture are <= four cells;
-    // the existing word verifier covers every contiguous interval in it.
-    let candidate=x86::word_cut::compile(bytes.bytes(),start,LIMITS).unwrap();
-    word_cut::verify(image,start,n,&candidate,LIMITS).unwrap()
-}
 
 fn syscall(image:&Image,pc:u64)->frontier::Checked<'_> {
     let bytes=image.executable(pc,2).unwrap();
@@ -109,7 +100,7 @@ stderr_bytes:
         for funding in [1,2,3,4,u64::MAX] {
             let mut guest=task(&image,OUT.len()+ERR.len());
             let start=guest.state().clone();
-            assert_eq!(start,initial_stack::prepare(&image,request()).unwrap().state());
+            assert_eq!(start.exact(),Some(initial_stack::prepare(&image,request()).unwrap().state()));
             assert_eq!(guest.memory().read::<8>(start.gpr[4]).unwrap(),1u64.to_le_bytes());
             let (mut used,mut retired)=(0,0);
             let mut outputs=Vec::new();
@@ -122,7 +113,7 @@ stderr_bytes:
                 let zero=guest.grant_current(0,ZERO_LIMITS);
                 assert_eq!((zero.used,zero.retired,zero.stop,zero.preparation),
                     (0,0,TaskStop::Budget,Preparation::default()));
-                assert_eq!(guest.state(),&prior);
+                assert_eq!(guest.state(),prior);
                 let cut=guest.grant_current(funding,LIMITS);
                 used+=cut.used;
                 retired+=cut.retired;
@@ -148,7 +139,7 @@ stderr_bytes:
                 let waiting=guest.grant_current(u64::MAX,LIMITS);
                 assert_eq!((waiting.used,waiting.retired,waiting.stop,waiting.preparation),
                     (0,0,TaskStop::Awaiting,Preparation::default()));
-                assert_eq!(guest.state(),&snap);
+                assert_eq!(guest.state(),snap);
                 assert!(guest.live_mut().is_none());
                 let result=guest.ack_syscall(&offer).unwrap();
                 assert_eq!((result.used,result.retired),(0,1));
@@ -159,15 +150,15 @@ stderr_bytes:
                         next.rip+=2;
                         next.gpr[0]=bytes.len() as u64;
                         next.gpr[1]=next.rip;
-                        next.gpr[11]=next.rflags;
-                        assert_eq!(guest.state(),&next);
+                        next.gpr[11]=next.rflags.read(u64::MAX).unwrap();
+                        assert_eq!(guest.state(),next);
                         assert_eq!(guest.ack_syscall(&offer),Err(SyscallError::Ticket));
                         outputs.push((stream,bytes));
                     }
                     Completion::Exit{status}=>{
                         assert_eq!(result.reply(),None);
                         assert_eq!(u32::from(status),native.status.code().unwrap() as u32);
-                        assert_eq!(guest.state(),&snap);
+                        assert_eq!(guest.state(),snap);
                         let stale=guest.grant_current(u64::MAX,LIMITS);
                         assert_eq!((stale.used,stale.retired,stale.stop,stale.preparation),
                             (0,0,TaskStop::Exited{status},Preparation::default()));
@@ -222,7 +213,7 @@ fn admission_and_output_denials_keep_the_exact_frozen_task() {
         let TaskStop::Offer(offer)=owner.grant_syscall(&boundary,1).unwrap().stop else {panic!("offer")};
         for _ in 0..2 {
             assert_eq!(owner.ack_syscall(&offer),Err(expected));
-            assert_eq!((owner.state(),owner.thread_state()),(&old,tid));
+            assert_eq!((owner.state(),owner.thread_state()),(old,tid));
             assert_eq!(owner.memory().read::<1>(TOP-1).unwrap(),[0x7e]);
             assert!(owner.live_mut().is_none());
             let still=owner.grant_syscall(&boundary,u64::MAX).unwrap();
@@ -249,11 +240,11 @@ fn wrong_owner_stale_offer_and_second_output_capacity_do_not_publish() {
     let TaskStop::Offer(other)=right.grant_syscall(&initial,1).unwrap().stop else {panic!("offer")};
     let frozen=left.state().clone();
     assert_eq!(left.ack_syscall(&other),Err(SyscallError::Ticket));
-    assert_eq!(left.state(),&frozen);
+    assert_eq!(left.state(),frozen);
     let result=left.ack_syscall(&first).unwrap();
     assert_eq!(result.reply(),Some(2));
     assert_eq!(result.completion,Completion::Output{stream:Stream::Stderr,bytes:b"xy".to_vec()});
-    assert_eq!(right.state(),&frozen);
+    assert_eq!(right.state(),frozen);
     left.live_mut().unwrap().0.write_exact(STACK+17,b"yz").unwrap();
     assert_eq!(result.completion,Completion::Output{stream:Stream::Stderr,bytes:b"xy".to_vec()});
     set_call(&mut left,1,1,STACK+17,2);
@@ -275,7 +266,7 @@ fn exit_with_a_registered_clear_child_tid_stays_pending() {
     let before=owner.state().clone();
     let TaskStop::Offer(exit)=owner.grant_syscall(&second,1).unwrap().stop else {panic!("offer")};
     assert_eq!(owner.ack_syscall(&exit),Err(SyscallError::ExitRequiresClearTid{address:STACK+16}));
-    assert_eq!(owner.state(),&before);
+    assert_eq!(owner.state(),before);
     assert_eq!(owner.thread_state().clear_child_tid,STACK+16);
     assert!(owner.live_mut().is_none());
 }
@@ -292,7 +283,7 @@ fn first_unknown_pc_observes_the_same_paid_prefix_in_whole_or_split_grants() {
     let start=split.state().clone();
     let zero=split.grant_current(0,ZERO_LIMITS);
     assert_eq!((zero.used,zero.retired,zero.stop,zero.preparation),(0,0,TaskStop::Budget,Preparation::default()));
-    assert_eq!(split.state(),&start);
+    assert_eq!(split.state(),start);
     let first=split.grant_current(1,LIMITS);
     assert_eq!((first.used,first.retired,first.stop),(1,1,TaskStop::Budget));
     assert_eq!(first.preparation.scanned_bytes,8);
@@ -312,11 +303,10 @@ fn first_unknown_pc_observes_the_same_paid_prefix_in_whole_or_split_grants() {
 }
 
 #[test]
-fn file_end_truncation_flags_and_other_effects_are_named_only_after_paid_prefix() {
+fn file_end_truncation_and_other_effects_are_named_only_after_paid_prefix() {
     for (wire,reason) in [
         (&[0x90][..],OutsideCurrent::FileEnd),
         (&[0x90,0x0f],OutsideCurrent::Decode(x86::DecodeError::Truncated{pc:ORIGIN+1,need:2,available:1})),
-        (&[0x90,0x31,0xc0],OutsideCurrent::UndefinedFlags),
         (&[0x90,0xeb,0],OutsideCurrent::OtherEffect),
     ] {
         let image=fixture(wire);
@@ -326,7 +316,7 @@ fn file_end_truncation_flags_and_other_effects_are_named_only_after_paid_prefix(
         assert_eq!((cut.used,cut.retired,cut.stop),(1,1,TaskStop::Outside{rip:ORIGIN+1,reason}));
         let mut next=prior;
         next.rip+=1;
-        assert_eq!(guest.state(),&next);
+        assert_eq!(guest.state(),next);
     }
 }
 
@@ -346,25 +336,18 @@ fn preparation_refusal_never_replays_as_single_instructions() {
         assert_eq!(cut.preparation.scanned_bytes,scanned);
         assert_eq!(cut.preparation.words.is_some(),started);
         assert_eq!(cut.work.wasm_calls,0);
-        assert_eq!(guest.state(),&before);
+        assert_eq!(guest.state(),before);
     }
 }
 
 #[test]
-fn raw_mutation_or_an_undefined_low_level_cut_cannot_supply_entry_knowledge() {
+fn raw_mutation_cannot_supply_entry_knowledge() {
     let image=fixture(&[0x31,0xc0,0x90]);
     let mut mutate=task(&image,0);
     assert!(mutate.live_mut().is_some());
     let cut=mutate.grant_current(2,LIMITS);
     assert_eq!((cut.used,cut.retired,cut.stop,cut.preparation),(0,0,
         TaskStop::Outside{rip:ORIGIN,reason:OutsideCurrent::EntryKnowledge},Preparation::default()));
-    let permit=quiet(&image,ORIGIN,ORIGIN+2);
-    let mut lower=task(&image,0);
-    let one=lower.grant_words(&permit,1).unwrap();
-    assert_eq!((one.retired,one.undefined_rflags),(1,16));
-    let cut=lower.grant_current(2,LIMITS);
-    assert_eq!((cut.used,cut.retired,cut.stop,cut.preparation),(0,0,
-        TaskStop::Outside{rip:ORIGIN+2,reason:OutsideCurrent::EntryKnowledge},Preparation::default()));
 }
 
 #[test]
@@ -378,9 +361,9 @@ fn a_fully_defined_arithmetic_flag_snapshot_survives_a_split() {
     assert_eq!((second.retired,second.stop,second.preparation),(1,TaskStop::Budget,Preparation::default()));
     assert_eq!(guest.state().gpr[0],0);
     // ADD of -1 and +1 has defined CF, PF, AF and ZF, but not OF or SF set.
-    assert_eq!(guest.state().rflags,0x257);
+    assert_eq!(guest.state().rflags.read(u64::MAX),Some(0x257));
     let tail=guest.grant_current(2,ZERO_LIMITS);
     assert_eq!((tail.retired,tail.stop),(1,TaskStop::Outside{
         rip:ORIGIN+9,reason:OutsideCurrent::FileEnd}));
-    assert_eq!(guest.state().rflags,0x257);
+    assert_eq!(guest.state().rflags.read(u64::MAX),Some(0x257));
 }

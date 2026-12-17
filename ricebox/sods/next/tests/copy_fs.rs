@@ -158,11 +158,11 @@ fn fs_load_uses_authenticated_live_base_and_preserves_other_state(){
     let start=task.state().clone();
     let zero=task.grant_frontier(&fs,0).unwrap();
     assert_eq!((zero.used,zero.retired,zero.stop),(0,0,FrontierStop::Budget));
-    assert_eq!(task.state(),&start);
+    assert_eq!(task.state(),start);
     let active=task.grant_frontier(&fs,u64::MAX).unwrap();
     assert_eq!((active.used,active.retired,active.read_bytes,active.written_bytes,active.stop),(1,1,8,0,FrontierStop::Continue));
     let mut end=start;end.gpr[0]=SAMPLE;end.rip+=FS.len() as u64;
-    assert_eq!(task.state(),&end);
+    assert_eq!(task.state(),end);
     assert_eq!(task.thread_state().fs_base,tls);
 }
 

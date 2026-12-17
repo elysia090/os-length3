@@ -58,13 +58,13 @@ fn offer_captures_all_six_arguments_and_only_acknowledgment_publishes_state() {
     let empty=a.grant_syscall(&effect,0).unwrap();
     assert_eq!((empty.used,empty.retired),(0,0));
     assert!(matches!(empty.stop,TaskStop::Budget));
-    assert_eq!(a.state(),&start);
+    assert_eq!(a.state().exact(),Some(start.clone()));
     assert!(a.live_mut().is_some());
     let cut=a.grant_syscall(&effect,u64::MAX).unwrap();
     assert_eq!((cut.used,cut.retired),(1,0));
     let TaskStop::Offer(offer)=cut.stop else {panic!("missing offer");};
     assert_eq!((offer.number(),offer.arguments()),(158,args));
-    assert_eq!(a.state(),&start);
+    assert_eq!(a.state().exact(),Some(start.clone()));
     assert_eq!(a.thread_state(),ThreadState::default());
     assert!(a.live_mut().is_none());
     for fund in [0,1,u64::MAX] {
@@ -78,16 +78,16 @@ fn offer_captures_all_six_arguments_and_only_acknowledgment_publishes_state() {
     let TaskStop::Offer(foreign)=b.grant_syscall(&effect,1).unwrap().stop else {panic!("missing foreign offer");};
     assert!(a.ack_syscall(&foreign).is_err());
     assert!(b.ack_syscall(&offer).is_err());
-    assert_eq!(a.state(),&start);
-    assert_eq!(b.state(),&start);
+    assert_eq!(a.state().exact(),Some(start.clone()));
+    assert_eq!(b.state().exact(),Some(start.clone()));
     let ack=a.ack_syscall(&offer).unwrap();
     assert_eq!((ack.used,ack.retired,ack.reply().unwrap(),ack.thread),
         (0,1,0,ThreadState{fs_base:args[1],clear_child_tid:0}));
-    assert_eq!(a.state(),&after(start.clone(),0));
+    assert_eq!(a.state().exact(),Some(after(start.clone(),0)));
     assert_eq!(a.thread_state(),ack.thread);
     assert!(a.live_mut().is_some());
     assert!(a.ack_syscall(&offer).is_err());
-    assert_eq!(a.state(),&after(start,0));
+    assert_eq!(a.state().exact(),Some(after(start,0)));
     assert_eq!(b.ack_syscall(&foreign).unwrap().retired,1);
 }
 
@@ -98,14 +98,14 @@ fn out_of_scope_offer_is_not_host_dispatched_and_stays_pending() {
     let start=initial(ENTRY,0xabad_1234_0000_0001,args,0x202);
     let mut other=UserTask::from_live(memory(&foreign),start.clone(),Tid::new(11).unwrap());
     assert!(other.grant_syscall(&effect,1).is_err());
-    assert_eq!(other.state(),&start);
+    assert_eq!(other.state().exact(),Some(start.clone()));
     let mut task=UserTask::from_live(memory(&image),start.clone(),Tid::new(11).unwrap());
     let TaskStop::Offer(offer)=task.grant_syscall(&effect,1).unwrap().stop else {panic!("missing offer");};
     let before=task.memory().read::<8>(STACK).unwrap();
     assert_eq!((offer.number(),offer.arguments()),(1,args));
     for _ in 0..2 {
         assert_eq!(task.ack_syscall(&offer),Err(SyscallError::NoProcess));
-        assert_eq!(task.state(),&start);
+        assert_eq!(task.state().exact(),Some(start.clone()));
         assert_eq!(task.thread_state(),ThreadState::default());
         assert_eq!(task.memory().read::<8>(STACK).unwrap(),before);
         assert!(task.live_mut().is_none());
@@ -127,7 +127,7 @@ fn signed_return_and_clear_tid_pointer_do_not_touch_guest_memory() {
         let TaskStop::Offer(offer)=task.grant_syscall(&effect,1).unwrap().stop else {panic!("missing offer");};
         let ack=task.ack_syscall(&offer).unwrap();
         assert_eq!((ack.used,ack.retired,ack.reply().unwrap(),ack.thread),(0,1,reply,thread));
-        assert_eq!(task.state(),&after(before,reply));
+        assert_eq!(task.state().exact(),Some(after(before,reply)));
     }
 }
 
@@ -205,10 +205,10 @@ words: .skip 48
     let start=initial(symbol("site"),ARCH_PRCTL,[ARCH_SET_FS,symbol("tls"),0,0,0,0],observed[0]);
     let mut task=UserTask::from_live(memory(&image),start.clone(),Tid::new(91).unwrap());
     let TaskStop::Offer(offer)=task.grant_syscall(&effect,1).unwrap().stop else {panic!("missing offer");};
-    assert_eq!(task.state(),&start);
+    assert_eq!(task.state().exact(),Some(start.clone()));
     let ack=task.ack_syscall(&offer).unwrap();
     assert_eq!(ack.reply().unwrap(),observed[1] as i64);
-    let result=task.state();
+    let result=task.state().exact().unwrap();
     assert_eq!((result.gpr[0],result.gpr[1],result.gpr[11],result.rflags),
         (observed[1],observed[2],observed[3],observed[4]));
     assert_eq!(result.rip,symbol("after_site"));

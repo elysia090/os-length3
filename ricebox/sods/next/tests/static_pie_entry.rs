@@ -112,7 +112,7 @@ fn no_interpreter_pie_starts_with_the_original_relative_word() {
             let zero=owner.grant_current(0,ZERO);
             assert_eq!((zero.used,zero.retired,zero.stop,zero.preparation),
                 (0,0,TaskStop::Budget,Preparation::default()));
-            assert_eq!(owner.state(),&initial);
+            assert_eq!(owner.state(),initial);
             let mut total=(0,0);
             let mut writes=0;
             let mut exited=false;
@@ -127,7 +127,7 @@ fn no_interpreter_pie_starts_with_the_original_relative_word() {
                 };
                 let before=owner.state().clone();
                 assert_eq!(owner.grant_current(0,ZERO).stop,TaskStop::Awaiting);
-                assert_eq!(owner.state(),&before);
+                assert_eq!(owner.state(),before);
                 let ack=owner.ack_syscall(&offer).unwrap();
                 assert_eq!((ack.used,ack.retired),(0,1));
                 total.1+=ack.retired;
@@ -149,7 +149,7 @@ fn no_interpreter_pie_starts_with_the_original_relative_word() {
                     }
                     Completion::Exit{status}=>{
                         assert_eq!(status,native.status.code().unwrap()as u8);
-                        assert_eq!(owner.state(),&before);
+                        assert_eq!(owner.state(),before);
                         assert_eq!(owner.grant_current(u64::MAX,ZERO).stop,TaskStop::Exited{status});
                         exited=true;
                         break;

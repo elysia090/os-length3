@@ -116,14 +116,22 @@ pub enum Flags {
 
 pub(crate) const AF:u64=1<<4;
 const STATUS: u64 = 0x8d5; // CF, PF, AF, ZF, SF, OF
+impl FlagMask {
+    pub(crate) const PRESERVE:Self=Self::new(0,0);
+    pub(crate) const ARITHMETIC:Self=Self::new(STATUS,0);
+    pub(crate) const LOGIC:Self=Self::new(STATUS&!AF,AF);
+
+    const fn new(defined:u64,undefined:u64)->Self {
+        Self{defined,preserved:!(defined|undefined),undefined}
+    }
+}
 impl Flags {
     pub fn mask(self) -> FlagMask {
-        let (defined,undefined)=match self {
-            Self::Preserve=>(0,0),
-            Self::Arithmetic{..}=>(STATUS,0),
-            Self::Logic{..}=>(STATUS&!AF,AF),
-        };
-        FlagMask {defined,preserved:!(defined|undefined),undefined}
+        match self {
+            Self::Preserve=>FlagMask::PRESERVE,
+            Self::Arithmetic{..}=>FlagMask::ARITHMETIC,
+            Self::Logic{..}=>FlagMask::LOGIC,
+        }
     }
 }
 

@@ -63,4 +63,39 @@ theorem split (quiet fuel paid : Nat) (edge : Edge)
 #print axioms retirement
 #print axioms split
 
+-- In the admitted scalar word interval, every defined flag operand is
+-- known and no instruction reads incoming flags.
+def nextUnknown (previous preserved undefinedNow : BitVec 64) : BitVec 64 :=
+  (previous &&& preserved) ||| undefinedNow
+
+theorem unknown_composition (u p q a b : BitVec 64) :
+    nextUnknown (nextUnknown u p a) q b =
+      nextUnknown u (p &&& q) (nextUnknown a q b) := by
+  simp only [nextUnknown,BitVec.and_or_distrib_right,BitVec.and_assoc,BitVec.or_assoc]
+
+/-- The canonical observed word only contains known bits. Two legal
+completions of a missing AF have the identical projection, so a raw save
+cannot be supplied uniformly. No physical AF value is selected. -/
+theorem unknownAfCannotGiveRawWord (observed : BitVec 64)
+    (canonical : observed &&& 0x10 = 0) :
+    ¬ ∃ value, ∀ actual : BitVec 64, actual &&& ~~~0x10 = observed → actual = value := by
+  let af : BitVec 64 := 0x10
+  have base : observed &&& ~~~af = observed := calc
+    _ = (observed &&& ~~~af) ||| 0 := BitVec.or_zero.symm
+    _ = (observed &&& ~~~af) ||| (observed &&& af) := by rw [show observed &&& af = 0 from canonical]
+    _ = observed &&& (~~~af ||| af) := BitVec.and_or_distrib_left.symm
+    _ = observed := by rw [BitVec.not_or_self,BitVec.and_allOnes]
+  have other : (observed ||| af) &&& ~~~af = observed := by
+    rw [BitVec.and_or_distrib_right,base,BitVec.and_not_self]
+    exact BitVec.or_zero
+  rintro ⟨value,chosen⟩
+  have same := (chosen _ other).trans (chosen _ base).symm
+  have bit := congrArg (fun flags : BitVec 64 => flags &&& af) same
+  have clean : observed &&& af = 0 := canonical
+  simp only [BitVec.and_or_distrib_right,clean,BitVec.and_self] at bit
+  exact (by decide : af ≠ 0) (BitVec.zero_or.symm.trans bit)
+
+#print axioms unknown_composition
+#print axioms unknownAfCannotGiveRawWord
+
 end Sods.OwnedCurrentCut

@@ -79,11 +79,17 @@ Only when fuel remains after the quiet prefix may a decoded SYSCALL be
 compiled and independently verified as the existing one-ticket frontier.
 An unsupported edge is reported at the exact current RIP, with the paid
 prefix already committed, not as an x86 fault or a second execution path.
-The known scalar profile covers quiet flag-preserving instructions and
-fully defining arithmetic. Loosely defined flags, vector/other effects,
-arbitrary raw state changes, and an end beyond the authorized load are
-named refusals. An unknown flag is never supplied as a chosen value.
-A preparation-cap rejection cannot take an individual-instruction route.
+The scalar profile covers flag-independent quiet effects, including
+logical instructions whose AF output is unspecified. The owner and a
+resumed checked WordCut carry the same flag facts: preserving a flag
+does not resolve it; a known arithmetic result can define it again.
+State reports and explicit owned WordCuts expose only typed facts. The
+full raw word and raw mutable borrow require every bit to be known.
+A funded SYSCALL cannot capture an unresolved flag into R11; explicit
+nonquiet frontiers also reject partial flags until their observations
+can be proved. Vector/other effects, arbitrary raw reentry, and an end
+beyond the authorized load remain outside the automatic path. A
+preparation-cap rejection cannot take an individual-instruction route.
 
 Preparation reports actual scanner bytes, source bytes per artifact,
 checked word span/term counts and emitted Wasm sizes separately from
