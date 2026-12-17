@@ -36,6 +36,61 @@ pub enum Stop {
     Catalog,
     PreparationRequested { header: u64, backedge: u64 },
 }
+/// Accounting for a prefix already applied by its selected evaluator.
+/// This is not entry, code, or memory authority.
+struct PaidWork {
+    paid: u32,
+    retired: u32,
+}
+impl PaidWork {
+    #[inline]
+    fn completed(n: u32) -> Self {
+        Self { paid: n, retired: n }
+    }
+
+    #[inline]
+    fn record(self, left: &mut u32, work: &mut Work) {
+        debug_assert!(self.retired <= self.paid && self.paid <= *left);
+        *left -= self.paid;
+        work.units += u64::from(self.paid);
+        work.retired += u64::from(self.retired);
+    }
+}
+
+/// A compiled fault ends the grant. Its attempt counts as work, but only
+/// the retired prefix debits the local budget, which is discarded at Stop.
+struct TerminalFaultCharge(Fault);
+impl TerminalFaultCharge {
+    #[inline]
+    fn stop(self, work: &mut Work) -> Stop {
+        work.units += 1;
+        Stop::Fault(self.0)
+    }
+}
+
+/// A canonical step may perform I/O or unretired REP work. Debit before
+/// entering it, then consume the receipt only on architectural retirement.
+#[must_use]
+struct PaidAttempt;
+impl PaidAttempt {
+    #[inline]
+    fn start(left: &mut u32, work: &mut Work) -> Self {
+        Self::elements(1, left, work)
+    }
+
+    #[inline]
+    fn elements(paid: u32, left: &mut u32, work: &mut Work) -> Self {
+        debug_assert!(paid != 0);
+        PaidWork { paid, retired: 0 }.record(left, work);
+        Self
+    }
+
+    #[inline]
+    fn retire(self, work: &mut Work) {
+        work.retired += 1;
+    }
+}
+
 #[derive(Clone, Copy, Debug)]
 pub struct TimeSample {
     pub seconds: i64,
@@ -1087,10 +1142,7 @@ impl Engine {
         let binding = self.entry_code.as_mut().expect("checked owner entry");
         let mut left = budget;
         if let Some(rest) = binding.run_certified(&mut self.cpu, &self.memory, left, &mut self.work) {
-            let retired = u64::from(left - rest);
-            self.work.retired += retired;
-            self.work.units += retired;
-            left = rest;
+            PaidWork::completed(left - rest).record(&mut left, &mut self.work);
             if self.work.units >= 64 {
                 self.entry_proof = EntryProofState::Off;
             }
@@ -1105,7 +1157,7 @@ impl Engine {
         };
         let Some(next) = next else { return self.run_full(left, io, None); };
         self.watch_prefix(Instruction::Syscall);
-        self.work.units += 1;
+        let attempt = PaidAttempt::start(&mut left, &mut self.work);
         let step = self.step_syscall(next, io);
         if matches!(&step, Ok(None | Some(Stop::Budget))) && self.cpu.pc == next
             && let Some(entry) = &mut self.entry_code
@@ -1115,15 +1167,15 @@ impl Engine {
         match step {
             Err(stop) => stop,
             Ok(Some(stop)) => {
-                self.work.retired += 1;
+                attempt.retire(&mut self.work);
                 if matches!(stop, Stop::Exit(_)) {
                     self.terminal = Some(stop.clone());
                 }
                 stop
             }
             Ok(None) => {
-                self.work.retired += 1;
-                self.run_full(left - 1, io, None)
+                attempt.retire(&mut self.work);
+                self.run_full(left, io, None)
             }
         }
     }
@@ -1223,18 +1275,18 @@ impl Engine {
             }
             self.watch_prefix(rule.instruction);
             let next=pc.wrapping_add(u64::from(rule.length));
-            left-=1;self.work.units+=1;
+            let attempt=PaidAttempt::start(&mut left,&mut self.work);
             match self.step(&rule.instruction,next,io){
                 Err(s)=>return s,
                 Ok(Some(s))=>{
-                    self.work.retired+=1;
+                    attempt.retire(&mut self.work);
                     if matches!(s,Stop::Budget){self.graph.retired(node,self.cpu.pc);}
                     if matches!(s,Stop::Exit(_)){self.terminal=Some(s.clone());}
                     return s;
                 }
                 Ok(None)=>{
                     if rule.flags & crate::x86::RULE_STRING==0 || self.cpu.pc!=pc {
-                        self.work.retired+=1;self.graph.retired(node,self.cpu.pc);
+                        attempt.retire(&mut self.work);self.graph.retired(node,self.cpu.pc);
                     }
                 }
             }
@@ -1371,9 +1423,7 @@ impl Engine {
                     if self.resident_once == Some(dispatch_pc) { self.resident_once = None; }
                     if self.cold_entry == Some(dispatch_pc) { self.cold_entry = None; }
                 }
-                let retired = u64::from(left - rest);
-                self.work.retired += retired;
-                self.work.units += retired;
+                PaidWork::completed(left - rest).record(&mut left, &mut self.work);
                 if self.compile_entries && self.entry_code.as_ref().unwrap().frontier.binary_search(&self.cpu.pc).is_ok() {
                     self.cold_entry=Some(self.cpu.pc);
                 }
@@ -1387,7 +1437,6 @@ impl Engine {
                         self.cold_entry = Some(self.cpu.pc);
                     }
                 }
-                left = rest;
                 continue;
             }
             let previous_decline = declined.take();
@@ -1529,13 +1578,12 @@ impl Engine {
                 } else {
                     match self.try_repeated_move(width, narrow, fs, left, next) {
                         Ok(n) => {
-                            left -= n;
-                            self.work.units += u64::from(n);
+                            let attempt = PaidAttempt::elements(n, &mut left, &mut self.work);
                             if self.cpu.pc != pc {
                                 if linked {
                                     self.after_scalar_linked(rule.instruction, next);
                                 }
-                                self.work.retired += 1;
+                                attempt.retire(&mut self.work);
                                 self.graph.retired(node, self.cpu.pc);
                             }
                             continue;
@@ -1548,8 +1596,7 @@ impl Engine {
                     }
                 }
             }
-            left -= 1;
-            self.work.units += 1;
+            let attempt = PaidAttempt::start(&mut left, &mut self.work);
             let step = self.step(&rule.instruction, next, io);
             if matches!(rule.instruction, Instruction::Syscall)
                 && matches!(&step, Ok(None | Some(Stop::Budget)))
@@ -1568,7 +1615,7 @@ impl Engine {
             match step {
                 Err(stop) => return stop,
                 Ok(Some(stop)) => {
-                    self.work.retired += 1;
+                    attempt.retire(&mut self.work);
                     if matches!(stop, Stop::Budget) {
                         self.graph.retired(node, self.cpu.pc);
                     }
@@ -1581,7 +1628,7 @@ impl Engine {
                     // A REP instruction may be stopped at an iteration boundary.
                     // Its architectural retirement occurs only on its final iteration.
                     if retires {
-                        self.work.retired += 1;
+                        attempt.retire(&mut self.work);
                     }
                 }
             }
@@ -1639,15 +1686,12 @@ impl Engine {
         let last_pc = execution.last_pc;
         if ran > 0 {
             self.graph.compiled_exit(last_pc, self.cpu.pc);
-            *left -= ran;
-            self.work.units += ran as u64;
-            self.work.retired += ran as u64;
+            PaidWork::completed(ran).record(left, &mut self.work);
             self.work.tier1_retired += ran as u64;
             self.work.tier1_entries += 1;
         }
         if let Some(fault) = execution.fault {
-            self.work.units += 1;
-            return Err(Stop::Fault(fault));
+            return Err(TerminalFaultCharge(fault).stop(&mut self.work));
         }
         if ran > 0 {
             if self.entry_proof == EntryProofState::Bound
@@ -1904,6 +1948,34 @@ impl Engine {
     }
 }
 
+
+#[cfg(test)]
+mod paid_accounting_tests {
+    use super::*;
+
+    #[test]
+    fn terminal_fault_charges_work_without_spending_the_discarded_budget() {
+        let fault = Fault { address: 0x2000, access: crate::memory::READ, present: false };
+        // The funded case and the edge of the accounting representation.
+        // This is settlement only: it does not bind or execute a callback.
+        for (grant, retired) in [(1, 0), (7, 6), (7, 7), (u32::MAX, u32::MAX)] {
+            let mut engine = Engine::new(0x1000, 4096);
+            let mut left = grant;
+            let reported = crate::code::Executed {
+                retired, last_pc: 0x1000, fault: Some(fault),
+                returned: false, outside_direct: false,
+                #[cfg(target_arch = "wasm32")]
+                closing_handoff: None,
+            };
+            assert_eq!(engine.account_compiled(&reported, &mut left, false), Err(Stop::Fault(fault)));
+            assert_eq!(left, grant - retired);
+            assert_eq!(engine.work.units, u64::from(retired) + 1);
+            assert_eq!(engine.work.retired, u64::from(retired));
+            assert_eq!(engine.work.tier1_retired, u64::from(retired));
+            assert_eq!(engine.work.tier1_entries, u64::from(retired != 0));
+        }
+    }
+}
 
 #[cfg(test)]
 mod checked_cut_mode_tests {

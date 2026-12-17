@@ -102,10 +102,32 @@ target: .fill 4100,1,0xcd`;
  const elf=await assemble(protectedData);const expected=mode==='nul-at-final-readable-byte'?1:2;
  assert.equal(elf.native.signal,expected===1?null:'SIGSEGV');if(expected===1)assert.equal(elf.native.status,37);
  const {a,b}=await pair(elf);
+ const paidBefore=a.executionUnits(),retiredBefore=a.work().retired;
  const passed=a.run(100000),oracle=b.run(100000);
  assert.deepEqual(state(a,passed),state(b,oracle));assert.equal(passed.code,expected);
- if(expected===2){assert.equal(passed.pc,elf.symbols.get(dst?'copy_store':'copy_load'));
-   assert.equal(a.register(2),dst?0x9fn:0x81n);assert.equal(passed.fault,a.register(dst?0:6));}
+ const spent=a.executionUnits()-paidBefore,finished=a.work().retired-retiredBefore;
+ assert.ok(a.work().tier1Retired>0n);
+ assert.equal(spent,finished+BigInt(expected===2));
+ if(expected===2){
+   assert.equal(passed.pc,elf.symbols.get(dst?'copy_store':'copy_load'));
+   assert.equal(a.register(2),dst?0x9fn:0x81n);assert.equal(passed.fault,a.register(dst?0:6));
+   for (const adjustment of [-1,0,1]) {
+     const {a:x,b:y}=await pair(elf);
+     const grant=Number(spent)+adjustment, before=x.executionUnits(), prior=x.work().retired;
+     const got=x.run(grant), want=y.run(grant);
+     assert.deepEqual(state(x,got),state(y,want));
+     assert.equal(got.code,adjustment<0?0:2);
+     assert.equal(x.executionUnits()-before,adjustment<0?spent-1n:spent);
+     assert.equal(x.work().retired-prior,finished);
+     if(adjustment<0) {
+       const failed=x.run(1), which=y.run(1);
+       assert.deepEqual(state(x,failed),state(y,which));
+       assert.equal(failed.code,2);
+       assert.equal(x.executionUnits()-before,spent);
+       assert.equal(x.work().retired-prior,finished);
+     }
+   }
+ }
 });
 }
 test('a different TEST width is not assigned the byte-loop implementation',async()=>{

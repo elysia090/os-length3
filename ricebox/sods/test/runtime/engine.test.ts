@@ -76,6 +76,7 @@ syscall`,
   assert.equal(fault.flags, at.flags);
   assert.equal(fault.fault, 0n);
   assert.equal(r.work().retired, before.retired);
+  assert.equal(r.executionUnits(), before.units + 1n);
 });
 
 test('invalid budgets are refused and do not execute', () => {

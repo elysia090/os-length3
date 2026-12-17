@@ -116,8 +116,10 @@ test('zero seeds wrap without a paid exit and a changed certificate never runs t
   assert.equal(stop.cutRefusal, 'bytes');
   assert.deepEqual(owner.context(), before);
   assert.equal(owner.work().retired, 12n);
+  assert.equal(owner.executionUnits(), 12n);
   assert.equal(wasmWord(e, 'sods_work', 50), 0n);
   assert.equal(owner.run(0).code, 0);
+  assert.equal(owner.executionUnits(), 12n);
   bytes[3] = 3;
   // Revalidation after restoring raw bytes is explicit and uses the same cut.
   assert.equal(owner.run(1).code, 0);
