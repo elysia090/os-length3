@@ -21,12 +21,13 @@ From the Sods directory, build with the pinned Rust toolchain and
 `wasm32-unknown-unknown` target, Node.js 22.18 or newer, and GNU make:
 
 ```sh
+npm ci --prefix src/build/tools --ignore-scripts --include=optional --no-audit --no-fund
 make compiler
 ```
 
-The build generates `compiler.wasm` and emits JavaScript from the SDK's
-[TypeScript source](src/sdk/index.ts). The JavaScript is what Node, browsers,
-and npm consumers load. Launch a program in a fresh owner:
+The build generates `compiler.wasm` and uses the locked esbuild tool to emit
+JavaScript from the [SDK's TypeScript source](src/sdk/index.ts). The installed
+SDK has no runtime dependency on esbuild. Launch a program in a fresh owner:
 
 ```js
 import { readFile } from "node:fs/promises";

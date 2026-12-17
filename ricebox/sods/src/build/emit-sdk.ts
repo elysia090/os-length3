@@ -2,7 +2,7 @@
  * The output locations are distribution paths, never authored source. */
 import {randomUUID} from 'node:crypto';
 import {mkdir, readFile, rename, rm, writeFile} from 'node:fs/promises';
-import {stripTypeScriptTypes} from 'node:module';
+import {transpileModule} from './transpile.ts';
 import {dirname, join, posix, resolve} from 'node:path';
 
 const regular = [
@@ -20,7 +20,7 @@ export async function emitSdk(source: string, destination: string, acknowledged:
     const original = join(source, 'src', 'sdk', name + '.ts');
     const file = output(name), path = join(destination, file);
     const authored = await readFile(original, 'utf8');
-    const javascript = stripTypeScriptTypes(authored).replace(
+    const javascript = (await transpileModule(authored, original)).replace(
       /(\b(?:import|from)\s*)(['"])\.\/([a-z][a-z-]*)\.ts\2/g,
       (_, prefix: string, quote: string, imported: string) => {
         if (!names(acknowledged).some(module => module === imported))

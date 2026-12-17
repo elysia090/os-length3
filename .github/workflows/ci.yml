@@ -352,6 +352,8 @@ jobs:
         with:
           node-version: 26
           package-manager-cache: false
+      - name: Install locked Sods SDK build tools
+        run: npm ci --prefix ricebox/sods/src/build/tools --ignore-scripts --include=optional --no-audit --no-fund
       # Cache only the upstream archive. Verify hits too, and always compile this checkout.
       - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:

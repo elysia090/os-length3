@@ -1,6 +1,6 @@
 import {execFileSync} from 'node:child_process';
 import {readFile, writeFile} from 'node:fs/promises';
-import {stripTypeScriptTypes} from 'node:module';
+import {transpileModule} from '../../src/build/transpile.ts';
 import {join} from 'node:path';
 
 export const sourceRoot = new URL('../../', import.meta.url);
@@ -34,6 +34,6 @@ export async function stageConsumer(
   // from installed JavaScript, regardless of how the test is authored.
   const source = await readFile(new URL(name + '.ts', import.meta.url), 'utf8');
   const entry = join(directory, name + '.mjs');
-  await writeFile(entry, stripTypeScriptTypes(source));
+  await writeFile(entry, await transpileModule(source, name + '.ts'));
   return entry;
 }

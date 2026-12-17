@@ -3,7 +3,7 @@
  * directly. These artifacts never enter the SDK package or Git. */
 import {randomUUID} from 'node:crypto';
 import {readFile, rename, rm, writeFile} from 'node:fs/promises';
-import {stripTypeScriptTypes} from 'node:module';
+import {transpileModule} from '../../src/build/transpile.ts';
 import {dirname, relative, resolve} from 'node:path';
 import {sdkOutputFiles} from '../../src/build/emit-sdk.ts';
 
@@ -29,7 +29,7 @@ for (const name of shared) {
     continue;
   }
   const javascript = '// Generated from the same typed test fixture. Do not edit.\n' +
-    stripTypeScriptTypes(await readFile(file, 'utf8')).replace(
+    (await transpileModule(await readFile(file, 'utf8'), file)).replace(
       /(\b(?:import|from)\s*)(['"])(\.[^'"\n]+\.ts)\2/g,
       (_, prefix: string, quote: string, specifier: string) => {
         const path = outputs.get(resolve(dirname(file), specifier));
