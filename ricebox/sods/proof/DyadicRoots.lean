@@ -11,6 +11,7 @@ import DyadicRoots.PaidExecution
 import DyadicRoots.WeightedPaid
 import DyadicRoots.FloorSum
 import DyadicRoots.MovingWord
+import DyadicRoots.WordArithmetic
 import DyadicRoots.GuardIndex
 import DyadicRoots.FirstNonzero
 import DyadicRoots.RankTwo
