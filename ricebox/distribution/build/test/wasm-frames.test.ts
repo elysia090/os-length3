@@ -1,12 +1,14 @@
 import assert from 'node:assert/strict';
-import {mkdtempSync, readFileSync, rmSync} from 'node:fs';
+import {mkdirSync, mkdtempSync, readFileSync, rmSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {test} from 'node:test';
+import {fileURLToPath} from 'node:url';
 import {writeFramedAot} from '../framed-aot.ts';
 import {compileFramedAot} from '../../runtime/framed-aot.ts';
 import {prepareImage} from '../../runtime/prepare-image.ts';
 import {frameInput} from '../../format/wasm-image.ts';
+import {packageBrowserManifest, packageTypeScript} from '../../../toolchain/package-typescript.ts';
 
 const u=(n:number):number[]=>n<128?[n]:[(n%128)|128,...u(Math.floor(n/128))];
 const name=(value:string)=>[...u(value.length),...new TextEncoder().encode(value)];
@@ -73,4 +75,20 @@ test('framing refuses valid but unsupported placement rather than changing Wasm 
     assert.equal(WebAssembly.validate(bytes),true);
     assert.throws(()=>frameInput(bytes,65536),reason);
   }
+});
+
+test('the emitted asset-check Worker reaches only the declared Wasm image modules',t=>{
+  const dir=mkdtempSync(join(tmpdir(),'ricebox-image-package-'));
+  t.after(()=>rmSync(dir,{recursive:true,force:true}));
+  const root=fileURLToPath(new URL('../../../../',import.meta.url));
+  const worker='ricebox/distribution/runtime/check.worker.ts', display='ricebox/distribution/runtime/prepare-image.ts';
+  const reached=new Set<string>();
+  assert.equal(packageTypeScript(root,dir,[worker,display],path=>{reached.add(path);}),6);
+  mkdirSync(join(dir,'ricebox/distribution/deployment'),{recursive:true});
+  packageBrowserManifest(dir,worker,display);
+  const actual: unknown=JSON.parse(readFileSync(join(dir,'ricebox/distribution/deployment/browser-modules.json'),'utf8'));
+  assert.deepEqual(actual,{v:1,core:['distribution/format/wasm-image.js','distribution/runtime/check-assets.js',
+    'distribution/runtime/check.worker.js','distribution/runtime/download.js','distribution/runtime/prepare-image.js',
+    'host/wasm-image.js'],display:[]});
+  assert.ok(reached.has('ricebox/host/wasm-image.ts'));
 });

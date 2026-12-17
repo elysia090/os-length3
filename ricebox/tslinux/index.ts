@@ -5,7 +5,6 @@ import {canRunApart, said as told} from '../host/platform.ts';
 import {Kernel, type Image, type SourceBoundExecutable} from './kernel/process.ts';
 import {RemoteKernel, type Apart} from './kernel/remote.ts';
 import {Vfs} from './kernel/fs.ts';
-import type {Segment} from '../sods/runtime/translation/share.ts';
 export {loadTranslator} from '../sods/runtime/translation/translator.ts';
 export {Vfs, mountTarget, provide, type File} from './kernel/fs.ts';
 export {indexedMount} from './kernel/indexed-dir.ts';
@@ -22,7 +21,7 @@ export {said, type Said} from './kernel/waiting.ts';
 export type {Console, Far, Outside} from './kernel/parts.ts';
 
 /** A program of the tree given with its translation: its module, its data beside it, and whether it was made for memory shared between threads. */
-export interface Translated { path: string; module?: WebAssembly.Module | null; segments?: Segment[] | null; shared?: boolean }
+export interface Translated { path: string; module?: WebAssembly.Module | null; segments?: Image['segments']; shared?: boolean }
 /** What a Linux is started with: a kernel's own (its tree, its translator, its console, what is kept), and these. */
 export interface Options extends Apart {
   /** Programs given with their translations: each runs its own from its first run. */

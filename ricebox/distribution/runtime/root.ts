@@ -327,7 +327,7 @@ export function createRoot(config: RootConfig) {
    * made again by the translator when its program runs.
    */
   async function hot(t: Translation, mode: number, translator: string, progress?: (blob: Blob) => AssetProgress, step = atOnce, keptOnly = false) {
-    // As the kernel runs it (sods/runtime/share.ts): its data kept beside it, its memory shared where the page may share memory.
+    // As the kernel runs it: its data kept beside it, its memory shared where the page may share memory.
     const shared = threadsApart();
     const url = moreURL(t, translator, shared);
     // What was reached later before: read as the program is, and given with it (taken).

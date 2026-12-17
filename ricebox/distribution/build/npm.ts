@@ -29,7 +29,7 @@ async function buildPackage(out: string, bundled: boolean) {
     'ricebox/distribution/build/distribution.ts', 'ricebox/distribution/build/package-database.ts',
     'ricebox/distribution/build/script-interpreters.ts',
   ], path => {
-    if (!['ricebox/host/platform.ts', 'ricebox/host/read-once.ts'].includes(path) && (!/^ricebox\/(distribution\/(?:runtime|format|build|deployment|integrations|starter|host\/node)|sods\/(?:runtime|src\/sdk)|tslinux|everyday\/(?:src|terminal))\//.test(path) || !path.endsWith('.ts') || /\/(?:test|verification|site|demos?|examples?|playground)\/|\.(?:test|spec)\.ts$/.test(path))) {
+    if (!['ricebox/host/platform.ts', 'ricebox/host/read-once.ts', 'ricebox/host/wasm-image.ts'].includes(path) && (!/^ricebox\/(distribution\/(?:runtime|format|build|deployment|integrations|starter|host\/node)|sods\/(?:runtime|src\/sdk)|tslinux|everyday\/(?:src|terminal))\//.test(path) || !path.endsWith('.ts') || /\/(?:test|verification|site|demos?|examples?|playground)\/|\.(?:test|spec)\.ts$/.test(path))) {
       throw new Error(`Unexpected dependency outside ricebox and sods: ${path}`);
     }
   });

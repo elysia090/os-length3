@@ -106,7 +106,8 @@ import {WorkerLifetime} from './worker-lifetime.ts';
 import {canRunApart, rangeNow} from '../../host/platform.ts';
 import {ExecCommitError, Mirror, RemoteKernel, Vfs, keeper, linux, preparedLinux, PreparedLinuxError, provide, said, warmThreads, validConsoleWindow, captureExecutableSource,
   type Console, type File, type Image, type SourceBoundExecutable, type Kept, type Kernel, type Pumped, type RetirableReading, type Said} from '../../tslinux/index.ts';
-import {loadTranslator, type Segment, type Translate} from '../../sods/runtime/translate.ts';
+import type {Segment} from '../format/wasm-image.ts';
+import {loadTranslator, type Translate} from '../../sods/runtime/translate.ts';
 import {type Given, type Packed} from '../format/mount.ts';
 import {prepareTree, type PreparedTree} from './prepared-tree.ts';
 import {syncRange} from './pack-range.ts';
@@ -115,7 +116,7 @@ import {TranslationObserver} from './translation-observer.ts';
 /** A module of code a run reached later: its first table slot and bytes (Image.adopt). */
 interface Reached { module: WebAssembly.Module; bytes: Uint8Array; base: number }
 /** A program given: its bytes, and its translation where the page has one (made for memory `shared` or not). */
-interface Program extends Given { module?: WebAssembly.Module; segments?: Segment[] | null; shared?: boolean; more?: Reached[] }
+interface Program extends Given { module?: WebAssembly.Module; segments?: Segment<ArrayBufferLike>[] | null; shared?: boolean; more?: Reached[] }
 /** A box as it is written for muk (../src/bundle.rs): config.json, and the words muk is run with. */
 interface Box { config: string; words: string[] }
 /** What every start has the same ('ready', or 'start' where none came first). `muk`: the box's maker, served beside the root. */

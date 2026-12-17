@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import {test} from 'node:test';
 import {Pipe} from '../../kernel/fd.ts';
-import {prepare} from '../../../sods/runtime/translation/share.ts';
+import {prepareKernelImage} from '../../../host/wasm-image.ts';
 import {have, shell} from './busybox.ts';
 
 // Processes run at once, pipes hold their writers, signals reach their
@@ -155,12 +155,12 @@ test('a translation is run without its data in the module, and with its memory s
   // (module (import "env" "memory" (memory 1 65536)) (data (i32.const 16) "hi"))
   const wasm = new Uint8Array([0, 97, 115, 109, 1, 0, 0, 0, 2, 18, 1, 3, 101, 110, 118, 6, 109, 101, 109, 111, 114, 121, 2, 1, 1, 128, 128, 4,
     11, 8, 1, 0, 65, 16, 11, 2, 104, 105]);
-  const plain = prepare(wasm);
+  const plain = prepareKernelImage(wasm);
   assert.deepEqual(plain.segments?.map((s) => [s.offset, [...s.bytes]]), [[16, [104, 105]]]);
   const memory = new WebAssembly.Memory({initial: 1, maximum: 65536});
   new WebAssembly.Instance(new WebAssembly.Module(plain.wasm), {env: {memory}});
   assert.equal(new Uint8Array(memory.buffer)[16], 0, 'instantiating wrote nothing');
-  const shared = prepare(wasm, {shared: true});
+  const shared = prepareKernelImage(wasm, {shared: true});
   const sharedMemory = new WebAssembly.Memory({initial: 1, maximum: 65536, shared: true});
   new WebAssembly.Instance(new WebAssembly.Module(shared.wasm), {env: {memory: sharedMemory}});
   assert.ok(sharedMemory.buffer instanceof SharedArrayBuffer);

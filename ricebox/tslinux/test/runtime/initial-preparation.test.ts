@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import {test} from 'node:test';
 import {E, FsError} from '../../kernel/fs.ts';
 import {ImageSourceChangedError, Kernel} from '../../kernel/process.ts';
-import {prepare} from '../../../sods/runtime/translation/share.ts';
+import {prepareKernelImage} from '../../../host/wasm-image.ts';
 import {initialPreparationFor, loadTranslator} from '../../../sods/runtime/translation/translator.ts';
 
 const header = [0, 97, 115, 109, 1, 0, 0, 0];
@@ -44,7 +44,7 @@ test('static preparation and the public raw result remain owned after the output
   const first = guestWasm(7), later = guestWasm(91), raw = translate(first);
   assert.equal(initialPreparationFor(() => raw), undefined, 'a custom function does not supply a private view');
   for (const shared of [false, true]) {
-    const want = prepare(first, {shared}), staged = select(first, shared);
+    const want = prepareKernelImage(first, {shared}), staged = select(first, shared);
     assert.ok(!('preparationError' in staged));
     assert.deepEqual(staged, want);
     assert.ok(staged.segments?.length);
@@ -75,7 +75,7 @@ test('static images match the raw path in inline and shared kernels', async () =
     kernel.shared = shared;
     const source = kernel.vfs.writeFile('/program', execSource(response), 0o755);
     source.origin = 'unchanged root source';
-    const image = kernel.image(source), want = prepare(response, {shared});
+    const image = kernel.image(source), want = prepareKernelImage(response, {shared});
     assert.deepEqual(image.wasm, want.wasm);
     assert.deepEqual(image.segments, want.segments);
     translate(execSource(guestWasm(90)));
@@ -96,10 +96,10 @@ test('custom prepare and shared accessors run once on the owned raw path', async
       translate(execSource(guestWasm(90)));
       return property === 'shared' ? true : (raw: Uint8Array) => {
         assert.deepEqual(raw, response);
-        return prepare(raw, {shared: false});
+        return prepareKernelImage(raw, {shared: false});
       };
     }});
-    assert.deepEqual(kernel.image(source).segments, prepare(response).segments);
+    assert.deepEqual(kernel.image(source).segments, prepareKernelImage(response).segments);
     assert.equal(reads, 1);
   }
 });
@@ -143,7 +143,7 @@ test('host-provided byte lengths can choose preparation on the ordinary raw path
       return length;
     }});
     source.share = () => bytes;
-    assert.deepEqual(kernel.image(source).wasm, prepare(response, {shared: true}).wasm);
+    assert.deepEqual(kernel.image(source).wasm, prepareKernelImage(response, {shared: true}).wasm);
   }
 });
 
@@ -163,7 +163,7 @@ test('custom prepare keeps its source fence and preparation errors do not ask th
   assert.throws(() => refusing.image(declined), (error: unknown) => error instanceof FsError && error.errno === E.NOEXEC);
 
   const changing = kernel.vfs.writeFile('/changing', execSource(guestWasm(9)), 0o755);
-  kernel.prepare = (raw) => { changing.write(4, Uint8Array.of(1)); return prepare(raw); };
+  kernel.prepare = (raw) => { changing.write(4, Uint8Array.of(1)); return prepareKernelImage(raw); };
   assert.throws(() => kernel.image(changing), ImageSourceChangedError);
   assert.equal(kernel.images.has(changing), false);
 });

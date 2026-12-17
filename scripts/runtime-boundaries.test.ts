@@ -215,3 +215,19 @@ test('mapped CPU access uses the same exact public userspace path, not its priva
   assert.equal(allowed(SODS_USERSPACE_SOURCE,'./other.ts'),false);
   assert.equal(allowed('ricebox/tslinux/mapped-files.ts','../sods/src/sdk/mapped.ts'),false);
 });
+
+test('the neutral Wasm image parser has three exact runtime consumers and no reverse imports', () => {
+  const paths = ['ricebox/host/wasm-image.ts', 'ricebox/tslinux/kernel/process.ts',
+    'ricebox/distribution/format/wasm-image.ts', 'ricebox/distribution/runtime/prepare-image.ts'];
+  for (const path of paths) {
+    const src = readFileSync(new URL('../' + path, import.meta.url), 'utf8');
+    const to = references(src).filter(ref => ref.endsWith('/host/wasm-image.ts'));
+    if (path === paths[0]) assert.deepEqual(references(src), []);
+    else { assert.deepEqual(to, ['../../host/wasm-image.ts']); assert.equal(allowed(path, to[0]!), true); }
+    assert.doesNotMatch(src, /sods\/runtime\/translation\/share/);
+  }
+  assert.equal(allowed('ricebox/distribution/runtime/root.ts','../../host/wasm-image.ts'), false);
+  assert.equal(allowed('ricebox/tslinux/files.ts','../host/wasm-image.ts'), false);
+  assert.equal(allowed(paths[0]!, 'node:fs'), false);
+  assert.equal(allowed(paths[0]!, '../tslinux/index.ts'), false);
+});

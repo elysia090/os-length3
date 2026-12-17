@@ -8,7 +8,7 @@ import {test} from 'node:test';
 import {CH, OP} from '../../kernel/channel.ts';
 import {Vfs} from '../../kernel/fs.ts';
 import {RemoteKernel} from '../../kernel/remote.ts';
-import {prepare} from '../../../sods/runtime/translation/share.ts';
+import {prepareKernelImage} from '../../../host/wasm-image.ts';
 import {loadTranslator} from '../../../sods/runtime/translation/translator.ts';
 
 const artifact = process.env.SODS_CURRENT_TRANSLATOR_WASM;
@@ -32,7 +32,7 @@ for (const mode of ['whole', 'incremental'] as const) {
         console: {write() { assert.fail('unexpected guest output'); }, read: () => new Uint8Array(0)}});
       try {
         if (mode === 'whole') {
-          const {wasm, segments} = prepare(translator.whole(elf), {shared: true});
+          const {wasm, segments} = prepareKernelImage(translator.whole(elf), {shared: true});
           kernel.prebuilt(file, new WebAssembly.Module(wasm), segments);
         }
         const requests: {tid: number; op: number; arg: bigint}[] = [], handle = kernel.handle;

@@ -58,7 +58,7 @@ import {mappedTidAddress, MappedVmCommitError} from './mapped-vm.ts';
 import {FILE_CALLS, MAPPED_FILE_CALLS} from './sys-file.ts';
 import {MAPPED_NET_CALLS, NET_CALLS} from './sys-net.ts';
 import {PROC_CALLS} from './sys-proc.ts';
-import {prepare, type Segment} from '../../sods/runtime/translation/share.ts';
+import {prepareKernelImage} from '../../host/wasm-image.ts';
 import {initialPreparationFor, type InitialPreparationResult} from '../../sods/runtime/translation/translator.ts';
 import {answerTime, clocks} from './clock.ts';
 import {CLD, SA, SIG, SIGNAL_CALLS, Pending, SI, actionOf, bit, deliverable, send, take} from './signal.ts';
@@ -68,6 +68,8 @@ import {REG, keptImageRanges} from './parts.ts';
 import type {ForkOptions, AltStack, Call, Calls, Console, Outside, Cpu, Extra, Facts, Filter, FutexKey, FutexWaiter, Held, ImageEntry, Kern, Mem, Proc, Program, Range, SigAction, Slot, Thread, Timer, Tty} from './parts.ts';
 import {ARCH, RET, STRICT, verdict} from './seccomp.ts';
 import {said, steady} from '../../host/platform.ts';
+
+type Segment = NonNullable<Program['segments']>[number];
 
 const terminalDimension = (n: number): boolean => Number.isInteger(n) && n > 0 && n <= 0xffff;
 /** Positive cell counts that can survive the root console's Linux winsize ABI. */
@@ -310,7 +312,7 @@ export class Image implements Program {
   declare changed?: boolean;
   constructor(module: WebAssembly.Module, source: (() => Uint8Array) | null = null, size = 0, segments: Segment[] | null = null) {
     this.module = module;
-    // Its data, when kept outside the module (share.ts): exec lays it in memory, and an instance writes nothing.
+    // Its data, when kept outside the module: exec lays it in memory, and an instance writes nothing.
     this.segments = segments;
     this.source = source; // () => the ELF's bytes, for code reached later
     this.size = size; // bytes of wasm made for it (what its translations hold, before the engine compiles them)
@@ -801,8 +803,8 @@ export class Kernel implements Kern {
     this.vfs.loaded.keepers.add(this);
   }
 
-  /** A translation as it is run here: {wasm, segments} (share.ts; shared memory when threads run apart). */
-  prepare(wasm: Uint8Array): {wasm: Uint8Array<ArrayBuffer>; segments: Segment[] | null} { return prepare(wasm, {shared: this.shared}); }
+  /** Prepare owned initial writes and choose memory sharing for this kernel. */
+  prepare(wasm: Uint8Array): {wasm: Uint8Array<ArrayBuffer>; segments: Segment[] | null} { return prepareKernelImage(wasm, {shared: this.shared}); }
   static readonly #standardPrepare = this.prototype.prepare;
 
   /** Custom preparers and accessors keep their own invocation after the translation fence. */
@@ -3350,7 +3352,7 @@ export class Task implements Thread {
  * its parent's memory has the parent's copied over all of it (Process.copyLive); a thread's (or a vfork child's)
  * memory is its parent's, in use, which a new instance wrote the image's data over (and was put back after:
  * Task.load's keep); an exec (or a first process) lays the image's data itself when its module was made without it
- * (share.ts), and such a module writes nothing as it is instantiated.
+ * and such a module writes no data as it is instantiated.
  */
 export const goesOn = (image: Image, from: Task | null): boolean => !!from || !!image.segments;
 
