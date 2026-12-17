@@ -5,7 +5,7 @@ Lean 4.27, standard library only. From the crate root:
 ```sh
 build="$(mktemp -d)"
 export LEAN_PATH="$build"
-for name in Model Verifieder ComposeBuffer CheckedCut BitImage FlagsEffect Affine Growth MatrixTransfer WasmTransfer MatrixPayload BitMatrix CutAdmission AdmitCut ReplayBodies ReadSeries WriteSeries ScatterSeries PermissionRun ReadWindow CountedRead OrderedRecords RepeatedStore PaidTail ExprCut MaskProjection LoadedTargetCut OwnerRequest OwnerProcess OwnedCurrentCut OwnedFrontier StaticPieEntry TypedBank OwnerVectorStore OwnerStorageCut TrailingStore QualifiedAddress CapabilityContract ProtectedControl ProtectedCpuId ProtectedException ProtectedFar ProtectedFetch ProtectedFlags ProtectedLong ProtectedLongRead ProtectedLongSegments ProtectedInterruptReturn ProtectedCondition ProtectedX87Control; do
+for name in Model Verifieder ComposeBuffer CheckedCut BitImage FlagsEffect Affine Growth MatrixTransfer WasmTransfer MatrixPayload BitMatrix CutAdmission AdmitCut ReplayBodies ReadSeries WriteSeries ScatterSeries PermissionRun ReadWindow CountedRead OrderedRecords RepeatedStore PaidTail ExprCut MaskProjection LoadedTargetCut OwnerRequest OwnerProcess OwnedCurrentCut OwnedFrontier DirectChain StaticPieEntry TypedBank OwnerVectorStore OwnerStorageCut TrailingStore QualifiedAddress CapabilityContract ProtectedControl ProtectedCpuId ProtectedException ProtectedFar ProtectedFetch ProtectedFlags ProtectedLong ProtectedLongRead ProtectedLongSegments ProtectedInterruptReturn ProtectedCondition ProtectedX87Control; do
   lean -DwarningAsError=true -o "$build/$name.olean" "proof/$name.lean" || exit
 done
 cargo run --locked --offline --release --example replay_bodies -- "$build/bodies"
@@ -108,6 +108,12 @@ lean -DwarningAsError=true --run proof/ReplayBodies.lean "$build/bodies"
   byte emits no prefix. A clean terminal status retires once without a guest
   successor, and is absorbing. No general Linux I/O or Rust verification is
   inferred from the abstract proof.
+- **DirectChain:** a paid quiet window can continue through a fresh,
+  successful internal direct transfer in the same grant. The first real
+  observation or repeated edge stops the chain. Arbitrary funding splits
+  preserve accounting, remaining windows and history; exactly funded
+  transfers do not evaluate the successor. The Rust engine independently
+  verifies every window and effect, and separately checks memory authority.
 - **OwnedFrontier:** an observed flag projection is uniform exactly when
   every demanded bit is known in the declared independent-completion model.
   A legal pair witnesses the converse: AF can be omitted from the profile

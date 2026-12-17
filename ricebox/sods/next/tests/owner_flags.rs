@@ -84,9 +84,9 @@ fn every_paid_prefix_and_all_partitionings_share_the_same_flag_facts() {
                 }
                 if last!=0 {assert_eq!(cut.preparation.scanned_bytes,0);}
                 if last==0 {
-                    assert_eq!(cut.preparation.scanned_bytes,QUIET.len()+2);
+                    assert_eq!(cut.preparation.scanned_bytes,(QUIET.len()+2) as u128);
                     let words=cut.preparation.words.unwrap();
-                    assert_eq!((words.source_bytes,words.spans),(QUIET.len(),21));
+                    assert_eq!((words.source_bytes,words.spans),(QUIET.len() as u128,21));
                 }
                 expect_prefix(task.state(),reference,end.min(6));
                 charged+=cut.used;
@@ -230,9 +230,6 @@ fn an_owned_direct_call_preserves_unknown_flags_without_saving_them() {
             assert_eq!(task.grant_words(&quiet,1).unwrap().retired,1);
         } else {
             assert_eq!(task.grant_current(1,LIMITS).retired,1);
-            let edge=task.grant_current(1,RETAINED);
-            assert_eq!((edge.used,edge.retired,edge.work.wasm_calls,edge.stop),(0,0,0,
-                TaskStop::Outside{rip:DIRECT_PC,reason:OutsideCurrent::OtherEffect}));
         }
         let before=task.state();
         assert_eq!((before.rip,before.rflags.known(),before.rflags.read(!AF)),

@@ -7,7 +7,7 @@ use sods_verifieder::{
     compiler::{elf::Image,x86::word_cut::Limits},
     execution::{
         initial_stack::{AuxInputs,Request},
-        linux_thread::{OutsideCurrent,Preparation,PreparedWords,TaskState,TaskStop,Tid,UserTask},
+        linux_thread::{Preparation,PreparedWords,TaskState,TaskStop,Tid,UserTask},
     },
 };
 
@@ -51,7 +51,7 @@ fn observe(owner:&UserTask<'_>,entry:TaskState,paid:usize) {
 
 #[test]
 #[ignore="requires the original pinned Bash ELF at SODS_BASH_ELF; only its four quiet entry cells run"]
-fn pinned_bash_stops_before_call_without_any_manual_handoff() {
+fn pinned_bash_funding_ends_before_call_without_any_manual_handoff() {
     let path=env::var_os("SODS_BASH_ELF").expect("set SODS_BASH_ELF");
     let sha=Command::new("sha256sum").arg(&path).output().unwrap();
     assert!(sha.status.success());
@@ -65,10 +65,9 @@ fn pinned_bash_stops_before_call_without_any_manual_handoff() {
     assert_ne!(rsp,0);
     assert_eq!(rsp&15,0);
     let first_slot=BIAS+0x189dd0;
-    let unsupported=TaskStop::Outside{rip:CALL,reason:OutsideCurrent::OtherEffect};
     let mut prepared:Option<PreparedWords>=None;
     let mut partitions=0;
-    for horizon in 0usize..=5 {
+    for horizon in 0usize..=4 {
         for split in 0..(1<<horizon.saturating_sub(1)) {
             partitions+=1;
             let mut owner=launched(&image);
@@ -85,19 +84,18 @@ fn pinned_bash_stops_before_call_without_any_manual_handoff() {
                 if end!=horizon && (split&(1<<(end-1)))==0 {continue;}
                 let limit=if before==0 {LIMITS} else {RETAINED};
                 let cut=owner.grant_current((end-before)as u64,limit);
-                let count=(end.min(4)-before.min(4))as u64;
-                assert_eq!((cut.used,cut.retired),(count,count));
-                assert_eq!(cut.work.wasm_calls,if count==0 {0} else {1});
-                assert_eq!(cut.stop,if end>4 {unsupported.clone()} else {TaskStop::Budget});
+                let count=(end-before)as u64;
+                assert_eq!((cut.used,cut.retired,cut.work.wasm_calls,cut.stop),
+                    (count,count,1,TaskStop::Budget));
                 if before==0 {
                     let words=cut.preparation.words.unwrap();
                     assert_eq!((cut.preparation.scanned_bytes,words.source_bytes,words.spans),(22,17,10));
-                    assert_eq!(cut.preparation.syscall,None);
+                    assert_eq!((cut.preparation.direct,cut.preparation.syscall),(None,None));
                     assert_eq!(*prepared.get_or_insert(words),words);
                 } else {
                     assert_eq!(cut.preparation,Preparation::default());
                 }
-                observe(&owner,initial,end.min(4));
+                observe(&owner,initial,end);
                 assert!(owner.live_mut().is_none());
                 assert_eq!(owner.memory().dirty_pages(),0);
                 assert_eq!(owner.memory().read::<8>(rsp-8),Ok(canary));
@@ -106,18 +104,18 @@ fn pinned_bash_stops_before_call_without_any_manual_handoff() {
             }
         }
     }
-    assert_eq!(partitions,32);
+    assert_eq!(partitions,16);
     let mut owner=launched(&image);
-    let unbounded=owner.grant_current(u64::MAX,LIMITS);
-    assert_eq!((unbounded.used,unbounded.retired,unbounded.stop),(4,4,unsupported.clone()));
-    assert_eq!(unbounded.work.wasm_calls,1);
+    let paid=owner.grant_current(4,LIMITS);
+    assert_eq!((paid.used,paid.retired,paid.stop),(4,4,TaskStop::Budget));
+    assert_eq!(paid.work.wasm_calls,1);
     assert_eq!(owner.memory().dirty_pages(),0);
-    let repeat=owner.grant_current(1,RETAINED);
+    let repeat=owner.grant_current(0,RETAINED);
     assert_eq!((repeat.used,repeat.retired,repeat.preparation,repeat.stop),
-        (0,0,Preparation::default(),unsupported));
+        (0,0,Preparation::default(),TaskStop::Budget));
     observe(&owner,initial,4);
     assert_eq!(fs::read(path).unwrap(),blob);
-    println!("fresh Bash: entry={ENTRY:#x}, next={CALL:#x}, all {partitions} partitions;              used=4 retired=4, scanned=22, cover={:?}, rsp={rsp:#x},              known={:#018x}, value={:#x}, dirty=0; native entry not observed",
+    println!("fresh Bash: entry={ENTRY:#x}, next={CALL:#x}, all {partitions} partitions;              used=4 retired=4, scanned=22, cover={:?}, rsp={rsp:#x},              known={:#018x}, value={:#x}, dirty=0; CALL not funded; native entry not observed",
              prepared,owner.state().rflags.known(),
              owner.state().rflags.read(!AF).unwrap());
 }

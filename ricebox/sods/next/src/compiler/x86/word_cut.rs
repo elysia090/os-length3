@@ -32,9 +32,8 @@ pub(crate) struct Derived {
 
 #[derive(Clone,Copy,Debug,PartialEq,Eq)]
 pub(crate) enum Edge {
-    Syscall(Meaning),
+    Effect(Meaning),
     Decode(DecodeError),
-    OtherEffect,
     FileEnd,
 }
 
@@ -61,8 +60,7 @@ pub(crate) fn discover(code:crate::compiler::elf::Executable<'_>,limits:Limits)-
             Ok(None)=>break Ok(Edge::FileEnd),
             Err(err)=>break Ok(Edge::Decode(err)),
         };
-        if m.system==Some(SystemEffect::SystemCall64) {break Ok(Edge::Syscall(m));}
-        if !m.is_quiet() {break Ok(Edge::OtherEffect);}
+        if !m.is_quiet() {break Ok(Edge::Effect(m));}
         steps+=1;
         count=match next_span_count(count,steps,limits) {
             Ok(n)=>n,
