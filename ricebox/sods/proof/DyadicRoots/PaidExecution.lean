@@ -119,6 +119,111 @@ theorem restart_at_paid_cut (step : S → Tick S E W) (a b : Nat) (s : S) :
       | some why =>
         simp only [Cut.before, stop]
 
+/-! ### A funded canonical effect between two resident segments
+
+A resident prefix and its one ordinary effect can be settled separately.
+The suffix starts at the actual full state returned by that effect. A
+committed write may end reuse of the former resident continuation without
+ending the reference run. This is distinct from an architectural stop.
+-/
+
+/-- A prefix cannot hide an incorrect next-state, stop, accounting, or
+ordered effects in the remainder. -/
+theorem Cut.before_eq_iff {x y : Cut S E W} (trace : List E) (paid retired : Nat) :
+    x.before trace paid retired = y.before trace paid retired ↔ x = y := by
+  cases x
+  cases y
+  simp [Cut.before]
+
+/-- A continuing effect is attempted once and commits its own receipt,
+whatever evaluator takes the remaining positive budget. This is an iff
+on the full suffix receipt, not just equality of control or retirement. -/
+theorem canonical_tail_after_next_iff {step : S → Tick S E W}
+    {s landed : S} {before remaining : Nat} {saved tail : Cut S E W}
+    {retired : Bool} {effects : List E}
+    (reached : run step before s = saved) (openPrefix : saved.stop = none)
+    (effect : step saved.state = .next landed retired effects) :
+    ((tail.before effects 1 retired.toNat).before saved.effects saved.paid saved.retired
+        = run step (before+(remaining+1)) s) ↔
+      tail = run step remaining landed := by
+  rw [restart_at_paid_cut, reached, continuation, openPrefix, run, effect]
+  simp only [Cut.before_eq_iff]
+
+/-- A real stop consumes only its stated charge and never evaluates a
+suffix. A funded fault is the case charged = true, retired = false;
+an uncharged stop also keeps its original receipt. -/
+theorem canonical_stop_after_prefix {step : S → Tick S E W}
+    {s landed : S} {before remaining : Nat} {saved : Cut S E W}
+    {why : W} {charged retired : Bool} {effects : List E}
+    (reached : run step before s = saved) (openPrefix : saved.stop = none)
+    (effect : step saved.state = .stopped landed why charged retired effects) :
+    run step (before+(remaining+1)) s =
+      (⟨landed,some why,charged.toNat,retired.toNat,effects⟩ : Cut S E W).before
+        saved.effects saved.paid saved.retired := by
+  rw [restart_at_paid_cut, reached, continuation, openPrefix, run, effect]
+
+/-- The retained evaluator is used only with positive credit and eligibility
+at the *landed* state. The false branch runs the canonical continuation,
+not the committed effect again. The zero branch sees exactly the landed
+state with no trailing effect. Eligibility is a supplied decision about
+reuse, not a proof of owner, permission or host behavior. -/
+theorem retained_tail_after_next_iff {step : S → Tick S E W}
+    {s landed : S} {before remaining : Nat} {saved : Cut S E W}
+    {retired : Bool} {effects : List E}
+    (reached : run step before s = saved) (openPrefix : saved.stop = none)
+    (effect : step saved.state = .next landed retired effects)
+    (eligible : S → Bool) (retain : Nat → S → Cut S E W) :
+    let tail :=
+      match remaining with
+      | 0 => Cut.empty landed
+      | n+1 => if eligible landed then retain (n+1) landed else run step (n+1) landed
+    ((tail.before effects 1 retired.toNat).before saved.effects saved.paid saved.retired
+        = run step (before+(remaining+1)) s) ↔
+      (0 < remaining → eligible landed = true → retain remaining landed = run step remaining landed) := by
+  dsimp only
+  apply (canonical_tail_after_next_iff reached openPrefix effect).trans
+  cases remaining with
+  | zero =>
+    exact ⟨fun _ impossible => False.elim (Nat.not_lt_zero _ impossible), fun _ => rfl⟩
+  | succ n =>
+    change ((if eligible landed then retain (n+1) landed else run step (n+1) landed) =
+        run step (n+1) landed) ↔
+      (0 < n+1 → eligible landed = true → retain (n+1) landed = run step (n+1) landed)
+    split
+    · rename_i eligibleNow
+      exact ⟨fun equal _ _ => equal, fun exactOnEligible => exactOnEligible
+        (Nat.zero_lt_succ _) eligibleNow⟩
+    · rename_i revoked
+      exact ⟨fun _ _ eligibleNow => False.elim (revoked eligibleNow), fun _ => rfl⟩
+
+/-! A three-tick example. The first receipt emits 10. The store either
+pays without retiring at the same location or retires and emits 20.
+Revoking reuse still allows the canonical successor to emit 30 if funded. -/
+
+private def spliceDemo (writable : Bool) : Nat → Tick Nat Nat Unit
+  | 0 => .next 1 true [10]
+  | 1 => if writable then .next 2 true [20] else .stopped 1 () true false []
+  | n+2 => .next (n+3) true [30]
+
+example : run (spliceDemo true) 1 0 = ⟨1,none,1,1,[10]⟩ := rfl
+example : run (spliceDemo true) 2 0 = ⟨2,none,2,2,[10,20]⟩ := rfl
+example : run (spliceDemo false) 3 0 = ⟨1,some (),2,1,[10]⟩ := rfl
+
+private def demoEligible (state : Nat) : Bool := state != 2
+private def demoStale (fuel state : Nat) : Cut Nat Nat Unit := ⟨state,none,fuel,fuel,[99]⟩
+
+example :
+    let tail := if demoEligible 2 then demoStale 1 2 else run (spliceDemo true) 1 2
+    (tail.before [20] 1 1).before [10] 1 1 = run (spliceDemo true) 3 0 := by
+  exact (retained_tail_after_next_iff
+    (step := spliceDemo true) (s := 0) (landed := 2) (before := 1) (remaining := 1)
+    (saved := ⟨1,none,1,1,[10]⟩) (retired := true) (effects := [20])
+    rfl rfl rfl demoEligible demoStale).mpr (fun _ revoked => nomatch revoked)
+
+#print axioms SodsPaidPrefix.Cut.before_eq_iff
+#print axioms SodsPaidPrefix.canonical_tail_after_next_iff
+#print axioms SodsPaidPrefix.canonical_stop_after_prefix
+#print axioms SodsPaidPrefix.retained_tail_after_next_iff
 #print axioms SodsPaidPrefix.backward_fiber_condition
 #print axioms SodsPaidPrefix.rejected_projection_has_pair
 #print axioms SodsPaidPrefix.all_cuts_refine
