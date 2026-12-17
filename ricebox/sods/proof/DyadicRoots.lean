@@ -12963,3 +12963,137 @@ theorem execute_ordered_exact
 #print axioms execute_ordered_exact
 
 end SodsOrderedCut
+
+namespace SodsCoarsestProjection
+open SodsPaidPrefix
+universe u v w a p
+
+/-- The state actually saved by either kind of tick. Watching a later
+receipt from a stopped saved state denotes a new permitted observation,
+not continuation through the stop in `run`. -/
+def saved : Tick S E W → S
+  | .next s _ _ => s
+  | .stopped s _ _ _ _ => s
+
+/-- Exact metadata of the canonical tick, with only its saved state erased. -/
+def label (t : Tick S E W) : Tick Unit E W := t.map (fun _ => ())
+
+theorem tick_eq {project : S → P} {x y : Tick S E W}
+    (hl : label x = label y) (hs : project (saved x) = project (saved y)) :
+    x.map project = y.map project := by
+  cases x <;> cases y <;> simp_all [label, saved, Tick.map]
+
+theorem label_of_map {project : S → P} {x y : Tick S E W}
+    (h : x.map project = y.map project) : label x = label y := by
+  have e := congrArg label h
+  cases x <;> cases y <;> simp_all [label, Tick.map]
+
+theorem saved_of_map {project : S → P} {x y : Tick S E W}
+    (h : x.map project = y.map project) : project (saved x) = project (saved y) := by
+  have e := congrArg saved h
+  cases x <;> cases y <;> simp_all [saved, Tick.map]
+
+/-- All observations of a bounded unfolding. Depth zero observes the
+required view. Further depth also retains each canonical tick's metadata. -/
+def viewAt (step : S → Tick S E W) (observe : S → A) : Nat → S → List (A × Option (Tick Unit E W))
+  | 0, s => [(observe s, none)]
+  | n+1, s => (observe s, some (label (step s))) :: viewAt step observe n (saved (step s))
+
+def Same (step : S → Tick S E W) (observe : S → A) (s t : S) : Prop :=
+  ∀ n, viewAt step observe n s = viewAt step observe n t
+
+def viewSetoid (step : S → Tick S E W) (observe : S → A) : Setoid S where
+  r := Same step observe
+  iseqv :=
+    ⟨fun _ _ => rfl, fun h n => (h n).symm, fun h k n => (h n).trans (k n)⟩
+
+def key (step : S → Tick S E W) (observe : S → A) (s : S) : Quotient (viewSetoid step observe) :=
+  Quotient.mk _ s
+
+theorem same_iff_key {step : S → Tick S E W} {observe : S → A} {s t : S} :
+    Same step observe s t ↔ key step observe s = key step observe t := by
+  constructor
+  · intro h
+    change Quotient.mk (viewSetoid step observe) s = Quotient.mk (viewSetoid step observe) t
+    exact Quotient.sound h
+  · intro h
+    change Quotient.mk (viewSetoid step observe) s = Quotient.mk (viewSetoid step observe) t at h
+    exact Quotient.exact h
+
+theorem same_unfold {step : S → Tick S E W} {observe : S → A} {s t : S}
+    (h : Same step observe s t) :
+    observe s = observe t ∧ label (step s) = label (step t) ∧
+      Same step observe (saved (step s)) (saved (step t)) := by
+  have z := h 0
+  have z' : observe s = observe t := by simpa [viewAt] using z
+  have l : label (step s) = label (step t) := by
+    have e := h 1
+    simp only [viewAt, List.cons.injEq, Prod.mk.injEq, Option.some.injEq] at e
+    exact e.1.2
+  refine ⟨z', l, ?_⟩
+  intro n
+  have e := h (n+1)
+  exact (List.cons.inj e).2
+
+theorem key_stable (step : S → Tick S E W) (observe : S → A) :
+    Stable step (key step observe) := by
+  intro s t e
+  obtain ⟨_, tags, next⟩ := same_unfold (same_iff_key.mpr e)
+  exact tick_eq tags (same_iff_key.mp next)
+
+theorem key_preserves_view {step : S → Tick S E W} {observe : S → A} {s t : S}
+    (e : key step observe s = key step observe t) : observe s = observe t :=
+  (same_unfold (same_iff_key.mpr e)).1
+
+/-- Any stable view-preserving key is at least as discriminating as the
+canonical quotient; no assumption about the arithmetic of `step`. -/
+theorem no_coarser_stable_key {step : S → Tick S E W} {observe : S → A}
+    {project : S → P} (stable : Stable step project)
+    (visible : ∀ s t, project s = project t → observe s = observe t)
+    {s t : S} (e : project s = project t) : key step observe s = key step observe t := by
+  apply same_iff_key.mp
+  intro n
+  induction n generalizing s t with
+  | zero => simp [viewAt, visible s t e]
+  | succ n ih =>
+    have h := stable s t e
+    simp only [viewAt, visible s t e, label_of_map h, ih (saved_of_map h)]
+
+/-- A pair that the canonical quotient separates has a finite, explicit
+observation depth; this is a witness existential, not a search algorithm. -/
+theorem finite_distinction {step : S → Tick S E W} {observe : S → A} {s t : S}
+    (ne : key step observe s ≠ key step observe t) :
+    ∃ n, viewAt step observe n s ≠ viewAt step observe n t := by
+  classical
+  by_cases h : ∃ n, viewAt step observe n s ≠ viewAt step observe n t
+  · exact h
+  · exact False.elim (ne (same_iff_key.mp (fun n => by
+      by_cases eq : viewAt step observe n s = viewAt step observe n t
+      · exact eq
+      · exact False.elim (h ⟨n, eq⟩))))
+
+/-- Any proposed further merge has an actual finite distinguishing view
+and cannot preserve both the requested view and canonical tick semantics. -/
+theorem rejected_merge {step : S → Tick S E W} {observe : S → A}
+    {project : S → P} {s t : S} (e : project s = project t)
+    (different : key step observe s ≠ key step observe t) :
+    (∃ n, viewAt step observe n s ≠ viewAt step observe n t) ∧
+    ¬ (Stable step project ∧ ∀ x y, project x = project y → observe x = observe y) := by
+  exact ⟨finite_distinction different, fun h => different (no_coarser_stable_key h.1 h.2 e)⟩
+
+def quotientTick (step : S → Tick S E W) (observe : S → A) :
+    Quotient (viewSetoid step observe) → Tick (Quotient (viewSetoid step observe)) E W :=
+  Quotient.lift (fun s => (step s).map (key step observe))
+    (fun x y same => key_stable step observe x y (same_iff_key.mp same))
+
+theorem quotient_all_cuts (step : S → Tick S E W) (observe : S → A) (fuel : Nat) (s : S) :
+    run (quotientTick step observe) fuel (key step observe s) =
+      (run step fuel s).map (key step observe) :=
+  all_cuts_refine (step := step) (project := key step observe)
+    (interp := quotientTick step observe) (fun _ => rfl) fuel s
+
+#print axioms key_stable
+#print axioms no_coarser_stable_key
+#print axioms rejected_merge
+#print axioms quotient_all_cuts
+end SodsCoarsestProjection
