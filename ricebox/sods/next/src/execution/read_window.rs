@@ -43,7 +43,7 @@ pub(super) fn grant_owned(
     checked:&Checked<'_>,memory:&Memory<'_>,state:&mut State,budget:u64,unknown:u64,
 )->Result<Cut,Error> {
     if checked.store.is_some() {return Err(Error::RequiresWritableOwner);}
-    let prefix=acquire(checked,memory,state,budget,unknown)?;
+    let prefix=acquire(checked,memory,state,budget,unknown,None)?;
     *state=prefix.state;
     Ok(prefix.cut)
 }
@@ -51,7 +51,7 @@ pub(super) fn grant_owned(
 pub fn grant_with_store(
     checked:&Checked<'_>,memory:&mut Memory<'_>,state:&mut State,budget:u64,
 )->Result<Cut,Error> {
-    let mut prefix=acquire(checked,memory,state,budget,0)?;
+    let mut prefix=acquire(checked,memory,state,budget,0,None)?;
     if let Some((address,word,size,pc))=prefix.store {
         if address.checked_add(size as u64).is_none_or(|end|end>1<<47) {
             return Err(Error::OutsideStoreAddress{address});
@@ -72,8 +72,35 @@ pub fn grant_with_store(
     Ok(prefix.cut)
 }
 
-fn acquire(
-    checked:&Checked<'_>,memory:&Memory<'_>,entry:&State,budget:u64,unknown:u64,
+/// Private resumed authority, moved only inside the same task's current
+/// cover. Other owner publications discard it; the public read grant
+/// never accepts a root-only certificate or a caller's saved registers.
+pub(super) struct Seal<'a> {
+    checked:Checked<'a,true>,
+    root:[u64;GPRS],
+    next:u64,
+}
+
+impl<'a> Seal<'a> {
+    pub(super) fn start(checked:Checked<'a,true>,at:&State)->Result<Self,Error> {
+        if checked.entries()[0]!=at.rip {return Err(Error::OutsideEntry{rip:at.rip});}
+        Ok(Self{checked,root:at.gpr,next:at.rip})
+    }
+
+    pub(super) fn grant(&mut self,memory:&Memory<'_>,state:&mut State,budget:u64,unknown:u64)
+        ->Result<Cut,Error>
+    {
+        if state.rip!=self.next {return Err(Error::OutsideEntry{rip:state.rip});}
+        let p=acquire(&self.checked,memory,state,budget,unknown,Some(&self.root))?;
+        self.next=p.state.rip;
+        *state=p.state;
+        Ok(p.cut)
+    }
+}
+
+fn acquire<const ROOT:bool>(
+    checked:&Checked<'_,ROOT>,memory:&Memory<'_>,entry:&State,budget:u64,unknown:u64,
+    root:Option<&[u64;GPRS]>,
 )->Result<Prefix,Error> {
     let mut state=entry.clone();
     if !memory.belongs_to(checked.origin) {return Err(Error::WrongOwner);}
@@ -93,7 +120,9 @@ fn acquire(
     let read_from=checked.reads.partition_point(|r|r.at<from);
     let read_to=checked.reads.partition_point(|r|r.at<end);
     for (sample,r) in (read_from..read_to).zip(&checked.reads[read_from..read_to]) {
-        let addr=dot(&r.entry_address[from],&words,&mut cut.work);
+        let addr=if ROOT {
+            dot(&r.entry_address[0],root.expect("sealed root projection"),&mut cut.work)
+        } else {dot(&r.entry_address[from],&words,&mut cut.work)};
         let width=(r.width.bits()/8) as usize;
         cut.read_attempts+=1;
         let mut value=[0;8];

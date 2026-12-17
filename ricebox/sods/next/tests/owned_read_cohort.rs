@@ -79,8 +79,8 @@ right: .quad 0, 22
         if first==1 {assert_eq!((t.state().gpr[0],t.state().rflags.read(AF)),(15,None));}
         let b=t.grant_current(6-first,if first==0 {LIMITS} else {RETAINED});
         let prep=a.preparation.reads.or(b.preparation.reads).unwrap();
-        assert_eq!(prep.verified_windows,1);
-        assert!(prep.coefficient_terms>0);
+        assert_eq!((prep.verified_windows,prep.rooted_windows,prep.key_lookups,prep.coefficient_terms),
+            (1,0,0,608));
         if first==6 {
             assert_eq!((a.work.wasm_calls,a.reads.windows),(1,1));
             println!("whole read window: {prep:?}, reads={:?}, wasm_calls={}, used={}, retired={}",

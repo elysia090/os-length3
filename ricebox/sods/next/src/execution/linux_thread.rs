@@ -317,6 +317,13 @@ impl<'a> UserTask<'a> {
         true
     }
 
+    // Public state publication outside the currently held transaction
+    // cannot prove its private continuation. Unavailable provenance is
+    // never upgraded. During grant_current, the active cover is detached.
+    fn leave_current(&mut self) {
+        if !matches!(self.current,Current::Unavailable) {self.current=Current::Empty;}
+    }
+
     pub fn grant_words(
         &mut self,checked:&crate::verifieder::word_cut::Checked<'a>,fund:u64,
     )->Result<Cut<TaskState>,WordBindError> {
@@ -330,6 +337,7 @@ impl<'a> UserTask<'a> {
         self.state=cut.state.clone();
         self.undefined_flags=cut.undefined_rflags;
         self.xmm=run.xmm().clone();
+        if cut.retired!=0 {self.leave_current();}
         Ok(cut.project(self.state()))
     }
 
@@ -343,8 +351,7 @@ impl<'a> UserTask<'a> {
             &self.xmm,Some(self.thread.state().fs_base),self.undefined_flags)?;
         if cut.retired!=0 {
             self.undefined_flags=cut.undefined_rflags;
-            // A successful effect changes the cursor, not entry provenance.
-            if !matches!(self.current,Current::Unavailable) {self.current=Current::Empty;}
+            self.leave_current();
         }
         Ok(cut)
     }
@@ -397,6 +404,7 @@ impl<'a> UserTask<'a> {
         debug_assert_eq!((&*service,request.used,request.retired),(SERVICE,1,0));
         let [rdi,rsi,rdx,r10,r8,r9]=[7,6,2,10,8,9].map(|index|request.words[index]);
         let offer=Offer{number_word:argument,arguments:[rdi,rsi,rdx,r10,r8,r9],ticket};
+        self.leave_current();
         self.life=Life::Waiting(Pending{core,next_rip:effect.next_rip,offer:offer.clone()});
         work+=request.work;
         Ok(TaskCut{used:request.used,retired:request.retired,work,reads:ReadWork::default(),

@@ -226,3 +226,5 @@ changes the accepted dimensions nor replaces artifact or Wasm verification.
 relative relocation before entry would be observable in the mapped file
 snapshot and checks the funding condition for the first observation.
 The model does not prove Linux loader compatibility or guest relocation.
+
+`ReadAlias.lean` proves the exact class-sum criterion for independent legal aliases and the read-window cut at a sealed same-snapshot continuation; a raw interior tuple is not such a seal. It does not certify the Rust checker or all x86 memory effects.

@@ -1,7 +1,7 @@
 //! Select existing checked cuts from this task's current immutable code.
 use crate::{
     compiler::{self,elf::{Executable,Image,RangeError},x86::{self,DecodeError,Flow,Meaning,SystemEffect,read_window,word_cut::{self,Edge,Limits}}},
-    execution::{read_window as acquire,x86::{Boundary,FrontierGrantError,FrontierStop,WordBindError}},
+    execution::{read_window as acquire,x86::{Boundary,FrontierGrantError,FrontierStop,State,WordBindError}},
     verifieder::{self,frontier},
 };
 use super::{Life,ReadWork,SyscallError,TaskCut,TaskStop,UserTask,Work};
@@ -23,8 +23,8 @@ pub enum OutsideCurrent {
     PrepareReads(read_window::WindowError),
     CheckReads(verifieder::read_window::Verification),
     BindReads(acquire::Error),
-    // Nonzero in the declared free-reply certificate. Actual alias or
-    // fixed-memory relations can still admit a different certificate.
+    // Nonzero in the declared reply-class certificate. Finer snapshot
+    // relations can still admit a different certificate.
     ReadNeedsReply{producer:u64,coefficient:u64},
     PrepareEffect(DecodeError),
     CompileEffect(compiler::CompileError),
@@ -65,7 +65,10 @@ pub struct PreparedReadWindow {
     pub source_bytes:u128,
     pub wasm_bytes:u128,
     pub verified_windows:u128,
-    /// Terms in the forward reply-independence recognition pass only.
+    /// Exact key lookup attempts in delayed root classes; zero for a free window.
+    pub key_lookups:u128,
+    pub rooted_windows:u128,
+    /// Terms in forward recognition (not the independent verification).
     pub coefficient_terms:u128,
 }
 
@@ -85,6 +88,7 @@ pub(super) struct Cover<'a> {
 enum Interval<'a> {
     Words(verifieder::word_cut::Checked<'a>),
     Reads(verifieder::read_window::Checked<'a>),
+    RootedReads(Box<acquire::Seal<'a>>),
 }
 
 enum Tail {
@@ -114,16 +118,17 @@ impl Action {
 }
 
 impl<'a> Cover<'a> {
-    fn prepare(image:&'a Image,start:u64,limits:Limits,p:&mut Preparation)
+    fn prepare(image:&'a Image,state:&State,limits:Limits,p:&mut Preparation)
         ->Result<Self,(u64,OutsideCurrent)>
     {
+        let start=state.rip;
         let code=image.executable_tail(start).map_err(|e|(start,OutsideCurrent::Code(e)))?;
         let discovered=word_cut::discover(code,limits);
         p.scanned_bytes+=discovered.scanned_bytes as u128;
         let edge=discovered.edge.map_err(|e|(start,OutsideCurrent::PrepareWords(e)))?;
         let end=discovered.end;
         if end==start && matches!(edge,Edge::Effect(m) if read_window::automatic_root(m)) {
-            return Self::prepare_reads(image,code,limits,p);
+            return Self::prepare_reads(image,state,code,limits,p);
         }
         let body=if end==start {None} else {
             let n=(end-start) as usize;
@@ -141,14 +146,25 @@ impl<'a> Cover<'a> {
         Ok(Self{start,end,body,tail:Tail::Code(edge),effect:None})
     }
 
-    fn prepare_reads(image:&'a Image,code:Executable<'a>,limits:Limits,p:&mut Preparation)
+    fn prepare_reads(image:&'a Image,state:&State,code:Executable<'a>,limits:Limits,p:&mut Preparation)
         ->Result<Self,(u64,OutsideCurrent)>
     {
         let start=code.base();
-        let found=read_window::discover(code,limits);
-        p.scanned_bytes+=found.scanned_bytes as u128;
+        let free=read_window::discover(code,limits);
+        p.scanned_bytes+=free.scanned_bytes as u128;
         let report=p.reads.get_or_insert_default();
-        report.coefficient_terms+=found.coefficient_terms;
+        report.coefficient_terms+=free.coefficient_terms;
+        // Two earlier replies are necessary for an equality cancellation.
+        // Failure or a capacity limit does not shrink the earlier free prefix.
+        let alias=(free.logical_reads>=2 && matches!(&free.stop,Ok(read_window::End::NeedsReply{..}))).then(||{
+            let rooted=read_window::discover_rooted(code,limits);
+            p.scanned_bytes+=rooted.scanned_bytes as u128;
+            report.coefficient_terms+=rooted.coefficient_terms;
+            report.key_lookups+=rooted.key_lookups;
+            rooted
+        }).filter(|r|r.stop.is_ok() && r.end>free.end);
+        let rooted=alias.is_some();
+        let found=alias.unwrap_or(free);
         let tail=found.stop.map_err(|e|(start,OutsideCurrent::PrepareReads(e)))?;
         let n=(found.end-start) as usize;
         if n==0 {
@@ -159,10 +175,17 @@ impl<'a> Cover<'a> {
         let artifact=read_window::compile(&code.bytes()[..n],start)
             .map_err(|e|(start,OutsideCurrent::PrepareReads(e)))?;
         report.wasm_bytes+=artifact.kernel.len() as u128;
-        let checked=verifieder::read_window::verify(image,start,n,&artifact)
-            .map_err(|e|(start,OutsideCurrent::CheckReads(e)))?;
+        let fail=|e|(start,OutsideCurrent::CheckReads(e));
+        let body=if rooted {
+            let checked=verifieder::read_window::verify_rooted(image,start,n,&artifact).map_err(fail)?;
+            let seal=acquire::Seal::start(checked,state).map_err(|e|(start,OutsideCurrent::BindReads(e)))?;
+            report.rooted_windows+=1;
+            Interval::RootedReads(Box::new(seal))
+        } else {
+            Interval::Reads(verifieder::read_window::verify(image,start,n,&artifact).map_err(fail)?)
+        };
         report.verified_windows+=1;
-        Ok(Self{start,end:found.end,body:Some(Interval::Reads(checked)),tail:Tail::Reads(tail),effect:None})
+        Ok(Self{start,end:found.end,body:Some(body),tail:Tail::Reads(tail),effect:None})
     }
 
     fn covers(&self,pc:u64)->bool {self.start<=pc && pc<=self.end}
@@ -208,13 +231,13 @@ impl<'a> UserTask<'a> {
                     break;
                 }
                 Current::Checked(cover) if cover.covers(pc)=>cover,
-                _=>match Cover::prepare(image,pc,limits,&mut result.preparation) {
+                _=>match Cover::prepare(image,&self.state,limits,&mut result.preparation) {
                     Ok(cover)=>cover,
                     Err((rip,reason))=>{result.stop=TaskStop::Outside{rip,reason};break;}
                 },
             };
             if pc!=cover.end {
-                let checked=cover.body.as_ref().expect("checked nonempty interval");
+                let checked=cover.body.as_mut().expect("checked nonempty interval");
                 let observed=match self.grant_interval(checked,fuel-result.used,&mut result) {
                     Ok(stop)=>stop,
                     Err(reason)=>Some(TaskStop::Outside{rip:pc,reason}),
@@ -242,7 +265,7 @@ impl<'a> UserTask<'a> {
         result
     }
 
-    fn grant_interval(&mut self,checked:&Interval<'a>,fund:u64,result:&mut TaskCut)
+    fn grant_interval(&mut self,checked:&mut Interval<'a>,fund:u64,result:&mut TaskCut)
         ->Result<Option<TaskStop>,OutsideCurrent>
     {
         match checked {
@@ -257,16 +280,25 @@ impl<'a> UserTask<'a> {
             Interval::Reads(reads)=>{
                 let cut=acquire::grant_owned(reads,&self.memory,&mut self.state,fund,self.undefined_flags)
                     .map_err(OutsideCurrent::BindReads)?;
-                self.undefined_flags=cut.undefined_rflags;
-                result.charge(cut.used,cut.retired,cut.work);
-                result.reads.windows+=1;
-                result.reads.attempts+=cut.read_attempts as u128;
-                result.reads.bytes+=cut.read_bytes as u128;
-                Ok(match cut.stop {
-                    acquire::Stop::Memory(fault)=>Some(TaskStop::Memory{rip:self.state.rip,fault}),
-                    _=>None,
-                })
+                Ok(self.publish_read_cut(cut,result))
             }
+            Interval::RootedReads(seal)=>{
+                let cut=seal.grant(&self.memory,&mut self.state,fund,self.undefined_flags)
+                    .map_err(OutsideCurrent::BindReads)?;
+                Ok(self.publish_read_cut(cut,result))
+            }
+        }
+    }
+
+    fn publish_read_cut(&mut self,cut:acquire::Cut,result:&mut TaskCut)->Option<TaskStop> {
+        self.undefined_flags=cut.undefined_rflags;
+        result.charge(cut.used,cut.retired,cut.work);
+        result.reads.windows+=1;
+        result.reads.attempts+=cut.read_attempts as u128;
+        result.reads.bytes+=cut.read_bytes as u128;
+        match cut.stop {
+            acquire::Stop::Memory(fault)=>Some(TaskStop::Memory{rip:self.state.rip,fault}),
+            _=>None,
         }
     }
 

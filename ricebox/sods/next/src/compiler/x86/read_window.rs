@@ -1,5 +1,6 @@
 //! Translate an ordered finite read window with an optional trailing store.
 use crate::{compiler::{self,CompileError,elf::Executable},model::{Algebra,Artifact,Cell,Phase,Row,Source,WASM_PAGE}};
+use std::collections::BTreeMap;
 use super::{DecodeError,Flags,Flow,Meaning,RegisterWrite,Value,WORDS,WORDS_WITH_FLAGS,Width,affine,decode,profile,word_cut::Limits};
 
 pub(crate) const FIRST_REPLY:usize=WORDS_WITH_FLAGS;
@@ -111,6 +112,8 @@ pub(crate) struct Discovery {
     pub(crate) end:u64,
     pub(crate) scanned_bytes:usize,
     pub(crate) coefficient_terms:u128,
+    pub(crate) key_lookups:u128,
+    pub(crate) logical_reads:usize,
     pub(crate) stop:Result<End,WindowError>,
 }
 
@@ -142,12 +145,77 @@ fn advance(cols:&mut [ReplyColumn],cell:&Cell,terms:&mut u128) {
     }
 }
 
+type EntryRow = [u64; WORDS+1];
+type EntryRows = [EntryRow; WORDS];
+type Key = (u64, EntryRow);
+
+/// Compared in full, not a digest. The address is already pulled back
+/// to the same root: homogeneous coordinate at the end.
+pub(crate) fn alias_key(width:Width,row:&[u64])->Key {
+    let mut root=[0;WORDS+1];
+    root[..WORDS].copy_from_slice(&row[..WORDS]);
+    root[WORDS]=*row.last().expect("homogeneous address row");
+    (width.bits(),root)
+}
+
+struct Aliases {
+    rows:EntryRows,
+    classes:BTreeMap<Key,usize>,
+}
+
+impl Aliases {
+    fn new()->Self {
+        let mut rows=[[0;WORDS+1];WORDS];
+        for (i,row) in rows.iter_mut().enumerate() {row[i]=1;}
+        Self{rows,classes:BTreeMap::new()}
+    }
+
+    fn rooted(row:&[u64],rows:&EntryRows,terms:&mut u128)->EntryRow {
+        let mut out=[0;WORDS+1];
+        out[WORDS]=*row.last().expect("homogeneous row");
+        *terms+=(WORDS*(WORDS+1)) as u128;
+        for (&k,x) in row.iter().zip(rows) {
+            for (y,&v) in out.iter_mut().zip(x) {*y=y.wrapping_add(k.wrapping_mul(v));}
+        }
+        out
+    }
+
+    fn advance(&mut self,cell:&Cell,terms:&mut u128) {
+        match cell {
+            Cell::Write{dst,row} if *dst<WORDS=>self.rows[*dst]=Self::rooted(row,&self.rows,terms),
+            Cell::Transfer{matrix}=>{
+                let before=self.rows;
+                for (dst,row) in self.rows.iter_mut().zip(matrix.chunks_exact(FIRST_REPLY+1)) {
+                    *dst=Self::rooted(row,&before,terms);
+                }
+            }
+            _=>{},
+        }
+    }
+
+    fn receive(&mut self,row:&[u64],width:Width,dst:usize,fresh:usize,terms:&mut u128)->usize {
+        let rooted=Self::rooted(row,&self.rows,terms);
+        self.rows[dst]=[0;WORDS+1];
+        *self.classes.entry(alias_key(width,&rooted)).or_insert(fresh)
+    }
+}
+
 /// Recognize one contiguous affine cohort before compiling any Wasm.
 /// A nonzero coefficient rules out this freely varying reply certificate,
 /// not every faster resolution of the actual owner/alias relation.
 pub(crate) fn discover(code:Executable<'_>,limits:Limits)->Discovery {
+    recognize::<false>(code,limits)
+}
+
+pub(crate) fn discover_rooted(code:Executable<'_>,limits:Limits)->Discovery {
+    recognize::<true>(code,limits)
+}
+
+fn recognize<const ROOT:bool>(code:Executable<'_>,limits:Limits)->Discovery {
     let mut reader=decode::Reader::new(code.bytes(),code.base());
     let mut cols:Vec<ReplyColumn>=Vec::new();
+    let mut alias=ROOT.then(Aliases::new);
+    let (mut logical_reads,mut key_lookups)=(0usize,0u128);
     let mut end=code.base();
     let (mut cells,mut address_rows,mut terms)=(0usize,0usize,0u128);
     let stop=loop {
@@ -164,15 +232,21 @@ pub(crate) fn discover(code:Executable<'_>,limits:Limits)->Discovery {
                 let a=project(&addr,&c.gpr,&mut terms);
                 (a!=0).then_some((c.producer,a))
             }) {break Ok(End::NeedsReply{producer,coefficient});}
-            let mut gpr=[0;WORDS];
-            gpr[w.register.index()]=1;
-            for c in &mut cols {c.gpr[w.register.index()]=0;}
-            cols.push(ReplyColumn{producer:m.pc,gpr});
+            let dst=w.register.index();
+            let class=if let Some(a)=alias.as_mut() {
+                key_lookups+=1;
+                a.receive(&addr,load.width,dst,cols.len(),&mut terms)
+            } else {cols.len()};
+            for c in &mut cols {c.gpr[dst]=0;}
+            if class==cols.len() {cols.push(ReplyColumn{producer:m.pc,gpr:[0;WORDS]});}
+            cols[class].gpr[dst]=1;
+            logical_reads+=1;
             let Some(t)=address_rows.checked_add(cells+1) else {break Err(WindowError::SpanLimit);};
             address_rows=t;
         } else if m.is_quiet() {
             let Ok(cell)=affine::lower(m,FIRST_REPLY,Algebra::Affine) else {break Ok(End::Next);};
             advance(&mut cols,&cell,&mut terms);
+            if let Some(a)=alias.as_mut() {a.advance(&cell,&mut terms);}
         } else {break Ok(End::Next);}
         cells+=1;
         // Count committed source cells and the exact per-entry address rows
@@ -181,11 +255,11 @@ pub(crate) fn discover(code:Executable<'_>,limits:Limits)->Discovery {
         if cells.checked_add(address_rows).is_none_or(|n|n>limits.spans) {
             break Err(WindowError::SpanLimit);
         }
-        let words=match layout(cols.len(),0) {Ok(n)=>n,Err(e)=>break Err(e)};
+        let words=match layout(logical_reads,0) {Ok(n)=>n,Err(e)=>break Err(e)};
         if address_rows.checked_mul(words+1).is_none_or(|n|n>limits.terms) {
             break Err(WindowError::TermLimit);
         }
         end=m.next_rip;
     };
-    Discovery{end,scanned_bytes:reader.consumed(),coefficient_terms:terms,stop}
+    Discovery{end,scanned_bytes:reader.consumed(),coefficient_terms:terms,key_lookups,logical_reads,stop}
 }
