@@ -105,13 +105,14 @@ import {ActivationMirror, type MirrorPut} from './activation-mirror.ts';
 import {WorkerLifetime} from './worker-lifetime.ts';
 import {canRunApart, rangeNow} from '../../host/platform.ts';
 import {ExecCommitError, Mirror, RemoteKernel, Vfs, keeper, linux, preparedLinux, PreparedLinuxError, provide, said, warmThreads, validConsoleWindow, captureExecutableSource,
-  type Console, type File, type Image, type SourceBoundExecutable, type Kept, type Kernel, type Pumped, type RetirableReading, type Said} from '../../tslinux/index.ts';
+  type Console, type File, type Image, type SourceBoundExecutable, type Kept, type Kernel, type Pumped, type RetirableReading} from '../../tslinux/index.ts';
 import type {Segment} from '../format/wasm-image.ts';
 import {loadTranslator, type Translate} from '../../sods/runtime/translate.ts';
 import {type Given, type Packed} from '../format/mount.ts';
 import {prepareTree, type PreparedTree} from './prepared-tree.ts';
 import {syncRange} from './pack-range.ts';
 import {TranslationObserver} from './translation-observer.ts';
+import {inlinePump} from './inline-pump.ts';
 
 /** A module of code a run reached later: its first table slot and bytes (Image.adopt). */
 interface Reached { module: WebAssembly.Module; bytes: Uint8Array; base: number }
@@ -461,32 +462,34 @@ const consolidateLater = (ms: number): void => { clearTimeout(idle); idle = setT
  * frames, the translation taking the threads the page draws with, at every pause between keys). */
 let rawKeys = false;
 
+function ownsKernel(owner: Kernel): boolean { return lifetime.accepting && kernel === owner; }
+
 /** The kernel paused (here: every thread waits or it ended, `r` as pump says): what the shell changed, and why it waits. */
-function paused(r: Pumped): Said | null {
-  if (!lifetime.accepting) return null;
+function paused(k: Kernel, r: Pumped): void {
+  if (!ownsKernel(k)) return;
   if (publishingOutput) throw new Error('Output publication is already active; cannot establish a final boundary');
-  const k = kernel!;
   // What the shell changed goes before what it printed (send reports it first): a page that has the prompt back has
   // what the line wrote.
   report();
+  if (!ownsKernel(k)) return;
   send();
+  if (!ownsKernel(k)) return;
   told();
-  if (!lifetime.accepting) return null;
+  if (!ownsKernel(k)) return;
   const m = said(r, withPacks(k.held()), performance.now(), (keep?.reading() ?? 0) > 0);
-  if (!lifetime.accepting) return m;
+  if (!ownsKernel(k)) return;
   if (m.type === 'exit' && !outputBoundarySent) {
     outputBoundarySent = true; // Before posting: an ambiguous send must not be retried.
     forgetTerminalResize();
     self.postMessage({type: 'output-boundary', sentBytes: publishedOutputBytes});
   }
-  if (!lifetime.accepting) return m;
+  if (!ownsKernel(k)) return;
   self.postMessage(m);
-  if (!lifetime.accepting) return m;
+  if (!ownsKernel(k)) return;
   // Waiting for a person: what is due is consolidated while they read or type, then said as anything translated is.
   clearTimeout(idle);
   waitingInput = m.type === 'waiting' && m.for === 'input';
   if (waitingInput && k.due.size && !rawKeys) consolidateLater(IDLE_MS);
-  return m;
 }
 
 /**
@@ -509,20 +512,22 @@ function told(): void {
   observations.publish(kernel?.images.values() ?? [], (message, options) => self.postMessage(message, options));
 }
 
-let waking: ReturnType<typeof setTimeout> | undefined;
-/** Threads in turn here: run until they all wait, then again for input or when a sleep ends. */
-function pump(): void {
-  if (!lifetime.accepting || parkResizeWake()) return;
-  try {
+/** Inline turns wake for input, image completion or the kernel's deadline. */
+const inline = inlinePump<Kernel>({
+  current: k => ownsKernel(k) && !outputBoundarySent,
+  run(k) {
+    if (parkResizeWake()) return null;
     if (publishingOutput) throw new Error('Output publication is already active; cannot reenter execution');
-    const m = paused(kernel!.pump());
-    // A process that sleeps goes on when its time comes, input or not.
-    clearTimeout(waking);
-    if (lifetime.accepting && m?.type === 'waiting' && m.for === 'time') waking = setTimeout(pump, m.ms);
-  } catch (e) {
-    failed(e);
-  }
-}
+    return k.pump();
+  },
+  publish: paused,
+  failed,
+  now: () => performance.now(),
+  timer(wake, delay) {
+    const handle = setTimeout(wake, delay);
+    return () => clearTimeout(handle);
+  },
+});
 
 /** The node of `f`, a program given with its translation, runs that translation from its next run on. */
 function runs(k: Kernel, node: File, f: Program, module: WebAssembly.Module): void {
@@ -546,10 +551,10 @@ function given(k: Kernel, files: Program[]): void {
 }
 
 /** Something came from outside (input, Ctrl-C): the kernel looks again. */
-const nudge = (): void => {
-  if (!lifetime.accepting || outputBoundarySent || !kernel || parkResizeWake()) return;
+const nudge = (owner = kernel): void => {
+  if (!owner || !ownsKernel(owner) || outputBoundarySent || parkResizeWake()) return;
   clearTimeout(idle); waitingInput = false;
-  if (kernel instanceof RemoteKernel) kernel.kick(); else pump();
+  if (owner instanceof RemoteKernel) owner.kick(); else inline.wake(owner);
 };
 
 /**
@@ -687,11 +692,12 @@ async function receive(posted: Posted | ActivationStart): Promise<void> {
   if (data.type === 'retire') {
     if (!lifetime.accepting) { self.postMessage({type: 'retiring', owners: lifetime.snapshot()}); return; }
     lifetime.freeze(); // Before callbacks, including synchronous message reentry.
+    inline.close();
     activation?.abort();
     forgetStartupMirror();
     forgetTerminalResize();
     keep?.close(); // Detach late cache notifications; in-flight host reads may remain.
-    clearTimeout(idle); clearTimeout(waking);
+    clearTimeout(idle);
     for (const timer of rehearsalTimers) clearTimeout(timer);
     rehearsalTimers.clear();
     const errors: unknown[] = [];
@@ -802,7 +808,7 @@ async function receive(posted: Posted | ActivationStart): Promise<void> {
         publishingResize = null;
         const resume = complete && owned();
         release(resume);
-        if (resume && turn.wake) queueMicrotask(() => { if (kernel === turn.kernel) nudge(); });
+        if (resume && turn.wake) queueMicrotask(() => nudge(turn.kernel));
       }
       return;
     }
@@ -871,6 +877,7 @@ async function receive(posted: Posted | ActivationStart): Promise<void> {
       return;
     }
     if (data.type !== 'start') return;
+    let launchOwner: Kernel | undefined;
     try {
       if (data.profile === 'canonical-aot-v1') {
         checkSelection(data);
@@ -925,19 +932,22 @@ async function receive(posted: Posted | ActivationStart): Promise<void> {
         ...(deployment.indexed ? {findFingerprints: deployment.indexed.fingerprints}
           : {publishedSources: [...deployment.programs.values()].map(value => value.source)}),
       } : undefined;
+      const wakeRead = (): void => { if (launchOwner) nudge(launchOwner); };
       const published = deployment
-        ? deployedCode(deployment.programs, deployment.url, deployment.maker.shared ?? false, nudge, () => lifetime.enter('deployed-code-read'))
+        ? deployedCode(deployment.programs, deployment.url, deployment.maker.shared ?? false, wakeRead, () => lifetime.enter('deployed-code-read'))
         : undefined;
-      const restored = !deployment && data.kept ? keeper(data.kept, nudge, (urls) => self.postMessage({type: 'used', urls})) : null;
+      const restored = !deployment && data.kept ? keeper(data.kept, wakeRead, (urls) => self.postMessage({type: 'used', urls})) : null;
       keep = published ?? restored;
       keptAt = deployment ? null : data.kept?.at ?? null;
       // Each thread in a Worker of its own, all at once, where memory can be shared and every ready translation was made
       // for shared memory; otherwise they take turns here (sods' linux.ts decides, by the host it is on).
       const made = {vfs, translate: deployment ? undefined : translate, x87: translate.module,
-        console, published, keeper: restored, onIdle: (r: Pumped) => paused(r), consolidateIdle: !deployment, workspaceExec};
+        console, published, keeper: restored, onIdle: (r: Pumped) => { if (launchOwner) paused(launchOwner, r); },
+        consolidateIdle: !deployment, workspaceExec};
       const prepared = r.prepared || deployment ? makePreparedKernel(r, made) : null;
       const firstForeground = kernel === null;
-      const k = kernel = prepared?.kernel ?? linux({...made, translated: legacyFiles});
+      const k = kernel = launchOwner = prepared?.kernel ?? linux({...made, translated: legacyFiles});
+      inline.reset();
       // A legacy replacement does not inherit a previous page's known size IDs.
       forgetTerminalResize();
       if (lifetime.accepting && !outputBoundarySent && firstForeground && data.screen && data.terminalResize === true) {
@@ -964,15 +974,16 @@ async function receive(posted: Posted | ActivationStart): Promise<void> {
       failed(e);
       return;
     }
-    if (!lifetime.accepting) return;
-    if (kernel instanceof RemoteKernel) {
+    const k = launchOwner;
+    if (!k || !ownsKernel(k)) return;
+    if (k instanceof RemoteKernel) {
       const serving = lifetime.enter('serve-operation');
-      void kernel.serve().then(() => serving.release(), error => {
+      void k.serve().then(() => serving.release(), error => {
         serving.release();
-        try { failed(error); }
+        try { if (ownsKernel(k)) failed(error); }
         catch (notification) { lifetime.failures.push({error, notification}); lifetime.observe('diagnostic-failure'); }
       });
-    } else pump();
+    } else inline.wake(k);
   } catch (error) {
     if (selection?.profile === 'canonical-aot-v1' || data.type === 'executables') failed(error);
     else throw error; // Preserve the legacy command-error contract.
