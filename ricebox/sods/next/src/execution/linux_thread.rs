@@ -201,7 +201,6 @@ pub enum SyscallError {
 
 #[derive(Clone,Copy,Debug,PartialEq,Eq)]
 pub enum StartError {
-    UnappliedRelocations { count:usize },
     Memory(MapError),
 }
 
@@ -248,13 +247,12 @@ pub struct UserTask<'a> {
 
 impl<'a> UserTask<'a> {
     /// Start at the ELF-owned entry and stack, with only captured stdout
-    /// and stderr. No relocation, extra thread, namespace or host fd.
+    /// and stderr. A verified static PIE starts with original PT_LOAD bytes
+    /// and zero fill, without applying any relative relocation.
     pub fn prepare(
         image:&'a crate::compiler::elf::Image, input:Request<'_>, tid:Tid,
         dirty_limit:usize, output_limit:usize,
     )->Result<Self,StartError> {
-        let count=image.relative_relocations();
-        if count!=0 {return Err(StartError::UnappliedRelocations{count});}
         let memory=Memory::prepare(image,input,dirty_limit).map_err(StartError::Memory)?;
         let entry=memory.initial_state();
         let mut task=Self::from_live(memory,entry,tid);

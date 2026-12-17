@@ -31,8 +31,10 @@ kernel privilege-state or interrupt semantics or exit-time clear/wake.
 ## Bounded process completion
 
 From a static ELF snapshot, `UserTask::prepare` installs the existing
-private stack and initial RIP. It rejects an image with unapplied relative
-relocations and takes an explicit total output-byte limit. This constructor
+private stack and initial RIP. A validated no-interpreter static PIE
+starts with its original PT_LOAD bytes and zero fill; the constructor
+does not apply its relative relocations. It takes an explicit total
+output-byte limit. This constructor
 does not add a second executor. It binds the same checked word ranges and
 frontier requests to the one task owner. A live thread supplied directly by
 a caller does not acquire a process output or exit authority.
