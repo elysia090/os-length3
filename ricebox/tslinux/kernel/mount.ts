@@ -78,6 +78,7 @@ const into = (map: Map<number, Set<Mount>>, id: number, m: Mount): void => { if 
 const outOf = (map: Map<number, Set<Mount>>, id: number, m: Mount): void => { const s = map.get(id); if (s?.delete(m) && !s.size) map.delete(id); };
 
 export const SPREAD = {SHARED: 1 << 20, PRIVATE: 1 << 18, SLAVE: 1 << 19, UNBINDABLE: 1 << 17};
+export const SPREAD_MASK = SPREAD.SHARED | SPREAD.PRIVATE | SPREAD.SLAVE | SPREAD.UNBINDABLE;
 /** `m` made a peer of group `group` (0: of none) and a follower of `master` (0: of none). */
 function spreads(m: Mount, group: number, master: number): void {
   outOf(peers, m.group, m), outOf(followers, m.master, m);
@@ -101,6 +102,51 @@ export function setSpread(m: Mount, how: number): void {
   }
   if (m.group && (peers.get(m.group)?.size ?? 0) <= 1) for (const f of [...followers.get(m.group) ?? []]) spreads(f, f.group, m.master);
   spreads(m, 0, 0);
+}
+
+const LOCKED_FLAGS = MNT.RDONLY | MNT.NODEV | MNT.NOSUID | MNT.NOEXEC;
+
+/** A lesser namespace cannot loosen a locked flag or change its locked atime mode. */
+export function allowsMountFlags(mount: Mount, flags: number): boolean {
+  return !(mount.lockedFlags & LOCKED_FLAGS & ~flags) &&
+    !(mount.lockedFlags & MNT.ATIME && (mount.flags & MNT.ATIME) !== (flags & MNT.ATIME));
+}
+
+interface MountAttributeChange {
+  readonly set: number;
+  readonly clear: number;
+  readonly spread: number;
+}
+
+const ATTRIBUTE_FLAGS = BigInt(MNT.RDONLY | MNT.NOSUID | MNT.NODEV | MNT.NOEXEC | MNT.ATIME | MNT.NODIRATIME | MNT.NOSYMFOLLOW);
+
+/** Decode values already read from the caller. Zero is the no-op receipt;
+ * an errno must be returned before looking up a path or a descriptor. */
+export function mountAttributeChange(set: bigint, clear: bigint, spread: number): MountAttributeChange | number {
+  if (!set && !clear && !spread) return 0;
+  if ((set | clear) & ~ATTRIBUTE_FLAGS) return E.INVAL;
+  if (spread & ~SPREAD_MASK || (spread & (spread - 1)) !== 0) return E.INVAL;
+  const s = Number(set), c = Number(clear);
+  // Atime is one of three modes, not independent flags. Clear the entire
+  // field before choosing a mode.
+  if (c & MNT.ATIME) {
+    if ((c & MNT.ATIME) !== MNT.ATIME || (s & MNT.ATIME) > MNT.STRICTATIME) return E.INVAL;
+  } else if (s & MNT.ATIME) return E.INVAL;
+  return {set: s, clear: c, spread};
+}
+
+/** The syscall adapter has already authorized the target. A locked member
+ * anywhere in the tree refuses the whole update before any publication. */
+export function applyMountAttributeChange(mount: Mount, change: MountAttributeChange, recursive: boolean): number {
+  const all = recursive ? tree(mount) : [mount];
+  for (const m of all) if (!allowsMountFlags(m, (m.flags & ~change.clear) | change.set)) return E.PERM;
+  for (const m of all) {
+    // Read the live flags again: an earlier NOEXEC change can have
+    // synchronously notified an executable-permission observer.
+    m.flags = (m.flags & ~change.clear) | change.set;
+    if (change.spread) setSpread(m, change.spread);
+  }
+  return 0;
 }
 
 /** A mount ended: it is in no group, and follows none. */

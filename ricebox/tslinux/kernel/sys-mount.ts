@@ -6,7 +6,7 @@ import {CAP, MAY, capable, idOf, may, type UserNs} from './cred.ts';
 import {Description} from './fd.ts';
 import {Dir, E, FsError, MNT, Mount, Super, WALK, down, walk} from './fs.ts';
 import type {Entry, Found, Place} from './fs.ts';
-import {SPREAD, copy, pivot, put, setSpread, take, tree} from './mount.ts';
+import {SPREAD_MASK, allowsMountFlags, applyMountAttributeChange, copy, mountAttributeChange, pivot, put, setSpread, take, tree} from './mount.ts';
 import type {Space} from './mount.ts';
 import type {Calls, Proc} from './parts.ts';
 import {procfs} from './procfs.ts';
@@ -21,22 +21,19 @@ const AT = {SYMLINK_NOFOLLOW: 0x100, NO_AUTOMOUNT: 0x800, EMPTY_PATH: 0x1000, RE
 /** mount(2)'s flags. */
 const MS = {RDONLY: 1, NOSUID: 2, NODEV: 4, NOEXEC: 8, SYNCHRONOUS: 16, REMOUNT: 32, MANDLOCK: 64, DIRSYNC: 128, NOSYMFOLLOW: 256, NOATIME: 1024,
   NODIRATIME: 2048, BIND: 4096, MOVE: 8192, REC: 16384, SILENT: 32768, RELATIME: 1 << 21, STRICTATIME: 1 << 24, LAZYTIME: 1 << 25};
-const SPREADS = SPREAD.SHARED | SPREAD.PRIVATE | SPREAD.SLAVE | SPREAD.UNBINDABLE;
-/** Those of a mount's flags that a namespace from a more privileged one may not loosen. */
-const LOCKS = MNT.RDONLY | MNT.NODEV | MNT.NOSUID | MNT.NOEXEC;
-
 /** A mount's flags, as mount(2)'s say them. */
 const mntFlags = (ms: number): number => (ms & MS.RDONLY ? MNT.RDONLY : 0) | (ms & MS.NOSUID ? MNT.NOSUID : 0) | (ms & MS.NODEV ? MNT.NODEV : 0) | (ms & MS.NOEXEC ? MNT.NOEXEC : 0) |
   (ms & MS.NOATIME ? MNT.NOATIME : ms & MS.STRICTATIME ? MNT.STRICTATIME : 0) | (ms & MS.NODIRATIME ? MNT.NODIRATIME : 0) | (ms & MS.NOSYMFOLLOW ? MNT.NOSYMFOLLOW : 0);
 
-/** Whether `p` may change what is mounted in its namespace at all (CAP_SYS_ADMIN over the namespace's owner). */
-const mayMount = (p: Proc): boolean => capable(p.cred, CAP.SYS_ADMIN, p.ns.mnt.owner);
-/** Whether mount `m` is in `p`'s namespace. */
-const mine = (p: Proc, m: Mount): boolean => m.space === p.ns.mnt;
-/** Whether `m`'s flags may become `flags`: none of those locked on it loosened, its times of access not changed where they are locked. */
-const mayBecome = (m: Mount, flags: number): boolean => !(m.lockedFlags & LOCKS & ~flags) && !(m.lockedFlags & MNT.ATIME && (m.flags & MNT.ATIME) !== (flags & MNT.ATIME));
+type MountNamespaceCaller = Pick<Proc, 'cred'> & {readonly ns: Pick<Proc['ns'], 'mnt'>};
+type MountPathCaller = Pick<Proc, 'root' | 'cred' | 'fds' | 'cstring'> & {readonly fs: Pick<Proc['fs'], 'pwd'>};
+type MountAttributeCaller = MountPathCaller & MountNamespaceCaller & Pick<Proc, 'bytes' | 'view'>;
 
-function text(p: Proc, address: bigint): string { return N(address) ? p.cstring(N(address)) : ''; }
+/** Whether the caller has CAP_SYS_ADMIN over its mount namespace's owner. */
+const mayMount = (p: MountNamespaceCaller): boolean => capable(p.cred, CAP.SYS_ADMIN, p.ns.mnt.owner);
+const mine = (p: MountNamespaceCaller, m: Mount): boolean => m.space === p.ns.mnt;
+
+function text(p: Pick<Proc, 'cstring'>, address: bigint): string { return N(address) ? p.cstring(N(address)) : ''; }
 
 // ---- The kinds of file system. Each makes, for a mount asked of it, the file system mounted (one made new, or the
 // one there is of its kind for the namespace the caller is in) and the node of it the mount shows.
@@ -149,7 +146,7 @@ function mount(p: Proc, sourceAt: bigint, targetAt: bigint, kindAt: bigint, flag
   if (flags & MS.REMOUNT) {
     // How a mount there already is mounted: its own flags alone (with MS_BIND), or its file system's too.
     if (!isRoot || !mine(p, m)) fail(E.INVAL);
-    if (!mayBecome(m, next)) fail(E.PERM);
+    if (!allowsMountFlags(m, next)) fail(E.PERM);
     if (!(flags & MS.BIND)) {
       if (!capable(p.cred, CAP.SYS_ADMIN, (m.sb.owner as UserNs | null) ?? undefined)) fail(E.PERM);
       m.sb.readonly = (flags & MS.RDONLY) !== 0;
@@ -167,9 +164,9 @@ function mount(p: Proc, sourceAt: bigint, targetAt: bigint, kindAt: bigint, flag
     if (typeof c === 'number') return fail(c);
     return done(put(c, at, r.parent, r.name));
   }
-  if (flags & SPREADS) {
+  if (flags & SPREAD_MASK) {
     // How what is mounted under it spreads: one way, of a mount's root; of all under it with MS_REC.
-    const how = flags & SPREADS;
+    const how = flags & SPREAD_MASK;
     if (!isRoot || !mine(p, m) || (how & (how - 1)) !== 0) fail(E.INVAL);
     for (const x of flags & MS.REC ? tree(m) : [m]) setSpread(x, how);
     return 0;
@@ -227,7 +224,7 @@ function moved(p: Proc, from: Place, at: Place, r: {parent: Dir; name: string}):
 }
 
 /** What a call names by a descriptor and a path from it (the descriptor itself, with an empty path where `empty` allows): where it came to. */
-function fromFd(p: Proc, dirfd: bigint, address: bigint, follow: boolean, empty: boolean, how = 0): Found {
+function fromFd(p: MountPathCaller, dirfd: bigint, address: bigint, follow: boolean, empty: boolean, how = 0): Found {
   const name = text(p, address), fd = Number(BigInt.asIntN(32, dirfd));
   if (!name) {
     if (!empty) return fail(E.NOENT);
@@ -245,6 +242,22 @@ function fromFd(p: Proc, dirfd: bigint, address: bigint, follow: boolean, empty:
   const r = walk(p, name, from, (follow ? WALK.FOLLOW : 0) | how);
   if (typeof r === 'number') return fail(r);
   return r.node ? r : fail(E.NOENT);
+}
+
+/** The existing flat-memory syscall adapter. Mount policy takes values,
+ * not a Process or a guest pointer. */
+export function mountSetattr(this: MountAttributeCaller, dirfd: bigint, name: bigint, flagWord: bigint, attrAt: bigint, sizeWord: bigint): number {
+  const flags = N(flagWord), n = N(sizeWord), a = N(attrAt), v = this.view;
+  if (flags & ~(AT.EMPTY_PATH | AT.RECURSIVE | AT.SYMLINK_NOFOLLOW | AT.NO_AUTOMOUNT)) fail(E.INVAL);
+  if (n < 32) fail(E.INVAL);
+  if (n > 4096 || this.bytes.subarray(a + 32, a + n).some((b) => b !== 0)) fail(E.TOOBIG);
+  const change = mountAttributeChange(v.getBigUint64(a, true), v.getBigUint64(a + 8, true), Number(v.getBigUint64(a + 16, true)));
+  if (typeof change === 'number') return done(change);
+  if (!mayMount(this)) fail(E.PERM);
+  const r = fromFd(this, dirfd, name, !(flags & AT.SYMLINK_NOFOLLOW), (flags & AT.EMPTY_PATH) !== 0), m = r.mnt;
+  if (r.node !== m.root) fail(E.INVAL);
+  if (m.space && !mine(this, m)) fail(E.INVAL);
+  return done(applyMountAttributeChange(m, change, (flags & AT.RECURSIVE) !== 0));
 }
 
 export const MOUNT_CALLS: Calls = {
@@ -315,27 +328,5 @@ export const MOUNT_CALLS: Calls = {
     const to = fromFd(this, toFd, toName, (flags & T_SYMLINKS) !== 0, (flags & T_EMPTY) !== 0);
     return moved(this, {mnt: from.mnt, node: from.node!}, topOf(to), to);
   },
-  442(dirfd, name, flagWord, attrAt, sizeWord) { // mount_setattr: a mount's flags and how it spreads, set on it (and, with AT_RECURSIVE, on all under it)
-    const flags = N(flagWord), n = N(sizeWord), a = N(attrAt), v = this.view;
-    if (flags & ~(AT.EMPTY_PATH | AT.RECURSIVE | AT.SYMLINK_NOFOLLOW | AT.NO_AUTOMOUNT)) fail(E.INVAL);
-    if (n < 32) fail(E.INVAL);
-    if (n > 4096 || this.bytes.subarray(a + 32, a + n).some((b) => b !== 0)) fail(E.TOOBIG);
-    const set = v.getBigUint64(a, true), clear = v.getBigUint64(a + 8, true), spread = Number(v.getBigUint64(a + 16, true));
-    if (!set && !clear && !spread) return 0;
-    const VALID = BigInt(MNT.RDONLY | MNT.NOSUID | MNT.NODEV | MNT.NOEXEC | MNT.ATIME | MNT.NODIRATIME | MNT.NOSYMFOLLOW);
-    if ((set | clear) & ~VALID) fail(E.INVAL);
-    if (spread & ~SPREADS || (spread & (spread - 1)) !== 0) fail(E.INVAL);
-    // (the times of access are one of three, not flags: set only where all of them are cleared, and then to one)
-    const s = Number(set), c = Number(clear);
-    if (c & MNT.ATIME) { if ((c & MNT.ATIME) !== MNT.ATIME || (s & MNT.ATIME) === 0x30 || (s & MNT.ATIME) > MNT.STRICTATIME) fail(E.INVAL); }
-    else if (s & MNT.ATIME) fail(E.INVAL);
-    if (!mayMount(this)) fail(E.PERM);
-    const r = fromFd(this, dirfd, name, !(flags & AT.SYMLINK_NOFOLLOW), (flags & AT.EMPTY_PATH) !== 0), m = r.mnt;
-    if (r.node !== m.root) fail(E.INVAL);
-    if (m.space ? !mine(this, m) : false) fail(E.INVAL);
-    const all = flags & AT.RECURSIVE ? tree(m) : [m];
-    for (const x of all) if (!mayBecome(x, (x.flags & ~c) | s)) fail(E.PERM);
-    for (const x of all) { x.flags = (x.flags & ~c) | s; if (spread) setSpread(x, spread); }
-    return 0;
-  },
+  442: mountSetattr,
 };
