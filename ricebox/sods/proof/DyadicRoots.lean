@@ -8403,3 +8403,2003 @@ example :
 #print axioms admitted_undoubled_degree
 
 end IntegerLift
+
+/- An exact sequential interpreter of an observation stream. No skipping
+   and no finite-difference premise. Only a verified monic recurrence. -/
+namespace SodsObservationWindow
+universe u
+
+structure Window (V : Type u) (r : Nat) where
+  data : Vector V (r+1)
+  head : Fin (r+1)
+
+namespace Window
+
+def cell (b : Window V r) (i : Nat) : Nat :=
+  (b.head.val + i) % (r+1)
+
+theorem cell_lt (b : Window V r) (i : Nat) : b.cell i < r+1 :=
+  Nat.mod_lt _ (by omega)
+
+def read (b : Window V r) (i : Nat) : V := b.data[b.cell i]'(b.cell_lt i)
+
+def seed (r : Nat) (obs : Nat → V) : Window V r :=
+  ⟨Vector.ofFn (fun i => obs i.val), ⟨0, by omega⟩⟩
+
+def enqueue (b : Window V r) (v : V) : Window V r :=
+  ⟨b.data.set b.head.val v b.head.isLt, ⟨b.cell 1, b.cell_lt 1⟩⟩
+
+theorem read_seed (r : Nat) (obs : Nat → V) {i : Nat} (hi : i < r+1) :
+    (seed r obs).read i = obs i := by
+  have ind : (seed r obs).cell i = i := by
+    simp [cell, seed, Nat.mod_eq_of_lt hi]
+  unfold read
+  simp only [seed, Vector.getElem_ofFn]
+  exact congrArg obs ind
+
+private theorem enqueue_index (b : Window V r) (v : V) (i : Nat) :
+    (enqueue b v).cell i = b.cell (i+1) := by
+  unfold enqueue cell
+  simp only [Nat.mod_add_mod]
+  congr 1
+  omega
+
+private theorem cell_last (b : Window V r) : b.cell (r+1) = b.head.val := by
+  unfold cell
+  rw [Nat.add_mod, Nat.mod_self, Nat.add_zero, Nat.mod_mod, Nat.mod_eq_of_lt b.head.isLt]
+
+private theorem cell_ne_head (b : Window V r) {i : Nat} (h0 : 0 < i) (hi : i < r+1) :
+    b.cell i ≠ b.head.val := by
+  have hhead := b.head.isLt
+  unfold cell
+  by_cases small : b.head.val + i < r+1
+  · rw [Nat.mod_eq_of_lt small]
+    omega
+  · rw [Nat.mod_eq_sub_mod (by omega : r+1 ≤ b.head.val + i)]
+    rw [Nat.mod_eq_of_lt (by omega : b.head.val + i - (r+1) < r+1)]
+    omega
+
+theorem read_enqueue (b : Window V r) (v : V) (i : Nat) (hi : i < r+1) :
+    (enqueue b v).read i = if i = r then v else b.read (i+1) := by
+  let j := (enqueue b v).cell i
+  have jj : j < r+1 := (enqueue b v).cell_lt i
+  have ien : j = b.cell (i+1) := enqueue_index b v i
+  change (b.data.set b.head.val v b.head.isLt)[j]'jj = _
+  by_cases islast : i = r
+  · have idx : j = b.head.val := by rw [ien, islast, cell_last]
+    rw [Vector.getElem_set, if_pos idx.symm, if_pos islast]
+  · have idx : j ≠ b.head.val :=
+      ien ▸ cell_ne_head b (by omega : 0 < i+1) (by omega : i+1 < r+1)
+    rw [Vector.getElem_set_ne b.head.isLt jj (Ne.symm idx), if_neg islast]
+    change b.data.get ⟨j, jj⟩ = b.data.get ⟨b.cell (i+1), b.cell_lt (i+1)⟩
+    exact congrArg b.data.get (Fin.ext ien)
+
+def Matches (b : Window V r) (obs : Nat → V) (k : Nat) : Prop :=
+  ∀ i, i < r+1 → b.read i = obs (k+i)
+
+end Window
+open Window
+
+def sum [Zero V] [Add V] (f : Nat → V) : Nat → V
+  | 0 => 0
+  | n+1 => sum f n + f n
+
+theorem sum_congr [Zero V] [Add V] {f g : Nat → V} (n : Nat)
+    (same : ∀ i, i < n → f i = g i) : sum f n = sum g n := by
+  induction n with
+  | zero => rfl
+  | succ n ih =>
+    simp only [sum]
+    rw [ih (fun i hi => same i (by omega)), same n (by omega)]
+
+def advance [Zero V] [Add V] [HMul C V V] (c : Nat → C) (b : Window V r) : Window V r :=
+  b.enqueue (sum (fun i => c i * b.read i) (r+1))
+
+theorem advance_matches [Zero V] [Add V] [HMul C V V]
+    {c : Nat → C} {b : Window V r} {obs : Nat → V} {k : Nat}
+    (recurrence : ∀ j, obs (j+(r+1)) = sum (fun i => c i * obs (j+i)) (r+1))
+    (ok : b.Matches obs k) : (advance c b).Matches obs (k+1) := by
+  intro i hi
+  have v : sum (fun i => c i * b.read i) (r+1) = obs (k+(r+1)) := by
+    rw [recurrence k]
+    apply sum_congr
+    intro i hi'
+    rw [ok i hi']
+  rw [advance, read_enqueue _ _ i hi, v]
+  by_cases last : i = r
+  · rw [if_pos last]
+    congr 1
+    omega
+  · rw [if_neg last, ok (i+1) (by omega)]
+    congr 1
+    omega
+
+def iterate [Zero V] [Add V] [HMul C V V] (c : Nat → C) (b : Window V r) : Nat → Window V r
+  | 0 => b
+  | k+1 => advance c (iterate c b k)
+
+theorem all_paid_cut_states [Zero V] [Add V] [HMul C V V]
+    {c : Nat → C} {obs : Nat → V} (r : Nat)
+    (recurrence : ∀ j, obs (j+(r+1)) = sum (fun i => c i * obs (j+i)) (r+1))
+    (k : Nat) : (iterate c (seed r obs) k).Matches obs k := by
+  induction k with
+  | zero => intro i hi; simpa only [iterate, Nat.zero_add] using read_seed r obs hi
+  | succ k ih => exact advance_matches recurrence ih
+
+def firstWindow [Zero V] [Add V] [HMul C V V] (c : Nat → C) (hit : V → Bool) :
+    Nat → Window V r → Option Nat
+  | 0, _ => none
+  | paid+1, b =>
+    if hit (b.read 0) then some 0
+    else (firstWindow c hit paid (advance c b)).map Nat.succ
+
+def firstSpec (obs : Nat → V) (hit : V → Bool) : Nat → Nat → Option Nat
+  | 0, _ => none
+  | paid+1, k =>
+    if hit (obs k) then some 0
+    else (firstSpec obs hit paid (k+1)).map Nat.succ
+
+/-- Earliest event agrees at every budget and any valid restart window.
+    No projections of a nonobserved whole machine state are claimed. -/
+theorem exact_first_event [Zero V] [Add V] [HMul C V V]
+    {c : Nat → C} {obs : Nat → V} (b : Window V r) (k : Nat)
+    (recurrence : ∀ j, obs (j+(r+1)) = sum (fun i => c i * obs (j+i)) (r+1))
+    (matchAt : b.Matches obs k) (hit : V → Bool) (paid : Nat) :
+    firstWindow c hit paid b = firstSpec obs hit paid k := by
+  induction paid generalizing b k with
+  | zero => rfl
+  | succ paid ih =>
+    have head := matchAt 0 (by omega)
+    rw [Nat.add_zero] at head
+    simp only [firstWindow, firstSpec, head]
+    rw [ih _ _ (advance_matches recurrence matchAt)]
+
+/-- If two observation sequences satisfy the same recurrence, the
+    initial window is exactly their trace-equivalence key. -/
+theorem windows_separate [Zero V] [Add V] [HMul C V V]
+    {c : Nat → C} {obs other : Nat → V} (r : Nat)
+    (recurrence : ∀ j, obs (j+(r+1)) = sum (fun i => c i * obs (j+i)) (r+1))
+    (recurrence' : ∀ j, other (j+(r+1)) = sum (fun i => c i * other (j+i)) (r+1)) :
+    (∀ i, i < r+1 → obs i = other i) ↔ (∀ k, obs k = other k) := by
+  refine ⟨?_, fun all i _ => all i⟩
+  intro initial
+  have eq : seed r obs = seed r other := by
+    unfold seed
+    congr 1
+    apply Vector.ext
+    intro i hi
+    simp only [Vector.getElem_ofFn]
+    exact initial i hi
+  intro k
+  have e := all_paid_cut_states r recurrence k 0 (by omega)
+  have e' := all_paid_cut_states r recurrence' k 0 (by omega)
+  rw [eq] at e
+  rw [Nat.add_zero] at e e'
+  exact e.symm.trans e'
+
+#print axioms SodsObservationWindow.all_paid_cut_states
+#print axioms SodsObservationWindow.exact_first_event
+#print axioms SodsObservationWindow.windows_separate
+
+end SodsObservationWindow
+
+
+namespace SodsComplement
+open Lean.Grind
+open DyadicReview
+universe u v z
+
+/-- A representation for testing a row on a set of generated states.
+    No freeness or pointwise parity test is assumed. -/
+structure RowEvaluation (M : Type u) (S : Type v) (V : Type z)
+    [IntModule M] [IntModule S] [IntModule V] where
+  eval : M → S → V
+  zeroRow : ∀ s, eval 0 s = 0
+  zeroInput : ∀ row, eval row 0 = 0
+  addInput : ∀ row s t, eval row (s+t) = eval row s + eval row t
+  scaleInput : ∀ row (c : Int) s, eval row (c • s) = c • eval row s
+  faithful : ∀ row, (∀ s, eval row s = 0) → row = 0
+
+def Covers [IntModule S] (g : Nat → S) (r : Nat) : Prop :=
+  ∀ s, ∃ c : Nat → Int, s = sumM (fun i => c i • g i) r
+
+theorem zero_on_generators_iff [IntModule M] [IntModule S] [IntModule V]
+    (e : RowEvaluation M S V) {g : Nat → S} {r : Nat} (cover : Covers g r) (row : M) :
+    (∀ j, j < r → e.eval row (g j) = 0) ↔ row = 0 := by
+  constructor
+  · intro zeros
+    apply e.faithful
+    intro s
+    obtain ⟨c, hc⟩ := cover s
+    rw [hc]
+    suffices step : ∀ k, k ≤ r → e.eval row (sumM (fun i => c i • g i) k) = 0 from step r (Nat.le_refl _)
+    intro k hk
+    induction k with
+    | zero => exact e.zeroInput row
+    | succ k ih =>
+      rw [sumM, e.addInput, e.scaleInput, ih (by omega), zeros k (by omega),
+        IntModule.zsmul_zero, AddCommMonoid.add_zero]
+  · intro zero j _
+    rw [zero]
+    exact e.zeroRow (g j)
+
+def earliestNonzero [Zero V] [DecidableEq V] (v : Nat → V) : Nat → Option Nat
+  | 0 => none
+  | n+1 =>
+    match earliestNonzero v n with
+    | some j => some j
+    | none => if v n = 0 then none else some n
+
+theorem none_iff_all_zero [Zero V] [DecidableEq V] (v : Nat → V) (r : Nat) :
+    earliestNonzero v r = none ↔ ∀ j, j < r → v j = 0 := by
+  induction r with
+  | zero => simp [earliestNonzero]
+  | succ r ih =>
+    cases found : earliestNonzero v r with
+    | none =>
+      have earlier := ih.mp found
+      simp only [earliestNonzero, found]
+      split
+      · next eq =>
+        refine ⟨fun _ j inside => ?_, fun _ => rfl⟩
+        by_cases atEnd : j = r
+        · rwa [atEnd]
+        · exact earlier j (by omega)
+      · next nonzero =>
+        constructor
+        · intro bad; contradiction
+        · intro all; exact (nonzero (all r (by omega))).elim
+    | some i =>
+      simp only [earliestNonzero, found]
+      constructor
+      · intro bad; contradiction
+      · intro all
+        have bad := ih.mpr (fun j hj => all j (by omega))
+        rw [found] at bad
+        contradiction
+
+theorem returned_is_counterexample [Zero V] [DecidableEq V] (v : Nat → V) (r j : Nat)
+    (returned : earliestNonzero v r = some j) :
+    j < r ∧ v j ≠ 0 ∧ ∀ i, i < j → v i = 0 := by
+  induction r with
+  | zero => simp [earliestNonzero] at returned
+  | succ r ih =>
+    cases found : earliestNonzero v r with
+    | some i =>
+      have same : i = j := Option.some.inj (by simpa only [earliestNonzero, found] using returned)
+      subst i
+      obtain ⟨inside, bad, prior⟩ := ih found
+      exact ⟨by omega, bad, prior⟩
+    | none =>
+      have quiet := (none_iff_all_zero v r).mp found
+      simp only [earliestNonzero, found] at returned
+      split at returned
+      · contradiction
+      · next bad =>
+        have same := Option.some.inj returned
+        subst j
+        exact ⟨by omega, bad, quiet⟩
+
+def rejectAt [IntModule M] [IntModule S] [IntModule V] [DecidableEq V]
+    (e : RowEvaluation M S V) (g : Nat → S) (r : Nat) (D : Linear M) (h : M)
+    (n w : Nat) : Option Nat :=
+  let row := power D (n*w) h
+  earliestNonzero (fun j => e.eval row (g j)) r
+
+/-- There is no third algebraic result on a certified affine input.
+    Failure to extract such a model is not represented by this test. -/
+theorem rejects_exactly_complement [IntModule M] [IntModule S] [IntModule V] [DecidableEq V]
+    (e : RowEvaluation M S V) {g : Nat → S} {r : Nat} (cover : Covers g r)
+    {D : Linear M} {h : M} {n w : Nat} (word : WordTorsion M w) (gen : Generated D h n) :
+    (rejectAt e g r D h n w = none) ↔ ∃ d, power D d h = 0 := by
+  unfold rejectAt
+  exact (none_iff_all_zero _ _).trans ((zero_on_generators_iff e cover _).trans
+    (membership_test word gen).symm)
+
+theorem rejection_produces_witness [IntModule M] [IntModule S] [IntModule V] [DecidableEq V]
+    (e : RowEvaluation M S V) {g : Nat → S} {r : Nat} (cover : Covers g r)
+    {D : Linear M} {h : M} {n w : Nat} (word : WordTorsion M w) (gen : Generated D h n)
+    {j : Nat} (found : rejectAt e g r D h n w = some j) :
+    j < r ∧ e.eval (power D (n*w) h) (g j) ≠ 0 ∧ ¬ (∃ d, power D d h = 0) := by
+  obtain ⟨inside, nonzero, _⟩ := returned_is_counterexample _ _ _ found
+  exact ⟨inside, nonzero, fun closed => by
+    have dead := (rejects_exactly_complement e cover word gen).mpr closed
+    rw [found] at dead
+    contradiction⟩
+
+#print axioms SodsComplement.rejects_exactly_complement
+#print axioms SodsComplement.rejection_produces_witness
+
+end SodsComplement
+
+
+
+namespace CayleyHamilton
+open Lean.Grind
+universe v
+variable {R : Type v} [CommRing R]
+
+def windowCoefficients (n : Nat) (A : Matrix R) (j : Nat) : R :=
+  -(characteristic n A).coeff j
+
+def windowObservation (n : Nat) (A : Matrix R) (h v : Vector R) (k : Nat) : R :=
+  sum (fun j => h j * orbit n A v k j) n
+
+private theorem sum_to_window (f : Nat → R) (n : Nat) :
+    SodsObservationWindow.sum f n = sum f n := by
+  induction n with
+  | zero => rfl
+  | succ n ih => simp only [SodsObservationWindow.sum, sum, ih]
+
+theorem characteristic_window_recurrence (n : Nat) (A : Matrix R) (h v : Vector R) (k : Nat) :
+    windowObservation n A h v (k+n) =
+      SodsObservationWindow.sum (fun j => windowCoefficients n A j *
+        windowObservation n A h v (k+j)) n := by
+  rw [sum_to_window]
+  unfold windowObservation
+  let c := windowCoefficients n A
+  calc
+    _ = sum (fun j => sum (fun l => c l * (h j * orbit n A v (k+l) j)) n) n := by
+      apply sum_ext
+      intro j hj
+      rw [characteristic_recurrence n A v k j hj, ← sum_mul_left]
+      apply sum_ext
+      intro l _
+      change h j * (c l * orbit n A v (k+l) j) = c l * (h j * orbit n A v (k+l) j)
+      grind
+    _ = sum (fun l => sum (fun j => c l * (h j * orbit n A v (k+l) j)) n) n :=
+      sum_swap_order _ n n
+    _ = _ := by
+      apply sum_ext
+      intro l _
+      exact sum_mul_left _ _ _
+
+theorem characteristic_window_keeps_every_observation (r : Nat) (A : Matrix R) (h v : Vector R)
+    (hit : R → Bool) (paid : Nat) :
+    let n := r+1
+    let obs := windowObservation n A h v
+    SodsObservationWindow.firstWindow (windowCoefficients n A) hit paid
+        (SodsObservationWindow.Window.seed r obs) =
+      SodsObservationWindow.firstSpec obs hit paid 0 :=
+  SodsObservationWindow.exact_first_event _ 0
+    (characteristic_window_recurrence (r+1) A h v)
+    (SodsObservationWindow.all_paid_cut_states r (characteristic_window_recurrence (r+1) A h v) 0)
+    hit paid
+
+#print axioms CayleyHamilton.characteristic_window_keeps_every_observation
+end CayleyHamilton
+
+namespace SodsComplementExample
+
+def advance (s : BitVec 1 × BitVec 1) : BitVec 1 × BitVec 1 :=
+  (s.2, s.1+s.2)
+def difference (s : BitVec 1 × BitVec 1) : BitVec 1 × BitVec 1 :=
+  let t := advance s
+  (t.1-s.1, t.2-s.2)
+def fib : Nat → BitVec 1 × BitVec 1
+  | 0 => (1,1)
+  | n+1 => advance (fib n)
+
+-- Affine state dimension 2 and width 1. The witness fails the n*w
+-- membership test, but the same exact interpretation works at every cut.
+example :
+    ((difference (difference (0,1))).1 ≠ 0) ∧
+    SodsObservationWindow.firstWindow (fun _ => (1 : BitVec 1))
+      (fun v => v == 0) 3 (SodsObservationWindow.Window.seed 1 (fun j => (fib j).1)) = some 2 := by
+  decide
+
+end SodsComplementExample
+
+
+
+/- The semantic contract shared by a baseline interpreter and any verified
+projection. Effect replies, authority, pending acknowledgements etc.
+are part of the reference state if they matter to the transition. -/
+namespace SodsPaidPrefix
+universe u v w z
+
+inductive Tick (S : Type u) (E : Type v) (Stop : Type w) where
+  | next (state : S) (retired : Bool) (effects : List E)
+  | stopped (state : S) (why : Stop) (charged retired : Bool) (effects : List E)
+
+def Tick.map (f : S → P) : Tick S E W → Tick P E W
+  | .next s r e => .next (f s) r e
+  | .stopped s w c r e => .stopped (f s) w c r e
+
+structure Cut (S : Type u) (E : Type v) (W : Type w) where
+  state : S
+  stop : Option W
+  paid : Nat
+  retired : Nat
+  effects : List E
+
+def Cut.map (f : S → P) (cut : Cut S E W) : Cut P E W :=
+  ⟨f cut.state, cut.stop, cut.paid, cut.retired, cut.effects⟩
+
+def Cut.empty (s : S) : Cut S E W := ⟨s, none, 0, 0, []⟩
+
+def Cut.before (trace : List E) (paid retired : Nat) (afterCut : Cut S E W) : Cut S E W :=
+  ⟨afterCut.state, afterCut.stop, paid + afterCut.paid,
+    retired + afterCut.retired, trace ++ afterCut.effects⟩
+
+def run (step : S → Tick S E W) : Nat → S → Cut S E W
+  | 0, s => .empty s
+  | fuel+1, s =>
+    match step s with
+    | .next t retired trace => (run step fuel t).before trace 1 retired.toNat
+    | .stopped t why charged retired trace =>
+      ⟨t, some why, charged.toNat, retired.toNat, trace⟩
+
+theorem empty_budget (step : S → Tick S E W) (s : S) :
+    run step 0 s = ⟨s, none, 0, 0, []⟩ := rfl
+
+/-- An exact computation on a projection needs exactly a well-defined
+single transfer on its fibers. If it fails, two equal projections have
+different returned effects, stop/charge, retirement or projected state. -/
+def Stable (step : S → Tick S E W) (project : S → P) : Prop :=
+  ∀ s t, project s = project t → (step s).map project = (step t).map project
+
+theorem backward_fiber_condition (step : S → Tick S E W) (project : S → P)
+    (represent : P → S) (onFiber : ∀ p, project (represent p) = p) :
+    Stable step project ↔
+      ∃ interp : P → Tick P E W, ∀ s, interp (project s) = (step s).map project := by
+  constructor
+  · intro stable
+    exact ⟨fun p => (step (represent p)).map project,
+      fun s => stable (represent (project s)) s (onFiber (project s))⟩
+  · intro existsInterp s t same
+    obtain ⟨interp,law⟩ := existsInterp
+    rw [← law s, ← law t, same]
+
+theorem rejected_projection_has_pair (step : S → Tick S E W) (project : S → P) :
+    ¬ Stable step project ↔ ∃ s t, project s = project t ∧
+      (step s).map project ≠ (step t).map project := by
+  classical
+  unfold Stable
+  constructor
+  · intro rejected
+    by_cases pair : ∃ s t, project s = project t ∧ (step s).map project ≠ (step t).map project
+    · exact pair
+    · apply False.elim
+      apply rejected
+      intro s t same
+      by_cases eq : (step s).map project = (step t).map project
+      · exact eq
+      · exact (pair ⟨s,t,same,eq⟩).elim
+  · intro pair stable
+    obtain ⟨s,t,same,ne⟩ := pair
+    exact ne (stable s t same)
+
+theorem all_cuts_refine {step : S → Tick S E W} {project : S → P}
+    {interp : P → Tick P E W}
+    (law : ∀ s, interp (project s) = (step s).map project) (paid : Nat) (s : S) :
+    run interp paid (project s) = (run step paid s).map project := by
+  induction paid generalizing s with
+  | zero => rfl
+  | succ paid ih =>
+    simp only [run, law s]
+    cases step s with
+    | next t retired trace =>
+      simp only [Tick.map, ih]
+      rfl
+    | stopped t why charged retired trace => rfl
+
+/-- Composition does not evaluate the second segment if the first one
+encountered an FFI yield, a fault, or any other named stop. -/
+def continuation (step : S → Tick S E W) (b : Nat) (a : Cut S E W) : Cut S E W :=
+  match a.stop with
+  | some _ => a
+  | none => (run step b a.state).before a.effects a.paid a.retired
+
+theorem restart_at_paid_cut (step : S → Tick S E W) (a b : Nat) (s : S) :
+    run step (a+b) s = continuation step b (run step a s) := by
+  induction a generalizing s with
+  | zero => simp [run, continuation, Cut.empty, Cut.before, Nat.zero_add]
+  | succ a ih =>
+    rw [Nat.succ_add]
+    simp only [run]
+    cases step s with
+    | stopped t why charged retired trace => rfl
+    | next t retired trace =>
+      change (run step (a+b) t).before trace 1 retired.toNat =
+        continuation step b ((run step a t).before trace 1 retired.toNat)
+      rw [ih]
+      unfold continuation
+      cases stop : (run step a t).stop with
+      | none =>
+        simp only [Cut.before, stop, Nat.add_assoc, List.append_assoc]
+      | some why =>
+        simp only [Cut.before, stop]
+
+#print axioms SodsPaidPrefix.backward_fiber_condition
+#print axioms SodsPaidPrefix.rejected_projection_has_pair
+#print axioms SodsPaidPrefix.all_cuts_refine
+#print axioms SodsPaidPrefix.restart_at_paid_cut
+end SodsPaidPrefix
+
+namespace SodsLazyFlags
+universe u v z
+
+inductive Cell (Recipe : Type u) (Value : Type v) where
+  | known (value : Value)
+  | pending (recipe : Recipe)
+
+def decode (formula : R → V) : Cell R V → V
+  | .known v => v
+  | .pending r => formula r
+
+def evaluatedNow : Cell R V → Nat
+  | .known _ => 0
+  | .pending _ => 1
+
+def force (formula : R → V) (x : Cell R V) : V × Cell R V × Nat :=
+  let v := decode formula x
+  (v, .known v, evaluatedNow x)
+
+theorem force_sound (formula : R → V) (x : Cell R V) :
+    (force formula x).1 = decode formula x ∧
+    decode formula (force formula x).2.1 = decode formula x ∧
+    evaluatedNow (force formula x).2.1 = 0 := by
+  cases x <;> exact ⟨rfl, rfl, rfl⟩
+
+abbrev Bank (I : Type z) (R : Type u) (V : Type v) := I → Cell R V
+
+def set [DecidableEq I] (b : I → V) (i : I) (v : V) : I → V :=
+  fun j => if j = i then v else b j
+
+def snap (formula : R → V) (b : Bank I R V) : I → V :=
+  fun j => decode formula (b j)
+
+theorem snap_set [DecidableEq I] (formula : R → V) (b : Bank I R V) (i : I) (x : Cell R V) :
+    snap formula (set b i x) = set (snap formula b) i (decode formula x) := by
+  funext j
+  by_cases h : j = i <;> simp [snap, set, h]
+
+-- Defined (or already chosen) values only; a reference rule supplies
+-- reads, bits that really change, and any choice of undefined value.
+inductive FlagOp (I : Type z) (R : Type u) (V : Type v) where
+  | read (i : I)
+  | define (i : I) (r : R)
+  | putKnown (i : I) (v : V)
+
+def eager [DecidableEq I] (formula : R → V) (b : I → V) :
+    FlagOp I R V → (I → V) × Option V × Nat
+  | .read i => (b, some (b i), 0)
+  | .define i r => (set b i (formula r), none, 1)
+  | .putKnown i v => (set b i v, none, 0)
+
+def lazy [DecidableEq I] (formula : R → V) (b : Bank I R V) :
+    FlagOp I R V → Bank I R V × Option V × Nat
+  | .read i =>
+    let answer := force formula (b i)
+    (set b i answer.2.1, some answer.1, answer.2.2)
+  | .define i r => (set b i (.pending r), none, 0)
+  | .putKnown i v => (set b i (.known v), none, 0)
+
+-- Every untouched bit keeps its old value. The observation of a read is
+-- evaluated before any later writes in the same instruction.
+theorem step_sound [DecidableEq I] (formula : R → V) (b : Bank I R V) (op : FlagOp I R V) :
+    snap formula (lazy formula b op).1 = (eager formula (snap formula b) op).1 ∧
+    (lazy formula b op).2.1 = (eager formula (snap formula b) op).2.1 := by
+  cases op with
+  | read i =>
+    change snap formula (set b i (force formula (b i)).2.1) = snap formula b ∧
+      some (force formula (b i)).1 = some (decode formula (b i))
+    refine ⟨?_, congrArg some (force_sound formula (b i)).1⟩
+    rw [snap_set, (force_sound formula (b i)).2.1]
+    funext j
+    by_cases h : j = i
+    · subst j; simp [set, snap]
+    · simp [set, h]
+  | define i r =>
+    exact ⟨snap_set formula b i (.pending r), rfl⟩
+  | putKnown i v =>
+    exact ⟨snap_set formula b i (.known v), rfl⟩
+
+def replay (step : S → Op → S × Option V × Nat)
+    (s : S) : List Op → S × List (Option V) × Nat
+  | [] => (s, [], 0)
+  | op :: tail =>
+    let next := step s op
+    let rest := replay step next.1 tail
+    (rest.1, next.2.1 :: rest.2.1, next.2.2 + rest.2.2)
+
+-- All trace prefixes, not merely a whole block. In particular each paid
+-- instruction cut can publish the exact bank, even in mid-block.
+theorem replay_sound [DecidableEq I] (formula : R → V) (b : Bank I R V)
+    (ops : List (FlagOp I R V)) :
+    snap formula (replay (lazy formula) b ops).1 = (replay (eager formula) (snap formula b) ops).1 ∧
+    (replay (lazy formula) b ops).2.1 = (replay (eager formula) (snap formula b) ops).2.1 := by
+  induction ops generalizing b with
+  | nil => exact ⟨rfl, rfl⟩
+  | cons op tail ih =>
+    have next := step_sound formula b op
+    have rest := ih (lazy formula b op).1
+    simp only [replay]
+    rw [← next.1, next.2]
+    exact ⟨rest.1, congrArg (fun xs => (eager formula (snap formula b) op).2.1 :: xs) rest.2⟩
+
+theorem exact_paid_cut [DecidableEq I] (formula : R → V) (b : Bank I R V)
+    (ops : List (FlagOp I R V)) (paid : Nat) :
+    snap formula (replay (lazy formula) b (ops.take paid)).1 =
+      (replay (eager formula) (snap formula b) (ops.take paid)).1 ∧
+    (replay (lazy formula) b (ops.take paid)).2.1 =
+      (replay (eager formula) (snap formula b) (ops.take paid)).2.1 :=
+  replay_sound formula b (ops.take paid)
+
+-- Formula evaluations only: recipe creation, operand capture and
+-- mandatory semantic steps are NOT included in this counter.
+def definitions (i : I) : List R → List (FlagOp I R V)
+  | [] => []
+  | r :: rs => .define i r :: definitions i rs
+
+theorem eager_redefinitions_cost [DecidableEq I] (formula : R → V) (b : I → V)
+    (i : I) (rs : List R) :
+    (replay (eager formula) b (definitions i rs ++ [.read i])).2.2 = rs.length := by
+  induction rs generalizing b with
+  | nil => rfl
+  | cons r rs ih =>
+    simp only [definitions, List.cons_append, replay, eager, List.length_cons]
+    rw [ih]; omega
+
+theorem lazy_redefinitions_cost [DecidableEq I] (formula : R → V) (b : Bank I R V)
+    (i : I) (rs : List R) :
+    (replay (lazy formula) b (definitions i rs ++ [.read i])).2.2 =
+      if rs.isEmpty then evaluatedNow (b i) else 1 := by
+  induction rs generalizing b with
+  | nil => rfl
+  | cons r rs ih =>
+    simp only [definitions, List.cons_append, replay, lazy, Nat.zero_add]
+    rw [ih]
+    cases rs <;> simp [set, evaluatedNow]
+
+theorem exact_observation_fewer_formula_calls [DecidableEq I] (formula : R → V)
+    (b : Bank I R V) (i : I) (r : R) (rs : List R) :
+    let ops := definitions (V := V) i (r :: rs) ++ [.read i]
+    (replay (eager formula) (snap formula b) ops).2.2 = rs.length + 1 ∧
+    (replay (lazy formula) b ops).2.2 = 1 ∧
+    (replay (lazy formula) b ops).2.1 = (replay (eager formula) (snap formula b) ops).2.1 := by
+  dsimp only
+  exact ⟨eager_redefinitions_cost formula (snap formula b) i (r :: rs),
+    lazy_redefinitions_cost formula b i (r :: rs),
+    (replay_sound formula b _).2⟩
+
+#print axioms exact_paid_cut
+#print axioms exact_observation_fewer_formula_calls
+end SodsLazyFlags
+
+
+namespace SodsMinimalCyclic
+open Lean.Grind
+open DyadicReview
+universe u
+variable {M : Type u} [IntModule M]
+
+/-- Exact generating prefix. No basis over the word ring is required. -/
+structure Minimal (D : Linear M) (h : M) (r : Nat) : Prop where
+  spans : Generated D h r
+  shortest : ∀ j, j < r → ¬ Generated D h j
+
+abbrev seq (D : Linear M) (h : M) : Nat → M := fun j => power D j h
+abbrev comb (g : Nat → M) (r : Nat) (c : Nat → Int) : M := IntegerLift.combination r g c
+
+private theorem comb_zero (g : Nat → M) (r : Nat) : comb g r (fun _ => 0) = 0 := by
+  change sumM (fun i => (0:Int) • g i) r = 0
+  rw [DyadicReview.sumM_congr r (fun i _ => IntModule.zero_zsmul (g i))]
+  exact IntegerLift.module_sum_zero r
+
+private theorem comb_sub (g : Nat → M) (r : Nat) (a b : Nat → Int) :
+    comb g r (fun i => a i - b i) = comb g r a - comb g r b := by
+  change sumM (fun i => (a i-b i) • g i) r = _
+  rw [show comb g r a = sumM (fun i => a i • g i) r from rfl,
+    show comb g r b = sumM (fun i => b i • g i) r from rfl, DyadicReview.mSum_sub]
+  exact DyadicReview.sumM_congr r (fun i _ => IntModule.sub_zsmul _ _ _)
+
+private def ResidueSpan (g : Nat → M) (r : Nat) (x : M) : Prop :=
+  ∃ c : Nat → Int, ∃ y : M, x = comb g r c + (2:Int) • y
+
+private theorem in_of_even (g : Nat → M) (r : Nat) {x : M} (even : Layer 2 x) :
+    ResidueSpan g r x := by
+  obtain ⟨y,hy⟩ := even
+  refine ⟨fun _ => 0, y, ?_⟩
+  rw [comb_zero, AddCommMonoid.zero_add]
+  exact hy
+
+private theorem in_zero (g : Nat → M) (r : Nat) : ResidueSpan g r 0 :=
+  in_of_even g r (DyadicReview.layer_zero 2)
+
+private theorem in_add {g : Nat → M} {r : Nat} {x y : M}
+    (xIn : ResidueSpan g r x) (yIn : ResidueSpan g r y) : ResidueSpan g r (x+y) := by
+  obtain ⟨a,z,ha⟩ := xIn
+  obtain ⟨b,t,hb⟩ := yIn
+  refine ⟨fun i => a i+b i, z+t, ?_⟩
+  change x+y = IntegerLift.combination r g (fun i => a i+b i) + (2:Int) • (z+t)
+  rw [IntegerLift.combination_add,IntModule.zsmul_add,ha,hb]
+  grind
+
+private theorem in_sub {g : Nat → M} {r : Nat} {x y : M}
+    (xIn : ResidueSpan g r x) (yIn : ResidueSpan g r y) : ResidueSpan g r (x-y) := by
+  obtain ⟨a,z,ha⟩ := xIn
+  obtain ⟨b,t,hb⟩ := yIn
+  refine ⟨fun i => a i-b i, z-t, ?_⟩
+  rw [comb_sub,IntModule.zsmul_sub,ha,hb]
+  grind
+
+private theorem in_scale {g : Nat → M} {r : Nat} {x : M}
+    (a : Int) (xIn : ResidueSpan g r x) : ResidueSpan g r (a • x) := by
+  obtain ⟨b,t,hb⟩ := xIn
+  refine ⟨IntegerLift.scale a b, a • t, ?_⟩
+  change a • x = IntegerLift.combination r g (IntegerLift.scale a b) + (2:Int) • (a • t)
+  rw [IntegerLift.combination_scale,hb,IntModule.zsmul_add,← IntModule.mul_zsmul,
+    ← IntModule.mul_zsmul,Int.mul_comm 2 a]
+
+private theorem in_marker (g : Nat → M) (r j : Nat) (inside : j < r) : ResidueSpan g r (g j) := by
+  refine ⟨fun i => if i=j then 1 else 0, 0, ?_⟩
+  change g j = IntegerLift.combination r g (fun i => if i=j then 1 else 0) + (2:Int) • 0
+  rw [IntModule.zsmul_zero, AddCommMonoid.add_zero, IntegerLift.combination_marker r j g inside]
+
+private theorem sum_except {g f : Nat → M} {j r : Nat} (n : Nat) (inside : j<n)
+    (rest : ∀ i, i<n → i≠j → ResidueSpan g r (f i)) :
+    ResidueSpan g r (sumM f n-f j) := by
+  induction n with
+  | zero => omega
+  | succ n ih =>
+    by_cases last : n=j
+    · subst n
+      rw [sumM,show sumM f j + f j - f j = sumM f j by grind]
+      exact DyadicReview.sumM_closed (in_zero g r) in_add f j
+        (fun i hi => rest i (by omega) (by omega))
+    · rw [sumM,show sumM f n + f n-f j=(sumM f n-f j)+f n by grind]
+      exact in_add (ih (by omega) (fun i hi ne => rest i (by omega) ne)) (rest n (by omega) last)
+
+private theorem shrink_mod_two {D : Linear M} {h : M} {r j : Nat} (gen : Generated D h r)
+    (last : ResidueSpan (seq D h) j (seq D h j)) : ∀ x, ResidueSpan (seq D h) j x := by
+  let g := seq D h
+  have begin : ∀ i, i ≤ j → ResidueSpan g j (g i) := by
+    intro i ineq
+    by_cases e : i = j
+    · rwa [e]
+    · exact in_marker g j i (by omega)
+  have invariant : ∀ x, ResidueSpan g j x → ResidueSpan g j (D x) := by
+    intro x xIn
+    obtain ⟨a,y,ha⟩ := xIn
+    rw [ha,D.onAdd,D.onScale]
+    apply in_add _ (in_of_even g j ⟨D y,rfl⟩)
+    change ResidueSpan g j (D (sumM (fun i => a i • g i) j))
+    rw [DyadicReview.power_sum_map]
+    apply DyadicReview.sumM_closed (in_zero g j) in_add _ _
+    intro i hi
+    rw [D.onScale]
+    exact in_scale _ (begin (i+1) (by omega))
+  have powers : ∀ i, ResidueSpan g j (g i) := by
+    intro i
+    induction i with
+    | zero => exact begin 0 (Nat.zero_le _)
+    | succ i ih => exact invariant _ ih
+  intro x
+  obtain ⟨a,he⟩ := gen x
+  rw [he]
+  apply DyadicReview.sumM_closed (in_zero g j) in_add _ _
+  intro i _
+  exact in_scale _ (powers i)
+
+/-- Nakayama for this special nilpotent ideal, proved by finite iteration.
+    It works for a possibly nonfree module over the word ring. -/
+private theorem lift_residue_span (g : Nat → M) (j w : Nat) (torsion : WordTorsion M w)
+    (cover : ∀ x, ResidueSpan g j x) : ∀ x, ∃ a, x=comb g j a := by
+  have lift : ∀ k x, ∃ a y, x=comb g j a + ((2:Int)^k) • y := by
+    intro k
+    induction k with
+    | zero =>
+      intro x
+      refine ⟨fun _ => 0, x, ?_⟩
+      rw [comb_zero,Int.pow_zero,IntModule.one_zsmul,AddCommMonoid.zero_add]
+    | succ k ih =>
+      intro x
+      obtain ⟨a,y,hy⟩ := ih x
+      obtain ⟨b,z,hz⟩ := cover y
+      refine ⟨fun i => a i + ((2:Int)^k)*b i,z,?_⟩
+      change x = IntegerLift.combination j g (fun i => a i + IntegerLift.scale ((2:Int)^k) b i) +
+        ((2:Int)^(k+1)) • z
+      rw [IntegerLift.combination_add, IntegerLift.combination_scale, hy, hz, IntModule.zsmul_add,
+        ← IntModule.mul_zsmul, Int.pow_succ]
+      grind
+  intro x
+  obtain ⟨a,y,hy⟩ := lift w x
+  rw [torsion y,AddCommMonoid.add_zero] at hy
+  exact ⟨a,hy⟩
+
+private theorem last_odd (a : Nat → Int) (r : Nat)
+    (hit : ∃ j, j<r ∧ ¬ (2:Int) ∣ a j) :
+    ∃ j, j<r ∧ (¬ (2:Int) ∣ a j) ∧ ∀ i, j<i → i<r → (2:Int) ∣ a i := by
+  induction r with
+  | zero => obtain ⟨j,bad,_⟩ := hit; omega
+  | succ r ih =>
+    by_cases late : (2:Int) ∣ a r
+    · obtain ⟨j,inside,odd⟩ := hit
+      have lt : j<r := by
+        by_cases same : j=r
+        · subst j; exact (odd late).elim
+        · omega
+      obtain ⟨k,kr,ko,kafter⟩ := ih ⟨j,lt,odd⟩
+      refine ⟨k,by omega,ko,fun i ki ir => ?_⟩
+      by_cases same : i=r
+      · rwa [same]
+      · exact kafter i ki (by omega)
+    · exact ⟨r,by omega,late,fun _ ki ir => False.elim (by omega)⟩
+
+/-- Any exact leading relation gives a real generating prefix, provided
+    the given ambient cyclic module is covered; it is not a one-input fit. -/
+theorem generating_prefix_iff_monic_relation {D : Linear M} {h : M} {n w : Nat}
+    (ambient : Generated D h n) (torsion : WordTorsion M w) (r : Nat) :
+    Generated D h r ↔ ∃ c, power D r h = comb (seq D h) r c := by
+  constructor
+  · intro gen
+    exact gen (power D r h)
+  · intro rel
+    obtain ⟨c,eq⟩ := rel
+    have last : ResidueSpan (seq D h) r (seq D h r) := by
+      refine ⟨c,0,?_⟩
+      rw [IntModule.zsmul_zero, AddCommMonoid.add_zero]
+      exact eq
+    exact lift_residue_span (seq D h) r w torsion (shrink_mod_two ambient last)
+
+theorem shortest_generating_prefix_iff {D : Linear M} {h : M} {n w : Nat}
+    (ambient : Generated D h n) (torsion : WordTorsion M w) (r : Nat) :
+    Minimal D h r ↔
+      (∃ c, power D r h = comb (seq D h) r c) ∧
+        ∀ j, j < r → ¬ (∃ c, power D j h = comb (seq D h) j c) := by
+  refine ⟨?_,?_⟩
+  · intro short
+    exact ⟨(generating_prefix_iff_monic_relation ambient torsion r).mp short.spans,
+      fun j small relation => short.shortest j small
+        ((generating_prefix_iff_monic_relation ambient torsion j).mpr relation)⟩
+  · intro smallest
+    exact ⟨(generating_prefix_iff_monic_relation ambient torsion r).mpr smallest.1,
+      fun j small covers => smallest.2 j small
+        ((generating_prefix_iff_monic_relation ambient torsion j).mp covers)⟩
+
+/-- A genuinely minimal cyclic generating prefix gives independent
+coordinates modulo the INTERNAL image 2W, not modulo ambient words. -/
+theorem minimal_coordinates_independent_mod_two {D : Linear M} {h : M} {r w : Nat}
+    (minimal : Minimal D h r) (torsion : WordTorsion M w) (a : Nat → Int)
+    (sumEven : Layer 2 (comb (seq D h) r a)) : ∀ i, i<r → (2:Int) ∣ a i := by
+  classical
+  by_cases any : ∃ j, j<r ∧ ¬ (2:Int) ∣ a j
+  · obtain ⟨j,jr,bad,after⟩ := last_odd a r any
+    let g := seq D h
+    let f := fun i => a i • g i
+    have other : ResidueSpan g j (sumM f r-f j) := sum_except r jr (by
+      intro i ir ne
+      by_cases before : i<j
+      · exact in_scale _ (in_marker g j i before)
+      · obtain ⟨half,hh⟩ := after i (by omega) ir
+        exact in_of_even g j ⟨half • g i, by
+          change a i • g i = _
+          rw [hh,IntModule.mul_zsmul]⟩)
+    have all : ResidueSpan g j (sumM f r) := in_of_even g j sumEven
+    have single := in_sub all other
+    rw [show sumM f r - (sumM f r - f j) = f j by grind] at single
+    have remainder := Int.emod_nonneg (a j) (by decide : (2:Int) ≠ 0)
+    have str := Int.emod_lt_of_pos (a j) (by decide : (0:Int) < 2)
+    have mod0 : a j % 2 ≠ 0 := fun eq => bad (Int.dvd_iff_emod_eq_zero.mpr eq)
+    have eq : a j=1+2*(a j/2) := by
+      have div := Int.emod_add_mul_ediv (a j) 2
+      omega
+    change ResidueSpan g j (a j • g j) at single
+    rw [eq,IntModule.add_zsmul,IntModule.one_zsmul] at single
+    have even : ResidueSpan g j ((2*(a j/2)) • g j) :=
+      in_of_even g j ⟨(a j/2) • g j, IntModule.mul_zsmul _ _ _⟩
+    have head := in_sub single even
+    rw [show g j + (2*(a j/2)) • g j - (2*(a j/2)) • g j = g j by grind] at head
+    have generates : Generated D h j :=
+      lift_residue_span g j w torsion (shrink_mod_two minimal.spans head)
+    exact (minimal.shortest j jr generates).elim
+  · intro i inside
+    by_cases even : (2:Int) ∣ a i
+    · exact even
+    · exact (any ⟨i,inside,even⟩).elim
+
+private theorem nilpotence_iff_top_even {D : Linear M} {h : M} {r w : Nat}
+    (gen : Generated D h r) (torsion : WordTorsion M w) :
+    (∃ d, power D d h = 0) ↔ Layer 2 (power D r h) := by
+  constructor
+  · intro yes
+    exact finite_to_internal_halving gen yes h
+  · intro topEven
+    apply (membership_via_internal_layer torsion gen).mpr
+    intro x
+    obtain ⟨a,ha⟩ := gen x
+    rw [ha,DyadicReview.power_sum_map]
+    apply DyadicReview.sumM_closed (DyadicReview.layer_zero 2) DyadicReview.layer_add _ _
+    intro i _
+    rw [(power D r).onScale,← power_add D r i,Nat.add_comm r i,power_add D i r]
+    apply DyadicReview.layer_scale
+    obtain ⟨y,hy⟩ := topEven
+    rw [hy,(power D i).onScale]
+    exact ⟨_,rfl⟩
+
+/-- The same smallest exact monic relation powers the sequential
+coordinate interpreter AND supplies the present family admission test. -/
+theorem parity_decides_existing_family {D : Linear M} {h : M} {r w : Nat}
+    (minimal : Minimal D h r) (torsion : WordTorsion M w) (a : Nat → Int)
+    (relation : power D r h = comb (seq D h) r a) :
+    (∃ d, power D d h = 0) ↔ ∀ i, i<r → (2:Int) ∣ a i := by
+  rw [nilpotence_iff_top_even minimal.spans torsion, relation]
+  constructor
+  · exact minimal_coordinates_independent_mod_two minimal torsion a
+  · intro evens
+    apply DyadicReview.sumM_closed (DyadicReview.layer_zero 2) DyadicReview.layer_add _ _
+    intro i inside
+    obtain ⟨b,eq⟩ := evens i inside
+    refine ⟨b • power D i h,?_⟩
+    rw [eq,IntModule.mul_zsmul]
+
+/-- Zero-dimensional observation is simply the identically zero case. -/
+theorem dimension_zero {D : Linear M} {h : M} (gen : Generated D h 0) : h=0 := by
+  obtain ⟨_,eq⟩ := gen h
+  exact eq
+
+#print axioms SodsMinimalCyclic.shortest_generating_prefix_iff
+#print axioms SodsMinimalCyclic.minimal_coordinates_independent_mod_two
+#print axioms SodsMinimalCyclic.parity_decides_existing_family
+end SodsMinimalCyclic
+
+
+
+namespace SodsMinimalCyclic
+open Lean.Grind
+open DyadicReview
+universe u v z
+variable {M : Type u} [IntModule M]
+
+/-- Observations are evaluated against the actual state, with extraction
+    proving the one-lap action on rows. The act of acquiring an external
+    effect is not modeled as an affine update. -/
+structure RowAction (D : Linear M) (S : Type v) (V : Type z) [IntModule V] where
+  eval : M → S → V
+  advance : S → S
+  zeroRow : ∀ s, eval 0 s = 0
+  addRow : ∀ a b s, eval (a+b) s = eval a s + eval b s
+  scaleRow : ∀ (c : Int) a s, eval (c • a) s = c • eval a s
+  after : ∀ a s, eval a (advance s) = eval a s + eval (D a) s
+
+private theorem eval_sum [IntModule V] {D : Linear M} (action : RowAction D S V)
+    (f : Nat → M) (n : Nat) (s : S) :
+    action.eval (sumM f n) s = sumM (fun i => action.eval (f i) s) n := by
+  induction n with
+  | zero => exact action.zeroRow s
+  | succ n ih => rw [sumM,sumM,action.addRow,ih]
+
+def coordinates [IntModule V] {D : Linear M} (action : RowAction D S V)
+    (h : M) (r : Nat) (s : S) : Vector V r :=
+  Vector.ofFn (fun i => action.eval (power D i.val h) s)
+
+def indexed [Zero V] (arr : Vector V r) (i : Nat) : V :=
+  if h : i<r then arr[i] else 0
+
+private theorem indexed_coordinates [IntModule V] {D : Linear M} (action : RowAction D S V)
+    (h : M) (s : S) (hi : i<r) :
+    indexed (coordinates action h r s) i = action.eval (power D i h) s := by
+  unfold indexed coordinates
+  rw [dif_pos hi,Vector.getElem_ofFn]
+
+def observationStep [IntModule V] (c : Nat → Int) (arr : Vector V r) : Vector V r :=
+  let terminalDelta := sumM (fun i => c i • indexed arr i) r
+  Vector.ofFn (fun i => arr.get i +
+    if i.val+1<r then indexed arr (i.val+1) else terminalDelta)
+
+theorem only_one_relation_needed_for_sequential_interpretation
+    [IntModule V] {D : Linear M} (action : RowAction D S V) {h : M}
+    {r : Nat} {c : Nat → Int} (relation : power D r h=comb (seq D h) r c) (s : S) :
+    observationStep c (coordinates action h r s) = coordinates action h r (action.advance s) := by
+  have terminal :
+      sumM (fun i => c i • indexed (coordinates action h r s) i) r
+        = action.eval (power D r h) s := by
+    rw [relation]
+    change sumM (fun i => c i • indexed (coordinates action h r s) i) r =
+      action.eval (sumM (fun i => c i • power D i h) r) s
+    rw [eval_sum]
+    apply DyadicReview.sumM_congr
+    intro i hi
+    rw [indexed_coordinates action h s hi,action.scaleRow]
+  apply Vector.ext
+  intro i hi
+  simp only [observationStep,Vector.getElem_ofFn,terminal]
+  have current : (coordinates action h r s).get ⟨i,hi⟩ = action.eval (power D i h) s := by
+    change (coordinates action h r s)[i] = _
+    unfold coordinates
+    rw [Vector.getElem_ofFn]
+  rw [current]
+  unfold coordinates
+  rw [Vector.getElem_ofFn,action.after]
+  change action.eval (power D i h) s +
+      (if i+1<r then indexed (Vector.ofFn (fun j => action.eval (power D j.val h) s)) (i+1)
+        else action.eval (power D r h) s) =
+    action.eval (power D i h) s + action.eval (power D (i+1) h) s
+  by_cases inner : i+1<r
+  · rw [if_pos inner]
+    exact congrArg (fun v => action.eval (power D i h) s + v)
+      (indexed_coordinates action h s inner)
+  · rw [if_neg inner,show r=i+1 by omega]
+
+theorem exact_coordinates_at_every_paid_cut
+    [IntModule V] {D : Linear M} (action : RowAction D S V) {h : M}
+    {r : Nat} {c : Nat → Int} (relation : power D r h=comb (seq D h) r c) (s : S) (k : Nat) :
+    IntegerLift.iterate (observationStep c) (coordinates action h r s) k =
+      coordinates action h r (IntegerLift.iterate action.advance s k) := by
+  induction k with
+  | zero => rfl
+  | succ k ih =>
+    simp only [IntegerLift.iterate]
+    rw [ih,only_one_relation_needed_for_sequential_interpretation action relation]
+
+def oddWitness (r : Nat) (c : Nat → Int) : Option Nat :=
+  SodsComplement.earliestNonzero (fun i => c i % 2) r
+
+theorem reject_from_the_same_relation {D : Linear M} {h : M} {r w : Nat}
+    (minimal : Minimal D h r) (torsion : WordTorsion M w) (c : Nat → Int)
+    (relation : power D r h = comb (seq D h) r c) :
+    (oddWitness r c = none) ↔ ∃ d, power D d h = 0 := by
+  rw [parity_decides_existing_family minimal torsion c relation]
+  unfold oddWitness
+  rw [SodsComplement.none_iff_all_zero]
+  exact ⟨fun mod i inside => Int.dvd_iff_emod_eq_zero.mpr (mod i inside),
+    fun even i inside => Int.dvd_iff_emod_eq_zero.mp (even i inside)⟩
+
+theorem rejected_family_still_interprets_at_every_paid_cut
+    [IntModule V] {D : Linear M} (action : RowAction D S V) {h : M}
+    {r w : Nat} {c : Nat → Int} (minimal : Minimal D h r) (torsion : WordTorsion M w)
+    (relation : power D r h = comb (seq D h) r c) {j : Nat}
+    (rejected : oddWitness r c = some j) (s : S) :
+    (¬ ∃ d, power D d h = 0) ∧
+      ∀ k, IntegerLift.iterate (observationStep c) (coordinates action h r s) k =
+        coordinates action h r (IntegerLift.iterate action.advance s k) := by
+  refine ⟨?_, exact_coordinates_at_every_paid_cut action relation s⟩
+  intro admitted
+  have none := (reject_from_the_same_relation minimal torsion c relation).mpr admitted
+  rw [rejected] at none
+  contradiction
+
+#print axioms SodsMinimalCyclic.rejected_family_still_interprets_at_every_paid_cut
+#print axioms SodsMinimalCyclic.only_one_relation_needed_for_sequential_interpretation
+#print axioms SodsMinimalCyclic.exact_coordinates_at_every_paid_cut
+#print axioms SodsMinimalCyclic.reject_from_the_same_relation
+end SodsMinimalCyclic
+
+
+/-! ## One observation wheel for shifted and sparse guards
+
+The coordinates are observations of the same certified trace entry.
+A resumed partial lap keeps the same wheel and the next paid position.
+-/
+namespace SharedObservationWheel
+open SodsObservationWindow
+universe u v
+
+inductive Read (C : Type u) (r : Nat) where
+  | shift (offset : Fin (r+1))
+  | sparse (terms : List (Fin (r+1) × C))
+
+def Read.eval [Zero V] [Add V] [HMul C V V] (pick : Fin (r+1) → V) : Read C r → V
+  | .shift i => pick i
+  | .sparse terms => terms.foldr (fun (i,c) rest => c * pick i + rest) 0
+
+structure Guard (C : Type u) (V : Type v) (r : Nat) where
+  pos : Nat
+  read : Read C r
+  fires : V → Bool
+
+def Guard.matches (g : Guard C V r) (f : Guard C V r → V) (lo hi : Nat) : Bool :=
+  decide (lo ≤ g.pos ∧ g.pos < hi) && g.fires (f g)
+
+def firstPos (f : Guard C V r → V) (lo hi : Nat) : List (Guard C V r) → Option Nat
+  | [] => none
+  | g :: rest =>
+    if g.matches f lo hi then some g.pos else firstPos f lo hi rest
+
+theorem firstPos_event (f : Guard C V r → V) (lo hi : Nat)
+    (gs : List (Guard C V r)) (p : Nat) (found : firstPos f lo hi gs = some p) :
+    ∃ g, g ∈ gs ∧ g.pos = p ∧ g.matches f lo hi = true := by
+  induction gs with
+  | nil => simp [firstPos] at found
+  | cons g gs ih =>
+    simp only [firstPos] at found
+    by_cases yes : g.matches f lo hi = true
+    · simp only [yes,↓reduceIte,Option.some.injEq] at found
+      exact ⟨g,List.mem_cons_self ..,found,yes⟩
+    · simp only [yes] at found
+      obtain ⟨h,inRest,pos,hit⟩ := ih found
+      exact ⟨h,List.mem_cons_of_mem _ inRest,pos,hit⟩
+
+theorem firstPos_is_earliest (f : Guard C V r → V) (lo hi : Nat)
+    (gs : List (Guard C V r))
+    (ordered : gs.Pairwise (fun a b => a.pos < b.pos)) (p : Nat)
+    (found : firstPos f lo hi gs = some p)
+    (q : Guard C V r) (inGs : q ∈ gs) (eligible : q.matches f lo hi = true) :
+    p ≤ q.pos := by
+  induction gs with
+  | nil => simp at inGs
+  | cons g gs ih =>
+    have law := List.pairwise_cons.mp ordered
+    simp only [firstPos] at found
+    by_cases yes : g.matches f lo hi = true
+    · simp only [yes,↓reduceIte,Option.some.injEq] at found
+      rcases List.mem_cons.mp inGs with here | rest
+      · subst q; omega
+      · have earlier := law.1 q rest
+        omega
+    · simp only [yes] at found
+      rcases List.mem_cons.mp inGs with here | rest
+      · subst q; exact (yes eligible).elim
+      · exact ih law.2 found rest
+
+structure Cursor (V : Type v) (r : Nat) where
+  lap : Nat
+  pos : Nat
+  wheel : Window V r
+
+structure Receipt (V : Type v) (r : Nat) where
+  hit : Bool
+  cursor : Cursor V r
+
+def Receipt.view (x : Receipt V r) : Bool × Nat × Nat :=
+  (x.hit, x.cursor.lap, x.cursor.pos)
+
+def wheelRead [Zero V] [Add V] [HMul C V V]
+    (s : Cursor V r) (g : Guard C V r) : V :=
+  g.read.eval (fun i => s.wheel.read i.val)
+
+def truthRead [Zero V] [Add V] [HMul C V V]
+    (obs : Nat → V) (lap : Nat) (g : Guard C V r) : V :=
+  g.read.eval (fun i => obs (lap+i.val))
+
+theorem reads_exact [Zero V] [Add V] [HMul C V V] (s : Cursor V r)
+    (obs : Nat → V) (ok : s.wheel.Matches obs s.lap) :
+    (wheelRead s : Guard C V r → V) = truthRead obs s.lap := by
+  funext g
+  exact congrArg (fun p => g.read.eval p) (funext (fun i => ok i.val i.isLt))
+
+/-- lapCap is the trace length (positions are zero-based). With whole
+    complete laps remaining, tailCap is the exclusive paid position in
+    the final lap. There is no advance after a guard hit or partial cut. -/
+def interpret [Zero V] [Add V] [HMul C V V] (c : Nat → C)
+    (gs : List (Guard C V r)) (lapCap tailCap : Nat) : Nat → Cursor V r → Receipt V r
+  | 0, s =>
+    match firstPos (wheelRead s) s.pos tailCap gs with
+    | some p => ⟨true, {s with pos := p}⟩
+    | none => ⟨false, {s with pos := tailCap}⟩
+  | whole+1, s =>
+    match firstPos (wheelRead s) s.pos lapCap gs with
+    | some p => ⟨true, {s with pos := p}⟩
+    | none => interpret c gs lapCap tailCap whole ⟨s.lap+1,0,advance c s.wheel⟩
+
+def specification [Zero V] [Add V] [HMul C V V] (obs : Nat → V)
+    (gs : List (Guard C V r)) (lapCap tailCap : Nat) : Nat → Nat → Nat → Bool × Nat × Nat
+  | 0, k, whereAt =>
+    match firstPos (truthRead obs k) whereAt tailCap gs with
+    | some p => (true,k,p)
+    | none => (false,k,tailCap)
+  | whole+1, k, whereAt =>
+    match firstPos (truthRead obs k) whereAt lapCap gs with
+    | some p => (true,k,p)
+    | none => specification obs gs lapCap tailCap whole (k+1) 0
+
+/-- The tested guard values are exact from any starting position, and
+    the returned wheel is already suitable for the next funded grant. -/
+theorem exact_budget_trace_and_resume [Zero V] [Add V] [HMul C V V]
+    {c : Nat → C} {obs : Nat → V} (gs : List (Guard C V r)) (lapCap tailCap : Nat)
+    (law : ∀ k, obs (k+(r+1)) = SodsObservationWindow.sum (fun i => c i * obs (k+i)) (r+1))
+    (whole : Nat) (s : Cursor V r) (atWheel : s.wheel.Matches obs s.lap) :
+    let out := interpret c gs lapCap tailCap whole s
+    out.view = specification obs gs lapCap tailCap whole s.lap s.pos ∧
+    out.cursor.wheel.Matches obs out.cursor.lap := by
+  induction whole generalizing s with
+  | zero =>
+    simp only [interpret,specification,reads_exact s obs atWheel]
+    split <;> exact ⟨rfl,atWheel⟩
+  | succ whole ih =>
+    simp only [interpret,specification,reads_exact s obs atWheel]
+    split
+    · exact ⟨rfl,atWheel⟩
+    · exact ih ⟨s.lap+1,0,advance c s.wheel⟩ (advance_matches law atWheel)
+
+private abbrev W := BitVec 1
+private def rotation (s : W × W × W) : W × W × W := (s.2.1,s.2.2,s.1)
+private def delta (s : W × W × W) : W × W × W :=
+  let t := rotation s
+  (t.1-s.1, t.2.1-s.2.1, t.2.2-s.2.2)
+
+private def trajectory : Nat → W × W × W
+  | 0 => (1,1,0)
+  | k+1 => rotation (trajectory k)
+
+private def seedObs (k : Nat) : W := (trajectory k).1
+private def coefficients (i : Nat) : W := if i=0 then 1 else 0
+private def guarding : List (Guard W W 2) :=
+  [⟨0,.shift ⟨0,by decide⟩,fun x => x != 1⟩,
+   ⟨1,.shift ⟨1,by decide⟩,fun x => x != 1⟩,
+   ⟨2,.sparse [(⟨2,by decide⟩,1)],fun x => x != 0⟩]
+private def starting : Cursor W 2 := ⟨0,0,Window.seed 2 seedObs⟩
+
+private theorem periodThree (k : Nat) : trajectory (k+3) = trajectory k := by
+  rw [show k+3 = (k+1)+1+1 by omega]
+  simp only [trajectory]
+  rcases trajectory k with ⟨a,b,c⟩
+  rfl
+
+theorem rotation_wheel_is_a_recurrence (k : Nat) :
+    seedObs (k+3) = SodsObservationWindow.sum (fun i => coefficients i * seedObs (k+i)) 3 := by
+  unfold seedObs
+  rw [periodThree]
+  simp [SodsObservationWindow.sum,coefficients]
+
+-- h D^(n*w) at (0,1,0) is nonzero at n=3,w=1. Three phase-shifts
+-- of a minimal order-three observation now use the same three slots.
+-- The first grant funds lap 1, position 0, but not position 1.
+-- The next grant reuses the wheel and detects the first changed edge.
+example :
+    (delta (delta (delta (0,1,0)))).1 ≠ 0 ∧
+    (interpret coefficients guarding 3 1 1 starting).view = (false,1,1) ∧
+    (interpret coefficients guarding 3 1 1 starting).cursor.wheel.head.val = 1 ∧
+    (interpret coefficients guarding 3 2 0 (interpret coefficients guarding 3 1 1 starting).cursor).view =
+      (true,1,1) ∧
+    (interpret coefficients guarding 3 0 2 starting).view = (true,1,1) := by
+  decide
+
+#print axioms SharedObservationWheel.firstPos_is_earliest
+#print axioms SharedObservationWheel.exact_budget_trace_and_resume
+end SharedObservationWheel
+
+
+
+/-! ## Ordered events from one matching value
+
+The entries below share one predicate and lie in a full-lap budget.
+A table storing the chosen prefix maximum by shift implements predecessor.
+-/
+namespace ShiftEventIndex
+
+structure Entry where
+  shift : Nat
+  pos : Nat
+deriving DecidableEq, Repr
+
+structure Event where
+  lap : Nat
+  pos : Nat
+deriving DecidableEq, Repr
+
+def Event.noLater (x y : Event) : Prop :=
+  x.lap < y.lap ∨ x.lap = y.lap ∧ x.pos ≤ y.pos
+
+def Event.earlier (x y : Event) : Prop :=
+  x.lap < y.lap ∨ x.lap = y.lap ∧ x.pos < y.pos
+
+private instance (x y : Event) : Decidable (x.noLater y) := by
+  unfold Event.noLater; infer_instance
+
+private instance (x y : Event) : Decidable (x.earlier y) := by
+  unfold Event.earlier; infer_instance
+
+def eventAt (t : Nat) (g : Entry) : Event := ⟨t-g.shift,g.pos⟩
+
+def prefer (a b : Entry) : Prop :=
+  b.shift < a.shift ∨ a.shift = b.shift ∧ a.pos ≤ b.pos
+
+private instance (a b : Entry) : Decidable (prefer a b) := by
+  unfold prefer
+  infer_instance
+
+private theorem prefer_refl (a : Entry) : prefer a a := by
+  unfold prefer; omega
+
+private theorem prefer_trans {a b c : Entry} (ab : prefer a b) (bc : prefer b c) : prefer a c := by
+  unfold prefer at *; omega
+
+private theorem reverse_preference {a b : Entry} (skip : ¬ prefer a b) : prefer b a := by
+  unfold prefer at *; omega
+
+theorem preference_is_exactly_earlier (t : Nat) (a b : Entry)
+    (aa : a.shift ≤ t) (bb : b.shift ≤ t) :
+    prefer a b ↔ (eventAt t a).noLater (eventAt t b) := by
+  simp only [prefer,Event.noLater,eventAt]
+  omega
+
+/-- Reference lookup used to specify a precomputed predecessor table.
+    This definition enumerates the list; only the table lookup is O(1). -/
+def predecessor (t : Nat) : List Entry → Option Entry
+  | [] => none
+  | g :: rest =>
+    if g.shift ≤ t then
+      match predecessor t rest with
+      | none => some g
+      | some other => if prefer g other then some g else some other
+    else predecessor t rest
+
+def Valid (t : Nat) (gs : List Entry) : Option Entry → Prop
+  | none => ∀ g, g ∈ gs → t < g.shift
+  | some choice => choice ∈ gs ∧ choice.shift ≤ t ∧
+      ∀ g, g ∈ gs → g.shift ≤ t → prefer choice g
+
+theorem predecessor_valid (t : Nat) (gs : List Entry) :
+    Valid t gs (predecessor t gs) := by
+  induction gs with
+  | nil => simp [predecessor,Valid]
+  | cons g gs ih =>
+    by_cases pay : g.shift ≤ t
+    · simp only [predecessor,if_pos pay]
+      cases found : predecessor t gs with
+      | none =>
+        rw [found] at ih
+        refine ⟨List.mem_cons_self ..,pay,?_⟩
+        intro a belongs allowed
+        rcases List.mem_cons.mp belongs with here | later
+        · subst a; exact prefer_refl _
+        · have tooFar := ih a later; omega
+      | some other =>
+        rw [found] at ih
+        obtain ⟨member,ok,win⟩ := ih
+        by_cases ordered : prefer g other
+        · simp only [if_pos ordered,Valid]
+          refine ⟨List.mem_cons_self ..,pay,?_⟩
+          intro a belongs allowed
+          rcases List.mem_cons.mp belongs with here | later
+          · subst a; exact prefer_refl _
+          · exact prefer_trans ordered (win a later allowed)
+        · simp only [if_neg ordered,Valid]
+          refine ⟨List.mem_cons_of_mem _ member,ok,?_⟩
+          intro a belongs allowed
+          rcases List.mem_cons.mp belongs with here | later
+          · subst a; exact reverse_preference ordered
+          · exact win a later allowed
+    · simp only [predecessor,if_neg pay]
+      cases found : predecessor t gs with
+      | none =>
+        rw [found] at ih
+        intro a belongs
+        rcases List.mem_cons.mp belongs with here | later
+        · subst a; omega
+        · exact ih a later
+      | some other =>
+        rw [found] at ih
+        obtain ⟨member,ok,win⟩ := ih
+        refine ⟨List.mem_cons_of_mem _ member,ok,?_⟩
+        intro a belongs allowed
+        rcases List.mem_cons.mp belongs with here | later
+        · subst a; omega
+        · exact win a later allowed
+
+/-- Flattening a predicate class into buckets takes one min-pos update
+    per original guard. A stream advances eligibility by ONE bucket;
+    it does not scan the original guard list again. -/
+def BucketCorrect (gs : List Entry) (t : Nat) : Option Entry → Prop
+  | none => ∀ g, g ∈ gs → g.shift ≠ t
+  | some next => next ∈ gs ∧ next.shift = t ∧
+    ∀ g, g ∈ gs → g.shift = t → next.pos ≤ g.pos
+
+def sweepUpdate (prev newBucket : Option Entry) : Option Entry :=
+  match newBucket with
+  | some g => some g
+  | none => prev
+
+theorem advance_one_bucket (gs : List Entry) (t : Nat) (previous newBucket : Option Entry)
+    (prevValid : Valid t gs previous) (bucketValid : BucketCorrect gs (t+1) newBucket) :
+    Valid (t+1) gs (sweepUpdate previous newBucket) := by
+  cases newBucket with
+  | some picked =>
+    obtain ⟨seen,offset,minPos⟩ := bucketValid
+    refine ⟨seen,by omega,fun g gIn eligible => ?_⟩
+    by_cases same : g.shift=t+1
+    · exact Or.inr ⟨offset.trans same.symm, minPos g gIn same⟩
+    · exact Or.inl (by omega)
+  | none =>
+    cases previous with
+    | none =>
+      intro g gIn
+      have later := prevValid g gIn
+      have notThis := bucketValid g gIn
+      omega
+    | some picked =>
+      obtain ⟨seen,whenValid,wins⟩ := prevValid
+      refine ⟨seen,by omega,fun g gIn eligible => ?_⟩
+      have notThis := bucketValid g gIn
+      exact wins g gIn (by omega)
+
+/-- For one matching value and a uniform full-lap budget, clipping the
+    selected predecessor cannot discard a funded alternative: it wins
+    even before the upper budget cut. -/
+theorem one_candidate_covers_each_matching_value
+    (t B : Nat) (gs : List Entry) (someGuard : Entry)
+    (seen : someGuard ∈ gs) (lower : someGuard.shift ≤ t)
+    (upper : (eventAt t someGuard).lap < B) :
+    ∃ choice, predecessor t gs = some choice ∧ choice ∈ gs ∧ choice.shift ≤ t ∧
+      (eventAt t choice).lap < B ∧ (eventAt t choice).noLater (eventAt t someGuard) := by
+  have cost := predecessor_valid t gs
+  cases found : predecessor t gs with
+  | none =>
+    rw [found] at cost
+    have impossible := cost someGuard seen
+    omega
+  | some choice =>
+    rw [found] at cost
+    obtain ⟨seen',lo,law⟩ := cost
+    have earlier := (preference_is_exactly_earlier t choice someGuard lo lower).mp (law someGuard seen lower)
+    have funded : (eventAt t choice).lap < B := by
+      unfold Event.noLater at earlier
+      omega
+    exact ⟨choice,rfl,seen',lo,funded,earlier⟩
+
+/-- Stop only when the next possible observation index is STRICTLY past
+    best.lap + maxShift; equality can give the same lap and an earlier pos. -/
+theorem later_observations_cannot_win (next maxShift t : Nat) (best : Event)
+    (g : Entry) (further : next ≤ t) (maximal : g.shift ≤ maxShift)
+    (safe : best.lap + maxShift < next) :
+    best.lap < (eventAt t g).lap := by
+  change best.lap < t-g.shift
+  omega
+
+-- A tie can create an earlier in-lap result even at the cutoff index.
+example : (eventAt 2 ⟨2,1⟩).earlier (eventAt 0 ⟨0,8⟩) ∧
+    (eventAt 2 ⟨2,1⟩).lap = 0 ∧ 2 = (eventAt 0 ⟨0,8⟩).lap + 2 := by
+  decide
+
+-- A lower partial-lap cut invalidates an earlier key while a later key
+-- is still funded. This is why a uniform-budget lookup cannot implement
+-- a lower lexicographic mask by itself.
+example :
+    predecessor 1 [⟨1,0⟩,⟨0,1⟩] = some ⟨1,0⟩ ∧
+    (eventAt 1 ⟨1,0⟩).earlier ⟨0,1⟩ ∧
+    (⟨0,1⟩ : Event).noLater (eventAt 1 ⟨0,1⟩) := by
+  decide
+
+#print axioms ShiftEventIndex.preference_is_exactly_earlier
+#print axioms ShiftEventIndex.advance_one_bucket
+#print axioms ShiftEventIndex.one_candidate_covers_each_matching_value
+#print axioms ShiftEventIndex.later_observations_cannot_win
+end ShiftEventIndex
+
+
+
+/-! # Earliest shifted guard of one congruence class. -/
+namespace CyclicGuardPredecessor
+
+structure Entry where
+  shift : Nat
+  pos : Nat
+deriving DecidableEq, Repr
+
+structure Event where
+  lap : Nat
+  pos : Nat
+deriving DecidableEq, Repr
+
+def Event.noLater (x y : Event) : Prop :=
+  x.lap < y.lap ∨ x.lap = y.lap ∧ x.pos ≤ y.pos
+
+def delay (a m e : Nat) : Nat := (a + m - e % m) % m
+
+private theorem delay_before {a m e : Nat} (within : a < m) (left : e % m ≤ a) :
+    delay a m e = a - e % m := by
+  unfold delay
+  rw [show a + m - e % m = a - e % m + m by omega,
+    Nat.add_mod_right, Nat.mod_eq_of_lt (by omega : a - e % m < m)]
+
+private theorem delay_wrap {a m e : Nat} (mPos : 0 < m) (right : a < e % m) :
+    delay a m e = a + m - e % m := by
+  have rbound := Nat.mod_lt e mPos
+  unfold delay
+  exact Nat.mod_eq_of_lt (by omega)
+
+theorem event_iff_delay_mod {a m e k : Nat} (mPos : 0 < m) (within : a < m) :
+    (k+e) % m = a ↔ k % m = delay a m e := by
+  have qbound := Nat.mod_lt k mPos
+  have rbound := Nat.mod_lt e mPos
+  rw [Nat.add_mod]
+  by_cases left : e % m ≤ a
+  · rw [delay_before within left]
+    by_cases small : k % m + e % m < m
+    · rw [Nat.mod_eq_of_lt small]; omega
+    · rw [Nat.mod_eq_sub_mod (by omega : m ≤ k % m + e % m),
+        Nat.mod_eq_of_lt (by omega : k % m + e % m - m < m)]
+      omega
+  · rw [delay_wrap mPos (by omega)]
+    by_cases small : k % m + e % m < m
+    · rw [Nat.mod_eq_of_lt small]; omega
+    · rw [Nat.mod_eq_sub_mod (by omega : m ≤ k % m + e % m),
+        Nat.mod_eq_of_lt (by omega : k % m + e % m - m < m)]
+      omega
+
+theorem delay_is_earliest {a m e : Nat} (mPos : 0 < m) (within : a < m) :
+    (delay a m e + e) % m = a ∧
+      ∀ k, (k+e) % m = a → delay a m e ≤ k := by
+  constructor
+  · exact (event_iff_delay_mod mPos within).mpr (Nat.mod_eq_of_lt (Nat.mod_lt _ mPos))
+  · intro k hit
+    exact ((event_iff_delay_mod mPos within).mp hit) ▸ Nat.mod_le k m
+
+theorem rebase_root_at_full_lap {a m origin relative : Nat}
+    (mPos : 0 < m) (within : a < m) :
+    (origin+relative) % m = a ↔ relative % m = delay a m origin := by
+  rw [Nat.add_comm]
+  exact event_iff_delay_mod mPos within
+
+theorem translate_all_shifts {a m base e : Nat} (mPos : 0 < m) (within : a < m)
+    (le : base ≤ e) : delay a m e = delay (delay a m base) m (e-base) := by
+  have smaller : delay a m base < m := Nat.mod_lt _ mPos
+  have eq : ∀ k, (k+e) % m = a ↔ (k+(e-base)) % m = delay a m base := by
+    intro k
+    rw [show k+e = k+(e-base)+base by omega]
+    exact event_iff_delay_mod mPos within
+  have orig := delay_is_earliest (e := e) mPos within
+  have relative := delay_is_earliest (e := e-base) mPos smaller
+  exact Nat.le_antisymm (orig.2 _ ((eq _).mpr relative.1)) (relative.2 _ ((eq _).mp orig.1))
+
+def stripCommonShift (base : Nat) (g : Entry) : Entry :=
+  ⟨g.shift-base,g.pos⟩
+
+theorem shifted_residue_zero_always_available {base : Nat} {gs : List Entry}
+    (minPresent : ∃ g ∈ gs, g.shift = base) (a m : Nat) :
+    ∃ g ∈ gs.map (stripCommonShift base), g.shift % m = 0 ∧ g.shift % m ≤ delay a m base := by
+  obtain ⟨g,gIn,eq⟩ := minPresent
+  refine ⟨stripCommonShift base g,List.mem_map.mpr ⟨g,gIn,rfl⟩,?_⟩
+  simp [stripCommonShift,eq]
+
+def rootEvent (a m : Nat) (g : Entry) : Event :=
+  ⟨delay a m g.shift,g.pos⟩
+
+/-- A predecessor is maximal at or below the root residue. If that set
+    is empty, the largest occupied residue supplies the wrapped answer. -/
+structure Predecessor (a m : Nat) (gs : List Entry) (choice : Entry) : Prop where
+  belongs : choice ∈ gs
+  preferUnwrapped : ∀ g ∈ gs, g.shift % m ≤ a → choice.shift % m ≤ a
+  largestOnSide : ∀ g ∈ gs, (g.shift % m ≤ a ↔ choice.shift % m ≤ a) →
+    g.shift % m ≤ choice.shift % m
+  earliestTie : ∀ g ∈ gs, g.shift % m = choice.shift % m → choice.pos ≤ g.pos
+
+theorem predecessor_from_max_below {a m : Nat} {gs : List Entry} {choice : Entry}
+    (belongs : choice ∈ gs) (below : choice.shift % m ≤ a)
+    (maxBelow : ∀ g ∈ gs, g.shift % m ≤ a → g.shift % m ≤ choice.shift % m)
+    (tie : ∀ g ∈ gs, g.shift % m = choice.shift % m → choice.pos ≤ g.pos) :
+    Predecessor a m gs choice :=
+  ⟨belongs,fun _ _ _ => below,fun g gIn same => maxBelow g gIn (same.mpr below),tie⟩
+
+theorem predecessor_from_wrapped_max {a m : Nat} {gs : List Entry} {choice : Entry}
+    (belongs : choice ∈ gs) (emptyBelow : ∀ g ∈ gs, a < g.shift % m)
+    (globalMax : ∀ g ∈ gs, g.shift % m ≤ choice.shift % m)
+    (tie : ∀ g ∈ gs, g.shift % m = choice.shift % m → choice.pos ≤ g.pos) :
+    Predecessor a m gs choice :=
+  ⟨belongs,fun g gIn bad => False.elim (Nat.not_le_of_lt (emptyBelow g gIn) bad),
+    fun g gIn _ => globalMax g gIn,tie⟩
+
+private theorem predecessor_orders_delays {a m : Nat} {gs : List Entry} {choice : Entry}
+    (mPos : 0 < m) (within : a < m)
+    (ok : Predecessor a m gs choice) {g : Entry} (gIn : g ∈ gs) :
+    delay a m choice.shift ≤ delay a m g.shift ∧
+    (delay a m choice.shift = delay a m g.shift → g.shift % m = choice.shift % m) := by
+  have gBound := Nat.mod_lt g.shift mPos
+  have cBound := Nat.mod_lt choice.shift mPos
+  by_cases cLeft : choice.shift % m ≤ a
+  · rw [delay_before within cLeft]
+    by_cases gLeft : g.shift % m ≤ a
+    · rw [delay_before within gLeft]
+      have largest := ok.largestOnSide g gIn ⟨fun _ => cLeft,fun _ => gLeft⟩
+      omega
+    · rw [delay_wrap mPos (by omega)]
+      omega
+  · have gRight : ¬ g.shift % m ≤ a := fun faulty => cLeft (ok.preferUnwrapped g gIn faulty)
+    rw [delay_wrap mPos (by omega),delay_wrap mPos (by omega : a < g.shift % m)]
+    have largest := ok.largestOnSide g gIn ⟨fun yes => (gRight yes).elim,fun yes => (cLeft yes).elim⟩
+    omega
+
+theorem predecessor_finds_first_event {a m : Nat} {gs : List Entry} {choice : Entry}
+    (mPos : 0 < m) (within : a < m) (ok : Predecessor a m gs choice) :
+    ((rootEvent a m choice).lap + choice.shift) % m = a ∧
+    ∀ g ∈ gs, ∀ k, (k + g.shift) % m = a →
+      (rootEvent a m choice).noLater ⟨k,g.pos⟩ := by
+  refine ⟨(delay_is_earliest mPos within).1,?_⟩
+  intro g gIn k hits
+  have minChoice := predecessor_orders_delays mPos within ok gIn
+  have minGuard : delay a m g.shift ≤ k := (delay_is_earliest mPos within).2 k hits
+  change delay a m choice.shift < k ∨ delay a m choice.shift = k ∧ choice.pos ≤ g.pos
+  by_cases strictly : delay a m choice.shift < k
+  · exact Or.inl strictly
+  · have tied : delay a m choice.shift = delay a m g.shift := by omega
+    exact Or.inr ⟨by omega,ok.earliestTie g gIn (minChoice.2 tied)⟩
+
+theorem clip_after_predecessor {a m b : Nat} {gs : List Entry} {choice : Entry}
+    (mPos : 0 < m) (within : a < m) (ok : Predecessor a m gs choice) :
+    (rootEvent a m choice).lap < b ↔ ∃ g ∈ gs, ∃ k, k < b ∧ (k + g.shift) % m = a := by
+  have min := predecessor_finds_first_event mPos within ok
+  refine ⟨fun paid => ⟨choice,ok.belongs,(rootEvent a m choice).lap,paid,min.1⟩,?_⟩
+  intro found
+  obtain ⟨g,gIn,k,kb,hit⟩ := found
+  have order := min.2 g gIn k hit
+  change (rootEvent a m choice).lap < k ∨
+    (rootEvent a m choice).lap = k ∧ choice.pos ≤ g.pos at order
+  omega
+
+/-- If all shifts are less than this modulus, the raw shift table is
+    already the residue table; no construction at this width is needed. -/
+theorem reuse_raw_offset_when_large (m e max : Nat) (bounded : e ≤ max) (larger : max < m) :
+    e % m = e := Nat.mod_eq_of_lt (by omega)
+
+theorem residue_fold_iff {e m r : Nat} (mPos : 0 < m) (rBound : r < m) :
+    e % m = r ↔ e % (2*m) = r ∨ e % (2*m) = r+m := by
+  have qBound := Nat.mod_lt e (by omega : 0 < 2*m)
+  have nested : (e % (2*m)) % m = e % m := by
+    rw [Nat.mul_comm 2 m, Nat.mod_mul_right_mod]
+  rw [← nested]
+  by_cases below : e % (2*m) < m
+  · rw [Nat.mod_eq_of_lt below]; omega
+  · rw [Nat.mod_eq_sub_mod (by omega : m ≤ e % (2*m)),
+      Nat.mod_eq_of_lt (by omega : e % (2*m) - m < m)]
+    omega
+
+def slotSpec (gs : List Entry) (m residue : Nat) : Option Nat → Prop
+  | none => ∀ g ∈ gs, g.shift % m ≠ residue
+  | some pos => (∃ g ∈ gs, g.shift % m = residue ∧ g.pos = pos) ∧
+      ∀ g ∈ gs, g.shift % m = residue → pos ≤ g.pos
+
+def minOccupied : Option Nat → Option Nat → Option Nat
+  | none, b => b
+  | a, none => a
+  | some a, some b => some (min a b)
+
+theorem fold_slots {gs : List Entry} {m r : Nat} (mPos : 0 < m) (rBound : r < m)
+    (left right : Option Nat) (l : slotSpec gs (2*m) r left) (h : slotSpec gs (2*m) (r+m) right) :
+    slotSpec gs m r (minOccupied left right) := by
+  cases left with
+  | none =>
+    cases right with
+    | none =>
+      intro g mem matchR
+      rcases (residue_fold_iff mPos rBound).mp matchR with isL | isR
+      · exact l g mem isL
+      · exact h g mem isR
+    | some b =>
+      obtain ⟨⟨g,mem,hr,hp⟩,low⟩ := h
+      refine ⟨⟨g,mem,(residue_fold_iff mPos rBound).mpr (Or.inr hr),hp⟩,?_⟩
+      intro g mem matchR
+      rcases (residue_fold_iff mPos rBound).mp matchR with isL | isR
+      · exact (l g mem isL).elim
+      · exact low g mem isR
+  | some a =>
+    cases right with
+    | none =>
+      obtain ⟨⟨g,mem,hr,hp⟩,low⟩ := l
+      refine ⟨⟨g,mem,(residue_fold_iff mPos rBound).mpr (Or.inl hr),hp⟩,?_⟩
+      intro g mem matchR
+      rcases (residue_fold_iff mPos rBound).mp matchR with isL | isR
+      · exact low g mem isL
+      · exact (h g mem isR).elim
+    | some b =>
+      change ((∃ g ∈ gs, g.shift % m = r ∧ g.pos = min a b) ∧
+        ∀ g ∈ gs, g.shift % m = r → min a b ≤ g.pos)
+      obtain ⟨leftEx,leftLow⟩ := l
+      obtain ⟨rightEx,rightLow⟩ := h
+      constructor
+      · by_cases first : a ≤ b
+        · obtain ⟨g,mem,hr,hp⟩ := leftEx
+          exact ⟨g,mem,(residue_fold_iff mPos rBound).mpr (Or.inl hr),hp.trans (Nat.min_eq_left first).symm⟩
+        · obtain ⟨g,mem,hr,hp⟩ := rightEx
+          exact ⟨g,mem,(residue_fold_iff mPos rBound).mpr (Or.inr hr),
+            hp.trans (Nat.min_eq_right (by omega : b ≤ a)).symm⟩
+      · intro g mem matchR
+        rcases (residue_fold_iff mPos rBound).mp matchR with isL | isR
+        · exact Nat.le_trans (Nat.min_le_left a b) (leftLow g mem isL)
+        · exact Nat.le_trans (Nat.min_le_right a b) (rightLow g mem isR)
+
+/-- Two reads and one optional minimum per residue. -/
+def foldTable (m : Nat) (p : Vector (Option Nat) (2*m)) : Vector (Option Nat) m :=
+  Vector.ofFn (fun r => minOccupied (p[r.val]'(by have := r.isLt; omega))
+    (p[r.val+m]'(by have := r.isLt; omega)))
+
+theorem fold_table_sound {gs : List Entry} {m : Nat} (mPos : 0 < m)
+    (p : Vector (Option Nat) (2*m))
+    (every : ∀ i (hi : i < 2*m), slotSpec gs (2*m) i (p[i]'hi)) :
+    ∀ r (hr : r < m), slotSpec gs m r ((foldTable m p)[r]'hr) := by
+  intro r hr
+  simp only [foldTable,Vector.getElem_ofFn]
+  exact fold_slots mPos hr _ _ (every r (by omega)) (every (r+m) (by omega))
+
+def tableSlots : Nat → Nat
+  | 0 => 1
+  | k+1 => tableSlots k + 2 ^ (k+1)
+
+theorem geometric_table_count (k : Nat) : tableSlots k + 1 = 2 ^ (k+1) := by
+  induction k with
+  | zero => decide
+  | succ k ih =>
+    unfold tableSlots
+    rw [Nat.pow_succ 2 (k+1)]
+    omega
+
+/-- A dyadic top size rounded up from E+1 needs fewer than 4(E+1)
+    cells across all dyadic levels. Guard insertion remains separate. -/
+theorem dense_tables_linear_in_max_shift {k e : Nat}
+    (rounded : 2 ^ k < 2*(e+1)) : tableSlots k < 4*(e+1) := by
+  have total := geometric_table_count k
+  rw [Nat.pow_succ] at total
+  omega
+
+-- Wrapped predecessor; same-residue ties use the in-lap position.
+example : rootEvent 0 8 ⟨15,1⟩ = ⟨1,1⟩ ∧ rootEvent 0 8 ⟨2,4⟩ = ⟨6,4⟩ ∧
+    rootEvent 2 8 ⟨10,7⟩ = ⟨0,7⟩ ∧ rootEvent 2 8 ⟨2,2⟩ = ⟨0,2⟩ := by decide
+
+-- An earlier partially paid lap cannot be treated as a full lap.
+example : rootEvent 1 2 ⟨1,0⟩ = ⟨0,0⟩ ∧ rootEvent 1 2 ⟨0,1⟩ = ⟨1,1⟩ := by
+  decide
+
+#print axioms CyclicGuardPredecessor.delay_is_earliest
+#print axioms CyclicGuardPredecessor.translate_all_shifts
+#print axioms CyclicGuardPredecessor.shifted_residue_zero_always_available
+#print axioms CyclicGuardPredecessor.predecessor_finds_first_event
+#print axioms CyclicGuardPredecessor.clip_after_predecessor
+#print axioms CyclicGuardPredecessor.fold_table_sound
+#print axioms CyclicGuardPredecessor.dense_tables_linear_in_max_shift
+end CyclicGuardPredecessor
+
+open Lean.Grind
+
+/-! # First nonzero, using only rows that enlarge the prior span.
+The converse is expressly conditional on a certified separating state;
+the scalar diagonal witness is checked, but the construction of a diagonal
+form for an arbitrary module is not part of this proof. The cardinality
+chain bound uses the supplied size bound for the final module. Membership
+search (for example Howell reduction), x86 trace extraction, runtime effect
+semantics, and measured implementation costs are outside this proof.
+-/
+namespace NonzeroPrefixLadder
+universe u v z
+
+structure RowEval (Row : Type u) (State : Type v) (Val : Type z)
+    [IntModule Row] [IntModule Val] where
+  eval : Row → State → Val
+  zero : ∀ s, eval 0 s = 0
+  add : ∀ x y s, eval (x+y) s = eval x s + eval y s
+  scale : ∀ (a : Int) x s, eval (a • x) s = a • eval x s
+
+def linearCombination [IntModule Row] : List (Int × Row) → Row
+  | [] => 0
+  | (a,x)::rest => a • x + linearCombination rest
+
+def InSpan [IntModule Row] (gs : List Row) (x : Row) : Prop :=
+  ∃ terms : List (Int × Row), x = linearCombination terms ∧
+    ∀ term ∈ terms, term.2 ∈ gs
+
+private theorem combination_zero [IntModule Row] [IntModule Val]
+    (e : RowEval Row S Val) (s : S) (gs : List Row)
+    (quiet : ∀ g ∈ gs, e.eval g s = 0) (terms : List (Int × Row))
+    (each : ∀ term ∈ terms, term.2 ∈ gs) :
+    e.eval (linearCombination terms) s = 0 := by
+  induction terms with
+  | nil => exact e.zero s
+  | cons term rest ih =>
+    obtain ⟨a,x⟩ := term
+    rw [linearCombination,e.add,e.scale,quiet x (each (a,x) (List.mem_cons_self ..)),
+      IntModule.zsmul_zero,ih (fun k hk => each k (List.mem_cons_of_mem _ hk)),
+      AddCommMonoid.add_zero]
+
+theorem span_can_skip [IntModule Row] [IntModule Val]
+    (e : RowEval Row S Val) {gs : List Row} {x : Row} (linear : InSpan gs x) (s : S)
+    (quiet : ∀ g ∈ gs, e.eval g s = 0) : e.eval x s = 0 := by
+  obtain ⟨terms,eq,usingRows⟩ := linear
+  rw [eq]
+  exact combination_zero e s gs quiet terms usingRows
+
+/-- A finite dual-pairing/separation contract. It is not supplied
+    for an arbitrary restriction on legal initial states. -/
+def Separates [IntModule Row] [IntModule Val]
+    (e : RowEval Row S Val) (gs : List Row) (x : Row) : Prop :=
+  ¬ InSpan gs x → ∃ s : S, (∀ g ∈ gs, e.eval g s = 0) ∧ e.eval x s ≠ 0
+
+theorem iff_skip_with_certified_separation [IntModule Row] [IntModule Val]
+    (e : RowEval Row S Val) {gs : List Row} {x : Row} (separation : Separates e gs x) :
+    InSpan gs x ↔ ∀ s : S, (∀ g ∈ gs, e.eval g s = 0) → e.eval x s = 0 := by
+  classical
+  refine ⟨fun yes => span_can_skip e yes,?_⟩
+  intro safe
+  by_cases mem : InSpan gs x
+  · exact mem
+  · obtain ⟨s,quiet,bad⟩ := separation mem
+    exact (bad (safe s quiet)).elim
+
+structure Event (Row : Type u) where
+  key : Nat
+  row : Row
+
+def firstHit (hits : Row → Bool) : List (Event Row) → Option Nat
+  | [] => none
+  | g::gs => if hits g.row then some g.key else firstHit hits gs
+
+def keepLadder (alreadySpanned : List Row → Row → Bool) (prior : List Row) :
+    List (Event Row) → List (Event Row)
+  | [] => []
+  | g::gs =>
+    if alreadySpanned prior g.row then keepLadder alreadySpanned prior gs
+    else g :: keepLadder alreadySpanned (g.row::prior) gs
+
+theorem ladder_keeps_first_nonzero [IntModule Row] [IntModule Val] [DecidableEq Val]
+    (e : RowEval Row S Val) (covered : List Row → Row → Bool)
+    (sound : ∀ p x, covered p x = true → InSpan p x)
+    (s : S) (events : List (Event Row)) (prior : List Row)
+    (quiet : ∀ g ∈ prior, e.eval g s = 0) :
+    firstHit (fun a => !decide (e.eval a s = 0)) (keepLadder covered prior events) =
+      firstHit (fun a => !decide (e.eval a s = 0)) events := by
+  induction events generalizing prior with
+  | nil => rfl
+  | cons g gs ih =>
+    by_cases dependent : covered prior g.row = true
+    · have gone : e.eval g.row s = 0 := span_can_skip e (sound prior g.row dependent) s quiet
+      simp [keepLadder,dependent,firstHit,gone]
+      exact ih prior quiet
+    · by_cases live : e.eval g.row s = 0
+      · have still : ∀ x ∈ g.row :: prior, e.eval x s = 0 := by
+          intro x inList
+          rcases List.mem_cons.mp inList with here | later
+          · subst x; exact live
+          · exact quiet x later
+        simp [keepLadder,dependent,firstHit,live]
+        exact ih (g.row::prior) still
+      · simp [keepLadder,dependent,firstHit,live]
+
+def firstUnder (hits : Row → Bool) (B : Nat) : List (Event Row) → Option Nat
+  | [] => none
+  | g::gs => if g.key < B then
+      if hits g.row then some g.key else firstUnder hits B gs
+    else none
+
+def clip (B : Nat) : Option Nat → Option Nat
+  | none => none
+  | some k => if k < B then some k else none
+
+private theorem hit_has_origin (hits : Row → Bool) (events : List (Event Row)) (k : Nat)
+    (found : firstHit hits events = some k) : ∃ g ∈ events, g.key = k := by
+  induction events with
+  | nil => simp [firstHit] at found
+  | cons g gs ih =>
+    simp only [firstHit] at found
+    split at found
+    · exact ⟨g,List.mem_cons_self ..,Option.some.inj found⟩
+    · obtain ⟨a,inTail,e⟩ := ih found
+      exact ⟨a,List.mem_cons_of_mem _ inTail,e⟩
+
+theorem clip_first_hit (hits : Row → Bool) (B : Nat) (events : List (Event Row))
+    (ordered : events.Pairwise (fun x y => x.key ≤ y.key)) :
+    firstUnder hits B events = clip B (firstHit hits events) := by
+  induction events with
+  | nil => rfl
+  | cons g gs ih =>
+    have consequent := List.pairwise_cons.mp ordered
+    by_cases openCut : g.key < B
+    · simp only [firstUnder,if_pos openCut,firstHit]
+      split
+      · simp [clip,openCut]
+      · exact ih consequent.2
+    · simp only [firstUnder,if_neg openCut,firstHit]
+      split
+      · simp [clip,openCut]
+      · cases later : firstHit hits gs with
+        | none => rfl
+        | some k =>
+          obtain ⟨a,inTail,eq⟩ := hit_has_origin hits gs k later
+          have no : ¬ k < B := by have rel := consequent.1 a inTail; omega
+          simp [clip,no]
+
+theorem ladder_is_an_ordered_sublist (covered : List Row → Row → Bool)
+    (prior : List Row) (events : List (Event Row)) :
+    (keepLadder covered prior events).Sublist events := by
+  induction events generalizing prior with
+  | nil => exact List.Sublist.refl _
+  | cons g gs ih =>
+    unfold keepLadder
+    split
+    · exact List.Sublist.cons g (ih prior)
+    · exact List.Sublist.cons₂ g (ih (g.row::prior))
+
+theorem budgeted_ladder_is_exact [IntModule Row] [IntModule Val] [DecidableEq Val]
+    (e : RowEval Row S Val) (covered : List Row → Row → Bool)
+    (sound : ∀ p x, covered p x = true → InSpan p x) (s : S)
+    (events : List (Event Row)) (prior : List Row) (B : Nat)
+    (ordered : events.Pairwise (fun x y => x.key ≤ y.key))
+    (quiet : ∀ g ∈ prior, e.eval g s = 0) :
+    let hits := fun a => !decide (e.eval a s = 0)
+    firstUnder hits B (keepLadder covered prior events) = firstUnder hits B events := by
+  dsimp only
+  have orderKept := List.Pairwise.sublist (ladder_is_an_ordered_sublist covered prior events) ordered
+  rw [clip_first_hit _ B _ orderKept,clip_first_hit _ B events ordered,
+    ladder_keeps_first_nonzero e covered sound s events prior quiet]
+
+/-- For one diagonal coordinate 2^a R inside R=Z/(2^w), multiplication
+    by 2^(w-a) kills exactly that coordinate ideal. This is the witness
+    direction once a certified diagonalization/basis has been supplied. -/
+theorem diagonal_test_exact (w a x : Nat) (inside : a ≤ w) :
+    2^w ∣ x * 2^(w-a) ↔ 2^a ∣ x := by
+  rw [show w=a+(w-a) by omega]
+  -- Keep the right factor w-a fixed before cancellation.
+  have restore : a + (w-a) - a = w-a := by omega
+  rw [restore,Nat.pow_add]
+  exact Nat.mul_dvd_mul_iff_right (Nat.two_pow_pos _)
+
+private theorem subset_len [DecidableEq Row] (as bs : List Row) (nod : as.Nodup)
+    (subset : ∀ x ∈ as, x ∈ bs) : as.length ≤ bs.length := by
+  induction as generalizing bs with
+  | nil => simp
+  | cons a as ih =>
+    have here := subset a (List.mem_cons_self ..)
+    have tail := List.nodup_cons.mp nod
+    have subErase : ∀ x ∈ as, x ∈ bs.erase a := by
+      intro x inTail
+      have ne : x ≠ a := by
+        intro same; subst x; exact tail.1 inTail
+      exact (List.mem_erase_of_ne ne).mpr (subset x (List.mem_cons_of_mem _ inTail))
+    have shorter := ih (bs.erase a) tail.2 subErase
+    rw [List.length_erase_of_mem here] at shorter
+    have nonempty := List.length_pos_of_mem here
+    simp only [List.length_cons]
+    omega
+
+/-- A row outside an additive subgroup contributes a disjoint coset.
+    This compares actual finite lists of rows, not an assumed multiset
+    cardinality. Enumeration is only for the proof, never a search plan. -/
+theorem fresh_row_at_least_doubles [AddCommGroup Row] (old enlarged : List Row) (fresh : Row)
+    (nod : old.Nodup) (notOld : fresh ∉ old)
+    (subgroup : ∀ a ∈ old, ∀ b ∈ old, a-b ∈ old)
+    (embed : ∀ x ∈ old, x ∈ enlarged)
+    (added : ∀ x ∈ old, fresh+x ∈ enlarged) :
+    2 * old.length ≤ enlarged.length := by
+  classical
+  let shift := old.map (fun x => fresh+x)
+  have uniqueShift : shift.Nodup := by
+    apply List.pairwise_map.mpr
+    apply List.Pairwise.imp _ nod
+    intro a b ne eq
+    apply ne
+    have simple := congrArg (fun y => y-fresh) eq
+    change fresh+a-fresh=fresh+b-fresh at simple
+    rw [AddCommMonoid.add_comm fresh a,AddCommMonoid.add_comm fresh b,
+      AddCommGroup.add_sub_cancel,AddCommGroup.add_sub_cancel] at simple
+    exact simple
+  have disjoint : ∀ a ∈ old, ∀ b ∈ shift, a ≠ b := by
+    intro a aOld b bShift eq
+    obtain ⟨c,cOld,beq⟩ := List.mem_map.mp bShift
+    have sub := subgroup a aOld c cOld
+    have equals : a-c = fresh := by rw [eq,←beq,AddCommGroup.add_sub_cancel]
+    exact notOld (equals ▸ sub)
+  have unionUnique : (old ++ shift).Nodup :=
+    List.nodup_append.mpr ⟨nod,uniqueShift,disjoint⟩
+  have size := subset_len (old ++ shift) enlarged unionUnique (by
+    intro x inUnion
+    rcases List.mem_append.mp inUnion with inOld | inNew
+    · exact embed x inOld
+    · obtain ⟨c,cOld,rfl⟩ := List.mem_map.mp inNew
+      exact added c cOld)
+  simp only [List.length_append,shift,List.length_map] at size
+  omega
+
+/-- A module generated by r words of width w has at most 2^(w*r)
+    values; the supplied final bound makes the growth conclusion explicit. -/
+theorem at_most_word_width_times_rank (size : Nat → Nat) (k w r : Nat)
+    (nonempty : 1 ≤ size 0) (grows : ∀ i, i<k → 2*size i ≤ size (i+1))
+    (finiteBound : size k ≤ 2^(w*r)) : k ≤ w*r := by
+  have expGrowth : ∀ i, i≤k → 2^i ≤ size i := by
+    intro i
+    induction i with
+    | zero => exact fun _ => nonempty
+    | succ i ih =>
+      intro upto
+      rw [Nat.pow_succ,Nat.mul_comm]
+      exact Nat.le_trans (Nat.mul_le_mul_left 2 (ih (by omega))) (grows i (by omega))
+  exact (Nat.pow_le_pow_iff_right (by decide : 1 < 2)).mp
+    (Nat.le_trans (expGrowth k (Nat.le_refl _)) finiteBound)
+
+#print axioms NonzeroPrefixLadder.span_can_skip
+#print axioms NonzeroPrefixLadder.iff_skip_with_certified_separation
+#print axioms NonzeroPrefixLadder.ladder_keeps_first_nonzero
+#print axioms NonzeroPrefixLadder.clip_first_hit
+#print axioms NonzeroPrefixLadder.diagonal_test_exact
+#print axioms NonzeroPrefixLadder.fresh_row_at_least_doubles
+#print axioms NonzeroPrefixLadder.at_most_word_width_times_rank
+#print axioms NonzeroPrefixLadder.budgeted_ladder_is_exact
+end NonzeroPrefixLadder
