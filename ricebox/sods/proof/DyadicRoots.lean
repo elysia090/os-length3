@@ -10,6 +10,7 @@ import DyadicRoots.Observation
 import DyadicRoots.PaidExecution
 import DyadicRoots.WeightedPaid
 import DyadicRoots.ProjectedReplay
+import DyadicRoots.BoundedByteStream
 import DyadicRoots.FloorSum
 import DyadicRoots.MovingWord
 import DyadicRoots.WordArithmetic
