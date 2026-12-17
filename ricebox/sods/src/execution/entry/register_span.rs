@@ -13,6 +13,11 @@ use crate::{
     runtime::CutRefusal,
     verifieder::cut::{CheckedCut, CutMeaning},
 };
+#[cfg(target_arch = "wasm32")]
+use crate::{
+    cpu::effect::RegisterEffect,
+    verifieder::{cut::PolynomialMeaning, polynomial::{MAX_TRACE, normalize}},
+};
 
 pub(super) enum Reached<'a> {
     Checked(&'a CheckedCut),
@@ -158,22 +163,8 @@ impl RegisterSpans {
                 if meaning.head() != pc {
                     return Err(self.refuse(pc, CutRefusal::Meaning, memory, index));
                 }
-                // Only the neighbors can intersect a new half-open range.
-                // An exact refused waypoint cannot be swallowed by it either.
-                let at = self.checked.partition_point(|cut| cut.head() < pc);
-                if at.checked_sub(1).is_some_and(|prior| self.checked[prior].end() > pc)
-                    || self.checked.get(at).is_some_and(|next| next.head() < meaning.exit())
-                    || !self.refused.is_empty() && self.refused.range(pc..meaning.exit()).next().is_some()
-                {
-                    return Err(self.refuse(pc, CutRefusal::Overlap, memory, index));
-                }
-                let cut = match meaning.bind(draft.span.bytes, memory, index) {
-                    Ok(cut) => cut,
-                    Err(reason) => return Err(self.refuse(pc, reason, memory, index)),
-                };
-                if self.checked.is_empty() { self.checked = vec![cut]; }
-                else { self.checked.insert(at, cut); }
-                return Ok(());
+                return self.insert_checked(pc, meaning.exit(), memory, index,
+                    |index| meaning.bind(draft.span.bytes, memory, index));
             }
         }
         let mut span = draft.span;
@@ -183,6 +174,34 @@ impl RegisterSpans {
         else if self.other.is_empty() { self.other = vec![span]; }
         else { self.other.insert(at, span); }
         Ok(())
+    }
+
+    fn insert_checked(
+        &mut self, pc: u64, end: u64, memory: &Memory, index: &mut SpanIndex,
+        bind: impl FnOnce(&mut SpanIndex) -> Result<CheckedCut, CutRefusal>,
+    ) -> Result<(), CutRefusal> {
+        if !self.owns_authority(memory, index) { return Err(CutRefusal::Owner); }
+        if let Some(&reason) = self.refused.get(&pc) { return Err(reason); }
+        // Neighboring intervals are sufficient because published cuts are
+        // disjoint. Failed placement does not acquire an owner lease.
+        let at = self.checked.partition_point(|cut| cut.head() < pc);
+        if at.checked_sub(1).is_some_and(|prior| self.checked[prior].end() > pc)
+            || self.checked.get(at).is_some_and(|next| next.head() < end)
+            || !self.refused.is_empty() && self.refused.range(pc..end).next().is_some()
+        {
+            return Err(self.refuse(pc, CutRefusal::Overlap, memory, index));
+        }
+        let cut = bind(index).map_err(|reason| self.refuse(pc, reason, memory, index))?;
+        if self.checked.is_empty() { self.checked = vec![cut]; }
+        else { self.checked.insert(at, cut); }
+        Ok(())
+    }
+
+    #[cfg(target_arch = "wasm32")]
+    pub(super) fn admit_polynomial(&mut self, meaning: PolynomialMeaning, memory: &Memory, index: &mut SpanIndex)
+        -> Result<(), CutRefusal>
+    {
+        self.insert_checked(meaning.head(), meaning.exit(), memory, index, |index| meaning.bind(memory, index))
     }
 
     fn refuse(&mut self, pc: u64, reason: CutRefusal, memory: &Memory, index: &mut SpanIndex) -> CutRefusal {
@@ -249,7 +268,44 @@ impl RegisterSpans {
     }
 }
 
+/// Collect a bounded quiet trace from the same owner-local decoder. A
+/// structural miss does not confer authority or displace another route.
+#[cfg(target_arch = "wasm32")]
+pub(super) fn discover_polynomial(memory: &Memory, head: u64, instruction: Instruction, work: &mut Work,
+    known: Option<(&RuleStore, u32)>,
+) -> Option<PolynomialMeaning> {
+    if matches!(normalize(instruction)?, RegisterEffect::Branch { .. }) { return None; }
+    let mut seed = known.and_then(|(rules,id)| {
+        let proof = rules.local_decode(head, id)?;
+        memory.fetch_slice(head).ok()??.0.starts_with(proof.record().bytes.as_slice()).then_some(proof)
+    });
+    let mut at = head;
+    let mut trace = Vec::new();
+    for _ in 0..MAX_TRACE {
+        let witness = match seed.take() {
+            Some(proof) => proof,
+            None => EntryDecode::read(memory, at, work).ok()?,
+        };
+        let rule = witness.record().rule;
+        let next = at.checked_add(u64::from(rule.length))?;
+        let effect = normalize(rule.instruction)?;
+        trace.push(witness);
+        if matches!(effect, RegisterEffect::Branch { displacement, .. }
+            if crate::cpu::Cpu::branch_destination(next, displacement) == head)
+        {
+            return PolynomialMeaning::from_decoded(&trace);
+        }
+        at = next;
+    }
+    None
+}
+
 impl Draft {
+    #[cfg(target_arch = "wasm32")]
+    pub(super) fn direct_translation(&self) -> bool {
+        self.body.is_some() && self.tail.as_ref().is_some_and(|t| matches!(t.backedge, Backedge::Direct))
+    }
+
     #[cfg(test)]
     fn legacy(mut self, memory: &Memory) -> Span {
         if let Some(tail) = self.tail.filter(|tail| tail.permits(memory)) {

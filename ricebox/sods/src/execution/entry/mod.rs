@@ -819,10 +819,15 @@ impl Binding {
         instruction: Instruction, work: &mut Work, known: Option<(&RuleStore, u32)>, checked: bool,
     ) -> Result<bool, crate::runtime::CutRefusal> {
         if binding.as_ref().is_some_and(|entry| !entry.enabled) { return Ok(false); }
-        let Some(draft) = register_span::Span::discover(memory, pc, instruction, work, known)
-            else { return Ok(false); };
+        let draft = register_span::Span::discover(memory, pc, instruction, work, known);
+        let polynomial = if checked && draft.as_ref().is_none_or(|d| !d.direct_translation()) {
+            register_span::discover_polynomial(memory, pc, instruction, work, known)
+        } else { None };
+        if draft.is_none() && polynomial.is_none() { return Ok(false); }
         let binding = binding.get_or_insert_with(|| Box::new(Self { enabled: true, ..Self::default() }));
-        binding.spans.get_or_insert_with(RegisterSpans::default).admit_mode(draft, memory, index, checked)?;
+        let spans = binding.spans.get_or_insert_with(RegisterSpans::default);
+        if let Some(meaning) = polynomial { spans.admit_polynomial(meaning, memory, index)?; }
+        else if let Some(draft) = draft { spans.admit_mode(draft, memory, index, checked)?; }
         Ok(true)
     }
 
@@ -894,7 +899,7 @@ impl Binding {
                 // A selected cut is never passed to a resident or region evaluator.
                 // Even an invalidated cut keeps its named stop at the exact PC.
                 let checked = cut.authorize(memory, index, cpu)?;
-                let applied = crate::runtime::affine_cut::publish(checked, cpu, left);
+                let applied = crate::runtime::affine_cut::publish(checked, cpu, left)?;
                 if applied.returned {
                     hot.leave();
                 }

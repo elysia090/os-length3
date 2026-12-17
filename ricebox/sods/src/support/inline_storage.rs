@@ -17,6 +17,13 @@ impl<T, const N: usize> Default for InlineBuf<T,N> {
         Self { len: 0, spilled: false, inline: [const {MaybeUninit::uninit()};N], heap: Vec::new() }
     }
 }
+impl<T: Clone, const N: usize> Clone for InlineBuf<T,N> {
+    fn clone(&self) -> Self {
+        let mut copy = Self::default();
+        for value in self.iter() { copy.push(value.clone()); }
+        copy
+    }
+}
 #[allow(dead_code)]
 impl<T, const N: usize> InlineBuf<T,N> {
     pub fn len(&self)->usize { self.len }
@@ -76,6 +83,14 @@ impl<T:Copy,const N:usize> InlineBuf<T,N>{
         let old=self.len();assert!(at<=old);
         self.push(value);
         if at!=old {let live=self.as_mut_slice();live.copy_within(at..old,at+1);live[at]=value;}
+    }
+    #[cfg(any(target_arch = "wasm32", test))]
+    #[inline] pub fn remove(&mut self,at:usize)->T {
+        let value = self[at];
+        if self.spilled { self.heap.remove(at); }
+        else { self.as_mut_slice().copy_within(at+1..,at); }
+        self.len -= 1;
+        value
     }
 }
 /// FIFO with 0..=N live elements held inline. Catalog events presently own

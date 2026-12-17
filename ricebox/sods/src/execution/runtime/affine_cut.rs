@@ -1,6 +1,11 @@
 //! Reconstruct a paid prefix of an owner-authorized translation/countdown
 //! cut. No guest instructions are replayed and no host effect occurs here.
-use crate::{cpu::{Cpu, ZF}, verifieder::cut::Authorized, x86::{Alu, Register, Width}};
+use crate::{
+    cpu::{Cpu, ZF, effect::RegisterEffect},
+    runtime::CutRefusal,
+    verifieder::{cut::Authorized, observation::{Event, Grant}, polynomial::Polynomial},
+    x86::{Alu, Register, Width},
+};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct Applied {
@@ -9,21 +14,25 @@ pub(crate) struct Applied {
     pub returned: bool,
 }
 
+enum Writes {
+    Linear([Option<(Register, Width, u64)>; 2]),
+    Registers([u64; 16]),
+}
+
 struct Transition {
     paid: Applied,
-    body: Option<(Register, Width, u64)>,
-    clock: Option<(Register, Width, u64)>,
+    writes: Writes,
     flags: u64,
     pc: u64,
 }
 
 impl Transition {
     fn publish(self, cpu: &mut Cpu) -> Applied {
-        if let Some((register, width, value)) = self.body {
-            cpu.write(register, width, value);
-        }
-        if let Some((register, width, value)) = self.clock {
-            cpu.write(register, width, value);
+        match self.writes {
+            Writes::Linear(writes) => {
+                for (r, w, value) in writes.into_iter().flatten() { cpu.write(r, w, value); }
+            }
+            Writes::Registers(words) => cpu.registers = words,
         }
         cpu.flags = self.flags;
         cpu.pc = self.pc;
@@ -31,45 +40,38 @@ impl Transition {
     }
 }
 
-/// In this homogeneous lap D = A-I has D² = 0, so on the kth DEC the
-/// JNZ projection is c-k mod 2^w for all entry words. The first positive
-/// zero is c, or one full period if c=0. Since w>=32 and the paid grant
-/// is u32, the period-away event needs more DEC instructions than can
-/// be paid. Calculate a rank product only after it fits the grant.
-fn first_exit_within(c: u64, start: u64, lap: u64, flags: u64, budget: u32) -> Option<u32> {
-    let b = u64::from(budget);
-    let at_branch = start == lap - 1;
-    if at_branch && flags & ZF != 0 {
-        return (b != 0).then_some(1);
-    }
-    if c == 0 {
-        return None;
-    }
-    let suffix = lap - start;
-    let full_laps = c - u64::from(!at_branch);
-    let remaining = b.checked_sub(suffix)?;
-    (full_laps <= remaining / lap).then(|| (suffix + full_laps * lap) as u32)
+/// DEC first reaches zero at the initial count, or after the full modulus
+/// when initially zero. No u32-sized grant can pay that many DEC writes.
+fn first_countdown(grant: Grant, count: u64, flags: u64) -> Option<Event> {
+    let branch = grant.length - 1;
+    grant.candidate(branch, |_, _| {
+        let pending = grant.start == branch;
+        if pending && flags & ZF != 0 { return Some(0); }
+        (count != 0).then(|| count - u64::from(!pending))
+    })
 }
 
-fn evaluate(cut: Authorized<'_>, cpu: &Cpu, budget: u32) -> Transition {
-    let clock = cut.clock();
-    let b = u64::from(cut.body_count());
+fn linear(cut: Authorized<'_>, cpu: &Cpu, budget: u32) -> Transition {
+    let clock = cut.countdown().unwrap();
+    let count = cut.length() - 2;
+    let b = u64::from(count);
     let lap = b + 2;
     let start = u64::from(cut.position);
     let distance = lap - start;
     let input_clock = cpu.read(clock.register, clock.width);
     // At first JNZ use the incoming live ZF. After that, (lap,JNZ)
     // is the earliest event lexicographically, clipped before arithmetic.
-    let exit_distance = first_exit_within(input_clock, start, lap, cpu.flags, budget);
-    let paid = exit_distance.unwrap_or(budget);
+    let grant = Grant { length: lap as u32, start: cut.position, budget };
+    let event = first_countdown(grant, input_clock, cpu.flags);
+    let paid = event.map_or(budget, |hit| grant.paid(hit));
     if paid == 0 {
         return Transition {
             paid: Applied { paid, exit: false, returned: false },
-            body: None, clock: None, flags: cpu.flags, pc: cpu.pc,
+            writes: Writes::Linear([None, None]), flags: cpu.flags, pc: cpu.pc,
         };
     }
     let used = u64::from(paid);
-    let exit = exit_distance.is_some();
+    let exit = event.is_some();
     let suffix = used.min(distance);
     let complete = (used - suffix) / lap;
     let remainder = (used - suffix) % lap;
@@ -77,7 +79,7 @@ fn evaluate(cut: Authorized<'_>, cpu: &Cpu, budget: u32) -> Transition {
     let end_body = (start + suffix).min(b) as u32;
     let final_prefix = remainder.min(b) as u32;
     let last_body = if final_prefix != 0 { Some(final_prefix - 1) }
-        else if complete != 0 { Some(cut.body_count() - 1) }
+        else if complete != 0 { Some(count - 1) }
         else if first_body < end_body { Some(end_body - 1) }
         else { None };
     let dec_count = u64::from(start <= b && b < start + suffix) + complete + u64::from(b < remainder);
@@ -88,7 +90,7 @@ fn evaluate(cut: Authorized<'_>, cpu: &Cpu, budget: u32) -> Transition {
         // The paid payload is suffix + whole laps + prefix. Invert only
         // the final real producer to recover its inputs for precise flags.
         let change = cut.prefix_delta(end_body).wrapping_sub(cut.prefix_delta(first_body))
-            .wrapping_add(cut.prefix_delta(cut.body_count()).wrapping_mul(complete))
+            .wrapping_add(cut.prefix_delta(count).wrapping_mul(complete))
             .wrapping_add(cut.prefix_delta(final_prefix));
         let before = cpu.read(body.register, body.width).wrapping_add(change).wrapping_sub(body.delta(1));
         let (value, next_flags) = Cpu::arithmetic_result(flags, body.producer, body.width, before, body.operand);
@@ -106,15 +108,79 @@ fn evaluate(cut: Authorized<'_>, cpu: &Cpu, budget: u32) -> Transition {
     });
     Transition {
         paid: Applied { paid, exit, returned: used >= distance && (!exit || used > distance) },
-        body: write_body,
-        clock: write_clock,
+        writes: Writes::Linear([write_body, write_clock]),
         flags,
         pc: if exit { cut.exit() } else { cut.pc(((start + used) % lap) as u32) },
     }
 }
 
-pub(crate) fn publish(cut: Authorized<'_>, cpu: &mut Cpu, budget: u32) -> Applied {
-    evaluate(cut, cpu, budget).publish(cpu)
+struct Patch {
+    cpu: Cpu,
+    paid: Applied,
+}
+
+impl Patch {
+    fn fragment(&mut self, plan: &Polynomial, at: u32, count: u32) {
+        let steps = &plan.steps[at as usize..(at + count) as usize];
+        for (i, s) in steps.iter().enumerate() {
+            let target = s.effect.apply(&mut self.cpu, s.next);
+            self.cpu.pc = target.unwrap_or(s.next);
+            self.paid.paid += 1;
+            if matches!(s.effect, RegisterEffect::Branch { .. }) {
+                let taken = target.is_some();
+                let closing = at as usize + i + 1 == plan.steps.len();
+                self.paid.exit = (taken && !closing) || (!taken && closing);
+                self.paid.returned |= taken && closing;
+                if taken || closing { return; }
+            }
+        }
+    }
+
+    fn into_transition(self) -> Transition {
+        Transition { paid: self.paid, writes: Writes::Registers(self.cpu.registers), flags: self.cpu.flags, pc: self.cpu.pc }
+    }
+}
+
+fn polynomial(cut: &Authorized<'_>, plan: &Polynomial, cpu: &Cpu, budget: u32) -> Result<Transition, CutRefusal> {
+    // Work on a shadow CPU. Only the verified final transition is published.
+    let mut patch = Patch { cpu: cpu.clone(), paid: Applied { paid: 0, exit: false, returned: false } };
+    let length = cut.length();
+    if cut.position != 0 {
+        // An arbitrary interior entry has its own values and live flags.
+        // It establishes a complete-lap origin only by an actual return.
+        patch.fragment(plan, cut.position, budget.min(length - cut.position));
+    }
+    if patch.paid.exit || patch.paid.paid == budget { return Ok(patch.into_transition()); }
+    let grant = Grant { length, start: 0, budget: budget - patch.paid.paid };
+    let event = plan.first_event(&patch.cpu.registers, grant)?;
+    let count = event.map_or(grant.budget, |hit| grant.paid(hit));
+    // Keep one preceding full lap, when present, to materialize the flags
+    // entering the final partial lap. Each admitted full lap kills incoming
+    // arithmetic flags, and no branch consumes them before its own producer.
+    let skip = ((count - 1) / length).saturating_sub(1);
+    if skip != 0 {
+        patch.cpu.registers = plan.advance(&patch.cpu.registers, u64::from(skip));
+        patch.paid.paid += skip * length;
+        patch.paid.returned = true;
+    }
+    let remaining = count - skip * length;
+    let prior = patch.paid.paid;
+    patch.fragment(plan, 0, remaining.min(length));
+    if remaining > length && !patch.paid.exit {
+        patch.fragment(plan, 0, remaining - length);
+    }
+    if patch.paid.paid - prior != remaining || patch.paid.exit != event.is_some() {
+        return Err(CutRefusal::Meaning);
+    }
+    Ok(patch.into_transition())
+}
+
+pub(crate) fn publish(cut: Authorized<'_>, cpu: &mut Cpu, budget: u32) -> Result<Applied, CutRefusal> {
+    let transition = match cut.polynomial() {
+        Some(plan) => polynomial(&cut, plan, cpu, budget)?,
+        None => linear(cut, cpu, budget),
+    };
+    Ok(transition.publish(cpu))
 }
 
 #[cfg(test)]
@@ -125,7 +191,6 @@ mod tests {
         compiler::affine_cut::{Countdown, Translation},
         memory::{EXECUTE, Memory, PAGE, READ, WRITE},
         rule::{EntryDecode, Work, decode_for_entry},
-        runtime::CutRefusal,
         verifieder::cut::{CheckedCut, CutInterval as Candidate},
         x86::{Instruction, Operand},
     };
@@ -187,7 +252,25 @@ mod tests {
             cpu.pc = match r.instruction {
                 Instruction::Alu(op, width, Operand::Register(reg), Operand::Immediate(value)) => {
                     let word = cpu.arithmetic(op, width, cpu.read(reg, width), value);
-                    cpu.write(reg, width, word);
+                    if op != Alu::Compare { cpu.write(reg, width, word); }
+                    next
+                }
+                Instruction::Mov(Width::Qword, Operand::Register(dst), Operand::Register(src)) => {
+                    cpu.write(dst, Width::Qword, cpu.read(src, Width::Qword));
+                    next
+                }
+                Instruction::Multiply(Width::Qword, dst, Operand::Register(a), Operand::Register(b)) => {
+                    let (v, flags) = Cpu::signed_product(cpu.flags, Width::Qword,
+                        cpu.read(a, Width::Qword), cpu.read(b, Width::Qword));
+                    cpu.write(dst, Width::Qword, v);
+                    cpu.flags = flags;
+                    next
+                }
+                Instruction::Alu(op, Width::Qword, Operand::Register(dst), Operand::Register(src)) => {
+                    let (v, flags) = Cpu::arithmetic_result(cpu.flags, op, Width::Qword,
+                        cpu.read(dst, Width::Qword), cpu.read(src, Width::Qword));
+                    if op != Alu::Compare { cpu.write(dst, Width::Qword, v); }
+                    cpu.flags = flags;
                     next
                 }
                 Instruction::Branch(cc, d) if cpu.condition(cc) => next.wrapping_add_signed(d),
@@ -197,6 +280,26 @@ mod tests {
             paid += 1;
         }
         paid
+    }
+
+    #[test]
+    fn observer_windows_and_order_match_each_real_funded_position() {
+        for length in 1..=7 {
+            for start in 0..length {
+                for budget in 0..=25 {
+                    let grant = Grant { length, start, budget };
+                    let active = |lap, position| (2 * lap + u64::from(position)) % 5 == 1;
+                    let expected = (0..budget).find_map(|offset| {
+                        let at = start + offset;
+                        let event = Event { lap: u64::from(at / length), position: at % length };
+                        active(event.lap, event.position).then_some((event, offset + 1))
+                    });
+                    let chosen = (0..length).rev().filter_map(|position| grant.candidate(position,
+                        |lo, hi| (lo..=hi).find(|&lap| active(lap, position)))).min();
+                    assert_eq!(chosen.map(|hit| (hit, grant.paid(hit))), expected);
+                }
+            }
+        }
     }
 
     #[test]
@@ -222,7 +325,7 @@ mod tests {
                                 for q in [first, 25 - first] {
                                     if actual.pc == end { break; }
                                     let permit = cut.authorize(&memory, &index, &actual).unwrap();
-                                    let paid = publish(permit, &mut actual, q);
+                                    let paid = publish(permit, &mut actual, q).unwrap();
                                     assert_eq!(paid.paid, reference(&memory, &mut expected, end, q));
                                     assert_eq!(paid.exit, expected.pc == end);
                                     assert_eq!(actual, expected, "pc={pc:x} counter={counter} flags={flags:x} first={first}");
@@ -244,7 +347,7 @@ mod tests {
         let mut cpu = Cpu { pc: HEAD, ..Cpu::default() };
         cpu.registers[1] = 4;
         let start = cut.authorize(&memory, &index, &cpu).unwrap();
-        assert_eq!(publish(start, &mut cpu, 2).paid, 2);
+        assert_eq!(publish(start, &mut cpu, 2).unwrap().paid, 2);
         let byte = memory.fetch(HEAD).unwrap().1;
         for i in 0..64 {
             assert!(index.insert(HEAD + i, i as u32, &[byte]).is_some());
@@ -403,4 +506,89 @@ mod tests {
         let mut tiny = SpanIndex::new(1);
         assert_eq!(admit(candidate, &memory, &mut tiny).err(), Some(CutRefusal::Capacity));
     }
+
+    #[test]
+    fn polynomial_cut_matches_each_real_interior_grant_and_first_of_two_exits() {
+        use crate::verifieder::cut::PolynomialMeaning;
+        // r10 += r8*r9; both inputs advance by one. JE checks y against
+        // r12 before DEC/JNZ. Both exits reach the same actual PC.
+        let instructions: &[&[u8]] = &[
+            &[0x4d, 0x89, 0xc3], &[0x4d, 0x0f, 0xaf, 0xd9], &[0x4d, 0x01, 0xda],
+            &[0x49, 0x83, 0xc0, 1], &[0x49, 0x83, 0xc1, 1], &[0x4d, 0x39, 0xe2],
+            &[0x74, 5], &[0x48, 0xff, 0xc9], &[0x75, 229],
+        ];
+        let mut bytes = instructions.concat();
+        assert_eq!(bytes.len(), 28);
+        let back = -(bytes.len() as i8);
+        *bytes.last_mut().unwrap() = back as u8;
+        let (memory,mut index,_) = install(&bytes);
+        let mut work = Work::default();
+        let mut at = HEAD;
+        let witness = instructions.iter().map(|b| {
+            let record = EntryDecode::read(&memory, at, &mut work).unwrap();
+            at += b.len() as u64;
+            record
+        }).collect::<Vec<_>>();
+        let meaning = PolynomialMeaning::from_decoded(&witness).unwrap();
+        let end = HEAD + bytes.len() as u64;
+        assert_eq!((meaning.head(), meaning.exit()), (HEAD, end));
+        let cut = meaning.bind(&memory, &mut index).unwrap();
+        for pc in witness.iter().map(EntryDecode::pc) {
+            for (x,z,y) in [(2,4,0),(u64::MAX,6,1),(i64::MAX as u64, 3, u64::MAX)] {
+                for (counter,target) in [(1,23),(2,23),(5,23),(4,1),(0,82)] {
+                    for flags in [0x203,0x247,0xa96] {
+                        let mut initial = Cpu { pc, flags, ..Cpu::default() };
+                        initial.registers[1] = counter;
+                        initial.registers[8] = x;
+                        initial.registers[9] = z;
+                        initial.registers[10] = y;
+                        initial.registers[11] = 0x1234_5678_9abc_def0;
+                        initial.registers[12] = target;
+                        for split in 0..=25 {
+                            let mut actual = initial.clone();
+                            let mut expected = initial.clone();
+                            for budget in [split, 41-split] {
+                                if actual.pc == end { break; }
+                                let authorized = cut.authorize(&memory, &index, &actual).unwrap();
+                                let result = publish(authorized, &mut actual, budget).unwrap();
+                                assert_eq!(result.paid, reference(&memory, &mut expected, end, budget));
+                                assert_eq!(actual, expected, "pc={pc:x} budget={budget} split={split} target={target}");
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+
+    #[test]
+    fn recurrence_and_guard_failures_grant_no_polynomial_authority() {
+        use crate::verifieder::cut::PolynomialMeaning;
+        let proven: &[u8] = &[
+            0x4d,0x89,0xc3, 0x4d,0x0f,0xaf,0xd9, 0x4d,0x01,0xda,
+            0x49,0x83,0xc0,1, 0x49,0x83,0xc1,1, 0x4d,0x39,0xe2,
+            0x74,5, 0x48,0xff,0xc9, 0x75,228,
+        ];
+        for (offset, replacement) in [
+            (6, 0xda), // y now multiplies itself by another input.
+            (21, 0x72), // JC reads carry, not the certified zero relation.
+            (22, 1), // The early edge now targets another in-cut position.
+        ] {
+            let mut bytes = proven.to_vec();
+            bytes[offset] = replacement;
+            let (memory,index,_) = install(&bytes);
+            let mut work = Work::default();
+            let mut at = HEAD;
+            let mut source = Vec::new();
+            while at < HEAD + bytes.len() as u64 {
+                let witness = EntryDecode::read(&memory, at, &mut work).unwrap();
+                at += u64::from(witness.record().rule.length);
+                source.push(witness);
+            }
+            assert!(PolynomialMeaning::from_decoded(&source).is_none(), "offset {offset}");
+            assert_eq!(index.live(), 0);
+        }
+    }
+
 }

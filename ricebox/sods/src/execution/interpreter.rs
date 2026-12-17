@@ -1,5 +1,6 @@
 //! One x86 instruction or REP element, with architectural commit boundaries.
 use crate::{
+    cpu::effect::{RegisterEffect, RegisterValue, writes_destination},
     runtime::{Engine, Io, Stop},
     x86::{Address, Alu, BitOp, Instruction, Operand, Register, Shift, StringOp, VectorOp, Width},
 };
@@ -284,7 +285,7 @@ impl Engine {
             Instruction::Alu(kind, w, a, b) => {
                 op!(a, w, READ);
                 op!(b, w, READ);
-                if !matches!(kind, Alu::Compare | Alu::Test) {
+                if writes_destination(kind) {
                     op!(a, w, WRITE);
                 }
             }
@@ -493,8 +494,9 @@ impl Engine {
             Instruction::Mov(Width::Dword, Operand::Register(r), Operand::Immediate(v)) => {
                 self.cpu.registers[r.index as usize] = v as u32 as u64;
             }
-            Instruction::Mov(w, Operand::Register(r), Operand::Immediate(v)) => {
-                self.cpu.write(r, w, v);
+            Instruction::Mov(w, Operand::Register(r), src @ (Operand::Register(_) | Operand::Immediate(_))) => {
+                RegisterEffect::Move(w, r, RegisterValue::register_or_immediate(src).unwrap())
+                    .apply(&mut self.cpu, next);
             }
             Instruction::Mov(w, dst, src) => self.step_move(w, dst, src, next)?,
             Instruction::Lea(Width::Qword, r, a) if a.rip && a.index.is_none() && !a.narrow => {
@@ -504,10 +506,12 @@ impl Engine {
             }
             Instruction::Lea(w, r, a) => self.step_lea(w, r, a, next),
             Instruction::Jump(d) => destination = next.wrapping_add(d as u64),
-            Instruction::Branch(cc, d) => {
-                if self.cpu.condition(cc) {
-                    destination = next.wrapping_add(d as u64)
-                }
+            Instruction::Branch(cc, displacement) => {
+                destination = RegisterEffect::Branch { cc, displacement }.apply(&mut self.cpu, next).unwrap_or(next);
+            }
+            Instruction::Alu(op, w, Operand::Register(dst), src @ (Operand::Register(_) | Operand::Immediate(_))) => {
+                RegisterEffect::Arithmetic(op, w, dst, RegisterValue::register_or_immediate(src).unwrap())
+                    .apply(&mut self.cpu, next);
             }
             Instruction::Alu(op, w, dst, src) => self.step_alu(op, w, dst, src, next)?,
             Instruction::Syscall => unreachable!("syscall exits through step"),
@@ -582,7 +586,7 @@ impl Engine {
         let b = self.read(src, w, next)?;
         let old = self.cpu.flags;
         let value = self.cpu.arithmetic(op, w, a, b);
-        if !matches!(op, Alu::Compare | Alu::Test) {
+        if writes_destination(op) {
             if let Err(e) = self.write(dst, w, next, value) {
                 self.cpu.flags = old;
                 return Err(e);
@@ -1085,19 +1089,13 @@ impl Engine {
                 self.write(dst, Width::Byte, next, u64::from(self.cpu.condition(cc)))?
             }
             Instruction::Multiply(w, r, a, b) => {
-                let a = self.read(a, w, next)?;
-                let b = self.read(b, w, next)?;
-                let signed = |v: u64| (((v << (64 - w.bits())) as i64) >> (64 - w.bits())) as i128;
-                let product = signed(a) * signed(b);
-                let value = product as u64 & w.mask();
-                let overflow = product != signed(value);
-                self.cpu.flags = (self.cpu.flags & !(crate::cpu::CF | crate::cpu::OF))
-                    | if overflow {
-                        crate::cpu::CF | crate::cpu::OF
-                    } else {
-                        0
-                    };
-                self.cpu.write(r, w, value);
+                if let (Some(a), Some(b)) = (RegisterValue::register_or_immediate(a), RegisterValue::register_or_immediate(b)) {
+                    RegisterEffect::Product(w, r, a, b).apply(&mut self.cpu, next);
+                } else {
+                    let a = self.read(a, w, next)?;
+                    let b = self.read(b, w, next)?;
+                    self.cpu.write_signed_product(r, w, a, b);
+                }
             }
             Instruction::WideMultiply(signed, w, src) => {
                 let b = self.read(src, w, next)?;

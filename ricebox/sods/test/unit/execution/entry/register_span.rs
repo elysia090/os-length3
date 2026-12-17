@@ -446,7 +446,7 @@ fn a_different_encoding_at_a_run_seam_requires_its_own_witness() {
     let mut cpu = Cpu { pc: head, ..Cpu::default() };
     cpu.registers[1] = 2;
     let mut expected = cpu.clone();
-    let applied = crate::runtime::affine_cut::publish(cut.authorize(&memory, &index, &cpu).unwrap(), &mut cpu, 64);
+    let applied = crate::runtime::affine_cut::publish(cut.authorize(&memory, &index, &cpu).unwrap(), &mut cpu, 64).unwrap();
     assert_eq!(applied.paid, scalar_budget(&memory, &mut expected, end, 64));
     assert_eq!(cpu, expected);
 }
@@ -486,7 +486,7 @@ fn the_local_seed_eliminates_one_decode_but_cannot_authorize_changed_bytes() {
     };
     let mut cpu = Cpu { pc: head, ..Cpu::default() };
     let authorization = cut.authorize(&memory, &index, &cpu).unwrap();
-    assert_eq!(crate::runtime::affine_cut::publish(authorization, &mut cpu, 1).paid, 1);
+    assert_eq!(crate::runtime::affine_cut::publish(authorization, &mut cpu, 1).unwrap().paid, 1);
     assert_eq!(cpu.registers[0], 4);
 }
 
@@ -540,7 +540,7 @@ fn overlapping_checked_streams_refuse_without_shadowing_or_subscribing() {
             let mut expected = cpu.clone();
             let funded = scalar_budget(&memory, &mut expected, first.2, 1);
             let permit = cut.authorize(&memory, &index, &cpu).unwrap();
-            assert_eq!(crate::runtime::affine_cut::publish(permit, &mut cpu, 1).paid, funded);
+            assert_eq!(crate::runtime::affine_cut::publish(permit, &mut cpu, 1).unwrap().paid, funded);
             assert_eq!(cpu, expected);
         }
     }
@@ -611,7 +611,7 @@ fn an_ordinary_grant_pays_the_prefix_but_never_the_protected_start() {
                 } else {
                     let paid = scalar_budget(&memory, &mut reference, END, 62);
                     let authority = cut.authorize(&memory, &index, &cpu).unwrap();
-                    assert_eq!(crate::runtime::affine_cut::publish(authority, &mut cpu, 62).paid, paid);
+                    assert_eq!(crate::runtime::affine_cut::publish(authority, &mut cpu, 62).unwrap().paid, paid);
                     assert_eq!(cpu, reference);
                 }
             }
@@ -705,7 +705,7 @@ fn variable_byte_lengths_keep_paid_prefixes_and_every_true_start() {
                                 for q in [split, 31 - split] {
                                     if actual.pc == end { break; }
                                     let grant = cut.authorize(&memory, &index, &actual).unwrap();
-                                    let result = crate::runtime::affine_cut::publish(grant, &mut actual, q);
+                                    let result = crate::runtime::affine_cut::publish(grant, &mut actual, q).unwrap();
                                     assert_eq!(result.paid, scalar_budget(&memory, &mut expected, end, q));
                                     assert_eq!(actual, expected, "pc={pc:x} seed={seed:x} count={counter} split={split}");
                                 }

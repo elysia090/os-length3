@@ -7,6 +7,7 @@ use crate::{
     inline::InlineBuf,
     memory::{CodeOwner, Memory},
     rule::EntryDecode,
+    verifieder::polynomial::Polynomial,
     x86::Instruction,
 };
 
@@ -25,40 +26,35 @@ pub(crate) struct CutInterval {
     pub bytes: Vec<u8>,
 }
 
-struct Run {
-    ordinal: u32,
-    offset: u32,
-    length: u8,
+struct LinearAt {
     translation: Translation,
     prefix: u64,
 }
 
-struct Body {
-    runs: InlineBuf<Run, 1>,
-    count: u32,
-    delta: u64,
+struct Run {
+    ordinal: u32,
+    offset: u32,
+    length: u8,
+    linear: Option<LinearAt>,
 }
 
-impl Body {
-    fn at(&self, ordinal: u32) -> &Run {
-        &self.runs[self.runs.partition_point(|run| run.ordinal <= ordinal) - 1]
-    }
-
-    fn prefix(&self, ordinal: u32) -> u64 {
-        debug_assert!(ordinal <= self.count);
-        if ordinal == self.count { return self.delta; }
-        let run = self.at(ordinal);
-        run.prefix.wrapping_add(run.translation.delta(u64::from(ordinal - run.ordinal)))
-    }
+enum Meaning {
+    Translation { clock: Countdown, count: u32, delta: u64 },
+    Polynomial(Polynomial),
 }
 
 struct Layout {
     head: u64,
-    body: Body,
-    dec: u64,
-    clock: Countdown,
-    branch: u64,
+    runs: InlineBuf<Run, 2>,
+    length: u32,
     exit: u64,
+    meaning: Meaning,
+}
+
+impl Layout {
+    fn at(&self, ordinal: u32) -> &Run {
+        &self.runs[self.runs.partition_point(|run| run.ordinal <= ordinal) - 1]
+    }
 }
 
 pub(crate) struct CheckedCut {
@@ -116,7 +112,8 @@ impl<'a> CutMeaning<'a> {
             }
             let length = record.rule.length;
             let bytes = u32::from(length).checked_mul(witness.count).ok_or(Refusal::Meaning)?;
-            runs.push(Run { ordinal: count, offset, length, translation, prefix: delta });
+            runs.push(Run { ordinal: count, offset, length,
+                linear: Some(LinearAt { translation, prefix: delta }) });
             offset = offset.checked_add(bytes).ok_or(Refusal::Meaning)?;
             count = count.checked_add(witness.count).ok_or(Refusal::Meaning)?;
             delta = delta.wrapping_add(translation.delta(u64::from(witness.count)));
@@ -129,18 +126,19 @@ impl<'a> CutMeaning<'a> {
         {
             return Err(Refusal::Meaning);
         }
-        let body = Body { runs, count, delta };
-        Ok(Some(Self { layout: Layout { head, body, dec, clock, branch, exit }, source, tail }))
+        runs.push(Run { ordinal: count, offset, length: tail[0].len() as u8, linear: None });
+        let branch_offset = u32::try_from(branch - head).map_err(|_| Refusal::Meaning)?;
+        runs.push(Run { ordinal: count + 1, offset: branch_offset, length: tail[1].len() as u8, linear: None });
+        let meaning = Meaning::Translation { clock, count, delta };
+        Ok(Some(Self { layout: Layout { head, runs, length: count + 2, exit, meaning }, source, tail }))
     }
 
     pub(crate) fn head(&self) -> u64 { self.layout.head }
     pub(crate) fn exit(&self) -> u64 { self.layout.exit }
 
     pub(crate) fn bind(self, mut body_bytes: Vec<u8>, memory: &Memory, index: &mut SpanIndex) -> Result<CheckedCut, Refusal> {
-        if u64::try_from(body_bytes.len()).ok() != Some(self.layout.dec - self.layout.head) {
-            return Err(Refusal::Meaning);
-        }
-        let runs = &self.layout.body.runs;
+        let runs = &self.layout.runs;
+        if body_bytes.len() != runs[self.source.len()].offset as usize { return Err(Refusal::Meaning); }
         for (i, (run, witness)) in runs.iter().zip(self.source).enumerate() {
             let end = runs.get(i + 1).map_or(body_bytes.len(), |next| next.offset as usize);
             let bytes = &body_bytes[run.offset as usize..end];
@@ -157,6 +155,38 @@ impl<'a> CutMeaning<'a> {
     }
 }
 
+pub(crate) struct PolynomialMeaning {
+    layout: Layout,
+    bytes: Vec<u8>,
+}
+
+impl PolynomialMeaning {
+    pub(crate) fn from_decoded(witnesses: &[EntryDecode]) -> Option<Self> {
+        let head = witnesses.first()?.pc();
+        let mut bytes = Vec::new();
+        let mut runs = InlineBuf::default();
+        for (ordinal, witness) in witnesses.iter().enumerate() {
+            let offset = u32::try_from(bytes.len()).ok()?;
+            let record = witness.record();
+            if head.checked_add(u64::from(offset))? != witness.pc() || !prefix_domain(record.bytes.as_slice()) {
+                return None;
+            }
+            runs.push(Run { ordinal: ordinal as u32, offset, length: record.rule.length, linear: None });
+            bytes.extend_from_slice(record.bytes.as_slice());
+        }
+        let exit = head.checked_add(bytes.len() as u64)?;
+        let meaning = Meaning::Polynomial(Polynomial::verify(witnesses, head, exit)?);
+        Some(Self { layout: Layout { head, runs, length: witnesses.len() as u32, exit, meaning }, bytes })
+    }
+
+    pub(crate) fn head(&self) -> u64 { self.layout.head }
+    pub(crate) fn exit(&self) -> u64 { self.layout.exit }
+
+    pub(crate) fn bind(self, memory: &Memory, index: &mut SpanIndex) -> Result<CheckedCut, Refusal> {
+        CheckedCut::lease(self.layout, self.bytes, memory, index)
+    }
+}
+
 impl CheckedCut {
     #[cfg(test)]
     pub(crate) fn admit(mut interval: CutInterval, source: [EntryDecode; 3], memory: &Memory, index: &mut SpanIndex)
@@ -167,13 +197,15 @@ impl CheckedCut {
         let runs = [WitnessedRun { first: body, count: interval.body_count }];
         let meaning = CutMeaning::from_decoded(&runs, [&latch, &jump])?.ok_or(Refusal::Meaning)?;
         let layout = &meaning.layout;
-        let first = &layout.body.runs[0];
-        if interval.head != layout.head || interval.branch != layout.branch || interval.exit != layout.exit
-            || interval.body_len != first.length || interval.body != first.translation || interval.clock != layout.clock
+        let first = &layout.runs[0];
+        let dec = layout.runs[1].offset as usize;
+        let branch = layout.runs[2].offset as usize;
+        let Meaning::Translation { clock, .. } = layout.meaning else { unreachable!() };
+        if interval.head != layout.head || interval.branch != layout.head + branch as u64 || interval.exit != layout.exit
+            || interval.body_len != first.length || interval.body != first.linear.as_ref().unwrap().translation
+            || interval.clock != clock
         { return Err(Refusal::Meaning); }
         // The test adapter also rejects independently claimed tail bytes.
-        let branch = (layout.branch - layout.head) as usize;
-        let dec = (layout.dec - layout.head) as usize;
         if interval.bytes.get(dec..branch) != Some(meaning.tail[0])
             || interval.bytes.get(branch..) != Some(meaning.tail[1])
         { return Err(Refusal::Meaning); }
@@ -227,13 +259,13 @@ impl CheckedCut {
     pub(crate) fn first_on(&self, first: u64, last: u64, stride: u64) -> Option<u64> {
         debug_assert!(first <= last && stride > 0);
         let head = self.head();
-        let runs = &self.layout.body.runs;
+        let runs = &self.layout.runs;
         let from = runs.partition_point(|run| head + u64::from(run.offset) <= first).saturating_sub(1);
         for (i, run) in runs.iter().enumerate().skip(from) {
             let begin = head + u64::from(run.offset);
             if begin > last { break; }
             let length = u64::from(run.length);
-            let end = runs.get(i + 1).map_or(self.layout.dec, |next| head + u64::from(next.offset));
+            let end = runs.get(i + 1).map_or(self.layout.exit, |next| head + u64::from(next.offset));
             let min = first.max(begin);
             let max = last.min(end - length);
             if min > max { continue; }
@@ -247,17 +279,14 @@ impl CheckedCut {
                 pc = next;
             }
         }
-        [self.layout.dec, self.layout.branch].into_iter()
-            .find(|&pc| first <= pc && pc <= last && (pc - first) % stride == 0)
+        None
     }
 
     fn position(&self, pc: u64) -> Option<u32> {
-        let body = &self.layout.body;
-        if pc == self.layout.dec { return Some(body.count); }
-        if pc == self.layout.branch { return Some(body.count + 1); }
-        if pc >= self.layout.dec { return None; }
+        if pc >= self.layout.exit { return None; }
         let offset = u32::try_from(pc.checked_sub(self.head())?).ok()?;
-        let run = &body.runs[body.runs.partition_point(|run| run.offset <= offset) - 1];
+        let runs = &self.layout.runs;
+        let run = &runs[runs.partition_point(|run| run.offset <= offset) - 1];
         let difference = offset - run.offset;
         let length = u32::from(run.length);
         (difference % length == 0).then_some(run.ordinal + difference / length)
@@ -299,18 +328,26 @@ impl CheckedCut {
 
 impl Authorized<'_> {
     pub(crate) fn producer(&self, ordinal: u32) -> Translation {
-        debug_assert!(ordinal < self.body_count());
-        self.cut.layout.body.at(ordinal).translation
+        self.cut.layout.at(ordinal).linear.as_ref().unwrap().translation
     }
-    pub(crate) fn prefix_delta(&self, ordinal: u32) -> u64 { self.cut.layout.body.prefix(ordinal) }
-    pub(crate) fn clock(&self) -> Countdown { self.cut.layout.clock }
-    pub(crate) fn body_count(&self) -> u32 { self.cut.layout.body.count }
+    pub(crate) fn prefix_delta(&self, ordinal: u32) -> u64 {
+        let Meaning::Translation { count, delta, .. } = self.cut.layout.meaning else { unreachable!() };
+        if ordinal == count { return delta; }
+        let run = self.cut.layout.at(ordinal);
+        let linear = run.linear.as_ref().unwrap();
+        linear.prefix.wrapping_add(linear.translation.delta(u64::from(ordinal - run.ordinal)))
+    }
+    pub(crate) fn countdown(&self) -> Option<Countdown> {
+        match &self.cut.layout.meaning { Meaning::Translation { clock, .. } => Some(*clock), _ => None }
+    }
+    pub(crate) fn polynomial(&self) -> Option<&Polynomial> {
+        match &self.cut.layout.meaning { Meaning::Polynomial(trace) => Some(trace), _ => None }
+    }
+    pub(crate) fn length(&self) -> u32 { self.cut.layout.length }
     pub(crate) fn exit(&self) -> u64 { self.cut.end() }
 
     pub(crate) fn pc(&self, position: u32) -> u64 {
-        if position == self.body_count() + 1 { return self.cut.layout.branch; }
-        if position == self.body_count() { return self.cut.layout.dec; }
-        let run = self.cut.layout.body.at(position);
+        let run = self.cut.layout.at(position);
         self.cut.head() + u64::from(run.offset) + u64::from(position - run.ordinal) * u64::from(run.length)
     }
 }

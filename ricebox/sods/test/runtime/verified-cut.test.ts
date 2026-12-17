@@ -276,3 +276,186 @@ test('mixed immediate ADD/SUB encodings use the same checked path at every paid 
     assert.deepEqual(Buffer.concat(chunks), complete.native.stdout);
   }
 });
+
+
+test('one checked polynomial cut finds the first real guard and publishes every budget restart', async t => {
+  const watch = captureDirect(t);
+  for (const keepFlags of [false,true]) {
+    const phases = ['mov %r8,%r11', 'imul %r9,%r11', 'add %r11,%r10',
+      'add $1,%r8', 'add $1,%r9', 'cmp %r12,%r10',
+      // Register moves preserve the actual CMP producer, including on resume.
+      ...(keepFlags ? ['mov %r11,%r11'] : []), 'je done', 'dec %rcx', 'jnz body0'];
+    const lap = phases.length;
+    const labels = phases.map((_, index) => 'body' + index);
+    const results = [
+      'pushfq', 'push %rcx', 'push %r11', 'push %r10', 'push %r9', 'push %r8',
+      'mov %rsp,%rsi', 'mov $48,%edx', 'mov $1,%edi', 'mov $1,%eax', 'syscall',
+      'mov $37,%edi', 'mov $60,%eax', 'syscall',
+    ];
+    for (const [counter, target, original] of [[1,23,9], [2,23,16], [4,23,16], [4,1,36]]) {
+      const terminal = original + (keepFlags ? Math.ceil(original / 9) : 0);
+      const start = ['nop', 'mov $2,%r8', 'mov $4,%r9', 'xor %r10d,%r10d',
+        'mov $123,%r11', `mov $${target},%r12`, `mov $${counter},%ecx`, 'jmp body0'];
+      const code = [...start, ...phases.flatMap((op, i) => [labels[i]! + ':', op]), 'done:', ...results];
+      const image = await assemble(code.join('\n'));
+      assert.ifError(image.native.error);
+      assert.equal(image.native.status, 37);
+      const finish = image.symbols.get('done')!;
+      const pcs = labels.map(name => image.symbols.get(name)!);
+      for (let q = 0; q <= terminal; q++) {
+        const chunks: Buffer[] = [];
+        const owner = bootDirect(module, image.bytes, (fd, bytes) => {
+          assert.equal(fd, 1);
+          chunks.push(Buffer.from(bytes));
+          return bytes.length;
+        });
+        owner.enableEntry();
+        owner.linkedEntries();
+        const e = watch.owner();
+        assert.equal(owner.run(start.length).code, 0);
+        assert.equal(owner.context().pc, pcs[0]);
+        const unrolled = (count: number) => Array.from({length: count}, (_, i) => {
+          const op = phases[i % lap]!;
+          // Preserve the real flag consumer without making the oracle repeat.
+          return op.startsWith('j') ? [op.split(' ')[0] + ' 1f','1:'] : [op];
+        }).flat();
+        const oracle = await assemble([...start.slice(0,-1),...unrolled(q),...results].join('\n'));
+        assert.ifError(oracle.native.error);
+        assert.equal(oracle.native.status, 37);
+        assert.equal(owner.run(q).code, 0);
+        const actual = owner.context();
+        assert.equal(actual.pc, q === terminal ? finish : pcs[q % lap], `first cut ${q} of ${terminal}`);
+        for (const [i, r] of [8,9,10,11,1].entries()) {
+          assert.equal(u64(actual.gpr[r]!), oracle.native.stdout.readBigUInt64LE(8*i));
+        }
+        // Native IMUL defines only CF and OF at that immediate cut.
+        const flagMask = q % lap === 2 ? 0x801n : 0x8d5n;
+        assert.equal(actual.rflags & flagMask, oracle.native.stdout.readBigUInt64LE(40) & flagMask);
+        assert.equal(wasmWord(e, 'sods_work', 48), BigInt(q));
+        assert.equal(wasmWord(e, 'sods_work', 50), 0n);
+        assert.equal(owner.run(terminal-q).code, 0);
+        assert.equal(owner.context().pc, finish);
+        assert.equal(wasmWord(e, 'sods_work', 48), BigInt(terminal));
+        assert.equal(wasmWord(e, 'sods_work', 49), 1n);
+        assert.equal(wasmWord(e, 'sods_work', 9), 0n);
+        assert.equal(owner.work().retired, BigInt(start.length+terminal));
+        assert.equal(owner.run(100).exit, 37);
+        assert.deepEqual(Buffer.concat(chunks), image.native.stdout);
+      }
+    }
+  }
+});
+
+
+test('the default Direct SDK crosses a million triangular laps at the proved guard', async t => {
+  const watch = captureDirect(t);
+  const laps = 1_048_889n;
+  // Σ (j+2)(j+4), no wrap anywhere in this range. This is a separate
+  // independent oracle for the first polynomial hit, not a retry cap.
+  const target = laps*(laps-1n)*(2n*laps-1n)/6n + 3n*laps*(laps-1n) + 8n*laps;
+  const code = [
+    'nop', 'mov $2,%r8', 'mov $4,%r9', 'xor %r10d,%r10d', 'mov $123,%r11',
+    `movabs $${target},%r12`, `mov $${laps+11n},%ecx`, 'jmp head',
+    'head:', 'mov %r8,%r11', 'imul %r9,%r11', 'add %r11,%r10',
+    'add $1,%r8', 'add $1,%r9', 'cmp %r12,%r10', 'je done', 'dec %rcx', 'jnz head',
+    'done:', 'push %rcx', 'push %r10', 'push %r9', 'push %r8', 'mov %rsp,%rsi',
+    'mov $32,%edx', 'mov $1,%edi', 'mov $1,%eax', 'syscall',
+    'mov $37,%edi', 'mov $60,%eax', 'syscall',
+  ];
+  const image = await assemble(code.join('\n'));
+  assert.ifError(image.native.error);
+  assert.equal(image.native.status, 37);
+  for (const [i, value] of [laps+2n,laps+4n,target,12n].entries()) {
+    assert.equal(image.native.stdout.readBigUInt64LE(8*i), value);
+  }
+
+  const run = await openDirect(module);
+  const chunks: Buffer[] = [];
+  assert.equal(await run(image.bytes, (fd, bytes) => {
+    assert.equal(fd, 1);
+    chunks.push(Buffer.from(bytes));
+    return bytes.length;
+  }), 37);
+  assert.deepEqual(Buffer.concat(chunks), image.native.stdout);
+  const e = watch.owner();
+  assert.equal(wasmWord(e, 'sods_work', 48), 9n*(laps-1n)+7n);
+  assert.equal(wasmWord(e, 'sods_work', 49), 1n);
+  assert.equal(wasmWord(e, 'sods_work', 50), 0n);
+});
+
+test('one symbolic carrier proves a coupled lap and its live rank-zero observer', async t => {
+  const watch = captureDirect(t);
+  // (x,y) becomes (2x-y,x). Delta^2 of either coordinate is zero,
+  // despite the interdependent updates and no multiplication instruction.
+  // The scratch guard also sees an arbitrary input at rank zero.
+  const ops = ['cmp $777,%r11', 'je done', 'mov %r8,%r11',
+    'add %r8,%r8', 'sub %r9,%r8', 'mov %r11,%r9',
+    'cmp $13,%r8', 'je done', 'dec %rcx', 'jnz h0'];
+  const result = [
+    'pushfq', 'push %rcx', 'push %r11', 'push %r9', 'push %r8',
+    'mov %rsp,%rsi', 'mov $40,%edx', 'mov $1,%edi', 'mov $1,%eax', 'syscall',
+    'mov $37,%edi', 'mov $60,%eax', 'syscall',
+  ];
+  const originalBase=new Map<number,bigint>();
+  const originalView=new Map<string,bigint[]>();
+  for (const permuted of [false,true]) {
+    const physical: Record<string,string> = { '%r8':'%r12','%r9':'%r13','%r11':'%r14' };
+    const rename = (line: string) => permuted
+      ? line.replace(/%r(?:8|9|11)\b/g, name=>physical[name]!) : line;
+    const regs = permuted ? [12,13,14,1] : [8,9,11,1];
+    for (const [incoming, terminal] of [[777,2],[99,28]]) {
+      const setup = ['nop','mov $7,%r8','mov $5,%r9', 'mov $'+incoming+',%r11',
+        'mov $20,%rcx','jmp h0'];
+      // Jump around the padding; only the layout changes, never the paid
+      // sequence. All renamed registers are explicit, high-bank Qword GPRs.
+      const source = [...setup, ...(permuted ? ['.space 257'] : []),
+        ...ops.flatMap((op,i)=>['h'+i+':',op]), 'done:', ...result].map(rename);
+      const fixture = await assemble(source.join('\n'));
+      assert.ifError(fixture.native.error);
+      assert.equal(fixture.native.status, 37);
+      const base = fixture.symbols.get('h0')!;
+      if (permuted) assert.notEqual(base, originalBase.get(incoming));
+      else originalBase.set(incoming,base);
+      for (let q=0; q<=terminal; ++q) {
+        const observed: Buffer[] = [];
+        const owner = bootDirect(module, fixture.bytes, (fd, bytes) => {
+          assert.equal(fd,1);
+          observed.push(Buffer.from(bytes));
+          return bytes.length;
+        });
+        owner.enableEntry();
+        owner.linkedEntries();
+        const e = watch.owner();
+        assert.equal(owner.run(setup.length).code,0);
+        assert.equal(owner.run(q).code,0);
+        const expectedPC = fixture.symbols.get(q===terminal ? 'done' : 'h'+(q%ops.length));
+        const live = owner.context();
+        assert.equal(live.pc, expectedPC);
+        const executed = Array.from({ length:q }, (_, i) => {
+          const op=ops[i%ops.length]!;
+          return op.startsWith('j') ? [op.split(' ')[0]+' 1f','1:'] : [op];
+        }).flat();
+        const oracle=await assemble([...setup.slice(0,-1),...executed,...result].map(rename).join('\n'));
+        assert.ifError(oracle.native.error);
+        assert.equal(oracle.native.status,37);
+        const projected = regs.map(i=>u64(live.gpr[i]!));
+        for (const [index, value] of projected.entries()) {
+          assert.equal(value,oracle.native.stdout.readBigUInt64LE(8*index));
+        }
+        const flags=live.rflags & 0x8d5n;
+        assert.equal(flags,oracle.native.stdout.readBigUInt64LE(32) & 0x8d5n);
+        const key=incoming+':'+q;
+        const view=[...projected,flags,live.pc-base,owner.work().retired];
+        if (permuted) assert.deepEqual(view,originalView.get(key));
+        else originalView.set(key,view);
+        assert.equal(wasmWord(e,'sods_work',48),BigInt(q));
+        assert.equal(wasmWord(e,'sods_work',50),0n);
+        assert.equal(owner.run(terminal-q).code,0);
+        assert.equal(owner.context().pc,fixture.symbols.get('done'));
+        assert.equal(wasmWord(e,'sods_work',49),1n);
+        assert.equal(owner.run(100).exit,37);
+        assert.deepEqual(Buffer.concat(observed),fixture.native.stdout);
+      }
+    }
+  }
+});

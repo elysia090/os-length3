@@ -1,5 +1,6 @@
 //! Architectural state and defined integer flags, independent of execution tier.
 use crate::x86::{Alu, Register, Shift, Width};
+pub(crate) mod effect;
 // Scalar floating-point helpers apply the guest MXCSR rounding rules.
 pub(crate) mod scalar;
 
@@ -63,6 +64,15 @@ impl Cpu {
         };
         base ^ (cc & 1 != 0)
     }
+    pub(crate) fn branch_destination(next: u64, displacement: i64) -> u64 {
+        next.wrapping_add_signed(displacement)
+    }
+
+    /// A taken target is distinct from a fallthrough, even at displacement 0.
+    pub(crate) fn conditional_destination(&self, cc: u8, next: u64, displacement: i64) -> Option<u64> {
+        self.condition(cc).then(|| Self::branch_destination(next, displacement))
+    }
+
     pub fn arithmetic(&mut self, op: Alu, w: Width, a: u64, b: u64) -> u64 {
         let (result, flags) = Self::arithmetic_result(self.flags, op, w, a, b);
         self.flags = flags;
@@ -130,11 +140,24 @@ impl Cpu {
         if (result as u8).count_ones() % 2 == 0 {
             flags |= PF;
         }
-        if matches!(op, Alu::Inc | Alu::Dec) {
-            flags = (flags & !CF) | (incoming & CF);
-        }
-        (result, flags | 2)
+        let preserved = ARITHMETIC & !effect::arithmetic_flags_written(op);
+        (result, (flags & !preserved) | (incoming & preserved) | 2)
     }
+    pub(crate) fn signed_product(incoming: u64, w: Width, a: u64, b: u64) -> (u64, u64) {
+        let sign = |v: u64| (((v << (64 - w.bits())) as i64) >> (64 - w.bits())) as i128;
+        let product = sign(a) * sign(b);
+        let value = product as u64 & w.mask();
+        let flags = (incoming & !effect::PRODUCT_FLAGS)
+            | if product != sign(value) { effect::PRODUCT_FLAGS } else { 0 };
+        (value, flags)
+    }
+
+    pub(crate) fn write_signed_product(&mut self, register: Register, width: Width, a: u64, b: u64) {
+        let (value, flags) = Self::signed_product(self.flags, width, a, b);
+        self.flags = flags;
+        self.write(register, width, value);
+    }
+
     pub fn double_shift(
         &mut self,
         right: bool,
