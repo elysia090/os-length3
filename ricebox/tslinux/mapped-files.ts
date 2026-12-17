@@ -1,7 +1,7 @@
 // Source-linked, explicitly static or dynamic. TSLinux owns the stack, original
 // ELF bytes, VFS, FD table, TLS-related syscalls and mappings. The guest
 // performs its own relocations and initializes its actual PT_TLS block.
-import type {MappedCpu, MappedContext} from '../sods/userspace.mjs';
+import type {MappedCodeReady, MappedCpu, MappedContext, MappedStop, MappedSyscall} from '../sods/userspace.mjs';
 import {fileSyscall, type FileOwner} from './file-process.ts';
 import {MAY, ROOT, may, shownIn, type Cred} from './kernel/cred.ts';
 import type {FdTable} from './kernel/fd.ts';
@@ -172,11 +172,12 @@ async function runInitial(cpu: MappedCpu, input: ProcessInput,
     // Capture a short-lived kernel copy lease only at the actual signal frame.
     const user=()=>vm.userMemory(owner);
     const stops=task=new MappedTaskStops(cpu,vm.code,{entry,stack:sp,budget:input.budget},()=>vm.checkTaskOwner(owner),owner.signal);
-    let state=stops.start(), yieldAfter=performance.now()+8;
+    let state:MappedStop|MappedCodeReady=stops.start(), yieldAfter=performance.now()+8;
     while (state.kind !== 'exit') {
       owner.signal?.throwIfAborted();
       if (signals.killed){stops.retire();return signals.killed;}
       if (state.kind === 'need-code') { state=await stops.supply(state); continue; }
+      if (state.kind === 'code-ready') { state=stops.nextCode(state); continue; }
       if (state.kind === 'timeslice') {
         const slice=state;
         // Registered peers and timers need real host turns, including a peer
@@ -189,7 +190,7 @@ async function runInitial(cpu: MappedCpu, input: ProcessInput,
           user,()=>slice.context(),()=>stops.next(slice),owner.signal);
         if(typeof next==='number')return next;state=next;continue;
       }
-      const call=state, nr=Number(BigInt.asIntN(32,call.number)), a=call.args;
+      const call:MappedSyscall=state, nr=Number(BigInt.asIntN(32,call.number)), a=call.args;
       if (nr===60 || nr===231) { state=stops.exit(call,Number(a[0]&255n)); continue; }
       let result: bigint, fsBase: bigint|undefined, restored:MappedContext|undefined;
       try {
@@ -318,7 +319,7 @@ async function runInitial(cpu: MappedCpu, input: ProcessInput,
           result=0n;
         } else result=fileSyscall(owner,call);
       } catch (cause) { owner.signal?.throwIfAborted(); if (!(cause instanceof FsError)) throw cause; result=-BigInt(cause.errno); }
-      const normal=()=>restored?stops.redirect(call,restored):stops.reply(call,result,fsBase);
+      const normal=():MappedStop=>restored?stops.redirect(call,restored):stops.reply(call,result,fsBase);
       if(!signals.ready){state=normal();continue;}
       const saved=()=>{const s=restored??call.context(result);return fsBase===undefined?s:{...s,fsBase};};
       const next=await signals.deliver({discard:()=>stops.retire(call),enter:s=>stops.redirect(call,s)},

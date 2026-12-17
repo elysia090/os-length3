@@ -8,6 +8,8 @@ import {openMapped} from '../../sods/src/sdk/userspace.ts';
 import {assemble, guest} from '../../sods/test/elf-fixture.mjs';
 import {captureExecutableSource, Description, FdTable, mountTarget, Vfs} from '../files.ts';
 import {waitStaticMappedFiles} from '../mapped-files.ts';
+import {MappedTaskStops} from '../kernel/exec/mapped-task-stop.ts';
+import {mappedSpace} from '../../sods/test/runtime/mapped-support.ts';
 import {compilerBytes} from './package-compiler.mjs';
 
 const compiler = new WebAssembly.Module(compilerBytes(process.env.SODS_WASM));
@@ -76,7 +78,10 @@ test('a real mapped task processes ordinary relative paths and descriptors acros
   function observe(stop) {
     seen[stop.kind]++;
     if (stop.kind === 'exit') return stop;
-    if (stop.kind === 'need-code') return {...stop, resume: async () => observe(await stop.resume())};
+    if (stop.kind === 'need-code') return {...stop, async prepare(){
+      const ready=await stop.prepare();
+      return {...ready,run:(...args)=>observe(ready.run(...args))};
+    }};
     return {...stop, resume: (...args) => observe(stop.resume(...args)),
       ...(stop.kind === 'syscall' && {exit: code => observe(stop.exit(code))})};
   }
@@ -119,28 +124,81 @@ test('cancelling a parked compiler turn keeps the backing until the actual reply
   assert.equal(vfs.readFile('/output').length, 0);
 });
 
-test('cancellation after code handoff retires the successor stop, not the consumed request', {timeout: 5000}, async t => {
-  const cancelled = new AbortController(), reason = new Error('cancel after handoff');
+test('cancellation after preparation retires only the ready code and does not install it', {timeout: 5000}, async t => {
+  const cancelled = new AbortController(), reason = new Error('cancel after compilation');
   const {vfs, stdout, input} = fileTask(t, writer.elf, {signal: cancelled.signal});
   const cpu = await openMapped(compiler);
   let handoffs = 0, retired = 0, advanced = 0;
   function watch(stop) {
     if (stop.kind === 'timeslice') return {...stop,resume:()=>watch(stop.resume())};
     if (stop.kind !== 'need-code') return stop;
-    return {...stop, async resume() {
-      const next = await stop.resume();
+    return {...stop, async prepare() {
+      const ready = await stop.prepare();
       handoffs++;
-      assert.notEqual(next.kind,'exit');
+      assert.equal(ready.units,stop.units);
       assert.equal(stdout.refs, 2);
+      assert.equal(cpu.cacheStats().compilations,1);
+      assert.equal(cpu.cacheStats().links,0);
       cancelled.abort(reason);
-      return {...next, discard(){retired++;next.discard();},
-        resume(){advanced++;throw new Error('cancelled successor was resumed');}};
+      return {...ready, discard(){retired++;ready.discard();},
+        run(){advanced++;throw new Error('cancelled code was granted execution');}};
     }};
   }
   await assert.rejects(waitStaticMappedFiles((space,initial)=>watch(cpu(space,initial)),input), cause=>cause===reason);
-  assert.equal(handoffs, 1); assert.equal(retired, 1); assert.equal(advanced, 0);
-  assert.ok(cpu.cacheStats().links > 0, 'the real binding preceded the cancellation');
-  assert.equal(stdout.refs, 1); assert.equal(vfs.readFile('/output').length, 0);
+  assert.equal(handoffs,1); assert.equal(retired,1); assert.equal(advanced,0);
+  assert.equal(cpu.cacheStats().links,0); assert.equal(stdout.refs,1); assert.equal(vfs.readFile('/output').length,0);
+});
+
+test('foreign or spent ready code cannot bind to another task or retire its successor', {timeout:5000}, async () => {
+  const cpu=await openMapped(compiler);
+  function create() {
+    const {space,entry,stack}=mappedSpace(writer.elf);
+    return new MappedTaskStops(cpu,space,{entry,stack,budget:8192},()=>{});
+  }
+  async function prepare(task) {
+    let stop=task.start();
+    for(let i=0;i<32 && stop.kind==='timeslice';++i)stop=task.next(stop);
+    assert.equal(stop.kind,'need-code');
+    return task.supply(stop);
+  }
+  const a=create(), b=create();
+  try {
+    const first=await prepare(a),second=await prepare(b);
+    assert.equal(cpu.cacheStats().links,0);
+    assert.throws(()=>a.nextCode(second),/does not own/);
+    assert.throws(()=>b.retire(first),/does not own/);
+    const next=a.nextCode(first);
+    assert.equal(next.kind,'timeslice');
+    assert.equal(cpu.cacheStats().links,1);
+    assert.throws(()=>a.nextCode(first),/does not own/);
+    assert.throws(()=>b.nextCode(first),/does not own/);
+    assert.equal(b.nextCode(second).kind,'timeslice');
+    assert.equal(cpu.cacheStats().links,2);
+  } finally {a.retire();b.retire();}
+});
+
+test('cancellation after an actual code grant retires its exact successor', {timeout:5000}, async t => {
+  const cancelled=new AbortController(),reason=new Error('cancel at next cut');
+  const {vfs,stdout,input}=fileTask(t,writer.elf,{signal:cancelled.signal});
+  const cpu=await openMapped(compiler);
+  let retired=0,grants=0,advanced=0;
+  function watch(stop) {
+    if(stop.kind==='timeslice')return {...stop,resume:()=>watch(stop.resume())};
+    if(stop.kind!=='need-code')return stop;
+    return {...stop,async prepare(){
+      const ready=await stop.prepare();
+      return {...ready,run(...args){
+        const next=ready.run(...args);grants++;
+        assert.equal(next.kind,'timeslice');assert.equal(cpu.cacheStats().links,1);
+        cancelled.abort(reason);
+        return {...next,discard(){retired++;next.discard();},
+          resume(){advanced++;throw new Error('cancelled successor was resumed');}};
+      }};
+    }};
+  }
+  await assert.rejects(waitStaticMappedFiles((space,initial)=>watch(cpu(space,initial)),input),cause=>cause===reason);
+  assert.equal(grants,1);assert.equal(retired,1);assert.equal(advanced,0);
+  assert.equal(stdout.refs,1);assert.equal(vfs.readFile('/output').length,0);
 });
 
 test('cancelling an indefinite ordinary poll wakes the parked service without resuming it', {timeout: 5000}, async t => {

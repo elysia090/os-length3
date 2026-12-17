@@ -168,10 +168,18 @@ the instruction retires only on completion. The default finite budget is 8192.
 A `timeslice` exposes a copied context and one-shot resume/enter/discard. A syscall
 exposes a copied post-syscall context with a caller-supplied result and checked
 memory operations. `enter` validates the current executable grant; neither a
-context snapshot nor a reuse hint grants code access. An asynchronous compilation
-request is one-shot and is rejected if the execute generation changes before
-installation. Synchronous owner callbacks must not reenter the CPU; a thrown
-callback is not a resumable Stop. Discard that process after a host exception.
+context snapshot nor a reuse hint grants code access. `need-code.prepare()`
+consumes a parked compilation request and returns a `code-ready` receipt with
+the same PC and paid units. Native compilation does not install a binding or
+execute a guest instruction. Only `ready.run(grant)` may bind the exact reply
+and give the CPU a new positive u32 grant. The execute generation and the
+embedding's owner check must still hold. A direct caller can use
+`need-code.resume()` to perform the same two operations with its configured
+budget. Discarding an unconsumed request or ready receipt never reports guest
+exit. While native compilation is outstanding, the caller retains the process
+until that turn ends. Synchronous owner callbacks must not reenter the CPU;
+a thrown callback is not a resumable Stop. Discard that process after a host
+exception.
 
 Current mapped limits are explicit: executable addresses must remain in the
 entry's aligned 4-GiB window (excluding its final byte), although PCs and data

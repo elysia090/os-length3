@@ -36,8 +36,27 @@ export interface MappedSyscall {
   resume(result: bigint, change?: {fsBase?: bigint}): MappedStop;
   exit(code: number): {readonly kind:'exit'; readonly status:number};
 }
-export type MappedStop = MappedSyscall | {readonly kind:'exit'; readonly status:number} |
-  {readonly kind:'need-code'; readonly pc:bigint; discard():void; resume(): Promise<MappedStop>} |
+/** Native compilation completed without linking or executing guest code. */
+export interface MappedCodeReady {
+  readonly kind: 'code-ready';
+  readonly pc: bigint;
+  readonly units: bigint;
+  discard(): void;
+  /** Link this exact reply and give the CPU a new positive u32 grant.
+   * An embedding check is repeated at binding and before guest execution. */
+  run(grant: number, checkOwner?: () => void): MappedStop;
+}
+export interface MappedCodeRequest {
+  readonly kind: 'need-code';
+  readonly pc: bigint;
+  /** Paid CPU units at the parked request, including partial REP work. */
+  readonly units: bigint;
+  discard(): void;
+  prepare(): Promise<MappedCodeReady>;
+  /** Direct callers can compile and grant the configured budget in one call. */
+  resume(): Promise<MappedStop>;
+}
+export type MappedStop = MappedSyscall | {readonly kind:'exit'; readonly status:number} | MappedCodeRequest |
   {readonly kind:'timeslice'; readonly pc:bigint; context():MappedContext; enter(state:MappedContext):MappedStop; discard():void; resume(): MappedStop};
 export type MappedCpu = (space:MappedSpace, initial:{entry:bigint; stack:bigint; budget?:number}) => MappedStop;
 export interface MappedCacheStats {readonly compilations:number;readonly reflections:number;readonly instances:number;readonly links:number;readonly generations:number;readonly retained:number;readonly retired:number;readonly reuses:number;readonly rechecks:number;readonly conflicts:number;readonly evictions:number;readonly entries:number;readonly bytes:number;readonly proofBytes:number;readonly peakBytes:number;readonly limit:number}

@@ -1,5 +1,5 @@
 import type {Bytes, CompilerInput} from './contracts.ts';
-import type {MappedContext, MappedEngine, MappedSpace, MappedStop} from '../mapped.d.mts';
+import type {MappedCodeReady, MappedContext, MappedEngine, MappedSpace, MappedStop} from '../mapped.d.mts';
 /** An external process owner supplies text grants and data-memory operations.
  * All instruction, flag and retirement semantics run in the same resident CPU. */
 import {instantiate} from './engine.ts';
@@ -19,13 +19,13 @@ export async function openMapped(compiler: CompilerInput,options: {readTsc?: () 
     word(entry,'entry');word(stack,'stack');
     if(!Number.isSafeInteger(budget)||budget<0||budget>0xffffffff)throw new RangeError('mapped budget must be a u32');
     if(!(space?.memory instanceof WebAssembly.Memory)||(['find','permits','beginRead','beginWrite'] as const).some(name=>typeof space[name]!=='function'))throw new TypeError('invalid mapped address space');
-    const engine=instantiate(module,()=>{throw new Error('external OS must receive all process services');});
+    const engine=instantiate(module,()=>{throw new Error('external OS must receive all process services');},
+      undefined,undefined,()=>{stats.compilations++;});
     stats.instances++;
-    let active=true,lastBindings=0n,lastBuilds=0,closed=false,closing=false;
+    let active=true,lastBindings=0n,closed=false,closing=false;
     let retirementError: {cause:unknown}|undefined;
     function account() {
       const work=engine.work();
-      const builds=engine.resources().compilations;stats.compilations+=builds-lastBuilds;lastBuilds=builds;
       stats.links+=Number(work.regionBindings-lastBindings);lastBindings=work.regionBindings;
     }
     function dispose() {
@@ -46,14 +46,14 @@ export async function openMapped(compiler: CompilerInput,options: {readTsc?: () 
       if(!grant||typeof grant.window!=='function'||space.generation!==g)throw new RangeError('context entry lacks a current executable grant');
       engine.enter(state);
     }
-    function advance(): MappedStop {
-      try{return next();}catch(error){dispose();throw error;}
+    function advance(grant=budget): MappedStop {
+      try{return next(grant);}catch(error){dispose();throw error;}
     }
-    function next(): MappedStop {
+    function next(grant: number): MappedStop {
       live();
-      const stop=engine.run(budget);account();
+      const stop=engine.run(grant);account();
       if(stop.code===10) {
-        const call=engine.syscall(advance),check=call.memory.check;
+        const call=engine.syscall(()=>advance()),check=call.memory.check;
         return Object.freeze({...call,stackPointer:engine.register(4),
           context(result: bigint){check();word(BigInt.asUintN(64,result),'syscall result');const s=engine.context();const gpr=[...s.gpr];gpr[0]=BigInt.asUintN(64,result);return Object.freeze({...s,gpr:Object.freeze(gpr)});},
           enter(state: MappedContext){check();enter(state);return advance();},
@@ -62,23 +62,61 @@ export async function openMapped(compiler: CompilerInput,options: {readTsc?: () 
         });
       }
       if(stop.code===1){dispose();return Object.freeze({kind:'exit',status:stop.exit});}
-      if(stop.code===0||stop.code===6) {
+      if(stop.code===6) {
+        const generation=space.generation, units=engine.executionUnits(), pc=stop.pc;
+        type CodePhase='request'|'preparing'|'ready'|'spent';
+        let phase:CodePhase='request';
+        function claim(expected:CodePhase,next:CodePhase) {
+          live();
+          if(phase!==expected)throw new Error('mapped code turn already consumed');
+          phase=next;
+        }
+        const current=()=>{
+          if(space.generation!==generation)throw new Error('execute generation changed during compilation request');
+          if(engine.executionUnits()!==units)throw new Error('guest ran while code was parked');
+        };
+        const discard=(expected:CodePhase)=>{
+          if(active)claim(expected,'spent');
+          dispose();
+        };
+        async function prepare():Promise<MappedCodeReady> {
+          claim('request','preparing');
+          try {
+            current();
+            let binding=await engine.preparePending();
+            if(!binding?.isCurrent())throw new Error('mapped code request is not current');
+            const readyUnits=engine.executionUnits();
+            current();
+            phase='ready';
+            return Object.freeze({kind:'code-ready',pc,units:readyUnits,
+              discard(){
+                if(active)claim('ready','spent');
+                binding=undefined; // A retained stale receipt holds no compiled module.
+                dispose();
+              },
+              run(nextGrant: number, checkOwner?: () => void){
+                if(!Number.isSafeInteger(nextGrant)||nextGrant<=0||nextGrant>0xffffffff)
+                  throw new RangeError('mapped grant must be a positive u32');
+                claim('ready','spent');
+                const reply=binding;
+                binding=undefined;
+                try {
+                  const check=()=>{current();checkOwner?.();current();};
+                  check();
+                  if(!reply?.bind(check))throw new Error('mapped code reply is not current');
+                  check();
+                  return advance(nextGrant);
+                }catch(error){dispose();throw error;}
+              }});
+          }catch(error){dispose();throw error;}
+        }
+        return Object.freeze({kind:'need-code',pc,units,discard:()=>discard('request'),prepare,
+          async resume(){return (await prepare()).run(budget);}});
+      }
+      if(stop.code===0) {
         let current=true;
         const check=()=>{live();if(!current)throw new Error('mapped stop already consumed');};
         const discard=()=>{if(active)check();current=false;dispose();};
-        if(stop.code===6) {
-          const generation=space.generation;
-          const checkGeneration=()=>{if(space.generation!==generation)throw new Error('execute generation changed during compilation request');};
-          return Object.freeze({kind:'need-code',pc:stop.pc,discard,async resume(){
-            check();current=false;
-            try {
-              checkGeneration();
-              await engine.compilePending(checkGeneration);
-              checkGeneration();
-              return advance();
-            }catch(error){dispose();throw error;}
-          }});
-        }
         return Object.freeze({kind:'timeslice',pc:stop.pc,discard,
           context(){check();return engine.context();},
           enter(state: MappedContext){check();enter(state);current=false;return advance();},

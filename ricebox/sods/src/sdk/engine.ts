@@ -236,6 +236,53 @@ export function attach(e: EngineExports, {realtimeMilliseconds = Date.now, priva
     const entry=producerOnly ? undefined : Number(e.sods_catalog_entry());
     return learning!.compile(receipt,bytes,produce,entry,templates);
   }
+  interface PendingBinding {
+    isCurrent(): boolean;
+    bind(check?: () => void): boolean;
+  }
+  function preparePending(): PendingBinding | Promise<PendingBinding> | undefined {
+    collect();
+    const owner=e.sods_owner(), request=e.sods_loop_request();
+    if(request===0n)return;
+    const ready=({module:compiled,id:retained}: {module:WebAssembly.Module;id:number}): PendingBinding => {
+      let unused=true;
+      const sameRequest=()=>e.sods_owner()===owner && e.sods_loop_request()===request;
+      return {
+        isCurrent:()=>unused && sameRequest(),
+        bind(check){
+          if(!unused)throw new Error('compiled code reply already consumed');
+          unused=false;
+          if(!sameRequest())return false;
+          check?.();
+          if(retained && e.sods_retain_preparation?.(request,retained)!==1)learning!.refused();
+          const scoped=e.sods_region_scoped_read && hasScopedRead(compiled);
+          const region=new WebAssembly.Instance(compiled,{engine:{memory,
+            read:scoped?e.sods_region_scoped_read!:e.sods_region_read,stack:e.sods_region_stack}});
+          check?.();
+          const slot=freeSlots.length?freeSlots.pop()!:e.__indirect_function_table.grow(1);
+          // No slot is installed during native compilation. Only the exact
+          // Rust reply can make this owner-private slot callable.
+          e.__indirect_function_table.set(slot,region.exports.run as Function);
+          ownedSlots.add(slot);
+          // An older artifact or owner starts at the normal entry cursor.
+          const bind=e.sods_bind_cursor && region.exports.resume===region.exports.run?e.sods_bind_cursor:e.sods_bind;
+          // A throwing bind retains the slot until engine retirement.
+          if(bind(request,slot)===1){drainReleased();return true;}
+          release(slot);
+          return false;
+        },
+      };
+    };
+    const artifact=e.sods_loop_artifact()>>>0;
+    if(artifact){
+      if(!learning)throw new Error('prepared artifact requires its Image owner');
+      return ready({module:learning.module(artifact,templates),id:0});
+    }
+    // Snapshot raw code synchronously in submitPendingModule. The promise
+    // completion owns only the compiled result, never a borrowed Wasm view.
+    const receipt=learning?exported(1):undefined;
+    return submitPendingModule(receipt).then(ready);
+  }
   function drive(budget: number, cooperative: boolean): RunResult;
   function drive(budget: number, cooperative: boolean, unitsAtEntry: bigint): OwnedRunResult;
   function drive(budget: number, cooperative: boolean, unitsAtEntry?: bigint): RunResult | OwnedRunResult {
@@ -431,45 +478,12 @@ export function attach(e: EngineExports, {realtimeMilliseconds = Date.now, priva
     pendingModule() {
       return new Uint8Array(memory.buffer, e.sods_loop_pointer() >>> 0, e.sods_loop_length() >>> 0).slice();
     },
+    preparePending,
     async compilePending(check?: () => void) {
-      collect();
-      const owner=e.sods_owner(), request = e.sods_loop_request();
-      if (request === 0n) return false;
-      const artifact=e.sods_loop_artifact()>>>0;
-      let compiled: WebAssembly.Module, retained = 0;
-      if(artifact){
-        if(!learning)throw new Error('prepared artifact requires its Image owner');
-        compiled=learning.module(artifact,templates);
-      } else {
-        // Exporting the owned receipt can grow memory. Borrow the generated
-        // bytes only afterwards, and pass them synchronously to compile: its
-        // specified buffer-source snapshot precedes all asynchronous work.
-        // No borrowed view is retained by this adapter across the await.
-        const receipt=learning?exported(1):undefined;
-        const ready=await submitPendingModule(receipt);
-        compiled=ready.module;retained=ready.id;
-      }
-      if (e.sods_owner() !== owner || e.sods_loop_request() !== request) return false;
-      // A mapped owner may have revoked its executable generation during
-      // native compilation. A private reply must not bind after revocation.
-      check?.();
-      if(retained && e.sods_retain_preparation?.(request,retained)!==1)learning!.refused();
-      const scoped = e.sods_region_scoped_read && hasScopedRead(compiled);
-      const region = new WebAssembly.Instance(compiled, { engine: { memory,
-        read: scoped ? e.sods_region_scoped_read! : e.sods_region_read, stack:e.sods_region_stack } });
-      check?.();
-      const slot = freeSlots.length ? freeSlots.pop()! : e.__indirect_function_table.grow(1);
-      // Fill the owner-private slot first. Only successful, current Rust bind
-      // makes it callable. Holding the immutable recipe never grants authority.
-      e.__indirect_function_table.set(slot, region.exports.run as Function);
-      ownedSlots.add(slot);
-      // Both sides must understand interior entry. Older artifacts and
-      // older owners always start at the normal entry with a zero cursor.
-      const bind = e.sods_bind_cursor && region.exports.resume === region.exports.run
-        ? e.sods_bind_cursor : e.sods_bind;
-      if (bind(request, slot) === 1) { drainReleased(); return true; }
-      release(slot);
-      return false;
+      const pending=preparePending();
+      if(!pending)return false;
+      if('bind' in pending)return pending.bind(check);
+      return (await pending).bind(check);
     },
     entry(pc: bigint) {
       if (typeof pc !== "bigint" || pc < 0n || pc > 0xffffffffffffffffn) throw new RangeError("guest address");

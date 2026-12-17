@@ -1,4 +1,4 @@
-import type {MappedSpace} from '../../src/mapped.d.mts';
+import type {MappedCodeRequest, MappedSpace, MappedStop} from '../../src/mapped.d.mts';
 import assert from 'node:assert/strict';
 import {test} from 'node:test';
 import {Worker} from 'node:worker_threads';
@@ -135,4 +135,85 @@ cell:.quad 41`);
   assert.ok(probes.some(([,n,mode])=>n===8n&&mode==='read'));
   assert.ok(probes.some(([,n,mode])=>n===8n&&mode==='write'));
   assert.deepEqual(reads.map(([,n])=>n),[8n,8n]);assert.deepEqual(writes.map(([,n])=>n),[8n]);
+});
+
+async function codeRequest(stop: MappedStop): Promise<MappedCodeRequest> {
+  for(let i=0;i<32 && stop.kind==='timeslice';++i)stop=stop.resume();
+  assert.equal(stop.kind,'need-code');
+  return stop;
+}
+const codeTurnFixture=`mov $44000,%ecx
+lea one(%rip),%r10
+xor %r8d,%r8d
+again:add (%r10),%r8
+dec %ecx
+jnz again
+mov %r8,answer(%rip)
+mov $1,%eax
+mov $1,%edi
+lea answer(%rip),%rsi
+mov $8,%edx
+syscall
+mov $60,%eax
+mov $37,%edi
+syscall
+.data
+one:.quad 1
+answer:.quad 0`;
+
+test('native code completion performs no paid work, bind, write or output before the explicit grant',async()=>{
+  const fixture=await assemble(codeTurnFixture),cpu=await openMapped(compiler);
+  const {space,entry,stack,traffic}=mappedSpace(fixture.bytes);
+  const req=await codeRequest(cpu(space,{entry,stack,budget:8192}));
+  const answer=()=>new DataView(space.memory.buffer).getBigUint64(Number(fixture.symbols.get('answer')),true);
+  const read=traffic.read.length, write=traffic.write.length, fetch=traffic.fetch;
+  assert.equal(answer(),0n);
+  const ready=await req.prepare();
+  assert.deepEqual([ready.pc,ready.units],[req.pc,req.units]);
+  assert.ok(req.units>0n);
+  assert.deepEqual([traffic.read.length,traffic.write.length,traffic.fetch],[read,write,fetch]);
+  assert.equal(answer(),0n);
+  assert.equal(cpu.cacheStats().compilations,1);
+  assert.equal(cpu.cacheStats().links,0);
+  await assert.rejects(req.prepare(),/already consumed/);
+  assert.throws(()=>req.discard(),/already consumed/);
+  assert.throws(()=>ready.run(0),/positive u32/); // a refusal takes no turn
+  assert.equal(cpu.cacheStats().links,0);
+  const next=ready.run(250000);
+  assert.equal(next.kind,'syscall');
+  assert.equal(answer(),44000n); // even the guest store followed the grant
+  assert.equal(cpu.cacheStats().links,1);
+  assert.throws(()=>ready.run(1),/already consumed/);
+  assert.throws(()=>ready.discard(),/already consumed/);
+  const result=await complete(next);
+  assert.equal(result.status,fixture.native.status);
+  assert.deepEqual(Buffer.concat(result.streams[0]),fixture.native.stdout);
+  assert.deepEqual(Buffer.concat(result.streams[1]),fixture.native.stderr);
+});
+
+test('a compiled reply whose execute generation changed before its grant never links or runs',async()=>{
+  const fixture=await assemble(codeTurnFixture),cpu=await openMapped(compiler);
+  const {space,entry,stack,traffic}=mappedSpace(fixture.bytes);
+  const req=await codeRequest(cpu(space,{entry,stack}));
+  const ready=await req.prepare();
+  const reads=traffic.read.length,writes=traffic.write.length;
+  space.generation={};
+  assert.throws(()=>ready.run(1),/generation changed/);
+  ready.discard(); // only confirmed physical retirement is idempotent
+  assert.deepEqual([traffic.read.length,traffic.write.length],[reads,writes]);
+  assert.equal(cpu.cacheStats().compilations,1);
+  assert.equal(cpu.cacheStats().links,0);
+});
+
+test('loss of the scheduler owner before link refuses the grant even with the same execute generation',async()=>{
+  const fixture=await assemble(codeTurnFixture),cpu=await openMapped(compiler);
+  const {space,entry,stack,traffic}=mappedSpace(fixture.bytes);
+  const ready=await (await codeRequest(cpu(space,{entry,stack}))).prepare();
+  let checks=0;
+  const gone=new Error('the scheduler withdrew this turn');
+  const reads=traffic.read.length,writes=traffic.write.length;
+  assert.throws(()=>ready.run(1,()=>{if(++checks===2)throw gone;}),cause=>cause===gone);
+  assert.equal(checks,2); assert.equal(cpu.cacheStats().links,0);
+  assert.deepEqual([traffic.read.length,traffic.write.length],[reads,writes]);
+  ready.discard();
 });
