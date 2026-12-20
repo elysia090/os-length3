@@ -223,7 +223,7 @@ fn vector_step(b: &mut Bytes, shape: Shape, op: Step) {
 
 #[inline(never)]
 fn module(body: Bytes) -> Vec<u8> {
-    let mut m = Bytes(b"\0asm\x01\0\0\0".to_vec());
+    let mut m = Bytes::from(b"\0asm\x01\0\0\0".to_vec());
     let mut ty = Bytes::default();
     ty.0.extend_from_slice(&[2,0x60,2,0x7f,0x7f,1,0x7f,0x60,3,0x7f,0x7e,0x7e,1,0x7f]);
     m.section(1,ty);
@@ -236,14 +236,14 @@ fn module(body: Bytes) -> Vec<u8> {
     imports.name("memory");
     imports.0.extend_from_slice(&[2,0,0]);
     m.section(2,imports);
-    m.section(3,Bytes(vec![1,0]));
-    let mut exports = Bytes(vec![2]);
+    m.section(3,Bytes::from(vec![1,0]));
+    let mut exports = Bytes::from(vec![2]);
     for name in ["run","resume"] {
         exports.name(name);
         exports.0.extend_from_slice(&[0,1]);
     }
     m.section(7,exports);
-    let mut code = Bytes(vec![1]);
+    let mut code = Bytes::from(vec![1]);
     code.u(body.0.len() as u64);
     code.0.extend(body.0);
     m.section(10,code);

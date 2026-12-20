@@ -1,4 +1,4 @@
-use super::frame::{ENTER, LEAVE};
+use super::{frame, Bytes, FLAGS, MEMORY, REGS, SCRATCH};
 
 #[test]
 fn frame_code_matches_the_region_abi() {
@@ -20,8 +20,38 @@ fn frame_code_matches_the_region_abi() {
         0x20, 28, 0x20, 18, 0x37, 3, 0x88, 1, 0x20, 28, 0x20, 25, 0x37, 3, 0x80, 1, 0x20, 0, 0x20,
         31, 0x37, 3, 16, 0x20, 1, 0x20, 19, 0x6b, 0x0b,
     ]);
-    assert_eq!(&ENTER[..], head.as_slice());
-    assert_eq!(&LEAVE[..], tail.as_slice());
+    let mut header = Bytes::default();
+    let mut body = Bytes::default();
+    body.local(MEMORY);
+    body.local(SCRATCH);
+    for r in REGS..=FLAGS { body.set(r); }
+    let end = body.0.len();
+    frame::emit(&mut header, &mut body);
+    assert_eq!(header.0, head);
+    assert_eq!(body.0[end..], tail);
+}
+
+#[test]
+fn a_read_only_source_never_spills_and_a_write_only_destination_survives_a_cut() {
+    let mut header = Bytes::default();
+    let mut body = Bytes::default();
+    body.local(REGS + 1);
+    body.set(REGS + 9);
+    let end = body.0.len();
+    frame::emit(&mut header, &mut body);
+    assert_eq!(header.0, [
+        0x20, 0, 0x28, 2, 0, 0x21, 28,
+        0x20, 28, 0x29, 3, 8, 0x21, 3,
+        0x20, 28, 0x29, 3, 72, 0x21, 11,
+        0x20, 28, 0x29, 3, 0x80, 1, 0x21, 24,
+        0x20, 24, 0x21, 25, 0x20, 1, 0x21, 19,
+    ]);
+    assert_eq!(body.0[end..], [
+        0x20, 28, 0x20, 11, 0x37, 3, 72,
+        0x20, 28, 0x20, 25, 0x37, 3, 0x80, 1,
+        0x20, 0, 0x20, 31, 0x37, 3, 16,
+        0x20, 1, 0x20, 19, 0x6b, 0x0b,
+    ]);
 }
 
 #[test]

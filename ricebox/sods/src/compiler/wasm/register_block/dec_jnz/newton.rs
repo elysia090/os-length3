@@ -328,6 +328,8 @@ pub(super) fn emit(latch: &DecLatch<'_>, b: &mut Bytes) -> Option<u32> {
     b.op(0x04);
     b.byte(0x40);
     if let Some(prefix) = prefix {
+        b.1.read |= prefix.1.read;
+        b.1.written |= prefix.1.written;
         b.0.extend(prefix.0);
     } else {
         p.fast_prefix(latch, b);

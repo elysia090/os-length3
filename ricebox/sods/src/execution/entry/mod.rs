@@ -300,11 +300,11 @@ impl Object {
         wasm.0.extend_from_slice(b"\0asm\x01\0\0\0");
         wasm.section(
             1,
-            Bytes(vec![
+            Bytes::from(vec![
                 2, 0x60, 4, 0x7f, 0x7e, 0x7f, 0x7f, 1, 0x7f, 0x60, 2, 0x7f, 0x7f, 1, 0x7f,
             ]),
         );
-        let mut imports = Bytes(vec![4]);
+        let mut imports = Bytes::from(vec![4]);
         for (name, desc) in [
             ("read", &[0, 0][..]),
             ("table", &[1, 0x70, 0, 0]),
@@ -322,7 +322,7 @@ impl Object {
             .0
             .extend(std::iter::repeat_n(1, self.definitions as usize));
         wasm.section(3, functions);
-        let mut elements = Bytes(vec![1, 0, 0x23, 0, 0x0b]);
+        let mut elements = Bytes::from(vec![1, 0, 0x23, 0, 0x0b]);
         elements.u(self.count.into());
         for id in 1..=self.count {
             elements.u(id.into());
@@ -358,7 +358,7 @@ impl Object {
             put(&mut out, fix);
         }
         out.extend_from_slice(&self.code);
-        let mut packet = Bytes(out);
+        let mut packet = Bytes::from(out);
         if self.count != 0 {
             self.append_module(&mut packet);
         }

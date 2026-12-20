@@ -122,6 +122,15 @@ epochs must still agree to stay inside the grant. A mismatch resumes at
 the actual PC. A linked caller's origin hint can also be lost at this
 point. No instruction fetch or stack read is skipped by this prediction.
 
+The [frame](compiler/wasm/frame.rs) follows the actual emitted local
+accesses. Each local read or write sets one bit during emission. Composition
+unions these masks. A call loads only the union of read and written guest
+registers, then stores only the written subset. A write-only destination
+still needs its original value on any path that stops before the write.
+This includes alternate entries and read faults. The masks cost constant
+space per buffer and do not add a run-time scan. PC, last PC and budget
+always use the same ABI.
+
 The [general emitter](compiler/wasm/mod.rs) keeps observation order for
 callbacks and resumes. It schedules forward edges in linear time using
 a stack of ready operations. A new continuation usually falls through.

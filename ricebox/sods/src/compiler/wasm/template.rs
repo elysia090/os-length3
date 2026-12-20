@@ -137,7 +137,7 @@ impl Shape {
     pub(crate) fn compile(self, plan: &Plan) -> Vec<u8> {
         // The template is versioned as a whole. No decoded operand or
         // guest address may become a constant in this module.
-        let mut b = Bytes(Vec::with_capacity(384));
+        let mut b = Bytes::from(Vec::with_capacity(384));
         // Match the ordinary arithmetic emitter's register and scratch locals.
         b.0.extend_from_slice(&[5, 17, 0x7e, 1, 0x7f, 7, 0x7e, 4, 0x7f, 1, 0x7e]);
         let load = |b: &mut Bytes, offset: u32, wide: bool| {
@@ -239,6 +239,6 @@ impl Shape {
         }
         b.i32(self.len() as i32);
         b.op(0x0b);
-        Plan::module_bytes(b, super::Imports { stack: true, ..Default::default() }, Default::default(), false)
+        Plan::module_bytes(Bytes::default(), b, super::Imports { stack: true, ..Default::default() }, Default::default(), false)
     }
 }

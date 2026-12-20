@@ -47,7 +47,16 @@ const MEMORY: u32 = 29;
 const SCRATCH: u32 = 30;
 const LAST: u32 = 31;
 #[derive(Default)]
-struct Bytes(Vec<u8>);
+struct Bytes(Vec<u8>, Locals);
+
+#[derive(Default, Clone, Copy)]
+struct Locals {
+    read: u32,
+    written: u32,
+}
+impl From<Vec<u8>> for Bytes {
+    fn from(bytes: Vec<u8>) -> Self { Self(bytes, Locals::default()) }
+}
 impl Bytes {
     #[inline(never)]
     fn byte(&mut self, n: u8) {
@@ -87,10 +96,12 @@ impl Bytes {
         self.byte(opcode);
     }
     fn local(&mut self, i: u32) {
+        if i < u32::BITS { self.1.read |= 1 << i; }
         self.op(0x20);
         self.u(i as u64);
     }
     fn set(&mut self, i: u32) {
+        if i <= FLAGS { self.1.written |= 1 << i; }
         self.op(0x21);
         self.u(i as u64);
     }
@@ -309,16 +320,20 @@ fn publish_arithmetic(b: &mut Bytes, op: Alu, w: Width, live: u64) {
         });
         b.flag(live & SF, |b| {
             b.local(RESULT);
-            b.i64((w.bits() - 1) as u64);
-            b.op(0x88);
-            b.i64(7);
-            b.op(0x86);
+            if w != Width::Byte {
+                b.i64((w.bits() - 8) as u64);
+                b.op(0x88);
+            }
+            b.i64(SF);
+            b.op(0x83);
         });
         b.flag(live & PF, |b| {
             b.local(RESULT);
-            b.i64(255);
-            b.op(0x83);
             b.op(0xa7);
+            if w != Width::Byte {
+                b.i32(255);
+                b.op(0x71);
+            }
             b.op(0x69);
             b.i32(1);
             b.op(0x71);
@@ -344,13 +359,21 @@ fn condition_lanes(cc: u8) -> u64 {
     }
 }
 fn condition(b: &mut Bytes, cc: u8) {
+    predicate(b, cc);
+    if cc & 1 == 0 {
+        b.op(0x45);
+        b.op(0x45);
+    }
+}
+
+fn predicate(b: &mut Bytes, cc: u8) {
     match cc >> 1 {
         0..=5 => {
             b.local(FLAGS);
-            b.i64(condition_lanes(cc));
-            b.op(0x83);
-            b.i64(0);
-            b.op(0x52);
+            b.op(0xa7);
+            b.i32(condition_lanes(cc) as i32);
+            b.op(0x71);
+            // Consumers use the predicate only as a Wasm condition.
         }
         _ => {
             b.local(FLAGS);
@@ -365,10 +388,9 @@ fn condition(b: &mut Bytes, cc: u8) {
             b.op(0xa7);
             if cc >> 1 == 7 {
                 b.local(FLAGS);
-                b.i64(ZF);
-                b.op(0x83);
-                b.i64(0);
-                b.op(0x52);
+                b.op(0xa7);
+                b.i32(ZF as i32);
+                b.op(0x71);
                 b.op(0x72);
             }
         }
@@ -615,21 +637,31 @@ impl Bytes {
         }
     }
     fn address(&mut self, a: Address, o: &crate::region::Operation, entry: u64) {
+        // Fold instruction-relative constants once. Emit a sum only
+        // for the nonempty terms of the effective address.
+        let displacement = a.displacement as i64 as u64;
         if a.rip {
-            self.location(o.pc.wrapping_add(u64::from(o.rule.length)), entry);
+            self.location(o.pc.wrapping_add(o.rule.length.into()).wrapping_add(displacement), entry);
         } else if let Some(r) = a.base {
             self.local(REGS + r as u32);
-        } else {
-            self.i64(0);
         }
+        let base = a.rip || a.base.is_some();
         if let Some(r) = a.index {
             self.local(REGS + r as u32);
-            self.i64(a.scale as u64);
-            self.op(0x86);
-            self.op(0x7c);
+            if a.scale != 0 {
+                self.i64(a.scale as u64);
+                self.op(0x86);
+            }
+            if base { self.op(0x7c); }
         }
-        self.i64(a.displacement as i64 as u64);
-        self.op(0x7c);
+        if !a.rip {
+            if !base && a.index.is_none() {
+                self.i64(displacement);
+            } else if displacement != 0 {
+                self.i64(displacement);
+                self.op(0x7c);
+            }
+        }
         // Register bit indices address a signed bit string. Round down
         // to the containing word before address-size wrap and FS/GS.
         // An immediate only selects a bit in the addressed word.
@@ -1059,7 +1091,7 @@ fn emit_value(b: &mut Bytes, o: &crate::region::Operation, entry: u64, live: u64
         Instruction::Conditional(cc, w, r, v) => {
             b.value(v, w);
             b.value(Operand::Register(r), w);
-            condition(b, cc);
+            predicate(b, cc);
             b.op(0x1b);
             b.write(r, w);
         }
@@ -1262,7 +1294,7 @@ impl Plan {
         };
         // An authorized cursor can start at a validated operation index.
         let cursor = allow_cursor && self.has_backedge();
-        let mut b = Bytes(Vec::with_capacity(256));
+        let mut b = Bytes::from(Vec::with_capacity(256));
         b.u(5 + u64::from(auxiliary) + u64::from(guard.lookup().is_some()));
         b.u(17);
         b.byte(0x7e);
@@ -1298,7 +1330,8 @@ impl Plan {
         // Entry labels must be independent of earlier reads and resume state.
         let heads = heads.filter(|_| !cursor && !local && block.is_none() && latch.is_none()
             && dag.is_none() && !matches!(guard, ReadGuard::Invariant(..)));
-        b.0.extend_from_slice(&frame::ENTER);
+        let mut header = b;
+        let mut b = Bytes::from(Vec::with_capacity(256));
         if cursor {
             // The owner supplies (entry-relative displacement, op index)
             // once. After these loads SCRATCH is free for guarded reads.
@@ -1464,7 +1497,7 @@ impl Plan {
                 let o = &self.operations[*block.last().unwrap()];
                 if let Instruction::Branch(cc, _) = o.rule.instruction {
                     if let Some(flags) = pending { flags.emit(&mut b, cc); }
-                    else { condition(&mut b, cc); }
+                    else { predicate(&mut b, cc); }
                     b.op(0x04);
                     b.byte(0x40);
                     labels.edge(&mut b, pos, o.taken, self.entry, 1);
@@ -1479,15 +1512,15 @@ impl Plan {
             b.op(0x0b);
             b.op(0x0b);
         }
-        b.0.extend_from_slice(&frame::LEAVE);
-        Some(Self::module_bytes(b, imports, guard, cursor))
+        frame::emit(&mut header, &mut b);
+        Some(Self::module_bytes(header, b, imports, guard, cursor))
     }
 
-    fn module_bytes(b: Bytes, imports: Imports, guard: ReadGuard, cursor: bool) -> Vec<u8> {
+    fn module_bytes(header: Bytes, b: Bytes, imports: Imports, guard: ReadGuard, cursor: bool) -> Vec<u8> {
         let function = imports.count();
         let Imports { read: reads_memory, stack: stack_memory, effect: effects } = imports;
         let lookup = guard.lookup().is_some();
-        let mut module = Bytes(b"\0asm\x01\0\0\0".to_vec());
+        let mut module = Bytes::from(b"\0asm\x01\0\0\0".to_vec());
         if matches!(guard, ReadGuard::Invariant(_)) {
             let mut marker = Bytes::default();
             marker.name("sods.scoped-read.v1");
@@ -1564,7 +1597,8 @@ impl Plan {
         module.section(7, exports);
         let mut code = Bytes::default();
         code.u(1 + u64::from(lookup));
-        code.u(b.0.len() as u64);
+        code.u((header.0.len() + b.0.len()) as u64);
+        code.0.extend(header.0);
         code.0.extend(b.0);
         if lookup {
             let body = words::lookup();

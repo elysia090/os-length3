@@ -105,7 +105,7 @@ impl ByteCopy {
     }
 
     pub(crate) fn span_module(resume: bool) -> Vec<u8> {
-        let mut m = Bytes(b"\0asm\x01\0\0\0".to_vec());
+        let mut m = Bytes::from(b"\0asm\x01\0\0\0".to_vec());
         let mut types = Bytes::default();
         types.u(2);
         // run(frame, budget) and the existing stack(frame, u64, u64) type.
