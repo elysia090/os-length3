@@ -433,7 +433,7 @@ fn paid_work_advances_only_the_open_root_and_is_capped_per_grant() {
         let before = g.nodes[root as usize].entry_work;
         g.completed_grant(root, n);
         let steps = n.min(OBSERVED_LIMIT as u32);
-        assert_eq!(u32::from(g.nodes[root as usize].entry_work - before), steps.div_ceil(64) - 1);
+        assert_eq!(u32::from(g.nodes[root as usize].entry_work - before), steps.div_ceil(WORK_CHUNK) - 1);
     }
     let before = g.nodes[root as usize].entry_work;
     g.nodes[root as usize].owner = 1;

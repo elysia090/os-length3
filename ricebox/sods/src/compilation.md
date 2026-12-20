@@ -71,15 +71,17 @@ instruction that cannot chain also hands off to its successor. The
 successor begins a new block even when the addresses are adjacent. A known interior
 entry needs 512 visits to request a bridge. A new root uses the ordinary
 4,096 work threshold. An admitted root gets one observation on arrival
-and one more for each complete group of 64 further instructions.
+and one more for each complete group of 16 further instructions.
 Several dispatch roots can feed the same straight run. Once a checked
-prefix there has completed 64 steps, settle only the work before that
+prefix there has completed 16 steps, settle only the work before that
 run and move the counting origin to its start. Settle the final segment
 when the chain ends. Each step belongs to at most one segment. Each
 segment pays for at most 512 steps, the size of one plan. No rescanning
 or new per-edge state is needed. An ordinary interior instruction with
 no prior entry, an owned start or a pending request earns no bonus.
-The count excludes separately funded streams and failed instructions. Scheduling changes neither the guest budget nor
+A full 512-instruction segment earns at most 32 units. This allows an
+unowned entry to earn a review in 128 full visits. Ownership and permission
+checks are unchanged. The count excludes separately funded streams and failed instructions. Scheduling changes neither the guest budget nor
 the checks on a plan.
 
 A bridge can hand off to a live loop. If the

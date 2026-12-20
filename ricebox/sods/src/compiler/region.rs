@@ -18,7 +18,8 @@ use crate::limits::START_LIMIT;
 // dependency, and no cold successor is explored to form it.
 pub(crate) const REGION_LIMIT: usize = 128;
 pub(crate) const OBSERVED_LIMIT: usize = 512;
-pub(crate) const WORK_CHUNK: u32 = 64;
+// Earn work in groups, with no credit for instructions outside the grant.
+pub(crate) const WORK_CHUNK: u32 = 16;
 #[derive(Default, Clone, Copy, Debug)]
 pub struct Work {
     #[cfg(test)]
@@ -677,7 +678,7 @@ impl Graph {
 
     /// Amortize a new root over the scalar work it could replace. The
     /// arrival already paid one unit. Cap the extra work at one plan,
-    /// so even a full grant needs 512 visits, like an interior entry.
+    /// so even a full grant needs 128 visits to earn a new root.
     /// Zero still means no non-sequential admission at this address.
     #[inline]
     pub(crate) fn completed_grant(&mut self, first: NodeId, retired: u32) {
