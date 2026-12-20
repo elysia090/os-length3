@@ -32,18 +32,17 @@ impl Engine {
         &mut self, initial: &Rule, at: NodeId, end: NodeId, active: Stamp, io: &mut impl Io,
     ) -> Endpoint {
         let graph = &self.window.graph;
-        let entry = self.cpu.pc;
-        let site = |id| if id == NodeId::MAX { (entry, initial) } else { graph.site(id) };
         let one;
         let steps = if at == NodeId::MAX {
-            one = Step::new(entry, initial);
+            one = crate::region::Row::new(self.cpu.pc, *initial);
             std::slice::from_ref(&one)
         } else {
-            graph.steps(at, end)
+            graph.rows(at, end)
         };
         let mut rows = steps.iter();
         let mut flow = Flow::Primary;
-        while let Some(op) = rows.next() {
+        while let Some(row) = rows.next() {
+            let op = &row.step;
             match *op {
                 Step::Branch { cc, pc, len, target } => {
                     debug_assert_eq!(rows.len(), 0);
@@ -58,7 +57,7 @@ impl Engine {
                     // Only an observation needs the node ordinal. The PC is
                     // exact even on a fault half way through the grant.
                     let at = end - rows.len() as u32;
-                    let (pc, rule) = site(at);
+                    let (pc, rule) = (row.pc, &row.rule);
                     let next = pc.wrapping_add(u64::from(rule.length));
                     let flags = rule.flags;
                     let mut core = crate::execute::Core {
@@ -91,7 +90,8 @@ impl Engine {
                 action => action.apply_register(&mut self.cpu),
             }
         }
-        let (pc, rule) = site(end);
+        let row = steps.last().unwrap();
+        let (pc, rule) = (row.pc, &row.rule);
         let next = pc.wrapping_add(u64::from(rule.length));
         self.cpu.pc = next;
         Endpoint { flow, at: end, pc, next, flags: rule.flags, step: Ok(None) }

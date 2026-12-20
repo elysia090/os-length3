@@ -1988,7 +1988,10 @@ impl Engine {
                     && matches!(op.taken, Target::Outside(exit) if exit.kind == ExitKind::Cold
                         && self.code.ready(exit.pc, &self.index, &self.memory))
             });
-            if !continues { return false; }
+            if !continues {
+                if bridge { self.window.graph.wait_for_edges(&plan); }
+                return false;
+            }
         }
         self.offer_observed(plan)
     }

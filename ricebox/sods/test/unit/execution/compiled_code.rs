@@ -368,6 +368,8 @@ fn many_incoming_branches_share_one_bound_suffix_and_one_revocation() {
         for i in (0..=count).rev() {
             let pc = u64::from(i * 6);
             assert_eq!(code.target(pc), Some((0, u64::from(i))));
+            assert_eq!(code.resolve(pc), code.target(pc));
+            assert_eq!(code.resolve(pc), code.target(pc));
             assert!(code.ready(pc, &index, &memory));
             assert!(code.covers(pc, 0, pc));
             assert!(!code.ready(pc + 1, &index, &memory));
@@ -416,8 +418,14 @@ fn a_reused_selector_cannot_enter_a_different_block_after_rebinding() {
         assert!(code.prepare_observed(plan, &index, &memory));
         assert!(code.bind(code.request(), function, &mut index, &memory));
         assert_eq!(code.target(u64::from(target)), Some((0, 1)));
+        assert_eq!(code.resolve(u64::from(target)), Some((0, 1)));
+        if function == 1 {
+            assert_eq!(code.resolve(24), None);
+            assert_eq!(code.resolve(24), None);
+        }
     }
     assert_eq!(code.released(), Some(1));
+    assert_eq!(code.resolve(12), None);
     assert!(!code.ready(12, &index, &memory));
     assert!(!code.covers(12, 0, 12));
     assert!(code.ready(24, &index, &memory));

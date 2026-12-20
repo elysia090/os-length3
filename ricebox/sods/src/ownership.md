@@ -73,12 +73,28 @@ offsets fit inline. Further lookups split an offset into 10 directory bits,
 leaves are allocated. The current window and three recent
 ones each pair a placement table with a bounded control-flow graph.
 The graph keeps two vectors indexed by start ID. One stores observation
-and dependency records. The other stores [scalar actions](cpu/step.rs).
-Replacing a placement updates the action at its original index. Renewing
-the graph drops both vectors together.
+and dependency records. The other stores each PC, decoded rule and
+[scalar action](cpu/step.rs) together. An operand, fault or final PC
+can use the row already being executed. Replacing a placement rewrites
+its row and cuts both adjacent links.
+
+On capacity pressure, the graph compacts these columns in place. Each
+64-start group has a saturating byte counting repeat admissions. Keep at
+most 4,096 starts, in complete groups whose byte saturated during this
+cycle. Discard all links across group boundaries. Translate static edges
+and dynamic predictions through the same map of old to new groups. An
+evicted target maps to no edge, even after its old ID is reused. The
+address index contains exactly the survivors. Promotion credit and
+pending transfers expire. A retained row still needs a live placement.
+
+For capacity C and K survivors, renewal examines C/64 words and repairs K
+rows, in addition to retiring and rebuilding the sparse directory. At
+least 15C/16 new admissions precede the next capacity renewal. The two
+column allocations survive. This amortizes the work over admissions,
+without promising that every recurrent PC survives a capacity cycle.
 
 Look up a start once, first by the pending edge if its PC matches, then
-by the window's address index. The node supplies its rule and handle.
+by the window's address index. Use that ID for both the rule and its placement handle.
 Refresh that handle with the memory owner before use. A retired handle
 or a changed mapping goes through ordinary resolution. Static restrictions
 apply to either result. Admission uses the same node ID and consumes the
@@ -131,9 +147,9 @@ entry can join this pair. Two disjoint masks encode the lifetime of a join.
 
 A replacement clears both links adjacent to that ID. A new compiled entry
 closes the target and clears its incoming bit. The graph also cuts the
-incoming bit when a stream observation is pending. A rebuilt graph starts
-with closed targets because old bindings can survive a rebuild. Any newly
-reached closed target must pass the ordinary entry check before joining.
+incoming bit when a stream observation is pending. An unretained start
+is always admitted closed because an old binding can survive a rebuild.
+A closed target passes the ordinary entry check before joining.
 
 A direct branch chooses an arm already tied to an immutable PC. A return
 or indirect branch compares its actual PC to the observed destination.

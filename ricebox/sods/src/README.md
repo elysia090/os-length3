@@ -69,7 +69,7 @@ successful retry of that last byte retires the instruction. See
 
 [Engine::run_scalar](execution/runtime/mod.rs) grants time up to the next
 device deadline. The [graph](compiler/region.rs) keeps the observed
-starts, one [action](cpu/step.rs) per start and one word of links per
+starts, one row with the PC, rule and [action](cpu/step.rs) per start, and one word of links per
 64 adjacent pairs. Replacing a start also replaces its action and cuts
 both neighboring links. Publishing code cuts the link into its entry.
 No other entry loses its recorded fallthrough.

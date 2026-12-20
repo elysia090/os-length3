@@ -256,11 +256,21 @@ struct Cursor {
     operation: u32,
     generation: u64,
 }
+/// Resolution is per address window. A publication can replace a root
+/// or any interior selector. Revocation still goes through validate.
+#[derive(Clone, Copy, Default)]
+struct Resolution {
+    publication: u64,
+    pc: u64,
+    start: Option<(u32, u16)>,
+}
+
 pub struct Code {
     base: u64,
     #[cfg(target_arch = "wasm32")]
     cursor: Option<Cursor>,
     addresses: RelImage<Start>,
+    recent: Vec<Resolution>,
     entries: Vec<Entry>,
     live_entries: usize,
     pending: Option<PreparationRequest>,
@@ -282,6 +292,7 @@ impl Code {
             #[cfg(target_arch = "wasm32")]
             cursor: None,
             addresses: RelImage::new_adaptive(length),
+            recent: Vec::new(),
             entries: Vec::new(),
             live_entries: 0,
             pending: None,
@@ -338,6 +349,29 @@ impl Code {
         }
     }
 
+    /// Keep the actual successor, including a miss. The hint only
+    /// replaces the address lookup. Permissions are checked on every hit.
+    #[inline(always)]
+    fn resolve(&mut self, pc: u64) -> Option<(u32, u64)> {
+        if self.entries.is_empty() { return None; }
+        const SLOTS: usize = 1024;
+        let slot = (pc ^ (pc >> 11)) as usize & (SLOTS - 1);
+        let publication = self.work.bindings;
+        if let Some(hit) = self.recent.get(slot)
+            && hit.pc == pc && hit.publication == publication && publication != 0
+        {
+            return hit.start.map(|(id, selector)| (id, u64::from(selector)));
+        }
+        let start = self.target(pc);
+        if self.recent.is_empty() {
+            self.recent.resize(SLOTS, Resolution::default());
+        }
+        self.recent[slot] = Resolution {
+            publication, pc, start: start.map(|(id, selector)| (id, selector as u16)),
+        };
+        start
+    }
+
     /// No CFG generation participates in this check. All executable dependencies
     /// are captured instruction authorizations, including every spanned page.
     fn validate(&mut self, id: u32, index: &SpanIndex, memory: &Memory) -> bool {
@@ -380,7 +414,7 @@ impl Code {
     }
 
     pub fn ready(&mut self, pc: u64, index: &SpanIndex, memory: &Memory) -> bool {
-        self.target(pc).is_some_and(|(id, _)| self.validate(id, index, memory))
+        self.resolve(pc).is_some_and(|(id, _)| self.validate(id, index, memory))
     }
     #[inline]
     pub(crate) fn has_entries(&self) -> bool {
@@ -715,12 +749,12 @@ impl Code {
         link: Option<&mut crate::runtime::Linked>,
         protected: Option<&dyn Fn(u64) -> bool>,
     ) -> Option<Executed> {
-        // One owner-local hint, not a second address index. A budget cut
+        // The cursor is a separate continuation hint. A budget cut
         // can only select the exact successor in the same bound version.
         // A real entry always wins and both routes revalidate every dependency.
         let crate::execute::Core { cpu, memory, index, hot, environment, static_process: single_mapping } = core;
         let cursor = self.cursor.take();
-        let direct = self.target(cpu.pc);
+        let direct = self.resolve(cpu.pc);
         #[cfg(target_arch = "wasm32")]
         let resume_joined_lap = cursor.as_ref().is_some_and(|c| {
             self.entries.get(c.entry as usize).is_some_and(|e| {

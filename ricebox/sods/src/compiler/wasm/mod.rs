@@ -957,6 +957,77 @@ fn flags_before(ins: Instruction, live: u64) -> u64 {
     }
 }
 
+/// The ALU inputs and result remain in their locals through a following
+/// conditional transfer. If the chosen successor overwrites every produced
+/// flag before observation, only an underfunded grant can expose them.
+struct BranchFlags {
+    op: Alu,
+    width: Width,
+    written: u64,
+    threshold: [i32; 2],
+}
+
+impl BranchFlags {
+    fn select(plan: &Plan, block: &[usize], labels: &Labels, inputs: &[u64]) -> Option<Self> {
+        let [.., producer, branch] = *block else { return None };
+        let tail = &plan.operations[branch];
+        let Instruction::Branch(cc, _) = tail.rule.instruction else { return None };
+        let ins = plan.operations[producer].rule.instruction;
+        let Instruction::Alu(op, width, ..) = ins else { return None };
+        let written = crate::cpu::effect::arithmetic_flags_written(op);
+        if written == 0 || owner_effect(ins).is_some() { return None; }
+        match cc {
+            4 | 5 => {}
+            2 | 3 | 6 | 7 | 12..=15 if matches!(op, Alu::Compare | Alu::Sub) => {}
+            _ => return None,
+        }
+        // A threshold of u32::MAX includes every possible remaining
+        // budget, even when the caller started with u32::MAX.
+        let threshold = [tail.taken, tail.fallthrough].map(|edge| {
+            if let Target::Inside(i) = edge {
+                let j = labels.rank[i as usize] as usize;
+                if inputs[j] & written == 0 {
+                    return (labels.starts[j + 1] - labels.starts[j] - 1) as i32;
+                }
+            }
+            -1
+        });
+        (threshold != [-1; 2]).then_some(Self { op, width, written, threshold })
+    }
+
+    fn emit(self, b: &mut Bytes, cc: u8) {
+        if matches!(cc, 4 | 5) {
+            b.local(RESULT);
+            b.op(0x50);
+            if cc == 5 { b.op(0x45); }
+        } else {
+            for input in [A, B] {
+                b.local(input);
+                if cc >= 12 { b.sign_extend(self.width); }
+            }
+            b.op(match cc {
+                2 => 0x54, 3 => 0x5a, 6 => 0x58, 7 => 0x56,
+                12 => 0x53, 13 => 0x59, 14 => 0x57, 15 => 0x55,
+                _ => unreachable!(),
+            });
+        }
+        b.set(INDEX);
+        b.local(LEFT);
+        b.i32(self.threshold[0]);
+        if self.threshold[0] != self.threshold[1] {
+            b.i32(self.threshold[1]);
+            b.local(INDEX);
+            b.op(0x1b);
+        }
+        b.op(0x4d); // i32.le_u
+        b.op(0x04);
+        b.byte(0x40);
+        publish_arithmetic(b, self.op, self.width, self.written);
+        b.op(0x0b);
+        b.local(INDEX);
+    }
+}
+
 fn emit_pure(b: &mut Bytes, o: &crate::region::Operation, entry: u64) {
     emit_value(b, o, entry, ARITHMETIC)
 }
@@ -1266,17 +1337,24 @@ impl Plan {
             latch.emit(&mut b, cursor);
         } else {
             let labels = Labels::new(self, cursor, heads);
-            let mut demand = vec![0; n];
+            let mut demand = vec![ARITHMETIC; n];
+            let mut inputs = Vec::with_capacity(labels.starts.len());
+            for range in labels.starts.windows(2) {
+                let mut live = ARITHMETIC;
+                if bound {
+                    for &i in labels.order[range[0]..range[1]].iter().rev() {
+                        demand[i] = live;
+                        live = flags_before(self.operations[i].rule.instruction, live);
+                    }
+                }
+                inputs.push(live);
+            }
             labels.enter(&mut b);
             for (pos, range) in labels.starts.windows(2).enumerate() {
                 b.op(0x0b);
                 let depth = labels.depth(pos);
                 let block = &labels.order[range[0]..range[1]];
-                let mut live = ARITHMETIC;
-                for &i in block.iter().rev() {
-                    demand[i] = live;
-                    if bound { live = flags_before(self.operations[i].rule.instruction, live); }
-                }
+                let pending = BranchFlags::select(self, block, &labels, &inputs);
                 let prefix = |len| Prefix { plan: self, done: &block[..len] };
                 for (k, &i) in block.iter().enumerate() {
                     let o = &self.operations[i];
@@ -1345,6 +1423,8 @@ impl Plan {
                             Instruction::VectorBinary(..) | Instruction::VectorShuffle(..) | Instruction::SignedIntToDouble(..) => {
                                 xmm_loop::decode(instruction)?.emit(&mut b);
                             }
+                            Instruction::Alu(op, w, dst, src) if pending.is_some() && k + 2 == block.len() =>
+                                arithmetic(&mut b, op, w, dst, src, 0),
                             _ => emit_value(&mut b, o, self.entry, demand[i]),
                         }
                     }
@@ -1383,7 +1463,8 @@ impl Plan {
                 prefix(block.len()).commit(&mut b);
                 let o = &self.operations[*block.last().unwrap()];
                 if let Instruction::Branch(cc, _) = o.rule.instruction {
-                    condition(&mut b, cc);
+                    if let Some(flags) = pending { flags.emit(&mut b, cc); }
+                    else { condition(&mut b, cc); }
                     b.op(0x04);
                     b.byte(0x40);
                     labels.edge(&mut b, pos, o.taken, self.entry, 1);

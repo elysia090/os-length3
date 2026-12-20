@@ -96,6 +96,17 @@ observed arms contribute. This heuristic scans at most ten operations.
 The [emitter](compiler/wasm/mod.rs) charges only actual execution.
 A loop offer also records its header as requested. Continuing without
 binding cannot trigger a second offer for the same header as a bridge.
+A prefix below the dispatch threshold may lack a static successor.
+Record only the missing arms on these short prefixes. A first observation
+of a missing arm can reopen a waiting root. A pending or declined offer
+cannot be reopened this way. Only watched sources consult the ordered
+index. Renewal discards it before translating IDs.
+
+Each address window remembers recent positive and negative entry
+lookups by full PC and publication count. A collision or publication
+falls back to the directory. Even a hit requires the normal live version,
+permission and generation checks. The selector is valid only for that
+publication. A cursor still needs its own exact PC and version.
 
 A direct call has a static edge. A return or indirect transfer has only a
 hint. A destination observed twice in succession can join the queue
@@ -124,6 +135,18 @@ last completed PC and the exact debit at every possible exit. A failed
 operand at offset `k` commits the first `k` instructions. A store that
 revokes executable code commits `k+1` and resumes at the actual destination.
 A successful block debits its full length once.
+
+One reverse pass computes the arithmetic flags needed at each block
+entry. Treat a possible fault or an external transfer as observing all
+flags. For a final ALU instruction followed by a conditional jump, the
+operands and masked result remain available in locals. Test zero from the
+result, or compare the original operands at the guest width for ordered
+subtraction conditions. After debiting the block, check whether the
+chosen successor is fully funded and overwrites every produced bit
+before observation. Only then can publication be skipped. A short grant,
+a live flag, a possible early fault or an outside edge forces publication
+before the transfer. Partial writes preserve the untouched bits. No
+deferred state crosses the Wasm call boundary.
 
 Only the last block of a grant can need a strict prefix. Its first ordinal
 travels in the current [call frame](execution/compiled_code/mod.rs).

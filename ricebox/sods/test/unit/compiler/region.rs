@@ -140,7 +140,7 @@ fn a_replacement_isolates_just_its_own_outgoing_edges() {
     assert_eq!(g.nodes[1].edges, [NONE; 2]);
     assert_eq!(g.nodes[2].edges, [3, NONE]);
     assert_eq!(g.work.splits, 2);
-    assert!(matches!(g.steps[1], Step::Branch { cc: None, target: 3, .. }));
+    assert!(matches!(g.rows[1].step, Step::Branch { cc: None, target: 3, .. }));
     g.retired(1, 3);
     assert_eq!(g.nodes[1].edges, [3, NONE]);
 }
@@ -308,7 +308,7 @@ fn one_local_edge_survives_a_yield_but_cannot_authorize_its_replacement() {
     assert_eq!(graph.admit_at(1, 1, new, second, stamp(&index, 9)), Some(id));
     assert!(graph.previous.is_none());
     assert_eq!(graph.nodes[id as usize].dependency, second);
-    assert_eq!(graph.nodes[id as usize].rule, new);
+    assert_eq!(graph.rows[id as usize].rule, new);
 }
 
 #[test]
@@ -508,4 +508,72 @@ fn a_repeated_return_can_share_a_plan_with_the_other_branch_arm() {
     graph.connect(ret, other);
     let changed = graph.plan(0, &index, |_| false).unwrap();
     assert!(matches!(changed.operations[1].taken, Target::Outside(_)));
+}
+
+#[test]
+fn renewal_preserves_paid_words_and_remaps_only_live_successors() {
+    let mut graph = Graph::new(0, 4096);
+    let mut index = SpanIndex::new(256);
+    let nop = Rule::new(Instruction::Nop, 1);
+    for pc in 0..192 {
+        let rule = if pc == 66 { Rule::new(Instruction::Return(0), 1) } else { nop };
+        graph.admit(pc, rule, dependency(&mut index, pc, 1)).unwrap();
+    }
+    for _ in 0..255 {
+        graph.admit(64, nop, graph.nodes[64].dependency).unwrap();
+    }
+    let now = stamp(&index, 0);
+    for i in [64, 65, 127] {
+        let edge = graph.reach(i, u64::from(i+1), &mut None);
+        assert_eq!(graph.arrive(edge, now, now, &index, |_, _| panic!(), || false), Some(i+1));
+    }
+    graph.reach(66, 190, &mut None);
+    graph.reach(66, 190, &mut None);
+    assert!(graph.nodes[66].repeated_target);
+    let count = graph.work.admitted;
+    graph.renew();
+    assert_eq!(graph.work.admitted, count);
+    assert_eq!(graph.nodes.len(), 64);
+    assert_eq!(graph.rows.len(), 64);
+    assert_eq!(graph.lookup(64), Some(0));
+    assert_eq!(graph.lookup(63), None);
+    assert_eq!(graph.rows[0].pc, 64);
+    assert_eq!(graph.nodes[0].edges[0], 1);
+    assert_eq!(graph.end(0, now, 32), 2);
+    assert_eq!(graph.nodes[0].entry_work, 0);
+    assert_eq!(graph.nodes[63].edges[0], NONE);
+    assert_eq!(graph.nodes[2].dynamic_to, NONE);
+    assert!(!graph.nodes[2].repeated_target);
+    let id = graph.admit(200, nop, dependency(&mut index, 200, 1)).unwrap();
+    assert_eq!(id, 64);
+    assert_eq!(graph.end(63, now, 2), 63);
+    assert_eq!(graph.reach(63, 128, &mut None).target, None);
+    graph.renew();
+    assert!(graph.nodes.is_empty());
+}
+
+#[test]
+fn a_missing_arm_can_reopen_a_short_prefix_but_not_a_real_offer() {
+    let mut graph = Graph::new(0, 4096);
+    let mut index = SpanIndex::new(16);
+    let nop = Rule::new(Instruction::Nop, 1);
+    let root = graph.admit(0, nop, dependency(&mut index, 0, 1)).unwrap();
+    graph.retired(root, 1);
+    let from = graph.admit(1, Rule::new(Instruction::Branch(4, 3), 1), dependency(&mut index, 1, 1)).unwrap();
+    graph.admit(2, nop, dependency(&mut index, 2, 1)).unwrap();
+    graph.admit(5, nop, dependency(&mut index, 5, 1)).unwrap();
+    graph.nodes[root as usize].entry_work = u16::MAX;
+    graph.requested(root);
+    let plan = graph.plan(0, &index, |_| false).unwrap();
+    assert!(!plan.worth_dispatch());
+    graph.wait_for_edges(&plan);
+    assert!(!graph.bridge_due(root));
+    graph.reach(root, 1, &mut None);
+    assert!(!graph.bridge_due(root));
+    graph.reach(from, 5, &mut None);
+    assert!(graph.bridge_due(root));
+    graph.requested(root);
+    graph.reach(from, 2, &mut None);
+    assert!(!graph.bridge_due(root));
+    assert!(graph.waiting.is_empty());
 }

@@ -1219,3 +1219,48 @@ cell: .long 5`);
   compiled.discard();
   scalar.discard();
 });
+
+test('branch flags survive short grants, mixed consumers and signed or unsigned comparisons', async () => {
+  for (const [ordinal, cc] of ['b','ae','e','ne','be','a','l','ge','le','g'].entries()) {
+    const width = ['b','w','l','q'][ordinal % 4];
+    const dst = ['%ah','%ax','%eax','%rax'][ordinal % 4];
+    const op = ordinal % 2 ? 'sub' : 'cmp';
+    const immediate = ['le','g'].includes(cc) ? -1 : ['e','ne','l','ge'].includes(cc) ? 0 : 1;
+    const fixture = await assemble(`
+      mov $20000,%ecx
+      mov $-1,%r8
+      xor %ebx,%ebx
+    again:
+      xor $-1,%r8
+      mov %r8,%rax
+      ${op}${width} $${immediate},${dst}
+      j${cc} replace
+      adc $0,%ebx
+      jmp tail
+    replace:
+      mov %rax,%r9
+      add $3,%ebx
+    tail:
+      dec %ecx
+      jnz again
+      ${report16}`);
+    const machines = [instantiate(module, (_, b) => b.length), instantiate(module, (_, b) => b.length)];
+    const [compiled, scalar] = machines;
+    try {
+      for (const cpu of machines) {
+        cpu.load(fixture.bytes);
+        assert.equal(cpu.run(100000).code, 6);
+      }
+      assert(await compiled.compilePending());
+      for (let i = 0; i < 53; i++) {
+        const grant = (i * 11) % 19;
+        assert.deepEqual(compiled.run(grant), scalar.run(grant), cc + ' grant ' + grant);
+        assert.deepEqual(compiled.context(), scalar.context());
+      }
+      assert(compiled.work().tier1Retired > 0n);
+      assert.equal(scalar.work().tier1Retired, 0n);
+    } finally {
+      for (const cpu of machines) cpu.discard();
+    }
+  }
+});
