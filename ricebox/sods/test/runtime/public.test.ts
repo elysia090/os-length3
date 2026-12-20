@@ -2,6 +2,8 @@ import {wasmGlobalNumber, wasmGlobalWord, wasmMemory, wasmNumber} from './startu
 import assert from 'node:assert/strict';
 import {test} from 'node:test';
 import {open, run} from '../../src/sdk/index.ts';
+import {imageState} from '../../src/sdk/image.ts';
+import {openUserspace, startUserspace} from '../../src/sdk/userspace.ts';
 import {readCompiler,assemble} from './support.ts';
 
 const compiler = await readCompiler();
@@ -116,4 +118,36 @@ syscall`);
   const at=wasmNumber(e, 'strings',2)>>>0;new Uint8Array(wasmMemory(e).buffer,at,2).set([120,0]);
   new DataView(wasmMemory(e).buffer).setUint32(wasmGlobalNumber(e, 'lengths'),1,true);
   assert.throws(()=>wasmNumber(e, 'run',1,0,2,0n,0n),WebAssembly.RuntimeError);
+});
+
+test('a rejected launch releases its reader once and leaves the Image reusable', async () => {
+  const fixture = await assemble('mov $60,%eax; mov $37,%edi; syscall');
+  const image = (await open(compiler))(fixture.bytes);
+  const state = imageState(image);
+  assert(state?.learning?.owner);
+  const owner = state.learning.owner;
+  let releases = 0;
+  state.learning = {
+    ...state.learning,
+    owner(cap) {
+      const reader = owner(cap);
+      return {...reader, release() { releases++; reader.release(); }};
+    },
+  };
+  const silent = () => assert.fail('unexpected output');
+  await assert.rejects(run(image, silent, {files: []}), /input namespace/);
+  assert.equal(releases, 1);
+  assert.equal(await run(image, silent), 37);
+  assert.equal(releases, 2);
+});
+
+test('ordinary and userspace launches each require their own Image identity', async () => {
+  const fixture = await assemble('mov $60,%eax; mov $37,%edi; syscall');
+  const ordinary = (await open(compiler))(fixture.bytes);
+  const external = (await openUserspace(compiler))(fixture.bytes);
+  assert.equal(imageState(external), undefined);
+  await assert.rejects(run(external, () => assert.fail('unexpected output')), TypeError);
+  await assert.rejects(startUserspace({...external}), /owned userspace image/);
+  await assert.rejects(startUserspace({...ordinary, profile: 'userspace'}), /owned userspace image/);
+  assert.equal(await run(ordinary, () => assert.fail('unexpected output')), 37);
 });

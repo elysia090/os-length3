@@ -1,119 +1,25 @@
 //! Certified straight-line register entry with a precise exit. A resident prefix
 //! uses the same decode and register effects as the ordinary CPU, rather than
 //! serializing the same records and compiling one Wasm body per operation.
-use super::carry::{CarrySource, CarryWord};
+
 use crate::{
-    cpu::{CF, Cpu},
+    cpu::{Cpu, effect::RegisterEffect},
     learning::RuleRecord,
     memory::{EXECUTE, Memory},
     region::{Exit, ExitKind, Operation, Target},
     rule::{Work, decode_for_entry},
-    x86::{Address, Alu, Instruction, Operand, Register, Width},
+    x86::{Address, Instruction, Operand, Width},
 };
 
-#[derive(Clone, Copy)]
-enum Source {
-    Register(Register),
-    Immediate(u64),
-}
-impl Source {
-    fn from(src: Operand) -> Option<Self> {
-        match src {
-            Operand::Register(r) => Some(Self::Register(r)),
-            Operand::Immediate(v) => Some(Self::Immediate(v)),
-            Operand::Memory(_) => None,
-        }
-    }
-    fn read(self, cpu: &Cpu, width: Width) -> u64 {
-        match self {
-            Self::Register(r) => cpu.read(r, width),
-            Self::Immediate(v) => v & width.mask(),
-        }
-    }
-}
-
-#[derive(Clone, Copy)]
-enum Op {
-    Nop,
-    Carry(bool),
-    Move(Width, Register, Source),
-    Rip(Width, Register, i32),
-    Alu(Alu, Width, Register, Source),
-}
-impl Op {
-    fn lower(ins: Instruction) -> Option<Self> {
-        match ins {
-            Instruction::Nop => Some(Self::Nop),
-            Instruction::Carry(on) => Some(Self::Carry(on)),
-            Instruction::Mov(w, Operand::Register(r), src) =>
-                Some(Self::Move(w, r, Source::from(src)?)),
-            Instruction::Lea(w, r, Address { rip: true, base: None, index: None, narrow: false, displacement, .. }) =>
-                Some(Self::Rip(w, r, displacement)),
-            Instruction::Alu(op, w, Operand::Register(r), src) =>
-                Some(Self::Alu(op, w, r, Source::from(src)?)),
-            _ => None,
-        }
-    }
-    /// Materialize the operands for the last real operation of a verified run.
-    /// No intermediate register state or flags are visible within this grant.
-    fn advance_alu(cpu: &mut Cpu, op: Alu, w: Width, dst: Register, src: Source, count: u32) {
-        // CMP/TEST never write either operand. AND/OR are idempotent, and
-        // their flags depend only on the final result.
-        if matches!(op, Alu::Compare | Alu::Test | Alu::And | Alu::Or) {
-            return;
-        }
-
-        let a = cpu.read(dst, w);
-        // Both operands were decoded at the same width. Two different slices
-        // of the same register can only be its disjoint high and low bytes.
-        let same = matches!(src, Source::Register(r) if r == dst);
-        let n = u64::from(count);
-        let before = match (op, same) {
-            (Alu::Add | Alu::Inc, true) => a.checked_shl(count).unwrap_or(0),
-            (Alu::Sub | Alu::Dec | Alu::Xor, true) => 0,
-            (Alu::Add | Alu::Inc, false) => a.wrapping_add(src.read(cpu, w).wrapping_mul(n)),
-            (Alu::Sub | Alu::Dec, false) => a.wrapping_sub(src.read(cpu, w).wrapping_mul(n)),
-            (Alu::Xor, false) => if count & 1 != 0 { a ^ src.read(cpu, w) } else { a },
-            (Alu::Neg, _) => if count & 1 != 0 { a.wrapping_neg() } else { a },
-            (Alu::Not, _) => if count & 1 != 0 { !a } else { a },
-            (Alu::Adc | Alu::Sbb, _) => {
-                let source = if same { CarrySource::Destination } else { CarrySource::Invariant(src.read(cpu, w)) };
-                let word = CarryWord::read(a, cpu.flags).advance(op, w, source, count);
-                cpu.flags = word.flags(cpu.flags);
-                word.value
-            }
-            (Alu::Compare | Alu::Test | Alu::And | Alu::Or, _) => unreachable!(),
-        };
-        cpu.write(dst, w, before);
-    }
-
-    #[cold]
-    #[inline(never)]
-    fn run_repeated(self, cpu: &mut Cpu, next: u64, count: u32) {
-        debug_assert!(count > 1);
-        if let Self::Alu(op, w, dst, src) = self {
-            Self::advance_alu(cpu, op, w, dst, src, count - 1);
-        }
-        // MOV's source is invariant: either the same slice, a different
-        // register, or the other byte of the same register. The last write
-        // also performs the required dword zero extension. A RIP-relative
-        // address uses the last instruction's real next PC.
-        self.run(cpu, next);
-    }
-
-    fn run(self, cpu: &mut Cpu, next: u64) {
-        match self {
-            Self::Nop => (),
-            Self::Carry(on) => cpu.flags = (cpu.flags & !CF) | u64::from(on),
-            Self::Move(w, r, src) => cpu.write(r, w, src.read(cpu, w)),
-            Self::Rip(w, r, disp) => cpu.write(r, w, next.wrapping_add_signed(i64::from(disp))),
-            Self::Alu(op, w, r, src) => {
-                let result = cpu.arithmetic(op, w, cpu.read(r, w), src.read(cpu, w));
-                if !matches!(op, Alu::Compare | Alu::Test) {
-                    cpu.write(r, w, result);
-                }
-            }
-        }
+// Only effects with no change of control and an exact repetition law
+// can be grouped on this straight-line prefix.
+fn lower(ins: Instruction) -> Option<RegisterEffect> {
+    let effect = RegisterEffect::from_decoded(ins)?;
+    match effect {
+        RegisterEffect::Address(_, _, Address { rip: true, base: None, index: None, narrow: false, .. })
+        | RegisterEffect::Nop | RegisterEffect::Carry(_)
+        | RegisterEffect::Arithmetic(..) | RegisterEffect::Move(..) => Some(effect),
+        _ => None,
     }
 }
 
@@ -123,7 +29,7 @@ struct Run {
     at: u16,
     width: u8,
     count: u16,
-    op: Option<Op>,
+    op: Option<RegisterEffect>,
 }
 
 /// The first two instructions already match. Grow a completely verified
@@ -195,7 +101,7 @@ impl Prefix {
             if matches!(record.rule.instruction, Instruction::Syscall) {
                 break (pc, next, Some(record), false);
             }
-            let op = Op::lower(record.rule.instruction);
+            let op = lower(record.rule.instruction);
             if op.is_none() {
                 if !allow_open || runs.is_empty() {
                     break (pc, at, None, false);
@@ -319,11 +225,7 @@ impl Prefix {
             let count = (u32::from(run.count) - first_skip).min(left);
             let width = u64::from(run.width);
             let next = pc + width * u64::from(count);
-            if count == 1 {
-                op.run(cpu, next);
-            } else {
-                op.run_repeated(cpu, next, count);
-            }
+            op.apply_run(cpu, next, count);
             pc = next;
             left -= count;
             if left == 0 { break; }

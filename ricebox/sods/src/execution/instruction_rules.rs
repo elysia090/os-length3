@@ -1,5 +1,5 @@
-//! Byte-prefix rule interning. Fetch occurs only when the decoder or a previously
-//! known rule requires a byte. Partial failures never become shared authorities.
+//! Refill only when a rule or decoder requests the next byte. The owner
+//! chooses the contiguous prefix. Only consumed bytes enter a placement.
 use crate::{
     cache::ByteSource,
     inline::InlineBuf,
@@ -14,6 +14,12 @@ pub struct Rule {
     pub flags: u8,
 }
 impl Rule {
+    /// Host, repeat and system operations require a fresh dispatch boundary.
+    #[inline]
+    pub(crate) fn can_chain(&self) -> bool {
+        !matches!(self.instruction, Instruction::System(_) | Instruction::Syscall | Instruction::String { .. })
+    }
+
     /// Imported rules derive dispatch hints from the checked semantic record,
     /// never from external flag bits. The private byte format is unchanged.
     pub fn new(instruction: Instruction, length: u8) -> Self {
@@ -70,11 +76,10 @@ impl BranchEdges {
 /// permission faults retain the exact byte address, including second pages.
 pub struct Fetch<'a> {
     memory: &'a Memory,
-    tail: &'a [u8],
-    // Number of leading bytes authorized by the first *resident* window.
-    // Unknown/external and starts crossing that window use the checked index.
+    pub(crate) mode: x86::Mode,
+    // Bytes available from the owner vs. bytes consumed by the decoder.
+    available: usize,
     first_window: usize,
-    next_source: ByteSource,
     pc: u64,
     bytes: [u8; 15],
     sources: [ByteSource; 15],
@@ -86,9 +91,9 @@ impl<'a> Fetch<'a> {
     fn new(memory: &'a Memory, pc: u64, work: &'a mut Work) -> Self {
         Self {
             memory,
-            tail: &[],
+            mode: x86::Mode::User,
+            available: 0,
             first_window: 0,
-            next_source:ByteSource{frame:0,offset:0,mapping:0},
             pc,
             bytes: [0; 15],
             sources: [ByteSource {
@@ -107,16 +112,12 @@ impl<'a> Fetch<'a> {
             return Err(DecodeError::TooLong);
         }
         if self.cursor == self.length {
-            let (byte, source) = if let Some((&v, rest)) = self.tail.split_first() {
-                let src = self.next_source;
-                self.tail = rest;
-                self.next_source.offset += 1;
-                (v, src)
+            if self.length == self.available {
+                self.refill()?;
             } else {
-                self.refill()?
-            };
-            self.bytes[self.length] = byte;
-            self.sources[self.length] = source;
+                let src = self.sources[self.length - 1];
+                self.sources[self.length] = ByteSource { offset: src.offset + 1, ..src };
+            }
             self.length += 1;
             self.work.fetched += 1;
         }
@@ -125,19 +126,21 @@ impl<'a> Fetch<'a> {
         Ok(value)
     }
     #[inline(never)]
-    fn refill(&mut self) -> Result<(u8, ByteSource), DecodeError> {
-        let address = self.pc.checked_add(self.cursor as u64).ok_or(DecodeError::Unsupported)?;
-        if let Some((page, src)) = self.memory.fetch_slice(address).map_err(DecodeError::Fault)? {
-            if self.length == 0 {
-                self.first_window = page.len();
-            }
-            let (&v, rest) = page.split_first().expect("nonempty admitted resident page");
-            self.tail = rest;
-            self.next_source = ByteSource { offset: src.offset + 1, ..src };
-            Ok((v, src))
-        } else {
-            self.memory.fetch(address).map_err(DecodeError::Fault)
+    fn refill(&mut self) -> Result<(), DecodeError> {
+        let address = self.pc.checked_add(self.length as u64).ok_or(DecodeError::Unsupported)?;
+        let dst = &mut self.bytes[self.length..];
+        let (src, n) = self.memory.fetch_prefix(address, dst).map_err(DecodeError::Fault)?;
+        if n == 0 || n > dst.len() || usize::from(src.offset) + n > crate::memory::PAGE
+            || address.checked_add(n as u64 - 1).is_none()
+        {
+            return Err(DecodeError::Unsupported);
         }
+        if self.length == 0 {
+            self.first_window = n;
+        }
+        self.sources[self.length] = src;
+        self.available += n;
+        Ok(())
     }
     #[inline]
     pub(crate) fn u32_le(&mut self) -> Result<u32, DecodeError> {
@@ -200,6 +203,7 @@ impl Fetch<'_> {
     }
 }
 pub struct RuleStore {
+    pub(crate) mode: x86::Mode,
     root: [u32; 256],
     nodes: InlineBuf<Node, 64>,
     many_edges: Vec<BranchEdges>,
@@ -210,6 +214,7 @@ pub struct RuleStore {
 impl Default for RuleStore {
     fn default() -> Self {
         Self {
+            mode: x86::Mode::User,
             root: [0; 256], nodes: Default::default(), many_edges: Vec::new(), rules: Default::default(),
             #[cfg(any(target_arch = "wasm32", test))]
             locally_decoded: Default::default(),
@@ -349,6 +354,7 @@ impl RuleStore {
         work: &mut Work,
     ) -> Result<Resolved, DecodeError> {
         let mut read = Fetch::new(memory, pc, work);
+        read.mode = self.mode;
         let first = read.byte()?;
         let mut parent = 0;
         let mut id = self.root[usize::from(first)];

@@ -21,6 +21,55 @@ syscall`);
   assert.equal(r.run(100).exit, 37);
 });
 
+test('integer updates agree with Linux on defined flags and untouched bytes', async () => {
+  const ops = ['add', 'adc', 'sub', 'sbb', 'cmp', 'and', 'or', 'xor', 'test', 'inc', 'dec', 'neg', 'not'];
+  let code = 'lea answer(%rip),%rsi\nmov $4,%ecx\nmov $1,%edx\n';
+  let count = 0;
+  for (const [suffix, reg, src, bits] of [
+    ['b', '%ah', '%dl', 8], ['w', '%ax', '%dx', 16],
+    ['l', '%eax', '%edx', 32], ['q', '%rax', '%rdx', 64],
+  ] as const) {
+    const sign = 1n << BigInt(bits - 1);
+    for (const op of ops) {
+      const binary = !['inc', 'dec', 'neg', 'not'].includes(op);
+      const mask = ['and', 'or', 'xor', 'test'].includes(op) ? 0x8c5 : 0x8d5;
+      for (const carry of ['stc', 'clc']) {
+        for (const dst of [reg, '-13(%rsi,%rcx,4)']) {
+          for (const v of [0n, 15n, sign - 1n, sign, 2n * sign - 1n]) {
+            // AH lives in bits 8..15. Fill all surrounding bytes independently.
+            const shift = dst === '%ah' ? 8n : 0n;
+            const input = (0x123456789abcdef0n & ~((2n * sign - 1n) << shift)) | (v << shift);
+            code += `mov $0x${input.toString(16)},%rax
+mov %rax,3(%rsi)
+cmp $5,%ecx
+${carry}
+${op}${suffix} ${binary ? src + ',' : ''}${dst}
+pushfq
+pop %rbx
+and $${mask},%ebx
+mov %rax,11(%rsi)
+mov %ebx,19(%rsi)
+add $24,%rsi
+`;
+            count++;
+          }
+        }
+      }
+    }
+  }
+  await equivalent(code + `
+mov $1,%eax
+mov $1,%edi
+lea answer(%rip),%rsi
+mov $${count * 24},%edx
+syscall
+mov $60,%eax
+mov $37,%edi
+syscall
+.bss
+answer: .skip ${count * 24}`, [1, 257, 65537]);
+});
+
 test('REX.B accumulator exchange and 16-bit stack operations match native', async () => {
   const input = await assemble(`mov $0x1122334455667788,%rax
 mov $0x8877665544332211,%r8
@@ -114,6 +163,23 @@ mov $60,%eax
 mov $37,%edi
 syscall`;
   await equivalent(code, [1, 8192]);
+});
+
+test('indexed shifts and double shifts preserve adjacent bytes and defined flags', async () => {
+  for (const op of ['shlw $1,', 'shrl $1,', 'sarq $1,', 'shldl $1,%edx,', 'shrdq $1,%rdx,']) {
+    await equivalent(`
+      sub $32,%rsp
+      mov $0x81f2d3c4b5a697e8,%rax
+      mov %rax,3(%rsp)
+      mov $0x123456789abcdef1,%rdx
+      mov $4,%ecx
+      ${op}-13(%rsp,%rcx,4)
+      pushfq
+      pop %rbx
+      and $0x8c5,%ebx
+      mov 3(%rsp),%rax
+      ${report16}`, [1, 5, 8192]);
+  }
 });
 
 test('sign extension, conditional selection, multiply and divide match native', async () => {

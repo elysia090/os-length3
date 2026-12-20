@@ -315,5 +315,5 @@ pub(super) fn module(shape: Shape, ops: &[Operation], payload: &[Operation], ste
     b.local(cursor.left);
     b.op(0x6b);
     b.op(0x0b);
-    Some(Plan::module_bytes(b,false,false,false,true))
+    Some(Plan::module_bytes(b, Default::default(), Default::default(), true))
 }

@@ -94,7 +94,9 @@ async function check(kind: 'quartic' | 'counter32' | 'cyclic') {
     for (const [i, id] of ids.entries()) assert.equal(state.gpr[id], expected.readBigUInt64LE(8 * i), names[i]);
     assert.equal(state.rflags & flagMask, expected.readBigUInt64LE(8 * ids.length) & flagMask);
   };
-  for (let phase = 0; phase < length; phase++) {
+  // Linked-only owners still exercise the Wasm emitter. Entry-enabled
+  // owners must cover the same cuts without compiling the backedge.
+  for (const checked of [false, true]) for (let phase = 0; phase < length; phase++) {
     const native = await nativeCut(init, payload, count, complete, phase);
     assert.equal(native.native.status, 37);
     const copied: Buffer[] = [];
@@ -103,7 +105,7 @@ async function check(kind: 'quartic' | 'counter32' | 'cyclic') {
       copied.push(Buffer.from(data));
       return data.length;
     });
-    owner.enableEntry();
+    if (checked) owner.enableEntry();
     owner.linkedEntries();
     let hot: Uint8Array | undefined;
     for (let i = 0; owner.executionUnits() < BigInt(goal); i++) {
@@ -116,14 +118,19 @@ async function check(kind: 'quartic' | 'counter32' | 'cyclic') {
     }
     assert.equal(owner.context().pc, cutoffPC);
     assert.equal(owner.context().gpr[1], count);
-    assert.ok(hot, 'the countdown was compiled');
-    if (kind === 'cyclic') {
-      const {operations} = instructions(hot);
-      assert.ok(!operations.some(o => o.op === 0x56), 'cyclic D has no sparse certificate');
-      assert.ok(operations.some(o => o.op === 0x4b), 'the exact matrix powers remain available');
+    if (checked) {
+      assert.equal(hot, undefined);
     } else {
-      assert.ok(complete > cutoff(hot), 'the requested laps take the emitted closed prefix');
+      assert.ok(hot, 'the countdown was compiled');
+      if (kind === 'cyclic') {
+        const {operations} = instructions(hot);
+        assert.ok(!operations.some(o => o.op === 0x56), 'cyclic D has no sparse certificate');
+        assert.ok(operations.some(o => o.op === 0x4b), 'the exact matrix powers remain available');
+      } else {
+        assert.ok(complete > cutoff(hot), 'the requested laps take the emitted closed prefix');
+      }
     }
+    const entry = owner.entryWork().retired;
     const before = owner.work();
     assert.equal(owner.run(complete * length + phase).code, 0);
     compare(owner, native.native.stdout, fixture.symbols.get('L' + phase));
@@ -131,7 +138,10 @@ async function check(kind: 'quartic' | 'counter32' | 'cyclic') {
     assert.equal(owner.run(length - phase).code, 0);
     compare(owner, fixture.native.stdout, fixture.symbols.get('done'));
     const after = owner.work();
-    for (const key of ['retired', 'tier1Retired', 'units'] as const) {
+    const paid = BigInt((complete + 1) * length);
+    assert.equal(after.tier1Retired - before.tier1Retired, checked ? 0n : paid);
+    assert.equal(owner.entryWork().retired - entry, checked ? paid : 0n);
+    for (const key of ['retired', 'units'] as const) {
       assert.equal(after[key] - before[key], BigInt((complete + 1) * length), key);
     }
     for (const key of ['regionBuilds', 'regionBindings'] as const) {

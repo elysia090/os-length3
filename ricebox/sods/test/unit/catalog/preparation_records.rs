@@ -23,7 +23,7 @@ fn every_instruction_tag_roundtrips_all_fields() {
         scale: 3,
         displacement: -12345,
         rip: false,
-        fs: true,
+        segment: crate::x86::Segment::Fs,
         narrow: true,
     };
     let x = Operand::Register(r);
@@ -75,7 +75,7 @@ fn every_instruction_tag_roundtrips_all_fields() {
             width: Width::Dword,
             repeat: 0xf2,
             narrow: true,
-            fs: true,
+            segment: crate::x86::Segment::Fs,
         },
         Instruction::Leave(Width::Word),
         Instruction::PushFlags(Width::Word),
@@ -335,7 +335,7 @@ fn shared_operand_codec_preserves_canonical_bytes_and_prefix_rejection() {
         scale: 3,
         displacement: -12345,
         rip: false,
-        fs: true,
+        segment: crate::x86::Segment::Fs,
         narrow: true,
     };
     let instruction = Instruction::Mov(Width::Qword, Operand::Register(register), Operand::Memory(address));
@@ -352,7 +352,7 @@ fn shared_operand_codec_preserves_canonical_bytes_and_prefix_rejection() {
         let mut reader = Reader { bytes: &canonical[..end], at: 0 };
         assert_eq!(Instruction::get(&mut reader), None, "accepted prefix {end}");
     }
-    for (at, invalid) in [(0, 255), (4, 2), (5, 3), (6, 2), (7, 16), (9, 16), (10, 4), (15, 2), (16, 2), (17, 2)] {
+    for (at, invalid) in [(0, 255), (4, 2), (5, 3), (6, 2), (7, 16), (9, 16), (10, 4), (15, 2), (16, 3), (17, 2)] {
         let mut damaged = canonical;
         damaged[at] = invalid;
         let mut reader = Reader { bytes: &damaged, at: 0 };

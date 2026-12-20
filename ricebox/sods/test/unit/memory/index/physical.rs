@@ -104,10 +104,7 @@ fn shared_geometry_never_replaces_a_mapping_or_an_instruction_byte() {
     assert_eq!(
         seen,
         (400..)
-            .zip(ordered.map(|b| ByteSource {
-                mapping: b.frame,
-                ..b
-            }))
+            .zip(ordered)
             .collect::<Vec<_>>()
     );
     s.write(4, 6, 1);

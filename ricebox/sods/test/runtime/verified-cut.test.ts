@@ -4,8 +4,15 @@ import assert from 'node:assert/strict';
 import {test} from 'node:test';
 import {openDirect} from '../../src/sdk/index.ts';
 import {bootDirect} from './branch-dag/direct-owner.ts';
-import {assemble, module} from './support.ts';
+import {assemble, module, runNative} from './support.ts';
 import {captureDirect, wasmMemory, wasmNumber, wasmWord} from './startup-observation.ts';
+
+async function prefixOutput(code: string) {
+  const native = await runNative(code);
+  assert.ifError(native.error);
+  assert.equal(native.status, 37);
+  return native.stdout;
+}
 
 const setup = (counter: bigint) => [
   'nop', 'movabs $0x76543210fffffff9,%r8', `movabs $${counter},%rcx`, 'stc',
@@ -49,11 +56,8 @@ test('checked affine cut keeps the first funded exit and state at every split', 
       const pre = owner.context();
       assert.equal(pre.pc, pcAt(0));
       assert.equal(owner.run(q).code, 0);
-      const native = await assemble(prefix(n, q));
-      assert.ifError(native.native.error);
-      assert.equal(native.native.status, 37);
+      const out = await prefixOutput(prefix(n, q));
       const result = owner.context();
-      const out = native.native.stdout;
       assert.equal(result.pc, pcAt(q));
       assert.equal(u64(result.gpr[8]!), out.readBigUInt64LE());
       assert.equal(u64(result.gpr[1]!), out.readBigUInt64LE(8));
@@ -253,13 +257,11 @@ test('mixed immediate ADD/SUB encodings use the same checked path at every paid 
     assert.equal(owner.run(4).code, 0);
     const before = owner.context();
     assert.equal(before.pc, pcs[0]);
-    const oracle = await assemble([...setup(counter),
+    const expected = await prefixOutput([...setup(counter),
       ...Array.from({length: Math.floor(funded / lap)}, () => [...ops, 'jnz 1f', '1:']).flat(),
       ...ops.slice(0, funded % lap), ...report].join('\n'));
-    assert.ifError(oracle.native.error);
-    assert.equal(oracle.native.status, 37);
     assert.equal(owner.run(funded).code, 0);
-    const actual = owner.context(), expected = oracle.native.stdout;
+    const actual = owner.context();
     assert.equal(actual.pc, funded === 3 * lap ? finish : pcs[funded % lap]);
     assert.equal(u64(actual.gpr[8]!), expected.readBigUInt64LE());
     assert.equal(u64(actual.gpr[1]!), expected.readBigUInt64LE(8));
@@ -321,18 +323,16 @@ test('one checked polynomial cut finds the first real guard and publishes every 
           // Preserve the real flag consumer without making the oracle repeat.
           return op.startsWith('j') ? [op.split(' ')[0] + ' 1f','1:'] : [op];
         }).flat();
-        const oracle = await assemble([...start.slice(0,-1),...unrolled(q),...results].join('\n'));
-        assert.ifError(oracle.native.error);
-        assert.equal(oracle.native.status, 37);
+        const oracle = await prefixOutput([...start.slice(0,-1),...unrolled(q),...results].join('\n'));
         assert.equal(owner.run(q).code, 0);
         const actual = owner.context();
         assert.equal(actual.pc, q === terminal ? finish : pcs[q % lap], `first cut ${q} of ${terminal}`);
         for (const [i, r] of [8,9,10,11,1].entries()) {
-          assert.equal(u64(actual.gpr[r]!), oracle.native.stdout.readBigUInt64LE(8*i));
+          assert.equal(u64(actual.gpr[r]!), oracle.readBigUInt64LE(8*i));
         }
         // Native IMUL defines only CF and OF at that immediate cut.
         const flagMask = q % lap === 2 ? 0x801n : 0x8d5n;
-        assert.equal(actual.rflags & flagMask, oracle.native.stdout.readBigUInt64LE(40) & flagMask);
+        assert.equal(actual.rflags & flagMask, oracle.readBigUInt64LE(40) & flagMask);
         assert.equal(wasmWord(e, 'sods_work', 48), BigInt(q));
         assert.equal(wasmWord(e, 'sods_work', 50), 0n);
         assert.equal(owner.run(terminal-q).code, 0);
@@ -437,15 +437,13 @@ test('one symbolic carrier proves a coupled lap and its live rank-zero observer'
           const op=ops[i%ops.length]!;
           return op.startsWith('j') ? [op.split(' ')[0]+' 1f','1:'] : [op];
         }).flat();
-        const oracle=await assemble([...setup.slice(0,-1),...executed,...result].map(rename).join('\n'));
-        assert.ifError(oracle.native.error);
-        assert.equal(oracle.native.status,37);
+        const oracle = await prefixOutput([...setup.slice(0,-1),...executed,...result].map(rename).join('\n'));
         const projected = regs.map(i=>u64(live.gpr[i]!));
         for (const [index, value] of projected.entries()) {
-          assert.equal(value,oracle.native.stdout.readBigUInt64LE(8*index));
+          assert.equal(value,oracle.readBigUInt64LE(8*index));
         }
         const flags=live.rflags & 0x8d5n;
-        assert.equal(flags,oracle.native.stdout.readBigUInt64LE(32) & 0x8d5n);
+        assert.equal(flags,oracle.readBigUInt64LE(32) & 0x8d5n);
         const key=incoming+':'+q;
         const view=[...projected,flags,live.pc-base,owner.work().retired];
         if (permuted) assert.deepEqual(view,originalView.get(key));
@@ -499,9 +497,7 @@ test('ordered checked edges keep the actual successor at every paid restart', as
       // consumes the original flags, but its target and fallthrough coincide.
       const prefix = path.slice(0,q).flatMap(i=>ops[i]!.startsWith('j')
         ? [ops[i]!.split(' ')[0]+' 1f','1:'] : [ops[i]!]);
-      const oracle = await assemble([...start.slice(0,-1),...prefix,...report].join('\n'));
-      assert.ifError(oracle.native.error);
-      assert.equal(oracle.native.status,37);
+      const oracle = await prefixOutput([...start.slice(0,-1),...prefix,...report].join('\n'));
       const stdout: Buffer[] = [];
       const owner = bootDirect(module, fixture.bytes, (fd, bytes)=>{
         assert.equal(fd,1);
@@ -516,9 +512,9 @@ test('ordered checked edges keep the actual successor at every paid restart', as
       const state=owner.context();
       assert.equal(state.pc,at(q), 'exact paid successor at '+q+' of '+path.length);
       for (const [i,r] of [8,9,11,12].entries()) {
-        assert.equal(u64(state.gpr[r]!),oracle.native.stdout.readBigUInt64LE(8*i));
+        assert.equal(u64(state.gpr[r]!),oracle.readBigUInt64LE(8*i));
       }
-      assert.equal(state.rflags & 0x8d5n,oracle.native.stdout.readBigUInt64LE(32) & 0x8d5n);
+      assert.equal(state.rflags & 0x8d5n,oracle.readBigUInt64LE(32) & 0x8d5n);
       assert.equal(owner.work().retired,BigInt(start.length+q));
       assert.equal(wasmWord(e,'sods_work',48),BigInt(q));
       assert.equal(wasmWord(e,'sods_work',49),departures(q));
@@ -632,9 +628,7 @@ test('one checked order observer handles both moving words at every cut', async 
         const op=steps[i%steps.length]!;
         return op.startsWith('j')?[op.split(' ')[0]+' 1f','1:']:[op];
       }).flat();
-      const oracle=await assemble([...start.slice(0,-1),...prefix,...orderedReport].join('\n'));
-      assert.ifError(oracle.native.error);
-      assert.equal(oracle.native.status,37);
+      const oracle = await prefixOutput([...start.slice(0,-1),...prefix,...orderedReport].join('\n'));
       const stdout:Buffer[]=[];
       const owner=bootDirect(module,image.bytes,(fd,bytes)=>{
         assert.equal(fd,1); stdout.push(Buffer.from(bytes)); return bytes.length;
@@ -647,9 +641,9 @@ test('one checked order observer handles both moving words at every cut', async 
       const live=owner.context();
       assert.equal(live.pc,q===terminal?end:image.symbols.get('h'+(q%steps.length)));
       for(const [i,r] of [8,9,13,1].entries()) {
-        assert.equal(u64(live.gpr[r]!),oracle.native.stdout.readBigUInt64LE(i*8));
+        assert.equal(u64(live.gpr[r]!),oracle.readBigUInt64LE(i*8));
       }
-      assert.equal(live.rflags&0x8d5n,oracle.native.stdout.readBigUInt64LE(32)&0x8d5n);
+      assert.equal(live.rflags&0x8d5n,oracle.readBigUInt64LE(32)&0x8d5n);
       assert.equal(owner.work().retired,BigInt(start.length+q));
       assert.equal(wasmWord(e,'sods_work',48),BigInt(q));
       assert.equal(wasmWord(e,'sods_work',49),BigInt(q===terminal));
@@ -747,9 +741,7 @@ test('opposite returning arms use one weighted paid prefix and exact flags', asy
     for(let q=0;q<=terminal;++q) {
       const nativePrefix=path.slice(0,q).flatMap(i=>steps[i]!.startsWith('j')
         ?[steps[i]!.split(' ')[0]+' 1f','1:']:[steps[i]!]);
-      const oracle=await assemble([...start.slice(0,-1),...nativePrefix,...weightReport].join('\n'));
-      assert.ifError(oracle.native.error);
-      assert.equal(oracle.native.status,37);
+      const oracle = await prefixOutput([...start.slice(0,-1),...nativePrefix,...weightReport].join('\n'));
       const stdout:Buffer[]=[];
       const owner=bootDirect(module,image.bytes,(fd,bytes)=>{
         assert.equal(fd,1);stdout.push(Buffer.from(bytes));return bytes.length;
@@ -762,9 +754,9 @@ test('opposite returning arms use one weighted paid prefix and exact flags', asy
       const live=owner.context();
       assert.equal(live.pc,image.symbols.get(q===terminal?'done':'h'+path[q]));
       for(const [i,r] of [8,9,13,14,1].entries()) {
-        assert.equal(u64(live.gpr[r]!),oracle.native.stdout.readBigUInt64LE(8*i));
+        assert.equal(u64(live.gpr[r]!),oracle.readBigUInt64LE(8*i));
       }
-      assert.equal(live.rflags&0x8d5n,oracle.native.stdout.readBigUInt64LE(40)&0x8d5n);
+      assert.equal(live.rflags&0x8d5n,oracle.readBigUInt64LE(40)&0x8d5n);
       assert.equal(owner.work().retired,BigInt(start.length+q));
       assert.equal(wasmWord(e,'sods_work',48),BigInt(q));
       assert.equal(wasmWord(e,'sods_work',49),wantedDepartures(q));
@@ -825,4 +817,234 @@ test('a million alternating weighted laps do not redispatch at each join', async
     assert.equal(owner.run(100).exit,37);
     assert.deepEqual(Buffer.concat(stdout),image.native.stdout);
   }
+});
+
+test('an affine guard skips a million laps while the unobserved register doubles', async t => {
+  const watch = captureDirect(t);
+  const laps = 1_048_889;
+  let target = 0n;
+  for (let j = 0; j < laps; j++) target = u64(5n * target + 1n);
+  const start = ['nop', 'xor %r8d,%r8d', 'mov $1,%r9d', `movabs $${target},%r12`, 'jmp head'];
+  const body = ['imul $5,%r8,%r8', 'add $1,%r8', 'add %r9,%r9', 'cmp %r12,%r8', 'jne head'];
+  const report = ['pushfq', 'push %r9', 'push %r8', 'mov %rsp,%rsi',
+    'mov $24,%edx', 'mov $1,%edi', 'mov $1,%eax', 'syscall', 'mov $37,%edi', 'mov $60,%eax', 'syscall'];
+  const image = await assemble([...start, 'head:', ...body, 'done:', ...report].join('\n'));
+  assert.equal(image.native.status, 37);
+  assert.equal(image.native.stdout.readBigUInt64LE(0), target);
+  assert.equal(image.native.stdout.readBigUInt64LE(8), 0n);
+  const total = laps * body.length;
+  for (const split of [0, 1, 63, 641, total-6, total-1, total]) {
+    const chunks: Buffer[] = [];
+    const owner = bootDirect(module, image.bytes, (_, b) => { chunks.push(Buffer.from(b)); return b.length; });
+    owner.enableEntry();
+    owner.linkedEntries();
+    const e = watch.owner();
+    assert.equal(owner.run(start.length).code, 0);
+    assert.equal(owner.context().pc, image.symbols.get('head'));
+    assert.equal(owner.run(split).code, 0);
+    assert.equal(wasmWord(e, 'sods_work', 48), BigInt(split));
+    assert.equal(owner.run(total-split).code, 0);
+    assert.equal(owner.context().pc, image.symbols.get('done'));
+    assert.equal(wasmWord(e, 'sods_work', 48), BigInt(total));
+    assert.equal(wasmWord(e, 'sods_work', 49), 1n);
+    assert.equal(wasmWord(e, 'sods_work', 9), 0n);
+    assert.equal(owner.run(100).exit, 37);
+    assert.deepEqual(Buffer.concat(chunks), image.native.stdout);
+  }
+});
+
+test('one checked lap covers mixed widths, repeated runs, products, LEA and signed flags', async t => {
+  const watch = captureDirect(t);
+  const report = [
+    'pushfq', 'push %rcx', 'push %r11', 'push %r10', 'push %r9', 'push %r8',
+    'mov %rsp,%rsi', 'mov $48,%edx', 'mov $1,%edi', 'mov $1,%eax', 'syscall',
+    'mov $37,%edi', 'mov $60,%eax', 'syscall',
+  ];
+  const cases = [
+    // Reading the destination at 64 bits after crossing zero at 32 bits
+    // forces a real lap at the truncation, then allows another jump.
+    {laps: 8193, body: ['inc %r8d','add %r8,%r9','dec %ecx','jnz head']},
+    {laps: 8193, body: ['lea 1(%r8,%r8,4),%r8', 'add %r9,%r9', 'nop', 'dec %ecx','test %ecx,%ecx','jne head']},
+    {laps: 8193, body: ['mov %r8,%r11','imul %r8,%r11','imul %r8,%r11','add %r11,%r10',
+      'inc %r8','dec %rcx','jnz head']},
+    {laps: 8193, body: ['add %r8,%r9', 'sub $1,%ecx', 'jns head'], count: 8192},
+    {laps: 8193, body: ['add %r8,%r9', 'dec %ecx', 'jg head']},
+    {laps: 8193, body: ['sub $1,%ecx', 'test %ecx,%ecx', 'jg head']},
+    {laps: 129, body: [...Array<string>(257).fill('add $3,%r10d'), 'add %r9,%r9', 'dec %rcx', 'jnz head']},
+  ];
+  for (const {laps, body, count} of cases) {
+    const start = ['nop', 'mov $-7,%r8', 'mov $3,%r9', 'mov $0,%r10', 'mov $9,%r11',
+      'mov $' + (count ?? laps) + ',%ecx', 'jmp head'];
+    const image = await assemble([...start, 'head:', ...body, 'done:', ...report].join('\n'));
+    assert.equal(image.native.status, 37);
+    const total = laps * body.length;
+    for (const split of [0, 1, body.length-1, 7*body.length+1, total-1, total]) {
+      const chunks: Buffer[] = [];
+      const owner = bootDirect(module, image.bytes, (_, b) => { chunks.push(Buffer.from(b)); return b.length; });
+      owner.enableEntry();
+      owner.linkedEntries();
+      const e = watch.owner();
+      assert.equal(owner.run(start.length).code, 0);
+      assert.equal(owner.context().pc, image.symbols.get('head'));
+      assert.equal(owner.run(split).code, 0);
+      assert.equal(wasmWord(e, 'sods_work', 48), BigInt(split));
+      assert.equal(owner.run(total-split).code, 0);
+      assert.equal(owner.context().pc, image.symbols.get('done'));
+      assert.equal(wasmWord(e, 'sods_work', 48), BigInt(total));
+      assert.equal(wasmWord(e, 'sods_work', 49), 1n);
+      assert.equal(owner.run(100).exit, 37);
+      assert.deepEqual(Buffer.concat(chunks), image.native.stdout);
+    }
+  }
+});
+
+test('a loop-invariant multiplier is read again on reentry to the same checked code', async t => {
+  const watch = captureDirect(t);
+  const laps = 131073;
+  const start = ['nop', 'mov $3,%r8', 'mov $5,%r12', 'mov $2,%r9d', 'mov $' + laps + ',%ecx', 'jmp head'];
+  const body = ['imul %r12,%r8', 'inc %r8', 'dec %ecx', 'jne head'];
+  const reset = ['dec %r9d', 'jz done', 'mov $9,%r12', 'mov $' + laps + ',%ecx', 'jmp head'];
+  const report = ['push %r8', 'mov %rsp,%rsi', 'mov $8,%edx', 'mov $1,%edi', 'mov $1,%eax',
+    'syscall', 'mov $37,%edi', 'mov $60,%eax', 'syscall'];
+  const image = await assemble([...start, 'head:', ...body, 'reset:', ...reset, 'done:', ...report].join('\n'));
+  assert.equal(image.native.status, 37);
+  const chunks: Buffer[] = [];
+  const owner = bootDirect(module, image.bytes, (_, b) => { chunks.push(Buffer.from(b)); return b.length; });
+  owner.enableEntry();
+  owner.linkedEntries();
+  const e = watch.owner();
+  const total = laps * body.length;
+  for (const [pass, prologue] of [start, reset].entries()) {
+    assert.equal(owner.run(prologue.length).code, 0);
+    assert.equal(owner.context().pc, image.symbols.get('head'));
+    assert.equal(owner.run(total).code, 0);
+    assert.equal(owner.context().pc, image.symbols.get('reset'));
+    assert.equal(wasmWord(e, 'sods_work', 48), BigInt((pass+1)*total));
+    assert.equal(wasmWord(e, 'sods_work', 49), BigInt(pass+1));
+  }
+  assert.equal(owner.run(100).exit, 37);
+  assert.deepEqual(Buffer.concat(chunks), image.native.stdout);
+});
+
+test('one scheduled interval covers the remaining coupled recurrence with either counter width', async t => {
+  const watch = captureDirect(t);
+  const run = await openDirect(module);
+  for (const counter of ['ecx', 'rcx']) {
+    const fixture = await assemble([
+      'mov $1,%rax', 'mov $2,%rbx', 'mov $3,%rdx', 'mov $4,%r8', 'mov $42000000,%ecx',
+      'head:', 'add %rbx,%rax', 'add %rdx,%rbx', 'add %r8,%rdx', 'add %rax,%r8',
+      'dec %' + counter, 'jnz head', ...report,
+    ].join('\n'));
+    assert.equal(fixture.native.status, 37);
+    const output: Buffer[] = [];
+    assert.equal(await run(fixture.bytes, (fd, bytes) => {
+      assert.equal(fd, 1);
+      output.push(Buffer.from(bytes));
+      return bytes.length;
+    }), 37);
+    assert.deepEqual(Buffer.concat(output), fixture.native.stdout);
+    const e = watch.owner();
+    assert.equal(wasmWord(e, 'sods_work', 48), 252_000_000n);
+    assert.ok(wasmWord(e, 'sods_work', 47) <= 2n, 'initial grant and remaining interval');
+    assert.equal(wasmWord(e, 'sods_work', 9), 0n);
+  }
+});
+
+test('a scheduling hint does not spend work or override the next explicit cut', async () => {
+  const fixture = await assemble(image(1003n));
+  assert.equal(fixture.native.status, 37);
+  const make = () => {
+    const owner = bootDirect(module, fixture.bytes, () => assert.fail('unfunded output'));
+    owner.enableEntry();
+    owner.linkedEntries();
+    assert.equal(owner.run(8).code, 0);
+    return owner;
+  };
+  const whole = make();
+  const split = make();
+  let remaining = 4 * 1002;
+  for (const budget of [0, 819, 23, 1408, 635]) {
+    const before = split.context();
+    const work = split.work();
+    assert.equal(split.nextGrant(), remaining);
+    assert.deepEqual(split.context(), before);
+    assert.deepEqual(split.work(), work);
+    assert.equal(split.run(budget).code, 0);
+    remaining -= budget;
+    assert.equal(split.executionUnits(), 4016n - BigInt(remaining));
+  }
+  assert.equal(whole.run(4008).code, 0);
+  assert.equal(split.run(remaining).code, 0);
+  assert.equal(split.context().pc, fixture.symbols.get('end'));
+  assert.deepEqual(split.context(), whole.context());
+  assert.equal(split.executionUnits(), whole.executionUnits());
+});
+
+test('quadratic order offers the exact boundary from each interior PC', async t => {
+  const watch = captureDirect(t);
+  const n = 1_048_889;
+  const initial = ['nop', 'xor %r8d,%r8d', 'xor %r9d,%r9d', `movabs $${n*n},%r13`, `mov $${n+11},%ecx`, 'jmp head'];
+  const body = ['inc %r8', 'mov %r8,%r9', 'imul %r8,%r9', 'cmp %r13,%r9', 'jae done', 'dec %rcx', 'jnz head'];
+  const f = await assemble([...initial, 'head:', ...body, 'done:', ...orderedReport].join('\n'));
+  assert.ifError(f.native.error);
+  assert.equal(f.native.status, 37);
+  assert.equal(f.native.stdout.readBigUInt64LE(), BigInt(n));
+  assert.equal(f.native.stdout.readBigUInt64LE(8), BigInt(n)**2n);
+  const units = n*body.length-2;
+  for (let i = 0; i < body.length; i++) {
+    const output: Buffer[] = [];
+    const owner = bootDirect(module, f.bytes, (_, b) => { output.push(Buffer.from(b)); return b.length; });
+    owner.enableEntry();
+    owner.linkedEntries();
+    const first = body.length+i;
+    assert.equal(owner.run(initial.length).code, 0);
+    assert.equal(owner.run(first).code, 0);
+    const state = owner.context();
+    assert.equal(owner.nextGrant(), units-first);
+    assert.deepEqual(owner.context(), state);
+    assert.equal(owner.run(units-first-1).code, 0);
+    assert.equal(owner.context().rflags & 0x8d5n, f.native.stdout.readBigUInt64LE(32) & 0x8d5n);
+    assert.equal(wasmWord(watch.owner(), 'sods_work', 49), 0n);
+    assert.equal(owner.run(1).code, 0);
+    assert.equal(owner.context().pc, f.symbols.get('done'));
+    assert.equal(owner.executionUnits(), BigInt(initial.length+units));
+    assert.equal(wasmWord(watch.owner(), 'sods_work', 48), BigInt(units));
+    assert.equal(wasmWord(watch.owner(), 'sods_work', 49), 1n);
+    assert.equal(owner.run(40).exit, 37);
+    assert.deepEqual(Buffer.concat(output), f.native.stdout);
+    owner.discard();
+  }
+});
+
+test('a checked prefix survives hidden drift but never a changed guard input', async t => {
+  const watch = captureDirect(t);
+  const n = 20_003;
+  const init = ['nop', 'xor %r9d,%r9d', 'mov $2,%r13d'];
+  const enter = ['mov $5,%r8d', `mov $${n},%ecx`, 'jmp head'];
+  const body = ['imul $3,%r8,%r8', 'inc %r9', 'cmp $2,%r8', 'jb done', 'dec %rcx', 'jnz head'];
+  const change = ['xor %r8d,%r8d', `mov $${n},%ecx`, 'jmp head'];
+  const f = await assemble([...init, 'restart:', ...enter, 'head:', ...body,
+    'dec %r13d', 'jnz restart', ...change, 'done:', ...orderedReport].join('\n'));
+  assert.ifError(f.native.error);
+  assert.equal(f.native.status, 37);
+  const output: Buffer[] = [];
+  const owner = bootDirect(module, f.bytes, (_, b) => { output.push(Buffer.from(b)); return b.length; });
+  owner.enableEntry();
+  owner.linkedEntries();
+  const units = n*body.length;
+  assert.equal(owner.run(init.length+enter.length).code, 0);
+  for (let pass = 1; pass <= 2; pass++) {
+    assert.equal(owner.context().pc, f.symbols.get('head'));
+    assert.equal(owner.nextGrant(), pass === 1 ? 0 : units);
+    assert.equal(owner.run(units).code, 0);
+    assert.equal(owner.context().gpr[9], BigInt(pass*n));
+    assert.equal(owner.run(2+(pass === 1 ? enter : change).length).code, 0);
+  }
+  assert.equal(owner.context().pc, f.symbols.get('head'));
+  assert.equal(owner.nextGrant(), 0);
+  assert.equal(owner.run(4).code, 0);
+  assert.equal(owner.context().pc, f.symbols.get('done'));
+  assert.equal(wasmWord(watch.owner(), 'sods_work', 48), BigInt(2*units+4));
+  assert.equal(owner.run(40).exit, 37);
+  assert.deepEqual(Buffer.concat(output), f.native.stdout);
 });

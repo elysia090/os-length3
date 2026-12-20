@@ -31,3 +31,14 @@ test('rejected generation keeps its CompileError, releases the raw request and u
   hook.mock.restore();const b=raw(image,module,1);assert.equal(await b.resume(),37);
   assert.equal(image.work.compiled,1);assert.equal(image.work.links,1);
 });
+
+test('a raw owner accepts one resume and stays closed after its terminal callback', async () => {
+  const image = translate(guest.bytes);
+  const owner = raw(image, await image.module(), 1);
+  const first = owner.resume();
+  await assert.rejects(owner.resume(), {message: 'process cannot resume'});
+  assert.equal(await first, 37);
+  await assert.rejects(owner.resume(), {message: 'process cannot resume'});
+  assert.equal(image.work.links, 1);
+  for (const slot of owner.hooks) assert.equal(owner.root.__indirect_function_table.get(slot), null);
+});

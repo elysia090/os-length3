@@ -1,49 +1,69 @@
-//! Certify two reconverging paid arms by their shared transfer, not by an
-//! instruction spelling. One arm skips a forward interval of the witnessed
-//! trace. Unproved joins remain ordinary observed departures.
+//! The cost of n laps is length*n minus the work omitted at proved joins.
+//! Without a join the saving is zero. Admission and restoration are shared.
+use super::{
+    Cpu, Form, ONE, ObservedForm, RegisterEffect, Step, Symbols,
+    orbit::{Guard, Orbit},
+    order_clock,
+};
 
-use super::{ARITHMETIC, Cpu, CutRefusal, EntryDecode, Form, ObservedForm, Observer,
-    ONE, PrefixPlan, RegisterEffect, Relation, Step, Symbols, Window, order_clock};
-
-pub(super) struct Weighted {
+pub(super) struct Discount {
     pub(super) fork: u32,
     pub(super) join: u32,
     pub(super) join_pc: u64,
     pub(super) delta: [u64; 16],
-    choice: Relation,
+    choice: Guard,
 }
 
-impl Weighted {
+impl Discount {
     pub(super) fn verify(
-        trace: &[EntryDecode], steps: &[Step], claims: &[(u32, ObservedForm)], long: &[Form; 16],
+        steps: &[Step],
+        claims: &[(u32, ObservedForm)],
+        long: &Symbols,
+        orbit: &mut Orbit,
+        state: &[u64; 16],
     ) -> Option<Self> {
-        let [(fork, choice @ ObservedForm::Order(test, operands)), (tail, terminal)] = claims else {
+        let [(fork, choice), (tail, terminal)] = claims else {
             return None;
         };
-        if *tail as usize + 1 != steps.len() { return None; }
-        let choose = &steps[*fork as usize];
-        let RegisterEffect::Branch { displacement, .. } = choose.effect else { return None; };
-        if choose.next != choose.continuing { return None; }
-        let join_pc = Cpu::branch_destination(choose.next, displacement);
-        let join = trace.binary_search_by_key(&join_pc, EntryDecode::pc).ok()?;
-        if join <= *fork as usize + 1 { return None; }
-
-        // The prefix is common; the short arm resumes at the witnessed
-        // join. All data and flag transfers are interpreted by Symbols.
-        let mut short = Symbols::new(true);
-        for (i, step) in steps.iter().enumerate() {
-            if i <= *fork as usize || i >= join { short.apply(step.effect)?; }
-        }
-        if short.killed_flags != ARITHMETIC { return None; }
         let latch = steps.last()?;
-        let RegisterEffect::Branch { cc, displacement } = latch.effect else { return None; };
-        let taken = Cpu::branch_destination(latch.next, displacement) == latch.continuing;
-        // It is the same terminal observation on either arm, including the
-        // real producing operands. No second hidden latch is allowed.
-        if &short.departure(cc, taken)? != terminal { return None; }
+        if *tail != latch.ordinal || long.narrow != 0 {
+            return None;
+        }
+        let choose = &steps[steps.binary_search_by_key(fork, |s| s.ordinal).ok()?];
+        let RegisterEffect::Branch { displacement, .. } = choose.effect else {
+            return None;
+        };
+        let join_pc = Cpu::branch_destination(choose.end(), displacement);
+        let join = steps[steps.binary_search_by_key(&join_pc, |s| s.pc).ok()?].ordinal;
+        if join <= *fork + 1 {
+            return None;
+        }
+        let slot = orbit.guards.iter().position(|g| g.position == *fork)?;
+        if !orbit.guards[slot].counted(orbit) {
+            return None;
+        }
 
+        let mut short = Symbols::new(steps, state);
+        let mut assumptions = Vec::new();
+        for step in steps {
+            if step.ordinal <= *fork || step.ordinal >= join {
+                short.apply(step, &mut assumptions)?;
+            }
+        }
+        let RegisterEffect::Branch { cc: Some(cc), .. } = latch.effect else {
+            return None;
+        };
+        if !assumptions.is_empty()
+            || short.narrow != long.narrow
+            || short.killed_flags != long.killed_flags
+            || &short.departure(cc, true)? != terminal
+        {
+            return None;
+        }
+
+        short.restore_constants();
         let mut delta = [0u64; 16];
-        for ((out, shorter), longer) in delta.iter_mut().zip(&short.forms).zip(long) {
+        for ((out, shorter), longer) in delta.iter_mut().zip(&short.forms).zip(&long.forms) {
             let mut difference = shorter.clone();
             difference.update(longer, true);
             *out = difference.constant()?;
@@ -53,87 +73,70 @@ impl Weighted {
             f.add(ONE, delta[i]);
             f
         });
-        if !choice.unchanged_by(&shift) || !terminal.unchanged_by(&shift) { return None; }
-        // One translation commutation implies it for every nonnegative
-        // multiple. The actual orbit is T^n(s) + H(n) * delta.
-        for (form, d) in long.iter().zip(delta) {
+        if !choice.unchanged_by(&shift) || !terminal.unchanged_by(&shift) {
+            return None;
+        }
+        for (form, d) in long.forms.iter().zip(delta) {
             let mut expected = form.clone();
             expected.add(ONE, d);
-            if form.after(&shift)? != expected { return None; }
+            if form.after(&shift)? != expected {
+                return None;
+            }
         }
-        let choice = Relation::verify(*test, [operands[0].clone(), operands[1].clone()], long)?;
-        Some(Self { fork: *fork, join: join as u32, join_pc, delta, choice })
-    }
-
-    pub(super) fn prefix(
-        &self, latch: &Observer, state: &[u64; 16], long: u32, budget: u32,
-    ) -> Result<PrefixPlan, CutRefusal> {
-        let long = u64::from(long);
-        let gap = u64::from(self.join - self.fork - 1);
-        let funded = u64::from(budget);
-        let upper = funded / (long - gap);
-        // In particular, don't evaluate any slopes for an unpaid lap.
-        if upper == 0 {
-            return Ok(PrefixPlan { paid: budget, skipped_paid: 0, skipped_laps: 0,
-                skipped_short_laps: 0, leaves: false });
-        }
-        let mut evaluate = |form: &Form| form.value(state);
-        let counts = Counts::for_entry(&self.choice, upper, &mut evaluate);
-        let paid = |n| long*n - gap*counts.short(n);
-        let complete = last_funded(funded / long, upper, funded, paid);
-        let terminal = if complete == 0 { None } else {
-            let window = Window { lo: 0, hi: complete-1 };
-            window.checked_rank(latch.first(window, &mut evaluate))?
-        };
-        let keep = terminal.map_or(complete, |n| n+1);
-        let skipped_laps = keep.saturating_sub(1);
-        let skipped_short_laps = counts.short(skipped_laps);
-        let skipped_paid = u32::try_from(long*skipped_laps - gap*skipped_short_laps)
-            .map_err(|_| CutRefusal::Meaning)?;
-        let paid = if terminal.is_some() { u32::try_from(paid(keep)).map_err(|_| CutRefusal::Meaning)? }
-            else { budget };
-        if skipped_paid > paid || paid > budget { return Err(CutRefusal::Meaning); }
-        Ok(PrefixPlan { paid, skipped_paid, skipped_laps, skipped_short_laps, leaves: terminal.is_some() })
+        Some(Self { fork: *fork, join, join_pc, delta, choice: orbit.guards.remove(slot) })
     }
 }
 
+#[derive(Default)]
+pub(super) struct Counts {
+    pub(super) first: bool,
+    pub(super) lhs: [u64; 2],
+    pub(super) rhs: [u64; 2],
+    pub(super) want_less: bool,
+}
+
+pub(super) struct Price {
+    length: u64,
+    gap: u64,
+    counts: Counts,
+}
+
+impl Price {
+    pub(super) fn new(length: u32, budget: u32, arm: Option<&Discount>, orbit: &Orbit, x: &[u64]) -> Self {
+        let gap = arm.map_or(0, |a| a.join - a.fork - 1);
+        let bound = budget / (length - gap);
+        let counts = arm.map_or_else(Counts::default, |a| a.choice.counts(orbit, x, bound.into()));
+        Self { length: length.into(), gap: gap.into(), counts }
+    }
+
+    pub(super) fn short(&self, n: u64) -> u64 {
+        if self.gap == 0 || n == 0 {
+            return 0;
+        }
+        let c = &self.counts;
+        u64::from(c.first) + order_clock::count(c.lhs, c.rhs, n - 1, c.want_less)
+    }
+
+    pub(super) fn paid(&self, n: u64) -> u64 {
+        self.length * n - self.gap * self.short(n)
+    }
+
+    pub(super) fn complete(&self, budget: u32) -> u64 {
+        let b = u64::from(budget);
+        last_funded(b / self.length, b / (self.length - self.gap), b, |n| self.paid(n))
+    }
+}
 /// C(n) is strictly increasing: each complete lap pays either L or L-gap.
 fn last_funded(mut lo: u64, mut hi: u64, budget: u64, paid: impl Fn(u64) -> u64) -> u64 {
     while lo < hi {
-        let probe = lo + (hi-lo).div_ceil(2);
-        if paid(probe) <= budget { lo = probe; }
-        else { hi = probe-1; }
+        let probe = lo + (hi - lo).div_ceil(2);
+        if paid(probe) <= budget {
+            lo = probe;
+        } else {
+            hi = probe - 1;
+        }
     }
     lo
-}
-
-struct Counts {
-    origin: u64,
-    first: u64,
-    lhs: [u64; 2],
-    rhs: [u64; 2],
-    want_less: bool,
-}
-impl Counts {
-    fn for_entry(relation: &Relation, bound: u64, evaluate: &mut impl FnMut(&Form) -> u64) -> Self {
-        let origin = relation.lhs.series.origin.max(relation.rhs.series.origin);
-        let first = u64::from(origin != 0
-            && relation.test.order(evaluate(&relation.lhs.initial), evaluate(&relation.rhs.initial)));
-        let (lhs, rhs) = if bound > origin {
-            let mut word = |row: &super::ObservationRow| {
-                let initial = row.series.coefficient(0, origin, evaluate);
-                let slope = if bound > origin+1 { row.series.coefficient(1, origin, evaluate) } else { 0 };
-                [initial, slope]
-            };
-            relation.test.words(word(&relation.lhs), word(&relation.rhs))
-        } else { ([0;2], [0;2]) };
-        Self { origin, first, lhs, rhs, want_less: relation.test.want_less }
-    }
-
-    fn short(&self, n: u64) -> u64 {
-        if n == 0 { return 0; }
-        self.first + order_clock::count(self.lhs, self.rhs, n.saturating_sub(self.origin), self.want_less)
-    }
 }
 
 #[cfg(test)]
@@ -145,10 +148,10 @@ mod tests {
         for long in 2..=9u64 {
             for gap in 1..long {
                 for mask in 0..=31u64 {
-                    let paid = |n| long*n - gap*(0..n).filter(|&k| mask & (1 << (k%5)) != 0).count() as u64;
+                    let paid = |n| long * n - gap * (0..n).filter(|&k| mask & (1 << (k % 5)) != 0).count() as u64;
                     for budget in 0..=70 {
-                        let found = last_funded(budget/long, budget/(long-gap), budget, paid);
-                        assert_eq!(found, (0..=budget).take_while(|&n| paid(n)<=budget).last().unwrap());
+                        let found = last_funded(budget / long, budget / (long - gap), budget, paid);
+                        assert_eq!(found, (0..=budget).take_while(|&n| paid(n) <= budget).last().unwrap());
                     }
                 }
             }

@@ -217,3 +217,53 @@ test('loss of the scheduler owner before link refuses the grant even with the sa
   assert.deepEqual([traffic.read.length,traffic.write.length],[reads,writes]);
   ready.discard();
 });
+
+test('a refused second operand never materializes the first mapped access', async () => {
+  const {instantiate} = await import('../../src/sdk/engine.ts');
+  const module = await WebAssembly.compile(compiler);
+  for (const [op, width, mode] of [
+    ['addq $1,(%rsi)', 8n, 'write'],
+    ['cmpxchgq %r8,(%rsi)', 8n, 'write'],
+    ['btsq $1,(%rsi)', 8n, 'write'],
+    ['call *(%rsi)', 8n, 'write'],
+    ['pushw (%rsi)', 2n, 'write'],
+    ['popq (%rsp)', 8n, 'write'],
+    ['rep movsb', 1n, 'write'],
+    ['repe cmpsb', 1n, 'read'],
+  ] as const) {
+    const f = await assemble(`lea cell(%rip),%rsi
+lea dest(%rip),%rdi
+mov $1,%ecx
+sub $16,%rsp
+attempt: ${op}
+.data
+cell: .quad 7
+dest: .quad 0`, false, false);
+    const {space,entry,stack,traffic} = mappedSpace(f.bytes);
+    const cpu = instantiate(module, () => assert.fail('unexpected I/O'));
+    const probes: Parameters<MappedSpace['permits']>[] = [];
+    cpu.mapped({...space, permits(at,n,access) {
+      probes.push([at,n,access]);
+      return probes.length === 1 && space.permits(at,n,access);
+    }}, entry, stack, () => {});
+    try {
+      assert.equal(cpu.run(4).code, 0, op);
+      const before = cpu.context();
+      const stop = cpu.run(1);
+      assert.equal(stop.code, 2, op);
+      assert.equal(stop.pc, f.symbols.get('attempt'));
+      assert.deepEqual(cpu.context(), before, op);
+      const sp = stack - 16n, cell = f.symbols.get('cell')!;
+      const first = op.startsWith('pop') ? sp : cell;
+      const second = op.startsWith('pop') ? sp + width
+        : op.startsWith('call') || op.startsWith('push') ? sp - width
+        : op.startsWith('rep') ? f.symbols.get('dest')! : cell;
+      assert.deepEqual(probes, [[first,width,'read'],[second,width,mode]], op);
+      assert.equal(stop.fault, second);
+      assert.deepEqual([traffic.read,traffic.write], [[],[]], op);
+      assert.deepEqual([cpu.work().units,cpu.work().retired], [5n,4n], op);
+    } finally {
+      cpu.discard();
+    }
+  }
+});

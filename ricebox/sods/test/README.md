@@ -23,6 +23,78 @@ example: it compares real output with Linux, checks that only the loop
 header is replaced, and rejects a compilation that finishes after its
 request is stale.
 
+## Instruction cuts, memory and I/O
+
+[Eight small programs](runtime/algorithm-io.test.ts) use one contract.
+Each loads records, stores one word per record, writes the result on fd 1
+and a final marker on fd 2, then exits with 37. The cases cover a polynomial,
+three periodic phases, capped 2-adic valuation, shift with POPCNT, variable
+lap prices, subtractive GCD, quoted bytes with escapes and a Gray counter.
+Independent results and native Linux check the arithmetic and streams.
+
+An ordinary one-unit run records each PC, architectural state, memory prefix
+and output callback. The entry-enabled owner must agree at every instruction,
+at irregular grants including zero and at a whole grant. The public SDK
+must deliver the same ordered callbacks. With externally owned memory the
+same kernels also check exact data ranges in order, one-shot calls, short
+transfers, EOF, output error and denial of the second load or store.
+POPCNT has extra width, flag, memory and invalid-prefix tests.
+
+```sh
+make compiler
+SODS_WASM="$PWD/compiler.wasm" node --test test/runtime/algorithm-io.test.ts test/runtime/verified-cut.test.ts
+```
+
+The [runtime suite](runtime/wasm.test.ts) includes the eight programs.
+`make check` runs the [checked loop tests](runtime/verified-cut.test.ts),
+including live scheduling hints, the long coupled recurrence, every entry
+position of a quadratic threshold and re-entry with changed register values.
+[Checked-cut tests](../src/execution/runtime/checked_cut.rs) also exercise
+both subtraction arms at every start, rebind the read-only operands and
+compare masked order with the real instruction flags.
+[Memory tests](unit/machine.rs) use grants of one as the reference for
+larger grants split at every boundary on local pages and translated RAM.
+They check ordered overlap, partial REP retirement, interrupt deadlines,
+page-table aliases and the first inaccessible scan element. They also
+compare a data-dependent branch and join, a three-word alternating copy,
+a staged backward copy, a repeated fill and two-source comparisons.
+A rejected stream must stop at the first unsupported operation and
+become eligible again when its code changes. [Graph tests](unit/compiler/region.rs)
+exercise out-of-order splits, successor replacement and epoch reuse.
+[Scalar tests](unit/memory/scalar.rs) cover translation collisions,
+permission changes, remaps and overlapping executable aliases. They
+compare individual notifications with an interval store and check the
+number of lines visited. [Index tests](unit/memory/index.rs) fill the
+clock with recent hits, repeatedly bind overlapping plans and remove
+dependencies from either ring by mapping or physical writes. They also pin
+all but one slot and exercise sparse mapping IDs. [Machine tests](unit/machine.rs) distinguish permission probes from
+committed fetches and check page boundaries and changed versions.
+The [overlap tests](unit/memory/repeated.rs) vary direction, group size,
+element size and alias distance against a direct read/write reference.
+
+The [orbit tests](../src/verifieder/polynomial/orbit/tests.rs) count ranks
+actually walked for fixed bits, separated windows, projected cycles and
+repeated queries. The [order tests](../src/verifieder/polynomial/orbit/prefix.rs)
+check each skipped rank by modular addition across signed and unsigned wraps.
+A fixed difference rules out `x < x-1` when the word stays away from zero.
+A rotating difference still exercises the exact walk and cycle detector.
+
+## Machine and proof checks
+
+- [Machine tests](runtime/machine.test.ts) check the handoff, grant splits,
+  serial bytes and process isolation without external images. One guest
+  builds its own tables and crosses from protected entry to a 64-bit
+  user syscall and a protection fault. The same test checks the UART
+  and saved exception frame at two grant sizes. [Rust tests](unit/machine.rs)
+  cover paging, exception entry, timers, privilege changes and graph capacity.
+- [Debian installer](debian/README.md) authenticates the stock kernel and
+  initramfs, then drives the same public SDK. Run `make diagnose-debian
+  DEBIAN_INPUTS=/path/to/inputs` for the short handoff test. Run
+  `make check-debian DEBIAN_INPUTS=/path/to/inputs` for PID 1, two real
+  shells and a child exit status over COM1. Both use explicit local inputs.
+- `make check-proof` builds the [single-file Lean model](../proof/DyadicRoots.lean)
+  and executes the [semantic and arithmetic checks](proof.lean).
+
 ## Distribution witnesses
 
 The first product witnesses are the **unchanged** BusyBox and Bash from
@@ -159,8 +231,12 @@ source-level interface. Launch, region preparation, and warm-up are outside
 the timed interval. Each trial measures exactly 240,000,000 guest
 retirements after a 6,000,000-retirement warm-up. The loop contains four
 dependent 64-bit ADDs, DEC32 or DEC64, and JNZ. At the end the guest writes
-live register values and flags; the harness checks stdout and exit 37
-against native Linux.
+live register values and flags. The harness checks stdout and exit 37
+against native Linux. The entry and compiled retirement counters are
+reported separately and must cover the entire measured grant.
+[Backend tests](runtime/register-loop/newton.test.ts) exercise the emitted
+code with linked-only owners and the checked tape with entry-enabled owners.
+The timing table below describes the earlier compiler revision.
 
 ```sh
 export NODE_DISABLE_COMPILE_CACHE=1

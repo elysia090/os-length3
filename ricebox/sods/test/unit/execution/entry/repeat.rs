@@ -1,4 +1,5 @@
 use super::*;
+use crate::{cpu::{CF, effect::RegisterValue as Source}, x86::{Alu, Register}};
 
 #[test]
 fn periodic_byte_scan_stops_at_first_bad_or_partial_instruction() {
@@ -148,11 +149,11 @@ fn repeated_alu_matches_scalar_registers_and_flags_across_grant_cuts() {
                         _ => Source::Immediate(b),
                     },
                 };
-                let op = Op::Alu(alu, w, r, src);
+                let op = RegisterEffect::Arithmetic(alu, w, r, src);
                 let mut reference = cpu.clone();
                 for count in [2, 3, 4, w.bits(), w.bits() + 1, w.bits() + 2, w.bits() + 3, 127, 255, 1023] {
-                    for _ in 0..count { op.run(&mut reference, 0); }
-                    op.run_repeated(&mut cpu, 2 * u64::from(count), count);
+                    for _ in 0..count { op.apply(&mut reference, 0); }
+                    op.apply_run(&mut cpu, 2 * u64::from(count), count);
                     assert_eq!(cpu, reference, "{w:?} {alu:?} {i} {count}");
                 }
             }
@@ -181,7 +182,7 @@ fn adc_resumes_inside_one_verified_run_and_rechecks_bytes() {
     let mut reference = cpu.clone();
     for grant in [1, 3, 251, 1245] {
         for _ in 0..grant {
-            prefix.runs[0].op.unwrap().run(&mut reference, 0);
+            prefix.runs[0].op.unwrap().apply(&mut reference, 0);
             reference.pc += 2;
         }
         assert_eq!(prefix.run(&mut cpu, &memory, grant), Some(grant));
@@ -212,12 +213,12 @@ fn repeated_register_moves_preserve_each_architectural_slice() {
             actual.registers[3] = 0xfedc_ba98_7654_3210;
             actual.flags |= crate::cpu::ARITHMETIC;
             let mut expected = actual.clone();
-            let mov = Op::Move(w, dst, Source::Register(src));
+            let mov = RegisterEffect::Move(w, dst, Source::Register(src));
             for count in [2, 3, 17, 256] {
                 for _ in 0..count {
-                    mov.run(&mut expected, 0);
+                    mov.apply(&mut expected, 0);
                 }
-                mov.run_repeated(&mut actual, 2 * u64::from(count), count);
+                mov.apply_run(&mut actual, 2 * u64::from(count), count);
                 assert_eq!(actual, expected, "{w:?} {src:?} to {dst:?}, count {count}");
             }
         }

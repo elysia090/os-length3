@@ -1,19 +1,21 @@
 # Sods
 
-Sods runs x86-64 Linux programs in WebAssembly. Each launch creates a
-process that owns its guest CPU, memory, files, and current instruction.
+Sods runs x86 instructions in WebAssembly. Start from an ELF, an
+externally managed task or a Linux kernel. Each launch owns a CPU,
+memory and a work counter. The same engine can retire an instruction
+directly or use generated code while all its dependencies remain valid.
 
-1. Load the ELF into the process and set its initial instruction pointer and stack.
-2. Execute guest instructions in Rust or as generated Wasm. Both update the
-   same process, and generated code is usable only while its byte and
-   mapping dependencies still match.
-3. Return control at a syscall that needs the host, a requested stop, or
-   process exit. The host handles I/O and compilation, not x86 dispatch.
+Choose the [owner of OS effects](src/ownership.md) at launch.
 
-The userspace package supports a declared subset of static ELF64 and
-self-relocating static PIE. Unsupported instructions and system calls stop
-explicitly. Running a userspace program does not establish full Linux boot
-or dynamic-linker support.
+| Input | Who handles Linux calls? | Entry |
+|---|---|---|
+| Supported static ELF64 or static PIE | The embedded process | `createElfRunner` or `runImage` |
+| Delegated userspace | TSLinux or another explicit OS | `sods/userspace` |
+| x86-64 bzImage and optional initramfs | The guest kernel | `startMachine` |
+
+A grant pays for the work actually performed. Memory authority, fault
+handling and instruction retirement remain in the engine. A failure
+never selects a second OS or execution engine.
 
 ## Run a program
 
@@ -55,6 +57,39 @@ installation, import from `sods` rather than `./src/index.mjs`.
   `instantiate` and `run(budget)` interface. Use it when the caller owns
   the stop and resume policy, not as the default SDK entry.
 
+## Run a kernel
+
+`startMachine` implements part of a single-CPU PC. It takes a relocatable
+Linux boot protocol 2.12+ image, optional initrd, command line and RAM size.
+It leaves the first instruction pending. The [Debian installer test](test/debian/README.md)
+checks the unmodified kernel and initramfs through two shell prompts,
+PID 1 and a child process over COM1. To inspect a shorter prefix, supply
+a finite grant as below.
+
+```js
+import {startMachine} from 'sods';
+
+const cpu = await startMachine(compiler, {image, initrd, commandLine, ramBytes: 512 << 20});
+try {
+  const end = 2500000n;
+  while (cpu.work().units < end) {
+    const stop = cpu.run(Number(end - cpu.work().units));
+    for (let byte; (byte = cpu.transmit()) !== undefined;) onSerialByte(byte);
+    if (stop.code === 6) await cpu.compilePending();
+    else if (stop.code !== 0) break;
+  }
+  console.log(cpu.mode(), cpu.context().pc, cpu.work().retired);
+} finally {
+  cpu.discard();
+}
+```
+
+The caller supplies the Wasm bytes, input bytes, command string and
+`onSerialByte`. A full COM1 input buffer makes `receive(byte)` return false.
+Keep that byte until the guest can accept it. `run(0)` consumes no work.
+Code 0 exhausts a grant, 6 requests compilation, 13 indicates a halted
+CPU with no scheduled wakeup. Inspect other stops before resuming.
+
 ## Read the source
 
 In a source checkout, `src/README.md` follows one launch from ELF
@@ -68,14 +103,14 @@ for the same implementations.
 
 ## Verify a change
 
-The [affine observation proof](PROOF.md) describes the
-[Lean proof package](proof/DyadicRoots.lean). It verifies observation admission,
-first events, dyadic root search, and ordered cuts in an abstract interpreter,
-not end-to-end refinement of the deployed x86 compiler, Wasm runtime, or
-Linux ABI. Check the complete package with Lean 4.27.0 from this directory:
+The [derivation and theorem guide](PROOF.md) links a
+[standalone Lean file](proof/DyadicRoots.lean) to the program model.
+Start with `Machine.step` and `Machine.runFast_eq` for the observable
+result. Lean 4.37.0 checks the file alone. The Make target also runs the
+[regression tests](test/proof.lean) with warnings treated as errors.
 
 ```sh
-lake -d proof --no-cache --wfail build
+make check-proof
 ```
 
 The native and SDK regressions are separate:

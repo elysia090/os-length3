@@ -3,6 +3,10 @@ import type {Bytes, ProcessInput} from './contracts.ts';
 import type {DirectoryFactory, PreparationCache} from './learning.ts';
 import type {WorkTotals} from './work.ts';
 import type {UserImage, UserStop} from '../../userspace.d.mts';
+import {workTotals, recordWork, recordCompilation} from './work.ts';
+import {attach, instantiate, STOP} from './engine.ts';
+import {captureInputs} from './input.ts';
+import {learningCache, preparationProfile} from './learning.ts';
 
 export type Admission = Readonly<Record<'inputBytes' | 'elfBytes' | 'ownedElfCopiedBytes' |
   'filePayloadCopiedBytes' | 'declaredBssBytes' | 'composedPageZeroedBytes' | 'frameAllocatedZeroedBytes' |
@@ -20,6 +24,7 @@ export interface FixedProgram {
   wrap(): Bytes;
 }
 interface ImageState {
+  module(): Promise<WebAssembly.Module>;
   work: WorkTotals;
   learning: PreparationCache | undefined;
   fixed: FixedProgram | undefined;
@@ -34,116 +39,170 @@ export interface ProgramImage {
   connect(exports: WebAssembly.Exports): () => Promise<number>;
 }
 
-/** Owned immutable program bytes and a shared root-module compilation. */
-import {workTotals,recordWork,recordCompilation} from './work.ts';
-import {attach,instantiate} from './engine.ts';
-import {captureInputs} from './input.ts';
-import {learningCache,preparationProfile} from './learning.ts';
-const images=new WeakMap<object, ImageState | ExternalProgram>();
-// Parallel builds may share only while both implement this exact contract.
-export function programImage(wire: Bytes | undefined,admission: Admission,source: SourceWork,makeDirectory: DirectoryFactory,origin: ProgramOrigin,fixed?: FixedProgram): ProgramImage {
-  let compiled: Promise<WebAssembly.Module> | undefined;
-  const raw = () => wire??=fixed!.wrap();
-  const work=workTotals(), connected=new WeakSet<WebAssembly.Memory>();
-  const profile=preparationProfile(origin.contract);
-  const learning=profile===undefined ? undefined : learningCache(makeDirectory,profile,origin.templates);
-  const image=Object.freeze({get bytes(){return raw().slice();},work,admission,source,entry:origin.entry,
-    module(){return compiled??=WebAssembly.compile(raw());},
-    connect(rawExports: WebAssembly.Exports) {
-      const exports = rawExports as ProgramExports;
-      if(!exports || !(exports.memory instanceof WebAssembly.Memory) || typeof exports.resume!=='function' || typeof exports.address!=='function')
-        throw new TypeError('expected this Image root exports');
-      if(connected.has(exports.memory))throw new Error('process is already connected');
-      requireSameProgram(exports,origin);
-      const engine=attach(exports,{},learning,()=>recordCompilation(work)), record=recordWork(work,engine);
-      const owner=exports.sods_owner(), table=exports.__indirect_function_table;
-      let pending=false, ended=false, servicing=false;
-      const slots: number[]=[];
-      function finish(){
-        if(ended)return;
-        ended=true;
-        try{engine.collect();record();}finally{
-          engine.releaseLearning();for(const slot of slots)table.set(slot,null);
-        }
-      }
-      const addresses=new WebAssembly.Instance(addressBridge(),{owner:{address:exports.address}});
-      const service=new WebAssembly.Instance(serviceBridge(),{owner:{service(current: bigint,ticket: bigint,pc: bigint,phase: number,left: number){
-        if(ended||servicing||current!==owner||exports.sods_program_check(current,ticket,pc,phase,left)!==1)
-          throw new Error('raw process callback is not current');
-        servicing=true;
-        try{
-          if(phase===1){if(!engine.serviceCatalog())throw new Error('missing catalog request');}
-          else if(phase===2){engine.collect();record();}
-          else if(phase===3)finish();
-          else throw new Error('unknown raw process phase');
-          return 1;
-        }catch(error){finish();throw error;}finally{servicing=false;}
-      }}});
-      for(const fn of [addresses.exports.address,service.exports.service]){
-        const slot=table.grow(1);table.set(slot,fn as Function);slots.push(slot);
-      }
-      if(exports.sods_program_connect(...(slots as [number, number]))!==1){
-        engine.releaseLearning();for(const slot of slots)table.set(slot,null);
-        throw new Error('process is already executing or connected');
-      }
-      connected.add(exports.memory);engine.restoreLearning();exports.sods_root_release();
-      return async function resume() {
-        if(pending||ended||servicing)throw new Error('process cannot resume');
-        if(exports.sods_loop_request()===0n)throw new Error('no prepared cold entry');
-        pending=true;
-        try {
-          if(!await engine.compilePending())throw new Error('cold entry is no longer current');
-          return exports.resume();
-        } catch(error) {
-          // Rust retirement calls the still-installed terminal hook. Clearing
-          // that slot first traps and loses both the request and its cause.
-          try {
-            try { if(!ended)exports.sods_discard(); }
-            finally { finish(); }
-          } catch { /* preserve the original preparation or execution error */ }
-          throw error;
-        } finally {pending=false;}
-      };
-    }});
-  images.set(image,{work,learning,fixed});return image;
-}
-// Both handles belong to one registry. Only the translation handle is legal for
-// ordinary run/connect; the external handle starts a process with a caller-owned namespace.
-const externalProgram=Symbol('external process');
-interface ExternalProgram { [externalProgram]: ProgramImage }
+// Each launch API recognizes only handles it issued for that kind of process.
+const images = new WeakMap<object, ImageState>();
+const externalImages = new WeakMap<UserImage, ImageState>();
+
 export function imageState(image: unknown): ImageState | undefined {
-  const record=images.get(image as object);
-  return record && !Object.hasOwn(record, externalProgram) ? record as ImageState : undefined;
+  if (image !== null && typeof image === 'object') return images.get(image);
 }
+
+/** Owned program bytes and a shared root-module compilation. */
+export function programImage(
+  program: Bytes | FixedProgram, admission: Admission, source: SourceWork,
+  makeDirectory: DirectoryFactory, origin: ProgramOrigin,
+): ProgramImage {
+  const fixed = program instanceof Uint8Array ? undefined : program;
+  let wire: Bytes | undefined;
+  let compiled: Promise<WebAssembly.Module> | undefined;
+  // Fixed launches need a standalone root only for bytes, module or external use.
+  function raw() {
+    return wire ??= program instanceof Uint8Array ? program : program.wrap();
+  }
+  function module() {
+    return compiled ??= WebAssembly.compile(raw());
+  }
+  const work = workTotals();
+  const connected = new WeakSet<WebAssembly.Memory>();
+  const profile = preparationProfile(origin.contract);
+  const learning = profile === undefined ? undefined : learningCache(makeDirectory, profile, origin.templates);
+  const image = Object.freeze({
+    get bytes() { return raw().slice(); },
+    work, admission, source, entry: origin.entry, module, connect,
+  });
+  images.set(image, {module, work, learning, fixed});
+  return image;
+
+  function connect(rawExports: WebAssembly.Exports) {
+    const exports = rawExports as ProgramExports;
+    if (!exports || !(exports.memory instanceof WebAssembly.Memory)
+        || typeof exports.resume !== 'function' || typeof exports.address !== 'function')
+      throw new TypeError('expected this Image root exports');
+    if (connected.has(exports.memory)) throw new Error('process is already connected');
+    requireSameProgram(exports, origin);
+
+    const engine = attach(exports, {}, learning, () => recordCompilation(work));
+    const record = recordWork(work, engine);
+    const owner = exports.sods_owner();
+    const table = exports.__indirect_function_table;
+    let state: 'ready' | 'resuming' | 'servicing' | 'closed' = 'ready';
+    const addresses = new WebAssembly.Instance(addressBridge(), {owner: {address: exports.address}});
+    const callbacks = new WebAssembly.Instance(serviceBridge(), {owner: {service}});
+    const first = table.grow(2);
+    table.set(first, addresses.exports.address as Function);
+    table.set(first + 1, callbacks.exports.service as Function);
+    if (exports.sods_program_connect(first, first + 1) !== 1) {
+      release();
+      throw new Error('process is already executing or connected');
+    }
+    connected.add(exports.memory);
+    engine.restoreLearning();
+    exports.sods_root_release();
+    return resume;
+
+    async function resume() {
+      if (state !== 'ready') throw new Error('process cannot resume');
+      if (exports.sods_loop_request() === 0n) throw new Error('no prepared cold entry');
+      state = 'resuming';
+      try {
+        if (!await engine.compilePending()) throw new Error('cold entry is no longer current');
+        return exports.resume();
+      } catch (error) {
+        // Discard while the terminal hook is still installed.
+        try { discard(); } catch { /* preserve the original error */ }
+        throw error;
+      } finally {
+        if (state === 'resuming') state = 'ready';
+      }
+    }
+
+    function service(current: bigint, ticket: bigint, pc: bigint, phase: number, left: number) {
+      if (state === 'closed' || state === 'servicing' || current !== owner
+          || exports.sods_program_check(current, ticket, pc, phase, left) !== 1)
+        throw new Error('raw process callback is not current');
+      // Rust can call back during resume. A terminal callback closes both.
+      const before = state;
+      state = 'servicing';
+      try {
+        switch (phase) {
+          case 1:
+            if (!engine.serviceCatalog()) throw new Error('missing catalog request');
+            break;
+          case 2:
+            engine.collect();
+            record();
+            break;
+          case 3:
+            finish();
+            break;
+          default:
+            throw new Error('unknown raw process phase');
+        }
+        return 1;
+      } catch (error) {
+        finish();
+        throw error;
+      } finally {
+        if (state === 'servicing') state = before;
+      }
+    }
+
+    function discard() {
+      if (state === 'closed') return;
+      try { exports.sods_discard(); } finally { finish(); }
+    }
+
+    function finish() {
+      if (state === 'closed') return;
+      state = 'closed';
+      try {
+        engine.collect();
+        record();
+      } finally {
+        release();
+      }
+    }
+
+    function release() {
+      engine.releaseLearning();
+      table.set(first, null);
+      table.set(first + 1, null);
+    }
+  }
+}
+
 export function externalImage(program: ProgramImage): UserImage {
-  if (!imageState(program)) throw new TypeError('expected an owned program image');
-  const view=Object.freeze({profile:'userspace',get bytes() { return program.bytes; },
-    work:program.work,module() { return program.module(); }});
-  images.set(view,{[externalProgram]:program});
+  const state = imageState(program);
+  if (!state) throw new TypeError('expected an owned program image');
+  const view = Object.freeze({
+    profile: 'userspace' as const,
+    get bytes() { return program.bytes; },
+    work: state.work, module: state.module,
+  });
+  externalImages.set(view, state);
   return view;
 }
+
 export async function startExternalImage(view: UserImage, options: ProcessInput): Promise<UserStop> {
-  const image=(images.get(view) as ExternalProgram | undefined)?.[externalProgram];
-  if (!image) throw new TypeError('expected an owned userspace image');
-  // Copy a supplied seed now. Its caller may reuse the buffer while the real
-  // program is compiling. The existing launch code still validates argv/env.
+  const state = externalImages.get(view);
+  if (!state) throw new TypeError('expected an owned userspace image');
+  // Capture the seed before compilation yields. Read argv/env elements at start.
   const inputs = captureInputs(options);
-  const state=imageState(image)!;
-  const engine = instantiate(await image.module(), () => {
+  const engine = instantiate(await state.module(), () => {
     throw new Error('the external process owner must receive every syscall');
-  }, {}, state.learning, ()=>recordCompilation(image.work));
+  }, {}, state.learning, ()=>recordCompilation(state.work));
   engine.start(inputs);
   engine.compileEntries();
   engine.externalCalls();
-  const record = recordWork(image.work,engine);
+  const record = recordWork(state.work, engine);
   function next(): UserStop {
     for (;;) {
-      const stop = engine.run(8192);
-      if (stop.code === 0) continue;
+      const stop = engine.run(0xffff_ffff);
+      if (stop.code === STOP.budget) continue;
       record();
-      if (stop.code === 10) return engine.syscall(next);
-      if (stop.code === 1) {engine.releaseLearning();return Object.freeze({kind:'exit',status:stop.exit});}
-      if (stop.code === 6) {
+      if (stop.code === STOP.syscall) return engine.syscall(next);
+      if (stop.code === STOP.exit) {engine.releaseLearning();return Object.freeze({kind:'exit',status:stop.exit});}
+      if (stop.code === STOP.compile) {
         let current = true;
         return Object.freeze({kind:'need-code',pc:stop.pc,async resume() {
           if (!current) throw new Error('compilation request already consumed');

@@ -533,7 +533,7 @@ pub extern "C" fn sods_program_start(argc: u32, envc: u32, size: u32, lo: u64, h
     if !ready {
         return -1;
     }
-    drive(8192, false)
+    drive(u32::MAX, false)
 }
 #[unsafe(no_mangle)]
 pub extern "C" fn sods_program_address(address: u64, length: u64, access: u32) -> i32 {
@@ -574,7 +574,9 @@ pub extern "C" fn sods_program_connect(address: u32, service: u32) -> u32 {
 fn drive(mut left: u32, connected_address: bool) -> i32 {
     loop {
         if left == 0 {
-            left = 8192;
+            // Synchronous owners have no scheduling quantum. Only the
+            // ABI width, real effects and handoffs bound this call.
+            left = u32::MAX;
         }
         let Some((stop, f, cold)) = CONTEXT.with_borrow_mut(|c| {
             let e = c.engine.as_mut()?;

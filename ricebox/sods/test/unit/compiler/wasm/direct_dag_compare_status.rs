@@ -12,7 +12,7 @@ fn alu(op: Alu) -> Instruction {
 fn memory() -> Operand {
     Operand::Memory(Address {
         base: Some(1), index: None, scale: 0, displacement: 0,
-        rip: false, fs: false, narrow: false,
+        rip: false, segment: crate::x86::Segment::Flat, narrow: false,
     })
 }
 fn outside() -> Target {

@@ -7,6 +7,24 @@ ABS_BUILD = $(if $(filter /%,$(firstword $(BUILD))),$(BUILD),$(CURDIR)/$(BUILD))
 WASM_TARGET = $(subst $(space),\$(space),$(BUILD))/sods.wasm
 NATIVE_TESTS = $(filter-out test/browser-worker.test.mjs,$(sort $(wildcard test/*.test.mjs test/*.test.ts))) ../tslinux/test/file-process.test.mjs ../tslinux/test/launch-input.test.mjs ../tslinux/test/mapped-task-stop.test.mjs test/runtime/verified-cut.test.ts
 
+.DEFAULT_GOAL := compiler
+.PHONY: check-proof diagnose-debian check-debian
+check-proof:
+	cd proof && lake --no-cache --wfail build
+	cd proof && lake env lean -DwarningAsError=true --run ../test/proof.lean
+
+diagnose-debian: compiler
+	@test -n "$(DEBIAN_INPUTS)" || { echo 'Set DEBIAN_INPUTS to the verified installer directory' >&2; exit 2; }
+	python3 test/debian/verify.py "$(DEBIAN_INPUTS)"
+	SODS_WASM="$(CURDIR)/compiler.wasm" "$(NODE)" test/debian/probe.mjs "$(DEBIAN_INPUTS)"
+
+# Full COM1 exchange. The observer authenticates the inputs and requires
+# a fresh capture, so a previous successful run cannot satisfy this test.
+DEBIAN_SERIAL ?= $(DEBIAN_INPUTS)/sods.serial
+check-debian: compiler
+	@test -n "$(DEBIAN_INPUTS)" || { echo 'Set DEBIAN_INPUTS to the verified installer directory' >&2; exit 2; }
+	SODS_WASM="$(CURDIR)/compiler.wasm" python3 test/debian/reference.py "$(DEBIAN_INPUTS)" "$(DEBIAN_SERIAL)" --sods
+
 .PHONY: compiler check check-files-package clean package package-check
 # The public package names compiler.wasm. Materialize the same completed Rust
 # bytes for running directly from the source tree; neither case looks for an

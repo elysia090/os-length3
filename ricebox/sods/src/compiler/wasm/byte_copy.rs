@@ -31,7 +31,7 @@ impl ByteCopy {
             a.base == Some(reg)
                 && a.index.is_none()
                 && !a.rip
-                && !a.fs
+                && a.segment == crate::x86::Segment::Flat
                 && !a.narrow
                 && a.displacement == 0
         };

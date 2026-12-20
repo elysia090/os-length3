@@ -24,7 +24,7 @@ fn fixture() -> (Memory, SpanIndex, Span, HotLoops, Cpu) {
     let mut work = Work::default();
     let at = decode_for_entry(&memory, ENTRY, &mut work).unwrap().rule.instruction;
     let span = Span::discover_reached(&memory, ENTRY, at, &mut work).unwrap();
-    assert_eq!(span.starts, 5);
+    assert_eq!(span.plan.length, 5);
     assert_eq!(span.bytes, PROGRAM);
     let mut cpu = Cpu { pc: ENTRY, ..Cpu::default() };
     cpu.registers[0] = u64::MAX - 1;
@@ -112,10 +112,9 @@ fn page_runs_recover_every_guest_pc_beyond_a_sixteen_bit_offset() {
     let mut work = Work::default();
     let at = decode_for_entry(&memory, head, &mut work).unwrap().rule.instruction;
     let span = Span::discover_reached(&memory, head, at, &mut work).unwrap();
-    assert_eq!(span.starts, (size / 2) as u32);
+    assert_eq!(span.plan.length, (size / 2) as u32);
     assert!(work.decoded <= pages as u64 + 1); // At most one decode per executable page.
-    assert_eq!(span.runs.len(), 1);
-    assert_eq!(span.cuts.len(), 1);
+    assert_eq!(span.plan.steps.len(), 1);
     for i in 0..(size / 2) as u32 {
         assert_eq!(span.pc(i), head + 2 * u64::from(i));
         assert_eq!(span.ordinal(span.pc(i)), Some(i));
@@ -168,7 +167,7 @@ fn closed_payload_at(body: &[&[u8]], counter_width: Width, direct: bool, offset:
     let mut work = Work::default();
     let first = decode_for_entry(&memory, head, &mut work).unwrap().rule.instruction;
     let span = Span::discover_reached(&memory, head, first, &mut work).unwrap();
-    assert_eq!(span.starts, body.len() as u32 + if direct { 2 } else { 3 });
+    assert_eq!(span.plan.length, body.len() as u32 + if direct { 2 } else { 3 });
     assert_eq!(span.bytes, bytes);
     (memory, span, head + bytes.len() as u64)
 }
@@ -233,7 +232,7 @@ fn closed_payloads_match_scalar_flags_registers_and_each_resume_cut() {
     for &(name, width, composed, body) in cases {
         for direct in [false, true] {
             let (memory, span, end) = closed_payload(body, width, direct);
-            assert_eq!(span.latch.as_ref().unwrap().payload.is_some(), composed, "{name}");
+            assert_eq!(span.plan.laps[0].model(&span.plan.steps, &[0;16]).is_some(), composed, "{name}");
             let mut hot = HotLoops::new(span.head, PAGE as u32);
             for seed in [0, 1, 2, u64::MAX, 0x8000_0000_ffff_fff0, 0x7fff_ffff_8000_0000] {
                 for counter in [0, 1, 2, 3, 11, 40] {
@@ -241,10 +240,10 @@ fn closed_payloads_match_scalar_flags_registers_and_each_resume_cut() {
                     start.registers[0] = seed;
                     start.registers[1] = if width == Width::Dword { counter | (1 << 60) } else { counter };
                     start.registers[2] = span.head;
-                    for first in 0..span.starts * 8 {
+                    for first in 0..span.plan.length * 8 {
                         let mut expected = start.clone();
                         let mut observed = start.clone();
-                        for grant in [first, span.starts * 32 + 3] {
+                        for grant in [first, span.plan.length * 32 + 3] {
                             let retired = scalar_budget(&memory, &mut expected, end, grant);
                             assert_eq!(span.run(&mut observed, &memory, grant, &mut hot).unwrap_or(0),
                                 retired, "{name}: seed={seed:x} counter={counter} cut={first} grant={grant}");
@@ -263,14 +262,14 @@ fn one_grant_completes_hundreds_of_millions_of_affine_laps() {
     let body: &[&[u8]] = &[&[0x83, 0xc0, 3], &[0x83, 0xc0, 3], &[0x83, 0xe8, 9], &[0x83, 0xf8, 2]];
     for direct in [false, true] {
         let (memory, span, exit) = closed_payload(body, Width::Dword, direct);
-        assert!(matches!(span.latch.as_ref().unwrap().payload, Some(LapEffect::Add(_))));
+        assert!(span.plan.laps[0].model(&span.plan.steps, &[0;16]).is_some());
         let mut hot = HotLoops::new(span.head, PAGE as u32);
         let mut cpu = Cpu { pc: span.head, ..Cpu::default() };
         let count = 500_000_000u32;
         cpu.registers[0] = 1;
         cpu.registers[1] = u64::from(count);
         cpu.registers[2] = span.head;
-        let retired = count * span.starts - u32::from(!direct);
+        let retired = count * span.plan.length - u32::from(!direct);
         assert_eq!(span.run(&mut cpu, &memory, u32::MAX, &mut hot), Some(retired));
         assert_eq!(cpu.registers[0], u64::from(1u32.wrapping_sub(3 * count)));
         assert_eq!(cpu.registers[1], 0);
@@ -286,7 +285,7 @@ fn direct_jnz_entered_on_its_own_uses_guest_zf_and_counts_one_instruction() {
     let (memory, span, exit) = closed_payload(body, Width::Dword, true);
     let mut hot = HotLoops::new(span.head, PAGE as u32);
     for (counter, zero, next_pc) in [(0, false, span.head), (7, true, exit)] {
-        let mut cpu = Cpu { pc: span.pc(span.starts - 1), ..Cpu::default() };
+        let mut cpu = Cpu { pc: span.pc(span.plan.length - 1), ..Cpu::default() };
         cpu.registers[0] = 0xfedc_ba98_7654_3210;
         cpu.registers[1] = counter;
         if zero { cpu.flags |= 1 << 6; } else { cpu.flags &= !(1 << 6); }
@@ -312,7 +311,7 @@ fn direct_branch_to_another_start_is_not_a_closed_lap() {
     let mut work = Work::default();
     let first = decode_for_entry(&memory, head, &mut work).unwrap().rule.instruction;
     let span = Span::discover_reached(&memory, head, first, &mut work).unwrap();
-    assert!(span.latch.is_none());
+    assert!(!span.plan.cyclic);
     let mut hot = HotLoops::new(head, PAGE as u32);
     let mut cpu = Cpu { pc: head, ..Cpu::default() };
     cpu.registers[1] = 9;
@@ -348,7 +347,7 @@ fn carry_spans_cross_pages_with_exact_flags_and_lap_cuts() {
             let offset = PAGE - 2 * body[0].len();
             let (memory, span, end) = closed_payload_at(body, width, direct, offset);
             assert_ne!(span.head / PAGE as u64, (end - 1) / PAGE as u64);
-            assert_eq!(span.latch.as_ref().unwrap().fold_carry, composed, "{name}");
+            assert_eq!(span.plan.laps[0].model(&span.plan.steps, &[0;16]).is_some(), composed, "{name}");
             let mut hot = HotLoops::new(0x4000, (2 * PAGE) as u32);
             for value in [0, 1, 0xfedc_ba98_7654_3210, u64::MAX] {
                 for (count, carry) in [(0, 0), (1, 1), (2, 0), (17, 1), (41, 0)] {
@@ -360,10 +359,10 @@ fn carry_spans_cross_pages_with_exact_flags_and_lap_cuts() {
                     start.flags |= carry;
                     // Cover each PC, including entry into DEC/Jcc/JMP
                     // and a prefix crossing into a later batch of laps.
-                    for cut in 0..span.starts * 3 {
+                    for cut in 0..span.plan.length * 3 {
                         let mut expected = start.clone();
                         let mut actual = start.clone();
-                        for grant in [cut, span.starts * 3 + 1, span.starts * 48 + 2] {
+                        for grant in [cut, span.plan.length * 3 + 1, span.plan.length * 48 + 2] {
                             let retired = scalar_budget(&memory, &mut expected, end, grant);
                             assert_eq!(span.run(&mut actual, &memory, grant, &mut hot).unwrap_or(0),
                                 retired, "{name}, direct={direct}, value={value:x}, cut={cut}, grant={grant}");
@@ -385,14 +384,14 @@ fn a_taken_edge_before_the_first_dec_preserves_a_wide_carry_input() {
     for direct in [false, true] {
         let (memory, span, end) = closed_payload_at(&[adc_rcx_rax; 6], Width::Dword, direct, PAGE - 6);
         let mut hot = HotLoops::new(0x4000, (2 * PAGE) as u32);
-        for ordinal in 7..span.starts {
+        for ordinal in 7..span.plan.length {
             for depth in [0, 3] {
                 let mut cpu = Cpu { pc: span.pc(ordinal), ..Cpu::default() };
                 cpu.flags = (cpu.flags & !(1 << 6)) | 1;
                 cpu.registers[1] = 0x1234_5678_0000_0000 | depth;
                 cpu.registers[2] = span.head;
                 let mut reference = cpu.clone();
-                let grant = 3 * span.starts + 1;
+                let grant = 3 * span.plan.length + 1;
                 let n = scalar_budget(&memory, &mut reference, end, grant);
                 assert_eq!(span.run(&mut cpu, &memory, grant, &mut hot), Some(n));
                 assert_eq!(cpu, reference, "direct={direct}, ordinal={ordinal}, depth={depth}");
@@ -408,14 +407,14 @@ fn an_overlapping_ordinary_span_cannot_supersede_a_checked_cut() {
     let later = head + 3;
     let mut work = Work::default();
     let instruction = decode_for_entry(&memory, later, &mut work).unwrap().rule.instruction;
-    let inner = Span::discover(&memory, later, instruction, &mut work, None).unwrap();
+    let inner = Draft::discover(&memory, later, instruction, &mut work, None, true).unwrap();
     // Its back edge targets the outer head, not its own start.
     let mut index = SpanIndex::new(8);
     let mut reached = RegisterSpans::default();
     reached.admit(inner, &memory, &mut index).unwrap();
     assert!(matches!(reached.at(later), Some(Reached::Other(_))));
     let instruction = decode_for_entry(&memory, head, &mut work).unwrap().rule.instruction;
-    let first = Span::discover(&memory, head, instruction, &mut work, None).unwrap();
+    let first = Draft::discover(&memory, head, instruction, &mut work, None, true).unwrap();
     reached.admit(first, &memory, &mut index).unwrap();
     assert!(matches!(reached.at(later), Some(Reached::Checked(_))));
     assert!(reached.at(later + 1).is_some_and(|span| matches!(span, Reached::Other(_))));
@@ -435,8 +434,9 @@ fn a_different_encoding_at_a_run_seam_requires_its_own_witness() {
     let other = decode_for_entry(&memory, head + 8, &mut work).unwrap();
     assert_eq!(first.rule, other.rule);
     assert_ne!(first.bytes, other.bytes);
-    let draft = Span::discover(&memory, head, first.rule.instruction, &mut work, None).unwrap();
-    assert_eq!(draft.body.as_ref().unwrap().iter().map(|run| run.count).collect::<Vec<_>>(), [2, 1, 1]);
+    let draft = Draft::discover(&memory, head, first.rule.instruction, &mut work, None, true).unwrap();
+    let Draft::Loop(tape) = &draft else { panic!("missing trace") };
+    assert_eq!(tape.body.iter().map(|run| run.count).collect::<Vec<_>>(), [2, 1, 1, 1, 1]);
     let mut index = SpanIndex::new(8);
     let mut registry = RegisterSpans::default();
     registry.admit(draft, &memory, &mut index).unwrap();
@@ -446,7 +446,7 @@ fn a_different_encoding_at_a_run_seam_requires_its_own_witness() {
     let mut cpu = Cpu { pc: head, ..Cpu::default() };
     cpu.registers[1] = 2;
     let mut expected = cpu.clone();
-    let applied = crate::runtime::affine_cut::publish(cut.authorize(&memory, &index, &cpu).unwrap(), &mut cpu, 64).unwrap();
+    let applied = crate::runtime::checked_cut::publish(cut.authorize(&memory, &index, &cpu).unwrap(), &mut cpu, 64).unwrap();
     assert_eq!(applied.paid, scalar_budget(&memory, &mut expected, end, 64));
     assert_eq!(cpu, expected);
 }
@@ -462,12 +462,13 @@ fn the_local_seed_eliminates_one_decode_but_cannot_authorize_changed_bytes() {
     let meaning = rules.rule(resolved.id).instruction;
     let known = Some((&rules, resolved.id));
     let mut direct = Work::default();
-    let old = Span::discover(&memory, head, meaning, &mut direct, None).unwrap();
+    let old = Draft::discover(&memory, head, meaning, &mut direct, None, true).unwrap();
     let mut reused = Work::default();
-    let new = Span::discover(&memory, head, meaning, &mut reused, known).unwrap();
-    assert_eq!(new.body.as_ref().unwrap()[0].first.record(), old.body.as_ref().unwrap()[0].first.record());
-    assert_eq!(new.span.bytes, old.span.bytes);
-    assert_eq!(new.span.starts, old.span.starts);
+    let new = Draft::discover(&memory, head, meaning, &mut reused, known, true).unwrap();
+    let (Draft::Loop(new), Draft::Loop(old)) = (new, old) else { panic!("missing trace") };
+    assert_eq!(new.body[0].first.record(), old.body[0].first.record());
+    assert_eq!(new.bytes, old.bytes);
+    assert_eq!(new.body.iter().map(|r| r.count).sum::<u32>(), old.body.iter().map(|r| r.count).sum());
     assert_eq!(direct.decoded, reused.decoded + 1);
     assert_eq!(direct.fetched, reused.fetched + code.len() as u64);
 
@@ -476,8 +477,9 @@ fn the_local_seed_eliminates_one_decode_but_cannot_authorize_changed_bytes() {
     memory.write(head + 2, 1, 4, &mut index).unwrap();
     memory.write(head + 5, 1, 4, &mut index).unwrap();
     let mut later = Work::default();
-    let changed = Span::discover(&memory, head, meaning, &mut later, known).unwrap();
-    assert_eq!(changed.body.as_ref().unwrap()[0].first.record().bytes.as_slice(), [0x83, 0xc0, 4]);
+    let changed = Draft::discover(&memory, head, meaning, &mut later, known, true).unwrap();
+    let Draft::Loop(tape) = &changed else { panic!("missing trace") };
+    assert_eq!(tape.body[0].first.record().bytes.as_slice(), [0x83, 0xc0, 4]);
     assert_eq!(later.decoded, direct.decoded);
     let mut registry = RegisterSpans::default();
     registry.admit(changed, &memory, &mut index).unwrap();
@@ -486,7 +488,7 @@ fn the_local_seed_eliminates_one_decode_but_cannot_authorize_changed_bytes() {
     };
     let mut cpu = Cpu { pc: head, ..Cpu::default() };
     let authorization = cut.authorize(&memory, &index, &cpu).unwrap();
-    assert_eq!(crate::runtime::affine_cut::publish(authorization, &mut cpu, 1).unwrap().paid, 1);
+    assert_eq!(crate::runtime::checked_cut::publish(authorization, &mut cpu, 1).unwrap().paid, 1);
     assert_eq!(cpu.registers[0], 4);
 }
 
@@ -510,7 +512,7 @@ fn overlapping_checked_streams_refuse_without_shadowing_or_subscribing() {
     fn draft(m: &Memory, pc: u64) -> Draft {
         let mut work = Work::default();
         let op = decode_for_entry(m, pc, &mut work).unwrap().rule.instruction;
-        Span::discover(m, pc, op, &mut work, None).unwrap()
+        Draft::discover(m, pc, op, &mut work, None, true).unwrap()
     }
     // Either stream by itself verifies in the same source. The second
     // discovered one must never turn the first into an ordinary span.
@@ -540,7 +542,7 @@ fn overlapping_checked_streams_refuse_without_shadowing_or_subscribing() {
             let mut expected = cpu.clone();
             let funded = scalar_budget(&memory, &mut expected, first.2, 1);
             let permit = cut.authorize(&memory, &index, &cpu).unwrap();
-            assert_eq!(crate::runtime::affine_cut::publish(permit, &mut cpu, 1).unwrap().paid, funded);
+            assert_eq!(crate::runtime::checked_cut::publish(permit, &mut cpu, 1).unwrap().paid, funded);
             assert_eq!(cpu, expected);
         }
     }
@@ -553,8 +555,8 @@ fn a_linked_only_owner_does_not_subscribe_or_select_a_checked_cut() {
     let mut table = RegisterSpans::default();
     let mut work = Work::default();
     let op = decode_for_entry(&memory, span.head, &mut work).unwrap().rule.instruction;
-    let draft = Span::discover(&memory, span.head, op, &mut work, None).unwrap();
-    table.admit_mode(draft, &memory, &mut index, false).unwrap();
+    let draft = Draft::discover(&memory, span.head, op, &mut work, None, false).unwrap();
+    table.admit(draft, &memory, &mut index).unwrap();
     assert!(matches!(table.at(span.head), Some(Reached::Other(_))));
     assert_eq!(index.live(), 0);
     assert_eq!(index.subscriptions(), 0);
@@ -581,7 +583,7 @@ fn an_ordinary_grant_pays_the_prefix_but_never_the_protected_start() {
                 let mut work = Work::default();
                 for pc in order {
                     let op = decode_for_entry(&memory, pc, &mut work).unwrap().rule.instruction;
-                    let draft = Span::discover(&memory, pc, op, &mut work, None).unwrap();
+                    let draft = Draft::discover(&memory, pc, op, &mut work, None, true).unwrap();
                     spans.admit(draft, &memory, &mut index).unwrap();
                 }
                 let mut cpu = Cpu { pc: BASE, ..Cpu::default() };
@@ -611,7 +613,7 @@ fn an_ordinary_grant_pays_the_prefix_but_never_the_protected_start() {
                 } else {
                     let paid = scalar_budget(&memory, &mut reference, END, 62);
                     let authority = cut.authorize(&memory, &index, &cpu).unwrap();
-                    assert_eq!(crate::runtime::affine_cut::publish(authority, &mut cpu, 62).unwrap().paid, paid);
+                    assert_eq!(crate::runtime::checked_cut::publish(authority, &mut cpu, 62).unwrap().paid, paid);
                     assert_eq!(cpu, reference);
                 }
             }
@@ -678,10 +680,10 @@ fn variable_byte_lengths_keep_paid_prefixes_and_every_true_start() {
             let mut work = Work::default();
             let first = decode_for_entry(&memory, head, &mut work).unwrap().rule.instruction;
             let mut reached = RegisterSpans::default();
-            let draft = Span::discover(&memory, head, first, &mut work, None).unwrap();
+            let draft = Draft::discover(&memory, head, first, &mut work, None, true).unwrap();
             reached.admit(draft, &memory, &mut index).unwrap();
             let Some(Reached::Checked(cut)) = reached.at(head) else { panic!("lost ordered cut"); };
-            let starts = (0..old_span.starts).map(|i| old_span.pc(i)).collect::<Vec<_>>();
+            let starts = (0..old_span.plan.length).map(|i| old_span.pc(i)).collect::<Vec<_>>();
 
             for low in head - 1..=end {
                 for high in low..=end + 1 {
@@ -705,7 +707,7 @@ fn variable_byte_lengths_keep_paid_prefixes_and_every_true_start() {
                                 for q in [split, 31 - split] {
                                     if actual.pc == end { break; }
                                     let grant = cut.authorize(&memory, &index, &actual).unwrap();
-                                    let result = crate::runtime::affine_cut::publish(grant, &mut actual, q).unwrap();
+                                    let result = crate::runtime::checked_cut::publish(grant, &mut actual, q).unwrap();
                                     assert_eq!(result.paid, scalar_budget(&memory, &mut expected, end, q));
                                     assert_eq!(actual, expected, "pc={pc:x} seed={seed:x} count={counter} split={split}");
                                 }
@@ -727,15 +729,16 @@ fn a_missing_or_forged_run_never_subscribes_to_the_owner() {
     let mut work = Work::default();
     let instruction = decode_for_entry(&memory, head, &mut work).unwrap().rule.instruction;
     for omit_ordinal in [true, false] {
-        let mut draft = Span::discover(&memory, head, instruction, &mut work, None).unwrap();
+        let mut draft = Draft::discover(&memory, head, instruction, &mut work, None, true).unwrap();
         let mut table = RegisterSpans::default();
         let mut index = SpanIndex::new(8);
+        let Draft::Loop(tape) = &mut draft else { panic!("missing trace") };
         if omit_ordinal {
-            draft.body.as_mut().unwrap()[0].count -= 1;
+            tape.body[0].count -= 1;
         } else {
             // Keep the claimed first record correct; the later copy must
             // independently be seen to have those same executable bytes.
-            let last = draft.span.bytes.last_mut().unwrap();
+            let last = &mut tape.bytes[2 * (first.len() + last.len()) - 1];
             *last ^= 1;
         }
         assert_eq!(table.admit(draft, &memory, &mut index), Err(CutRefusal::Meaning));

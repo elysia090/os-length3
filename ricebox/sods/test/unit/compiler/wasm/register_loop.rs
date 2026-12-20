@@ -249,9 +249,12 @@ fn word_span_keeps_the_exact_peer_but_rejects_a_false_edge() {
     let branch = plan.operations.last_mut().unwrap();
     branch.taken = branch.fallthrough;
     assert!(plan.span_kernel(true).is_none());
-    // The ordinary emitter cannot implement this memory store as a
-    // register operation after the exact copy proof was lost.
-    assert!(plan.compile_with_loops(true, true).is_none());
+    // Losing the proof must also remove the span import. The generic
+    // region can still perform each individual store through its owner.
+    let ordinary = plan.compile_with_loops(true, true).unwrap();
+    assert_ne!(ordinary.as_slice(), SPAN_PEER);
+    assert!(ordinary.windows(6).any(|name| name == b"effect"));
+    assert!(!ordinary.windows(5).any(|name| name == b"stack"));
 }
 
 #[test]

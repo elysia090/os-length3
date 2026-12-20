@@ -70,7 +70,7 @@ for (let i = 0; i < trials; i++) {
       assert.ok(++bindings < 16);
     } else assert.equal(stop.code, 0);
   }
-  assert.ok(bindings > 0);
+  const entry = owner.entryWork().retired;
   assert.equal(owner.context().pc, header);
   const before = owner.work();
   const began = process.hrtime.bigint();
@@ -81,6 +81,10 @@ for (let i = 0; i < trials; i++) {
   }
   const ns = Number(process.hrtime.bigint() - began);
   const after = owner.work();
+  const entryRetired = Number(owner.entryWork().retired - entry);
+  const compiledRetired = Number(after.tier1Retired - before.tier1Retired);
+  assert.equal(compiledRetired + entryRetired, measured);
+  assert.equal(compiledRetired, bindings ? measured : 0);
   assert.equal(after.retired - before.retired, BigInt(measured));
   assert.equal(after.units - before.units, BigInt(measured));
   assert.equal(owner.context().pc, header);
@@ -95,7 +99,7 @@ for (let i = 0; i < trials; i++) {
   assert.equal(stop?.code, 1);
   assert.equal(stop.exit, 37);
   assert.deepEqual(Buffer.concat(output), native.stdout);
-  rows.push({ns, compiledRetired: Number(after.tier1Retired - before.tier1Retired)});
+  rows.push({ns, compiledRetired, entryRetired});
 }
 const sorted = rows.map(x => x.ns).toSorted((a, b) => a - b);
 console.log(JSON.stringify({

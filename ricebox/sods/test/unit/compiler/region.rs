@@ -1,5 +1,10 @@
 use super::*;
 use crate::cache::ByteSource;
+
+fn stamp(index: &SpanIndex, epoch: u64) -> Stamp {
+    Stamp { epoch, revision: index.revision() }
+}
+
 fn dependency(index: &mut SpanIndex, pc: u64, length: u8) -> SpanHandle {
     let bytes: Vec<_> = (0..length)
         .map(|i| ByteSource {
@@ -11,6 +16,73 @@ fn dependency(index: &mut SpanIndex, pc: u64, length: u8) -> SpanHandle {
     index.insert(pc, 0, &bytes).unwrap()
 }
 #[test]
+fn a_dynamic_successor_is_reached_once_without_becoming_a_static_edge() {
+    let mut graph = Graph::new(0, 4096);
+    let mut index = SpanIndex::new(4);
+    let ret = Rule::new(Instruction::Return(0), 1);
+    let nop = Rule::new(Instruction::Nop, 1);
+    let from = graph.admit(0, ret, dependency(&mut index, 0, 1)).unwrap();
+    let a = graph.admit(8, nop, dependency(&mut index, 8, 1)).unwrap();
+    let h = dependency(&mut index, 9, 1);
+    let b = graph.admit(9, nop, h).unwrap();
+    for (pc, target) in [(8, a), (9, b), (8, a)] {
+        let edge = graph.reach(from, pc, &mut None);
+        assert_eq!(graph.arrive(edge, Stamp::default(), stamp(&index, 0), &index, |_, _| false, || false), Some(target));
+        assert!(graph.previous.is_none());
+    }
+    assert_eq!(graph.work.edge_updates, 0);
+    assert!(graph.nodes[from as usize].edges == [NONE; 2]);
+    let repeated = graph.reach(from, 8, &mut None);
+    assert_eq!(repeated.target, Some(a));
+    assert!(graph.nodes[from as usize].repeated_target);
+    graph.defer(repeated);
+    assert_eq!(graph.locate(8, 8), Some(a));
+    assert_eq!(graph.locate(9, 9), Some(b));
+    graph.leave();
+    assert!(graph.previous.is_none());
+    assert_eq!(graph.locate(8, 8), Some(a));
+
+    let edge = graph.reach(from, 9, &mut None);
+    index.invalidate(h);
+    assert!(graph.arrive(edge, Stamp::default(), stamp(&index, 0), &index, |_, _| false, || false).is_none());
+}
+
+#[test]
+fn a_new_binding_expires_only_its_own_negative_entry_hint() {
+    let mut graph = Graph::new(0, 4096);
+    let mut index = SpanIndex::new(4);
+    let rule = Rule::new(Instruction::Nop, 1);
+    let from = graph.admit(0, rule, dependency(&mut index, 0, 1)).unwrap();
+    let to = graph.admit(1, rule, dependency(&mut index, 1, 1)).unwrap();
+    let edge = graph.reach(from, 1, &mut None);
+    assert_eq!(graph.arrive(edge, Stamp::default(), stamp(&index, 0), &index, |_, _| false, || false), Some(to));
+    let plan = |entry| {
+        let exit = Target::Outside(Exit { pc: entry + 1, kind: ExitKind::Cold });
+        Plan {
+            entry, handoffs: 0, dependencies: vec![],
+            operations: vec![Operation { pc: entry, rule, taken: exit, fallthrough: exit }],
+        }
+    };
+    for i in 1..=1024 {
+        graph.compiled(i, &plan(0), &[]);
+        let edge = graph.reach(from, 1, &mut None);
+        assert_eq!(graph.arrive(edge, Stamp::default(), stamp(&index, 0), &index, |_, _| false, || panic!("repeated lookup")), Some(to));
+    }
+    graph.compiled(1025, &plan(1), &[]);
+    let edge = graph.reach(from, 1, &mut None);
+    assert!(graph.arrive(edge, Stamp::default(), stamp(&index, 0), &index, |_, _| false, || true).is_none());
+    assert!(graph.arrive(edge, Stamp::default(), stamp(&index, 0), &index, |_, _| false, || true).is_none());
+    assert!(graph.arrive(edge, Stamp::default(), stamp(&index, 1), &index, |_, _| false, || false).is_none());
+    assert_eq!(graph.arrive(edge, Stamp::default(), stamp(&index, 0), &index, |_, _| false, || false), Some(to));
+    // The observation graph may be discarded before the installed entry.
+    graph.renew();
+    let from = graph.admit(0, rule, dependency(&mut index, 0, 1)).unwrap();
+    graph.admit(1, rule, dependency(&mut index, 1, 1)).unwrap();
+    let edge = graph.reach(from, 1, &mut None);
+    assert!(graph.arrive(edge, Stamp::default(), stamp(&index, 0), &index, |_, _| false, || true).is_none());
+}
+
+#[test]
 fn inadmissible_pc_does_not_create_or_consume_boundaries() {
     let base = 0x100;
     let mut graph = Graph::new(base, 4096);
@@ -19,39 +91,82 @@ fn inadmissible_pc_does_not_create_or_consume_boundaries() {
     let h = dependency(&mut index, base, 1);
     assert_eq!(graph.admit(base, rule, h), Some(0));
     graph.retired(0, base + 1);
-    for _ in 0..(INLINE_BOUNDARIES + 2) {
+    for _ in 0..32 {
         for invalid in [base - 1, base + 4096, u64::MAX] {
             assert_eq!(graph.admit(invalid, rule, h), None);
         }
     }
-    assert_eq!(graph.blocks.len(), 1);
+    assert_eq!(graph.nodes.len(), 1);
     let h = dependency(&mut index, base + 1, 1);
     assert_eq!(graph.admit(base + 1, rule, h), Some(1));
-    assert_eq!(graph.block_at(1), 0);
+    assert!(!graph.nodes[1].block_start);
 }
 #[test]
-fn inline_boundaries_match_tree_across_out_of_order_promotion() {
-    let mut index = BlockBoundaries::default();
-    let mut expected = BTreeMap::new();
-    for (i, key) in [50, 0, 30, 100, 4, 11, 53, 88, 2, 50_000, 27].into_iter().enumerate() {
-        index.insert(key, i as u32);
-        expected.insert(key, i as u32);
-        for at in 0..110 {
-            assert_eq!(index.preceding(at), expected.range(..=at).next_back().map(|(_, &v)| v));
-        }
-        assert_eq!(index.tree.is_some(), i >= INLINE_BOUNDARIES);
+fn only_an_active_grant_can_cover_another_start() {
+    let mut g = Graph::new(0, 4096);
+    let mut index = SpanIndex::new(8);
+    let nop = Rule::new(Instruction::Nop, 1);
+    let h = dependency(&mut index, 0, 2);
+    let before = stamp(&index, 7);
+    let after = stamp(&index, 8);
+    for id in 0..2 {
+        g.admit_at(id, id as u32, nop, h, before).unwrap();
+    }
+    let edge = g.reach(0, 1, &mut None);
+    assert_eq!(g.arrive(edge, before, before, &index, |_, _| panic!(), || false), Some(1));
+    // An owner callback may revoke the entire placement. The target alone
+    // cannot carry a grant across that change.
+    assert!(g.arrive(edge, before, after, &index, |_, _| false, || panic!()).is_none());
+    // After a new fetch grants the first start, its live slot covers both.
+    g.admit_at(0, 0, nop, h, after).unwrap();
+    assert_eq!(g.arrive(edge, after, after, &index, |_, _| panic!(), || panic!()), Some(1));
+    index.invalidate(h);
+    assert!(g.arrive(edge, after, stamp(&index, 8), &index, |_, _| false, || panic!()).is_none());
+}
+
+#[test]
+fn a_replacement_isolates_just_its_own_outgoing_edges() {
+    let mut g = Graph::new(0, 4096);
+    let mut index = SpanIndex::new(8);
+    let nop = Rule::new(Instruction::Nop, 1);
+    for pc in 0..4 {
+        let id = g.admit(pc, nop, dependency(&mut index, pc, 1)).unwrap();
+        g.retired(id, pc + 1);
+    }
+    assert_eq!(g.nodes[1].edges, [2, NONE]);
+    let new = Rule::new(Instruction::Jump(1), 1);
+    g.admit(1, new, dependency(&mut index, 1, 1)).unwrap();
+    assert_eq!(g.nodes[0].edges, [1, NONE]);
+    assert_eq!(g.nodes[1].edges, [NONE; 2]);
+    assert_eq!(g.nodes[2].edges, [3, NONE]);
+    assert_eq!(g.work.splits, 2);
+    assert!(matches!(g.steps[1], Step::Branch { cc: None, target: 3, .. }));
+    g.retired(1, 3);
+    assert_eq!(g.nodes[1].edges, [3, NONE]);
+}
+
+#[test]
+fn out_of_order_splits_only_mark_the_reached_start() {
+    let mut g = Graph::new(0, 4096);
+    let mut index = SpanIndex::new(2048);
+    let nop = Rule::new(Instruction::Nop, 1);
+    for pc in 0..2048 {
+        let id = g.admit(pc, nop, dependency(&mut index, pc, 1)).unwrap();
+        g.retired(id, pc + 1);
+    }
+    let base = g.nodes.as_ptr();
+    for id in (1..2048).step_by(2).rev() {
+        g.split(id);
+        g.split(id);
+    }
+    assert_eq!(base, g.nodes.as_ptr());
+    assert_eq!(g.work.splits, 1024);
+    for (i, node) in g.nodes.iter().enumerate() {
+        assert_eq!(node.block_start, i == 0 || i % 2 == 1);
+        assert_eq!(node.pc, i as u64);
     }
 }
-#[test]
-fn descending_splits_do_not_shift_an_unbounded_primary_log(){
-    let mut b=BlockBoundaries::default();let mut oracle=BTreeMap::new();
-    for i in 0..1024 {b.append(2*i,i);oracle.insert(2*i,i);}
-    let ptr=b.inline.as_ptr();
-    for i in (0..1023).rev(){b.insert(2*i+1,4096+i);oracle.insert(2*i+1,4096+i);}
-    assert_eq!(b.inline.len(),1024);assert_eq!(b.inline.as_ptr(),ptr);
-    assert_eq!(b.tree.as_ref().unwrap().len(),1023);
-    for k in 0..2048{assert_eq!(b.preceding(k),oracle.range(..=k).next_back().map(|(_,v)|*v));}
-}
+
 #[test]
 fn splitting_a_view_preserves_the_compiled_dependency_and_bytes() {
     let mut g = Graph::new(0, 4096);
@@ -74,22 +189,9 @@ fn splitting_a_view_preserves_the_compiled_dependency_and_bytes() {
     let after = g.plan(0, &index, |_| false).unwrap();
     assert_eq!(plan.dependencies, after.dependencies);
     assert_eq!(bytes, after.compile().unwrap());
-    for (id, e) in g.nodes.iter().flat_map(|n| n.edges.iter()).enumerate() {
-        if e.target != NONE {
-            let mut cursor = g.nodes[e.target as usize].incoming;
-            let mut found = false;
-            let mut previous = NONE;
-            while cursor != NONE {
-                let edge = *g.edge(cursor);
-                assert_eq!(edge.previous, previous);
-                if cursor == id as u32 {
-                    found = true;
-                }
-                previous = cursor;
-                cursor = edge.next;
-            }
-            assert!(found);
-        }
+    for (i, n) in g.nodes.iter().enumerate() {
+        assert_eq!(n.block_start, i == 0 || i == 2);
+        assert_eq!(n.edges, [if i == 4 { NONE } else { i as u32 + 1 }, NONE]);
     }
 }
 #[test]
@@ -112,7 +214,7 @@ fn overlapping_decode_is_not_an_instruction_boundary_split() {
     .unwrap();
     assert_eq!(g.work.splits, 0);
     assert_eq!(g.nodes.len(), 2);
-    assert_ne!(g.block_at(0), g.block_at(1));
+    assert!(g.nodes.iter().all(|n| n.block_start));
 }
 #[test]
 fn successive_middle_entries_never_relabel_an_existing_tail() {
@@ -132,7 +234,7 @@ fn successive_middle_entries_never_relabel_an_existing_tail() {
     }
     assert_eq!(g.work.splits, 2999);
     assert_eq!(g.work.split_nodes, 0);
-    assert_eq!(g.blocks.len(), 3000);
+    assert!(g.nodes.iter().all(|n| n.block_start));
 }
 #[test]
 fn a_local_region_build_does_not_visit_unrelated_admitted_code() {
@@ -155,7 +257,7 @@ fn a_closed_local_loop_needs_no_new_starts_when_the_graph_is_full() {
     let mut graph = Graph::new(0, 6 * 1024 * 1024);
     let mut index = SpanIndex::new(8);
     let nop = Rule::new(Instruction::Nop, 1);
-    for pc in 16..(16 + LIMIT as u64 - 2) {
+    for pc in 16..(16 + START_LIMIT as u64 - 2) {
         let frame = (pc / 4096) as u32;
         let byte = ByteSource { frame, offset: (pc % 4096) as u16, mapping: frame };
         let h = index.insert(pc, 0, &[byte]).unwrap();
@@ -171,7 +273,7 @@ fn a_closed_local_loop_needs_no_new_starts_when_the_graph_is_full() {
     let last = graph.admit(5, branch, tail).unwrap();
     graph.retired(last, 0);
 
-    assert_eq!(graph.work.admitted, LIMIT as u64);
+    assert_eq!(graph.work.admitted, START_LIMIT as u64);
     let outside = dependency(&mut index, 7, 1);
     assert_eq!(graph.admit(7, nop, outside), None);
     assert_eq!(graph.admit(0, shuffle, head), Some(first));
@@ -180,8 +282,230 @@ fn a_closed_local_loop_needs_no_new_starts_when_the_graph_is_full() {
     let plan = graph.plan_with_local(0, &index, true, |_| false).unwrap();
     assert!(plan.owner_local());
     assert_eq!(plan.dependencies, [head, tail]);
-    assert_eq!(graph.work.admitted, LIMIT as u64);
+    assert_eq!(graph.work.admitted, START_LIMIT as u64);
 
     index.invalidate(tail);
     assert!(graph.plan_with_local(0, &index, true, |_| false).is_none());
+}
+
+#[test]
+fn one_local_edge_survives_a_yield_but_cannot_authorize_its_replacement() {
+    let mut graph = Graph::new(0, 4096);
+    let mut index = SpanIndex::new(4);
+    let nop = Rule::new(Instruction::Nop, 1);
+    let from = graph.admit(0, nop, dependency(&mut index, 0, 1)).unwrap();
+    let first = dependency(&mut index, 1, 1);
+    let id = graph.admit(1, nop, first).unwrap();
+    let edge = graph.reach(from, 1, &mut None);
+    assert!(graph.previous.is_none());
+    let hit = graph.arrive(edge, Stamp::default(), stamp(&index, 9), &index, |h, now| h == first && now == 9, || false);
+    assert_eq!(hit, Some(id));
+    index.invalidate(first);
+    assert!(graph.arrive(edge, Stamp::default(), stamp(&index, 9), &index, |_, _| unreachable!(), || false).is_none());
+    graph.defer(edge);
+    let second = dependency(&mut index, 1, 1);
+    let new = Rule::new(Instruction::Return(0), 1);
+    assert_eq!(graph.admit_at(1, 1, new, second, stamp(&index, 9)), Some(id));
+    assert!(graph.previous.is_none());
+    assert_eq!(graph.nodes[id as usize].dependency, second);
+    assert_eq!(graph.nodes[id as usize].rule, new);
+}
+
+#[test]
+fn generated_exits_pay_once_even_inside_an_old_plan() {
+    let mut g = Graph::new(0, 4096);
+    let mut index = SpanIndex::new(4);
+    let nop = Rule::new(Instruction::Nop, 1);
+    let h = dependency(&mut index, 1, 1);
+    g.admit(0, nop, dependency(&mut index, 0, 1)).unwrap();
+    let next = g.admit(1, nop, h).unwrap();
+    g.admit(2, Rule::new(Instruction::Jump(-2), 1), dependency(&mut index, 2, 1)).unwrap();
+    // Check both the natural edge and the back edge before and after
+    // the starts have belonged to a single compiled region.
+    for owner in [0, 7] {
+        for n in g.nodes.as_mut_slice() { n.owner = owner; }
+        for from in [0, 2] {
+            let n = &mut g.nodes[next as usize];
+            n.entry_work = n.entry_threshold() - 1;
+            assert!(!g.bridge_due(next));
+            g.compiled_exit(from, 1);
+            assert_eq!(g.admit(1, nop, h), Some(next));
+            assert!(g.bridge_due(next));
+            let n = &g.nodes[next as usize];
+            assert_eq!(n.entry_work, n.entry_threshold());
+        }
+    }
+    g.requested(next);
+    g.compiled_exit(0, 1);
+    g.admit(1, nop, h).unwrap();
+    assert!(!g.bridge_due(next));
+}
+
+#[test]
+fn reached_fallthroughs_compose_from_every_interior_start_and_across_words() {
+    let mut graph = Graph::new(0, 4096);
+    let mut index = SpanIndex::new(256);
+    let mut starts = Vec::new();
+    let nop = Rule::new(Instruction::Nop, 1);
+    for pc in 0..132 {
+        let h = dependency(&mut index, pc, 1);
+        starts.push(h);
+        graph.admit(pc, nop, h).unwrap();
+    }
+    let now = stamp(&index, 0);
+    // Traverse the two pieces in reverse order. A missing link, even at
+    // the last bit of a word, must stop the run.
+    for i in (0..131).rev().filter(|&i| i != 63) {
+        let edge = graph.reach(i, u64::from(i+1), &mut None);
+        assert_eq!(graph.arrive(edge, now, now, &index, |_, _| panic!(), || false), Some(i+1));
+    }
+    assert_eq!(graph.end(0, now, 132), 63);
+    assert_eq!(graph.end(64, now, 132), 131);
+    let edge = graph.reach(63, 64, &mut None);
+    assert_eq!(graph.arrive(edge, now, now, &index, |_, _| panic!(), || false), Some(64));
+    for start in 0..132 {
+        for budget in 1..=133 {
+            assert_eq!(graph.end(start, now, budget), 131.min(start+budget-1));
+        }
+    }
+    assert_eq!(graph.end(0, stamp(&index, 1), 132), 0);
+    index.invalidate(starts[4]);
+    assert_eq!(graph.end(0, stamp(&index, 0), 132), 0);
+}
+
+#[test]
+fn publication_and_replacement_cut_only_the_affected_links() {
+    let mut graph = Graph::new(0, 4096);
+    let mut index = SpanIndex::new(16);
+    let h = dependency(&mut index, 0, 6);
+    let now = stamp(&index, 0);
+    let nop = Rule::new(Instruction::Nop, 1);
+    for pc in 0..6 {
+        graph.admit(pc, nop, h).unwrap();
+    }
+    for from in 0..5 {
+        let edge = graph.reach(from, u64::from(from+1), &mut None);
+        graph.arrive(edge, now, now, &index, |_, _| panic!(), || false).unwrap();
+    }
+    let exit = Target::Outside(Exit { pc: 4, kind: ExitKind::Cold });
+    graph.compiled(1, &Plan { entry: 3, dependencies: vec![h], handoffs: 0,
+        operations: vec![Operation { pc: 3, rule: nop, taken: exit, fallthrough: exit }] }, &[]);
+    assert_eq!(graph.end(0, now, 6), 2);
+    assert_eq!(graph.end(3, now, 6), 5);
+    let edge = graph.reach(2, 3, &mut None);
+    assert!(graph.arrive(edge, now, now, &index, |_, _| panic!(), || true).is_none());
+    let new = dependency(&mut index, 1, 1);
+    graph.admit(1, Rule::new(Instruction::Jump(2), 1), new).unwrap();
+    assert_eq!(graph.end(0, now, 6), 0);
+    assert_eq!(graph.end(1, now, 6), 1);
+    assert_eq!(graph.end(3, now, 6), 5);
+}
+
+#[test]
+fn a_grant_boundary_pays_for_its_fallthrough_only_once() {
+    let mut g = Graph::new(0, 4096);
+    let mut index = SpanIndex::new(4);
+    let end = Rule::new(Instruction::System(crate::x86::System::FnWait), 1);
+    assert!(end.flags & crate::x86::RULE_SEQ != 0 && !end.can_chain());
+    let nop = Rule::new(Instruction::Nop, 1);
+    let from = g.admit(0, end, dependency(&mut index, 0, 1)).unwrap();
+    let h = dependency(&mut index, 1, 1);
+    for visit in 1..=3 {
+        g.retired(from, 1);
+        let next = g.admit(1, nop, h).unwrap();
+        let n = &g.nodes[next as usize];
+        assert!(n.block_start);
+        assert_eq!(n.entry_work, visit);
+    }
+}
+
+#[test]
+fn paid_work_advances_only_the_open_root_and_is_capped_per_grant() {
+    let mut g = Graph::new(0, 4096);
+    let mut index = SpanIndex::new(4);
+    let nop = Rule::new(Instruction::Nop, 1);
+    let root = g.admit(0, nop, dependency(&mut index, 0, 1)).unwrap();
+    g.retired(root, 1);
+    let tail = g.admit(1, nop, dependency(&mut index, 1, 1)).unwrap();
+    g.completed_grant(tail, u32::MAX);
+    assert_eq!(g.nodes[tail as usize].entry_work, 0);
+    for n in [1, 64, 65, 512, u32::MAX] {
+        let before = g.nodes[root as usize].entry_work;
+        g.completed_grant(root, n);
+        let steps = n.min(OBSERVED_LIMIT as u32);
+        assert_eq!(u32::from(g.nodes[root as usize].entry_work - before), steps.div_ceil(64) - 1);
+    }
+    let before = g.nodes[root as usize].entry_work;
+    g.nodes[root as usize].owner = 1;
+    g.completed_grant(root, 512);
+    g.nodes[root as usize].owner = 0;
+    g.requested(root);
+    g.completed_grant(root, 512);
+    assert_eq!(g.nodes[root as usize].entry_work, before);
+    assert_eq!(g.nodes[tail as usize].entry_work, 0);
+}
+
+#[test]
+fn predicted_transfers_share_the_walk_limit_and_require_fresh_evidence() {
+    let mut g = Graph::new(0, 4096);
+    let mut index = SpanIndex::new(OBSERVED_LIMIT * 2);
+    let mut path = Vec::new();
+    for pc in 0..=OBSERVED_LIMIT as u64 {
+        let op = if pc == 0 { Instruction::Nop } else { Instruction::Return(0) };
+        let id = g.admit(pc, Rule::new(op, 1), dependency(&mut index, pc, 1)).unwrap();
+        if let Some(&previous) = path.last() {
+            for _ in 0..2 {
+                assert_eq!(g.reach(previous, pc, &mut None).target, Some(id));
+            }
+        }
+        path.push(id);
+    }
+    let plan = g.plan(0, &index, |_| false).unwrap();
+    assert_eq!(plan.operations.len(), OBSERVED_LIMIT);
+    assert_eq!(plan.dependencies.len(), OBSERVED_LIMIT);
+    assert!(matches!(plan.operations.last().unwrap().taken, Target::Outside(_)));
+    assert_eq!(g.work.build_nodes, OBSERVED_LIMIT as u64);
+    assert_eq!(g.nodes[path[2] as usize].edges, [NONE; 2]);
+    // One changed destination ends the new plan there. Once observed
+    // twice it can close the chain, without a second visit to the root.
+    g.reach(path[2], 0, &mut None);
+    let short = g.plan(0, &index, |_| false).unwrap();
+    assert_eq!(short.operations.len(), 3);
+    assert!(matches!(short.operations[2].taken, Target::Outside(_)));
+    g.reach(path[2], 0, &mut None);
+    let cycle = g.plan(0, &index, |_| false).unwrap();
+    assert_eq!(cycle.operations.len(), 3);
+    assert!(matches!(cycle.operations[2].taken, Target::Inside(0)));
+    index.invalidate(cycle.dependencies[2]);
+    let cut = g.plan(0, &index, |_| false).unwrap();
+    assert_eq!(cut.operations.len(), 2);
+    assert!(matches!(cut.operations[1].taken, Target::Outside(_)));
+}
+
+#[test]
+fn a_repeated_return_can_share_a_plan_with_the_other_branch_arm() {
+    let mut graph = Graph::new(0, 4096);
+    let mut index = SpanIndex::new(8);
+    let mut add = |pc, ins| {
+        graph.admit(pc, Rule::new(ins, 1), dependency(&mut index, pc, 1)).unwrap()
+    };
+    let branch = add(0, Instruction::Branch(4, 7));
+    let ret = add(8, Instruction::Return(0));
+    let other = add(1, Instruction::Nop);
+    let dest = add(16, Instruction::Nop);
+    graph.connect(branch, ret);
+    graph.connect(branch, other);
+    graph.connect(ret, dest);
+    let first = graph.plan(0, &index, |_| false).unwrap();
+    assert_eq!(first.operations.len(), 3);
+    assert!(matches!(first.operations[1].taken, Target::Outside(_)));
+    graph.connect(ret, dest);
+    let repeated = graph.plan(0, &index, |_| false).unwrap();
+    assert_eq!(repeated.operations[2].pc, 1);
+    assert_eq!(repeated.operations[3].pc, 16);
+    assert!(matches!(repeated.operations[1].taken, Target::Inside(3)));
+    assert_eq!(graph.nodes[ret as usize].edges, [NONE; 2]);
+    graph.connect(ret, other);
+    let changed = graph.plan(0, &index, |_| false).unwrap();
+    assert!(matches!(changed.operations[1].taken, Target::Outside(_)));
 }

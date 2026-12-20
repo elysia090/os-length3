@@ -1,5 +1,19 @@
 # Mathematical derivation
 
+Start with a single guest step. A budget funds a prefix of those steps.
+An optimization must give the same state, stop reason, charge, retirement
+count and ordered outputs at **every** budget. For a repeated transformation
+the only ranks that need further inspection are those where an observation
+might change.
+
+| Question | Entry point |
+|---|---|
+| Which programs and costs does the model cover? | [Theorem guide](#mechanically-checked-lemmas) |
+| How does one loop become a matrix? | [Observation families](#affine-observation-families) |
+| What runs in the product? | [Fixed-width execution](#fixed-width-execution) |
+| What can we still skip when a first event is unknown? | [Quiet prefixes](#proving-and-reusing-quiet-prefixes) |
+| How does the root solver pay for the search? | [Tree cost](#cost-across-the-tree) |
+
 ## When a repeated transition gives a Newton polynomial
 
 Let \(A\) be a linear transformation of word-state vectors, with a final homogeneous coordinate for affine updates, and let \(h\) be the row tested for zero. A degree-at-most-\(d\) Newton expression for \(hA^kx\) works for every entry state \(x\) exactly when
@@ -80,11 +94,479 @@ Let \(Q_k\) be the monic degree-\(q\) factor selected by the two root multiplici
 3. Keep an inverse \(V\) from the previous round, valid to \(k_{\rm valid}\) bits under its quotient and modulus. Both are unchanged at that precision by the previous correction, so the seed remains valid after reduction by the current \(Q_k\). If \(\sigma>k_{\rm valid}\), update once to precision \(\sigma\) by \(V\gets V(2-\widetilde U_kV)\). The error is squared. The invariant \(k_{\rm valid}\le k\le2k_{\rm valid}\), initially \(k=k_{\rm valid}=1\), guarantees the required precision. A nonfinal round leaves \(V\) valid to \(\sigma=k\) for the next round. The final round omits the update entirely when \(\sigma\le k_{\rm valid}\).
 4. Set \(\Delta Q=(R_k/2^k)V\bmod (Q_k,2^\sigma)\) and \(Q_{k+\sigma}=Q_k+2^k\Delta Q\). This cancels the remainder modulo \(2^{k+\sigma}\), since \(2^{2k}\) vanishes at that precision. The leading coefficient stays monic. The quotient stays odd at every integer, so none of the integer roots change.
 
-The smaller inverse and correction operations each cost \(O(q^2)\). The round does not invert in the new quotient at the end, which would require another high-degree sweep or extra information about the full quotient. With \(q\le u\), fixed \(n\) and guard count, \(d=O(w)\), and precision \(O(w)\), the general factor lift costs \(O(w\log(w+1))\) wide-word operations. At geometrically increasing precisions it costs \(O(w\,\mathsf M(w))\) bit operations, provided \(\mathsf M(b)/b\) is nondecreasing and operands are restricted to the current precision. The completed round precisions have sum less than three times the final precision: the exact doublings before the last round sum to less than twice its starting precision, and the final precision is charged once. The fixed-degree root solve adds \(O(\log(w+1))\) wide-word operations; state reconstruction adds \(O(1+\log(N+1))\) wide-word operations where \(N\) is the number of skipped laps. This general factor lift is an algorithmic construction, not a feature claimed for the current Sods Rust implementation.
+The smaller inverse and correction operations each cost \(O(q^2)\). The round does not invert in the new quotient at the end, which would require another high-degree sweep or extra information about the full quotient. With \(q\le u\), fixed \(n\) and guard count, \(d=O(w)\), and precision \(O(w)\), the general factor lift costs \(O(w\log(w+1))\) wide-word operations. At geometrically increasing precisions it costs \(O(w\,\mathsf M(w))\) bit operations, provided \(\mathsf M(b)/b\) is nondecreasing and operands are restricted to the current precision. The completed round precisions have sum less than three times the final precision: the exact doublings before the last round sum to less than twice its starting precision, and the final precision is charged once. The fixed-degree root solve adds \(O(\log(w+1))\) wide-word operations; state reconstruction adds \(O(1+\log(N+1))\) wide-word operations where \(N\) is the number of skipped laps. The [Rust lift](src/verifieder/polynomial/factor.rs) implements the fixed 64-bit specialization described below.
+
+### Fixed-width execution
+
+Every [checked register loop](src/verifieder/polynomial.rs) has one tape.
+Each lap has a transition and its own list of observations. Exact repetitions share the
+decoder witness and PC map. A run may be cut at any instruction.
+[Verification](src/verifieder/cut.rs) compares each run to its encoding
+and checks every executable source page before it grants authority.
+
+[Symbolic execution](src/verifieder/polynomial/symbols.rs) records each
+condition at its actual position within the lap. A register with no writes
+in the selected lap acts as a scalar. On each arrival the model checks those
+inputs and rebuilds its equations if they changed. Failed reconstruction
+permits only the real witnessed steps. No cached answer depends on
+unexamined register values.
+
+A lap is a path in one address-ordered tape. Its successor after a
+branch is either the next selected instruction or the head. A conditional
+branch contributes the predicate for leaving that path. An unconditional
+edge must agree with its successor. In a second arm the omitted address
+interval contributes neither a transition nor a paid position. A change
+of arm rebinds every read-only parameter before any more skipping. In
+particular, the two subtractions in Euclid's algorithm use different
+invariant operands. The cost bound applies per silent interval.
+
+The [basis](src/verifieder/polynomial/forms.rs) starts with the registers
+to restore and the monomials used by the observations. For each coordinate
+M, substitute the lap updates into M and add the missing monomials.
+At closure each substituted expression is a row of a matrix A. By induction
+the vector of coordinate values after j silent laps is A^j x. Products of
+any represented degree obey the same identity. Closure is resource bounded.
+The current limits are 128 decoded runs, 160 monomials, exponents fitting
+in u8 and at most 160 terms in a stored form or intermediate product.
+
+A 32-bit calculation keeps the low 32 bits of the corresponding word.
+Shifting operands left by 32 embeds equality and order into 64-bit tests.
+If a later instruction needs a zero-extended result at full width, the
+upper bound 2^32 - 1 becomes an observation before that use. A failed bound
+ends skipping. The CPU executes the affected lap with its true width.
+Writes are masked on restoration, including a 32-bit identity.
+
+More generally let `M = 2^q − 1` be an invariant AND operand with
+`0 < q < w`. Addition and subtraction commute with reduction modulo
+\(2^q\). Retain the full affine expression and project only at observations
+and restoration. Admission requires the last write to clear the high bits.
+A use outside that coordinate, a test of the unmasked intermediate or a
+change to the mask invalidates this argument. For a comparison with
+\(c\in[0,M]\), left shift both residues by \(64-q\) and use unsigned
+order. The original operands were nonnegative even for signed comparisons.
+For a constant outside this interval, replacing the residue by zero
+preserves equality and both orders against the original width-aligned
+constant. Sign-only guards on projected tapes are excluded. Every partial
+lap still executes the real flag producers.
+
+For a row g, [the orbit](src/verifieder/polynomial/orbit.rs) constructs
+g, gD, ..., gD^(n-1) and the residual gD^n with D = A^s - I. A zero
+residual proves the truncation for every input. Otherwise m consecutive
+zero residual observations on the live input prove the remaining suffix
+by Cayley-Hamilton, where m is the actual dimension. The preceding samples
+are checked directly. The same recurrence bounds a nonzero search by m.
+The solver tries unit stride and the doubled dyadic stride above. It may
+increase the latter by odd factors inferred from the first surviving bit
+of the residual, up to a combined factor of 1024 and the observation budget.
+Every proposal needs the same full-precision test. A contracting prefix
+of up to 64m steps can be removed before that test.
+
+Equality uses at most 32 Newton coefficients. The maximal shadow width
+is 64 + v2(31!) = 90 bits. [Factor reduction](src/verifieder/polynomial/factor.rs)
+and [root search](src/verifieder/polynomial/newton_clock.rs) operate on the
+funded interval. A failed divisor check expands the exact input.
+Affine order uses two coefficients per operand and [floor sums](src/verifieder/polynomial/order_clock.rs).
+A [proved join](src/verifieder/polynomial/paid_weights.rs) contributes a
+cost correction and a commuting register displacement. Its price for n
+laps is L*n - gap*hits(n). With no such join the gap is zero. The same
+prefix selection and state reconstruction apply in both cases.
+
+The [same executor](src/execution/runtime/checked_cut.rs) handles the
+ordinary and checked tapes. A grouped operation uses its last real operands
+to produce the flags. An [independent bit update](src/verifieder/polynomial/independent.rs)
+has the form `(x & keep) XOR flip`. Overwritten bits stabilize in one step
+and toggled bits cancel in pairs. A carry chain can advance independently
+only when no other operation writes CF and its source is invariant or the
+destination itself. Admission checks disjointness against all other operands.
+
+An interior start executes the remaining suffix with the incoming flags.
+Only complete affordable silent laps can be skipped. If the funded final
+prefix overwrites every affected flag before a branch or flag consumer,
+the incoming flag values are dead. Otherwise one preceding lap is executed
+to reconstruct them. A flag left untouched by the entire tape keeps its
+incoming value. An incomplete grouped run still publishes its own last flags.
+The final branch and any memory operation always respect the paid boundary.
+
+The scheduler may query the same interval on a private state before a grant.
+It may probe the first unproved boundary of each disjoint interval.
+A query still requiring a sequential walk returns no offer. Reusing the
+whole offer requires the same verified plan, head registers and exact
+remaining budget. A grant still
+requires live page subscriptions and exact bytes. The matrix cache stores
+squares of A, growing its length geometrically up to 32 matrices for a u32
+grant, plus two composed powers keyed by exact rank. A new square costs
+O(m³), applying a square costs O(m²), and a repeated rank can use one
+matrix-vector product after composition. Power storage for the largest
+distance N requested so far is O(m² log(N+1)) words for N positive.
+
+With fixed width, dimension, guard count and stride limits, a certified
+interval costs O(1 + log(N+1)) arithmetic operations for N skipped laps.
+Uncertified observations share an exact walk over the union of the
+remaining windows. It stops at the earliest event, a proved cycle or
+the funded end. Costs add across changes of branch or precision.
+Repeated width boundaries may require actual execution each lap.
+Preparation, source authorization, grants and external effects have their
+own costs. Rust uses a u32 budget. The growing-width analysis concerns
+the general algorithm. The Lean comparisons test the root solver and
+do not constitute a refinement proof of Rust or Wasm.
+
+### Following observed control flow
+
+An instruction has a PC, a decoded rule and a handle to its executable
+dependencies. [Following an edge](src/compiler/region.rs) requires that
+the actual next PC equals the target PC, the handle is still live and
+the target belongs to the current mapping epoch. Changing the decode mode discards
+all windows. Switching windows keeps observations of each address range
+separate. Entry dispatch has priority at a protected start. The successor
+of a branch depends only on the real CPU.
+
+Induct on the funded prefix. The first instruction uses ordinary
+dispatch. After each step the committed state, remaining budget and
+next PC determine whether another step is allowed. A live edge supplies
+the same rule as an ordinary placement hit. Both use the same operand
+checks, effect, fault path and retirement. System instructions, strings
+and host calls leave this traversal. Its grant ends at the next device
+deadline. A failed edge spends no work and returns to dispatch at that PC.
+
+Each node holds at most two direct edges. Selecting a successor and
+checking its handle and epoch take constant work. The instruction,
+entry checks and memory accesses keep their own costs. A data-dependent
+walk of \(N\) instructions can still require \(\Theta(N)\) steps.
+
+### Materializing a generated prefix
+
+The [general emitter](src/compiler/wasm/mod.rs) keeps the original index
+of every operation. A label can change its placement, but the effect
+callback and any cursor still name that index. Every incoming branch,
+nonadjacent continuation or external entry starts a block. An internal
+transfer predicted from repeated observations compares its actual target
+before continuing. The number of other pending edges in the construction
+queue cannot affect this comparison.
+
+An independently callable block starts at a label with no live local
+state from its predecessor. Its incoming state consists of the actual PC,
+registers, flags, memory and remaining grant. The original base supplies
+the displacement origin. The owner resolves a selector through the live
+binding, checks its operation PC and validates the whole permission cover.
+A new binding with a different layout can use a stale selector only when
+that selector still names the exact PC in its own table. All incoming
+scalar links to published starts are cut. The cursor, invariant-read and
+closed-kernel contracts keep their own entry requirements.
+
+For a chain of \(q\) separately callable suffixes of a common sequence
+of \(n\) instructions, independent emission can copy
+\(n+(n-1)+\cdots+(n-q+1)\) operations. If all those heads belong to one
+live observed plan, the emitter writes \(n\) operations and at most \(n\)
+selectors. A suffix call uses an indexed lookup and the original binding.
+No plan is built for that suffix. This bound excludes overlapping plans
+with different entry requirements and re-emission after invalidation.
+
+Within a device grant, induct on the number of successful generated
+calls. Every call rechecks the next actual PC and its binding and
+debits precisely the retired prefix. A refusal leaves the last paid
+edge intact. Only that edge can supply the predecessor of an ordinary
+instruction. A fault, explicit handoff, change of execution conditions,
+window exit or exhausted grant ends the induction. Across \(r\) calls
+in \(b\) such chains the graph processes at most \(b\) final transfers.
+There are still \(r\) binding lookups and individual work receipts.
+
+Let \(g\) be the grant on block entry. Reaching offset \(k\) implies that
+the first \(k\) instructions completed and \(g\geq k\). Equality stops
+before this instruction. If the guard fails, the same prefix is visible
+to the owner. A committed store that ends execution includes the store
+in the prefix. In each case the emitter knows the length and last PC,
+so it can settle the prefix once. A faulting attempt is charged by the
+owner separately. The actual PC decides the next block.
+
+For a flag producer, let \(j\) be a subsequent complete overwrite in
+the same block with no intervening consumer, possible fault or external
+effect. If \(g>j\), the old value cannot be observed on any exit. For
+\(g\le j\) the emitter produces the flags as usual. A backward scan
+finds these overwrite positions and treats carry consumers as barriers.
+Partial flag writes cannot replace the full set. At each observable cut
+the kept bits therefore agree with ordinary execution.
+
+Reusing a [page permission](src/ownership.md#committed-word-translations)
+preserves the translation, access class and backing until a memory owner
+can change them. A hit on a write with per-entry watches authorizes a
+single word. Each subsequent word still checks its full range and reads
+the actual bytes. No cached pointer or loaded value survives a return
+from the generated function. Scheduling and the flag scan use \(O(V+E)\) work and space.
+Budget and range checks take constant work per attempted operation.
+This argument concerns the implementation and does not extend the Lean
+theorems to the Wasm backend.
+
+### Composing preparation evidence
+
+Two different starts in the same bytes can represent different rules.
+Write `h` for the receipt of a start. It keeps the exact offset, length
+and rule. Its lifetime key is a slot and generation. A uniform translation
+key contains the virtual page, physical frame and source generation.
+The [index](src/memory/index/mod.rs) interns the latter only for an
+instruction contained in a single committed fetch. Crossing a page keeps
+the ordered runs of the instruction.
+
+For a region `A` let `G(A)` be its lifetime keys and `P(A)` its translation
+keys. Composition takes union in each component. This has the empty pair
+as identity and is associative and idempotent. At a fixed owner state,
+[`cover_iff`](proof/DyadicRoots.lean) gives the same validity condition
+for any enumeration with exactly the union's members. In particular the
+same key appearing twice creates one obligation. Order-sensitive owners
+retain their ordered visits. A probe cannot establish a committed fetch.
+
+Let bit i describe the observed edge from i to i+1. Initially every
+bit is zero. The only insertion follows an admitted fallthrough with
+that exact static edge. The destination is chainable and has priority
+to run under scalar dispatch. Replacing either endpoint deletes the
+bit. Publishing a higher-priority entry or scheduling a stream at i+1
+also deletes it. These operations commute for disjoint pairs.
+
+For a shared link, both starts have the same slot and generation. A
+grant for the source therefore covers the destination while that grant
+is current. Otherwise both owner stamps must match the record of the
+successful check. Epoch changes revoke the mapping proof and slot
+retirements change the revision. A word has only one stamp for checked
+links. Installing a different stamp first empties its checked mask.
+It follows by induction that the consecutive set bits from any authorized
+start give a valid fallthrough while both owners stay unchanged. Direct
+arms use the PC fixed at connection. Indirect edges still compare the
+computed PC. Neither kind of control edge is a fallthrough bit.
+
+The operational counterpart [`Prefix.join`](proof/DyadicRoots.lean)
+combines a paid prefix starting at `x` with one that starts in its final
+state under the residual grant. Applying `restart_at_paid_cut` yields
+their concatenation. The final state belongs to the second prefix,
+charges and retirements add, and effects concatenate in order.
+`Cut.before_assoc` shows that rebracketing preserves these observations.
+These lemmas concern the abstract obligations and cuts. The Rust checks
+that construct their inputs are tested separately.
+
+Constructing a new plan still reads its d starts. A retained cover with
+p page keys and s generation keys needs O(p + s) checks at publication.
+A single page with one shared generation therefore costs O(1) at
+publication regardless of d. Setting or clearing a link costs O(1).
+Guest effects and first-time decoding have their own costs.
+
+### One scalar slice per paid prefix
+
+Let `i` be the first authorized start, `g > 0` the remaining grant and
+`j` the last start of the verified fallthrough. The [scalar
+loop](src/execution/runtime/scalar.rs) takes the inclusive slice ending at
+`b = min(j, i + g - 1, i + OBSERVED_LIMIT)`. Without a current proof it uses `b = i`. An
+unplaced instruction is represented by a singleton. A [row](src/cpu/step.rs)
+holds only facts from its own placement. The decoder remains responsible
+for instruction length, register widths and the classification of control
+transfers. Relative branch destinations and the next PC for LEA use the
+same wrapping arithmetic as the individual step.
+
+Classifying a row once is valid for the lifetime of the node's
+dependency. Its decoded operands determine the handler. Registers, flags
+and effective addresses are evaluated at execution. A relative branch
+stores its own PC, length and target. It terminates the slice, so the
+next PC depends only on that row and the current condition. A forward
+branch with no active observation and no entry proof cannot start a
+back edge or end a streak. Omitting that observation is the identity on
+the scheduler. All other branches keep the original observation point.
+
+For \(r\) executions of \(d\) admitted instructions in one stable interval,
+classification costs \(O(d)\) and the selected actions still cost
+\(\Theta(r)\) plus memory and owner effects. Count each replacement or
+graph renewal as a new admission. Permission probes in RAM need at most
+one walk per distinct virtual page within an execution epoch if their
+slots do not collide. Reusing a probe cannot discharge a committed fetch.
+A change to any watched entry, translation context or privilege ends
+the epoch. Colliding pages can still require a walk per probe.
+
+After fetching a row the iterator has `r` rows left. Its current ID is
+`b - r`. Inductively, exactly `b - r - i` earlier instructions completed.
+Every earlier step fell through, and each step that could change execution
+rights checked the owner epoch and placement revision before continuing.
+A failed check returns the completed step to ordinary settlement. An
+operand fault returns the failing PC before charging any successor.
+Only the endpoint can be a control transfer or an unretired REP element.
+The caller debits one attempt before the grant. Each continuation is
+one additional paid start and one placement hit, whether it eventually
+retires or faults. At a settlement point the earlier remaining budget
+minus the current one counts these extra attempts exactly. After a
+refused stream the next settlement starts from this new budget. A
+successful stream accounts for its own work and ends the scalar grant.
+The retirement count is updated at each endpoint before a branch can
+observe it. The [cut tests](test/unit/machine.rs) compare the full CPU,
+a data word and both counters to single-step execution.
+
+Binding one row takes constant work with amortized O(1) vector insertion.
+Replacing it takes O(1) work with no successor scan. For `d` observed
+starts the additional storage is O(d), bounded by the existing start
+limit. A slice needs O(1) temporary storage. At most nine 64-bit words
+cover the 512-link lookahead, even at a misaligned start. A fault at the
+first step still has a bounded setup cost. For `s` scalar attempts the
+cursor makes exactly `s` dispatches and O(s) work besides individual
+effects, scheduling and ordinary entry checks. The number of new slot
+checks can still be linear under repeated invalidation or changes of
+destination. This is a refinement argument for the
+Rust implementation. The Lean prefix lemmas above concern the abstract
+cost and observations.
+
+### Ordered memory effects
+
+A [transfer](src/memory/repeated.rs) describes \(n\) whole groups of
+\(q\) words, each \(b\) bytes, with \(1\le q,b\le 8\). The stride is
+\(w=qb\) or \(-w\). The owner intersects the paid prefix with both page
+bounds and the logical reservations. Both operands resolve before the
+first effect. A comparison may have two read-only operands. A scan
+includes the first stopping word or pair and never crosses a page.
+
+For a copy with overlap, let \(d\) be the distance from the first read
+to the first store in traversal order. A positive distance can feed
+later reads. If \(d\ge w\), the first \(d\) bytes supply a seed. After
+\(k\) output bytes the next \(\min(d+k,nw-k)\) bytes are available.
+Doubling gives logarithmically many disjoint range copies. When
+\(0<d<w\), copy one group at a time if all loads precede the stores,
+and one word at a time for alternating operations. In either case the
+last stored group contains the last observed load values, even when the
+original source was overwritten. Total byte work can be \(\Theta(nw)\).
+
+For REP, each element costs one unit. Only the last element retires
+the instruction. For an ordinary [loop](src/execution/runtime/stream.rs)
+of \(L\) instructions, at most \(\lfloor G/L\rfloor\) laps fit before
+the next device or budget boundary. Each induction register changes
+once per lap by a constant. For effective address \(B+2^s I+c\) the
+stride is \(\Delta B+2^s\Delta I\). Apply any updates before that access
+to the first address. Exclude scratch registers from all addresses.
+The ordered accesses must exactly cover the group.
+
+A final comparison clips the grant at the first possible change in
+order, including the threshold lap. A decreasing counter can instead
+supply the only arithmetic flag update. A no-borrow return stops the
+grant before the subtract that borrows. Replaying the final flag producer
+on its exact operands gives the successor after \(Ln\) units. All
+partial laps execute in program order.
+
+### Proving and reusing quiet prefixes
+
+Let \(A\) be the verified update on \(m\) coordinates. A guard sees one
+or two words \(gA^i x\) in the ring modulo \(2^{64}\). A quiet prefix for
+one guard excludes its event up to an **exclusive** end. It says nothing
+about any other guard. [The prefix code](src/verifieder/polynomial/orbit/prefix.rs)
+uses the same observations for the following checks.
+
+**Equal words and fixed bits.** Sample both parities with \(B=A^2\)
+and \(y=x, Ax\). For each parity, equality of the first \(m\) pairs
+makes \((g_L-g_R)B^i y\) identically zero by Cayley–Hamilton. The strict
+order is then impossible, including after swapping or biasing both words.
+Otherwise bound each word on each parity. Suppose the first \(m+1\) words agree modulo \(2^t\).
+The first \(m\) samples of \(g(B-I)B^i y\) then vanish modulo \(2^t\).
+Cayley-Hamilton gives a monic recurrence of order \(m\) over that ring,
+so every subsequent difference vanishes too. The bitwise OR of changes
+from the first sample finds the largest such \(t\). If \(b\) has its
+upper \(64-t\) bits set, every future word lies in
+\([v\mathbin{\&}\neg b, v\mathbin{|}b]\), where \(v\) is its first value.
+The same bounds apply after biasing \(v\) for signed order. A fixed one
+bit excludes zero. Disjoint ranges in the required order exclude a
+comparison even across arbitrarily many wraps. Both parities must pass.
+
+**Borrow.** After sign bias and exchange let \(l,r\in[0,M)\),
+\(M=2^{64}\), and \(d=(l+M-r)\bmod M\). Then
+\[
+  l<r \quad\Longleftrightarrow\quad l<d
+      \quad\Longleftrightarrow\quad M-1-r<d .
+\]
+If \(l<r\), then \(d=l+M-r\) exceeds both thresholds. Otherwise
+\(d=l-r\) exceeds neither. The common sign bias cancels in the
+difference. Thus the third observation obeys the same recurrence, and
+a separating bound on any one pair suffices. For `x < x-1` the
+difference is 1, so a lower bound of 1 on `x` excludes the borrow.
+All three observations share one vector walk with O(m³) dense work and
+O(m) scratch.
+
+**Order on an initial interval.** For a remaining order test the engine
+lazily tries up to 32 Newton rows per operand. It requires a zero residual
+row for both. After sign bias and exchange, a quiet comparison means
+\(L\ge R+e\) for \(e\in\{0,1\}\). Lift each positive-degree difference to
+its signed representative \(l_j,r_j\). These lifts preserve the words
+modulo \(2^{64}\). Write \(M=2^{64}-1\) and \(a^+=\max(a,0)\).
+The following componentwise test suffices at rank \(k\).
+
+\[
+\sum_{j>0}\binom{k}{j}
+  \big(l_j^+,(-r_j)^+,(r_j-l_j)^+\big)
+\ \le\ (M-L_0,R_0,L_0-R_0-e).
+\]
+
+Each weight is nonnegative and nondecreasing in the rank. The test
+therefore bounds every earlier rank too. It gives \(L\le M\), \(R\ge0\)
+and \(L-R\ge e\) together, so neither lifted word wraps. Overflow or an
+insufficient margin ends the certificate. Binary search uses monotonicity
+of the certificate alone. The first unproved comparison still needs its
+actual operands.
+
+**Equal futures.** Two inputs \(x,y\) agree for a guard if
+\(gA^j(x-y)=0\) for every operand and \(0\le j<m\).
+The same recurrence extends agreement forever. Matching only branch
+outcomes, or fewer than \(m\) words, is insufficient in general. Each
+guard retains at most one input and interval, tied to its plan and its
+first eligible lap (zero or one). The walk never includes a hit in the
+saved quiet prefix. Every register is restored from the **current** input.
+No claim about code bytes, page authority, CPU state or I/O is cached by
+this proof.
+
+**Remaining work.** Clip the remaining intervals to the best known
+event and sweep their union in order. A gap costs a matrix power, and
+overlapping windows share one walk. Resolve ties by instruction position.
+Brent's cycle check compares all the group's observed futures every
+\(s=2^{\lceil\log_2\max(1,m)\rceil}\) laps. Its first saved lap is at
+least one so that an interior entry can never omit a position in the
+repeated block. For a guard that starts later, earlier positions in the
+block have already been proved quiet. For a guard that ends earlier,
+later positions no longer matter. Equality repeats the observed block,
+even when the rest of the state continues changing. For transient
+\(\mu\) and period \(P\) of the joint observations, the sampled sequence
+has period \(P/\gcd(P,s)\). At most
+\(O(\min(N,1+\mu+sP/\gcd(P,s)))\) laps are walked in a window of length
+\(N\), possibly fewer on an early event. With \(G\) guards one full
+comparison costs \(O(m^3+Gm^2)\) by dense arithmetic. Charging it to
+\(s\) laps keeps the dense per-lap bound \(O(m^2+Gm)\). Each guard
+retains \(O(m)\) words for its checked input and at most \(2\cdot32\)
+extra rows for order.
+
+**Amortization.** Fix the word width, dimension, degree, phase limits and
+guard count. Consider \(q\) requests of at most \(N\) laps, with the same
+plan, first eligible laps and observed futures. For one guard let \(h\)
+be the length already saved and \(r\) the quiet length reached on this
+request. At most \((r-h)^++1\) ranks need inspection for this guard,
+including a possible event. If the walk extends the prefix beyond \(m\)
+we keep the larger end. Shorter prefixes cost at most \(m+1\) per request.
+A purely algebraic answer needs no walk and preserves the saved interval.
+Summing the increases in the saved length charges at most \(N\) ranks.
+The total bound including powers and interval searches is
+\(O(N+q[1+\log(N+1)])\). The per-request amortized bound is deterministic.
+
+If the requests form \(R\) consecutive runs of equal observations and
+eligibility on live plans, restarting the accounting at each run gives
+\(O(RN+q[1+\log(N+1)])\). Under any workload distribution with fixed
+\(N,q\), the expected amortized bound is
+\(O(N\,\mathbb E[R]/q+1+\log(N+1))\). It is sublinear in \(N\) when
+\(\mathbb E[R]/q=o(1)\) in this cost model. No independence is needed.
+For a single fresh window with walk length \(U\le N\), the exact identity
+\(\mathbb E[U]=\sum_{i=0}^{N-1}\Pr[U>i]\) also applies. A conditional
+probability of stopping at least \(p>0\) per visited rank gives a bound
+of \(1/p\), but the engine assumes no such probability.
+
+Starting at 5 and multiplying by 3, the low three bits alternate
+between 5 and 7. Both parities exclude a word below 2 and the difference
+bound also rules out \(x<x-1\). For a fresh comparison that still needs a
+walk, take \(x_i < (x_i-d_i)\bmod 2^{64}\) with \(d_i\) repeating
+\(1,2,1\). Again there is no borrow. Each parity now sees both gaps,
+so its fixed low bits give no useful upper bound on \(d_i\).
+The [repeated-window test](src/verifieder/polynomial/orbit/tests.rs)
+visits 20,000 ranks across six queries for that comparison, including
+extensions to 10,000 and 20,000. Changing observations between queries
+can repeat the cost. Required external reads and writes are charged
+separately and can themselves be linear.
 
 ### Scope of the complexity comparison
 
-At fixed word width, dimension and guard count, the admission and first event are bounded independently of the number of skipped laps. Binary powering gives the upper bound \(O(1+\log(N+1))\) wide-word operations including state reconstruction, excluding mandatory external work. For \(b>0\) certified intervals summing to \(N\) skipped laps, concavity of \(\log(1+x)\) bounds the total by \(O(b[1+\log(1+N/b)])\) plus mandatory work; zero intervals contribute zero. At fixed width, each zero-exit guard has period dividing \(p2^{w-1}\) for any stride \(p\) certified with \(W(A^p-I)\subseteq2W\). This follows by repeatedly doubling the update and increasing its divisibility on \(W\). Passing only the ordinary degree test for a smaller stride does not give this period bound. It suffices to take the same ambient dyadic stride for every zero-exit guard. A nonzero-exit guard either fires within \(n\) laps or never fires, by its recurrence, whether or not it is periodic. Thus an actual first exit occurs before \(\max(n,p2^{w-1})\). For collections of intervals all terminated by exits, fixed width also forces \(b=\Omega(N)\); this is not an asymptotic speed claim for those collections.
+For the certified zero and nonzero tests at fixed word width, dimension and guard count, the admission and first event are bounded independently of the number of skipped laps. Binary powering gives the upper bound \(O(1+\log(N+1))\) wide-word operations including state reconstruction, excluding mandatory external work. For \(b>0\) certified intervals summing to \(N\) skipped laps, concavity of \(\log(1+x)\) bounds the total by \(O(b[1+\log(1+N/b)])\) plus mandatory work; zero intervals contribute zero. At fixed width, each zero-exit guard has period dividing \(p2^{w-1}\) for any stride \(p\) certified with \(W(A^p-I)\subseteq2W\). This follows by repeatedly doubling the update and increasing its divisibility on \(W\). Passing only the ordinary degree test for a smaller stride does not give this period bound. It suffices to take the same ambient dyadic stride for every zero-exit guard. A nonzero-exit guard either fires within \(n\) laps or never fires, by its recurrence, whether or not it is periodic. Thus an actual first exit occurs before \(\max(n,p2^{w-1})\). For collections of intervals all terminated by exits, fixed width also forces \(b=\Omega(N)\); this is not an asymptotic speed claim for those collections.
 
 For an unbounded family of terminating inputs with fixed dimension and guard count and \(w=\Theta(\log(N+2))\), the method using general low-degree factor lifting takes \(O(\log(N+2)\log\log(N+3))\) wide-word operations. Its bit bound is \(O(\log(N+2)\mathsf M(\log(N+2)))\), including state reconstruction and assuming the same geometric-precision model. The bound assumes that the paid budget has \(O(w)\) input bits and that a generating list for \(S\) is supplied if \(S\) is restricted; otherwise input reading and construction of that list are charged separately. Evaluating a fixed number of nonzero-guard steps by dense multiplication costs \(O(\mathsf M(w))\) bit operations. Even schoolbook multiplication gives \(O(\log^3(N+2))\) bit operations. This is \(o(N)\) against any implementation that actually visits each of the \(N\) laps; it is not a lower bound on every possible algorithm for the observation.
 
@@ -176,52 +658,38 @@ For an additional periodicity check, for \(d\ge1\) and \(w\ge1\), let \(H=w+\lfl
 
 ## Mechanically checked lemmas
 
-[DyadicRoots.lean](proof/DyadicRoots.lean) is the single entry point for the
-proof modules. The only external Lean dependency is `Init`. From `ricebox/sods`,
-use the pinned Lean 4.27.0 toolchain to build the package with warnings treated
-as errors:
+[DyadicRoots.lean](proof/DyadicRoots.lean) uses Lean 4.37.0 and only the
+implicit `Init` import. Copy this file alone to check it. In the source
+tree the second command also runs the [independent cases](test/proof.lean).
 
 ```sh
-lake -d proof --no-cache --wfail build
+lean -DwarningAsError=true proof/DyadicRoots.lean
+make check-proof
 ```
 
-The modules follow the dependencies from arithmetic to execution:
+Read the single file by definition name. Each row below gives the
+statement to look for and its scope.
 
-- **HasseCentre**, **DegreeWeight**, and **DyadicReview** check the Hasse
-  translation and residual search, weighted degree bounds, finite-difference
-  membership, the first-nonzero cutoff, Newton representation, and earliest
-  admissible event selection.
-- **EffectiveDegree** and **UndoubledCyclicBound** check the doubled and
-  undoubled effective-degree bounds. The undoubled proof minimizes only over
-  coefficients that survive at the word width and checks that strict
-  off-diagonal contributions cannot cancel that minimum.
-- **CayleyHamilton** constructs the determinant and adjugate over a commutative
-  ring, proves the characteristic recurrence by right substitution, and
-  derives the initial-orbit span and scalar recurrence. **IntegerLift**
-  constructs the integral coordinate cover without requiring independent
-  module generators. The doubled and undoubled degree theorems apply to
-  canonical observations of an admitted word module.
-- **PolyDivHorner** implements monic division and the one-pass falling-factorial
-  sweep. Its coefficient identities and round-length bounds feed the
-  factor-correction proof. The width-clipped sweep produces the same residues
-  as integer arithmetic and is checked to keep its retained coefficients in
-  the word range. The high-degree input is processed once per round.
-- **BitCost** proves the geometric precision charge, combines explicit upper
-  bounds on the six stages, and proves the little-o comparison for every
-  fixed multiplier of modeled work, with regular bit multiplication and
-  logarithmic width. **StageBounds** exposes the connection between an
-  implementation's operation counts and the cost model.
-- **Observation**, **GuardIndex**, **FirstNonzero**, and **RankTwo** check
-  observation windows, sharing and selection of guards, and exact nonzero
-  queries. **Multiwidth** certifies capped valuations of an already
-  certified search tree at several precisions.
-- **PaidExecution** defines the canonical tick and checks the order of paid
-  cuts and exact resumption. **DispatchCost** accounts for routing marks in
-  the finite snapshot model. **FundedPhases** combines phase clipping,
-  observation, first-event selection, and precision-sensitive accounting.
+| Start at | What the theorem checks |
+|---|---|
+| `Dyadic.Machine.step`, `Machine.runFast_eq` | Compilation of supported local patterns into a cut agrees with ordinary execution for any budget. |
+| `exec_eq`, `Projection.quotient_all_cuts` | Generic steps and their projected observations preserve the funded result. |
+| `Orbit.CH.cayley_hamilton`, `Orbit.testPhase_iff`, `Orbit.lift_degree_cap` | Recurrences, the finite difference criterion, and the degree after a stride change. |
+| `build_correct`, `solve_correct`, `Orbit.Words.first_correct` | Root sets, the first match and the application to word updates. |
+| `DyadicFloorSum.exact`, `SodsMovingWord.Comparison.count_exact` | Euclidean floor sums and comparison counts, including sign bias and operand reversal. |
+| `QuietPrefix.borrow` | Both modular-difference tests are equivalent to unsigned order. |
+| `QuietPrefix.equalFuture`, `QuietPrefix.equalPhases`, `QuietPrefix.quietOrder` | Recurrences extend equal samples in each phase and interleaving covers every rank. The three bounds on integer lifts imply in-range operands and a quiet comparison. |
+| `QuietPrefix.visits_le` | A one-entry cache retaining longer prefixes pays at most the largest extension plus one bounded charge per request. |
+| `Budget.charged_nodes_upper`, `BitCost.total_little_o_linear` | Tree charges and the sublinear bit bound under the specified stage, width and multiplication hypotheses. |
 
-The Lean check does not establish refinement of the Rust decoder, runtime,
-or Wasm emitter, or a wall-clock bound. Required external observations and
-outputs are separate costs. The admitted word-module interface identifies
-the actual observation module and torsion; it is not a proof of extraction
-from an arbitrary x86 program.
+The cost theorem takes explicit stage bounds as inputs. The derivation
+above explains where they apply. The probability calculation, the Rust
+implementation of the prefix cache, cycle detection and the link between
+x86, Wasm and the abstract step are outside the formal statements.
+
+This is a replacement for the former module API. It uses a common step
+and cut model. The old specialized lemmas about weighted joins, bounded
+byte streams and sparse forms are not separately re-proved here. Their
+runtime checks still belong to the [execution suite](test/README.md).
+The product uses fixed 64-bit words even when a theorem quantifies over
+arbitrary precision.

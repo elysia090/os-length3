@@ -137,3 +137,21 @@ fn later_observation_wins_and_image_index_abi_has_no_reader_table() {
     assert_eq!(stat(0), 0);
     assert_eq!(stat(1), 1);
 }
+
+#[test]
+fn repeated_content_can_outlive_a_placement_turnover_without_unbounded_addresses() {
+    let mut index = Index::default();
+    for pc in 0..ENTRY_LIMIT as u32 {
+        assert!(index.observe(pc, 1, 1));
+    }
+    let tick = index.tick;
+    let next = ENTRY_LIMIT as u32;
+    assert!(!index.observe(next, 1, 1));
+    assert_eq!((index.tick, index.live), (tick, ENTRY_LIMIT));
+    assert!(index.observe(0, 2, 2));
+    assert!(index.set(1, None, DELETION_LIMIT));
+    assert!(index.observe(next, 1, 1));
+    assert_eq!(index.live, ENTRY_LIMIT);
+    assert_eq!(index.value(0).unwrap().value.unwrap().rule, 2);
+    assert!(index.value(1).is_none());
+}

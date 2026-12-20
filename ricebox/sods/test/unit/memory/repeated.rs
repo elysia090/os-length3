@@ -29,13 +29,8 @@ fn physical_aliases_are_evidence_not_virtual_distance() {
     let frame = memory.new_frame(&seed);
     // Source VA is much higher, but destination lies five bytes ahead in the *same* frame.
     memory.map(0x9000, frame, READ, &mut watches).unwrap();
-    memory
-        .map(0x1000, frame, READ | WRITE, &mut watches)
-        .unwrap();
-    assert_eq!(
-        memory.repeated_move(0x9010, 0x1015, 4, false, 32, false),
-        Ok(32)
-    );
+    memory.map(0x1000, frame, READ | WRITE, &mut watches).unwrap();
+    assert_eq!(memory.repeated_move(0x9010, 0x1015, 4, false, 32, false), Ok(32));
     let mut expected = seed.clone();
     for i in 0..32 {
         let p = 16 + 4 * i;
@@ -44,15 +39,10 @@ fn physical_aliases_are_evidence_not_virtual_distance() {
     }
     assert_eq!(memory.frame_bytes(frame.slot), expected);
     // An executable third alias is not admitted, even if source and destination are R/RW.
-    memory
-        .map(0x5000, frame, READ | EXECUTE, &mut watches)
-        .unwrap();
+    memory.map(0x5000, frame, READ | EXECUTE, &mut watches).unwrap();
     let (_, source) = memory.fetch(0x5015).unwrap();
     let live = watches.insert(0x5015, 41, &[source]).unwrap();
-    assert_eq!(
-        memory.repeated_move(0x9010, 0x1015, 4, false, 32, false),
-        Err(32)
-    );
+    assert_eq!(memory.repeated_move(0x9010, 0x1015, 4, false, 32, false), Err(32));
     assert_eq!(watches.get(live), Some(41));
     assert_eq!(memory.frame_bytes(frame.slot), expected);
     memory.write(0x1015, 1, 0x42, &mut watches).unwrap();
@@ -67,22 +57,13 @@ fn permissions_callback_and_logical_range_are_not_bulk_authority() {
     let mut index = SpanIndex::new(16);
     let frame = mem.new_frame(&[0; 4096]);
     mem.map(0x1000, frame, READ, &mut index).unwrap();
-    assert_eq!(
-        mem.repeated_move(0x1004, 0x1008, 4, false, 20, false),
-        Err(1)
-    );
+    assert_eq!(mem.repeated_move(0x1004, 0x1008, 4, false, 20, false), Err(1));
     mem.protect(0x1000, READ | WRITE, &mut index).unwrap();
-    assert_eq!(
-        mem.repeated_move(0x1004, 0x1008, 4, false, 20, true),
-        Err(1)
-    );
+    assert_eq!(mem.repeated_move(0x1004, 0x1008, 4, false, 20, true), Err(1));
     mem.address_range(0x1000, 16);
     assert_eq!(mem.repeated_move(0x1004, 0x1008, 4, false, 20, true), Ok(2));
     mem.address_hook(Some(42));
-    assert_eq!(
-        mem.repeated_move(0x1004, 0x1008, 4, false, 20, false),
-        Err(1)
-    );
+    assert_eq!(mem.repeated_move(0x1004, 0x1008, 4, false, 20, false), Err(1));
 }
 #[test]
 fn unaligned_distance_has_eight_copies_not_256() {
@@ -93,11 +74,7 @@ fn unaligned_distance_has_eight_copies_not_256() {
         let mut observed = seed.clone();
         let mut reference = seed;
         for i in 0..256 {
-            let (a, b) = if back {
-                (s - 4 * i, d - 4 * i)
-            } else {
-                (s + 4 * i, d + 4 * i)
-            };
+            let (a, b) = if back { (s - 4 * i, d - 4 * i) } else { (s + 4 * i, d + 4 * i) };
             let src: [u8; 4] = reference[a..a + 4].try_into().unwrap();
             reference[b..b + 4].copy_from_slice(&src);
         }
@@ -143,4 +120,64 @@ fn forecasting_a_counted_copy_neither_touches_sparse_data_nor_trusts_an_alias() 
     assert!(!m.stable_copy_prefix(src, dst, bytes, &ix));
     assert!(m.stable_copy_prefix(src, dst, PAGE as u64, &ix));
     assert_eq!(m.allocations[0].base.initialized(), 0);
+}
+
+#[test]
+fn grouped_aliases_match_staged_and_alternating_loads_in_both_directions() {
+    let seed = std::array::from_fn::<_, PAGE, _>(|i| ((i * 37 + i / 19) % 251) as u8);
+    for part in [1usize, 2, 4, 8] {
+        for words in 1..=8 {
+            let width = part * words;
+            for backwards in [false, true] {
+                for alternating in [false, true] {
+                    for distance in -(width as isize + 1)..=width as isize + 1 {
+                        let src = PAGE / 2;
+                        let dst = src.wrapping_add_signed(distance);
+                        let request = Transfer::group(
+                            Some(src as u64),
+                            Some(dst as u64),
+                            part,
+                            words,
+                            backwards,
+                            7,
+                            alternating,
+                        );
+                        let mut expected = seed;
+                        let mut actual = seed;
+                        let mut last = [0u64; 8];
+                        for lap in 0..7 {
+                            let mut staged = [0u8; 64];
+                            let base = |at| if backwards { at - lap * width } else { at + lap * width };
+                            for i in 0..words {
+                                let slot = if backwards { words - 1 - i } else { i };
+                                let offset = slot * part;
+                                let load = base(src) + offset;
+                                let store = base(dst) + offset;
+                                let mut bytes = [0; 8];
+                                bytes[..part].copy_from_slice(&expected[load..load + part]);
+                                last[i] = u64::from_le_bytes(bytes);
+                                if alternating {
+                                    expected[store..store + part].copy_from_slice(&bytes[..part]);
+                                } else {
+                                    staged[offset..offset + part].copy_from_slice(&bytes[..part]);
+                                }
+                            }
+                            if !alternating {
+                                expected[base(dst)..base(dst) + width].copy_from_slice(&staged[..width]);
+                            }
+                        }
+                        let progress = request.write(&mut actual, None);
+                        assert_eq!(progress.count, 7);
+                        assert!(
+                            actual == expected,
+                            "part={part} words={words} backwards={backwards} alternating={alternating} distance={distance}"
+                        );
+                        for i in 0..words {
+                            assert_eq!(last[i], progress.word(i));
+                        }
+                    }
+                }
+            }
+        }
+    }
 }

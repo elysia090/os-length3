@@ -338,3 +338,23 @@ fn cold_prefix_stops_planning_at_the_unmapped_following_page() {
     assert_eq!(engine.code_work().emitted, 1);
     assert!(!engine.pending_bytes().is_empty());
 }
+
+#[test]
+fn a_store_revokes_a_later_instruction_even_across_a_register_step() {
+    // mov [rdi], al / nop / mov bl, 1 / jmp start
+    for grant in 1..=4 {
+        let mut e = Engine::new(0, 8192);
+        let f = engine_page(&mut e, 0, &[0x88, 7, 0x90, 0xb3, 1, 0xeb, 0xf9]);
+        e.map(4096, f, READ | WRITE).unwrap();
+        e.cpu.registers[0] = 37;
+        e.cpu.registers[7] = 128;
+        assert_eq!(e.run(16, &mut Output), Stop::Budget);
+        assert_eq!((e.cpu.pc, e.cpu.registers[3]), (0, 1));
+        e.cpu.registers[7] = 4096 + 4;
+        assert_eq!(e.run(grant, &mut Output), Stop::Budget);
+        assert_eq!(e.read_memory(4, 1), Ok(37));
+        assert_eq!(e.cpu.registers[3], if grant < 3 { 1 } else { 37 });
+        assert_eq!(e.cpu.pc, [0, 2, 3, 5, 0][grant as usize]);
+        assert_eq!(e.work.retired, 16 + u64::from(grant));
+    }
+}

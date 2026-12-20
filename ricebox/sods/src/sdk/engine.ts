@@ -8,11 +8,16 @@ import type {UserMemory} from '../../userspace.d.mts';
 
 export type {EngineExports} from './abi.ts';
 export type Engine = ReturnType<typeof attach>;
+export const defaultWorkGrant = 8192;
 interface EngineOptions {
   realtimeMilliseconds?: () => number;
   privateCatalog?: boolean;
   directSnapshot?: boolean;
 }
+// The host handles these resident ABI stops. All other codes keep their diagnostics.
+export const STOP = Object.freeze({
+  budget: 0, exit: 1, compile: 6, syscall: 10, catalog: 11, cutRefused: 12, halt: 13,
+} as const);
 const cutReasons = ['unknown', 'meaning', 'owner', 'generation', 'bytes', 'entry', 'trap', 'capacity', 'mode', 'prefix','overlap'] as const;
 interface CPUPosition { pc: bigint; flags: bigint; fault: bigint; cutRefusal?: typeof cutReasons[number] }
 export type RunResult = CPUPosition & (
@@ -144,9 +149,15 @@ export function attach(e: EngineExports, {realtimeMilliseconds = Date.now, priva
     && typeof e.sods_retain_preparation==='function');
   const recipesOnly=producerOnly && typeof e.sods_private_recipe_retention==='function';
   const catalogOwner=producerOnly ? undefined : learning?.owner!(templates);
-  let firstCut=false, exclusive=false;
-  let learningReleased=false;
-  function releaseLearning(){if(!learningReleased){learningReleased=true;catalogOwner?.release();}}
+  // A sole first reader can pause after its first reply. Once a peer
+  // appears it stays active, even if that peer later leaves.
+  let intake: 'first' | 'paused' | 'active' = 'active';
+  let learningReleased = false;
+  function releaseLearning() {
+    if (learningReleased) return;
+    learningReleased = true;
+    catalogOwner?.release();
+  }
   // Only the private direct-launch SDK opts into the typed borrowed write.
   const snapshot = directSnapshot ? snapshotWriters.get(e) : undefined;
   const copiedRun = snapshot && e.sods_run_snapshot;
@@ -171,6 +182,7 @@ export function attach(e: EngineExports, {realtimeMilliseconds = Date.now, priva
     freeSlots.push(slot);
   }
   function drainReleased() {
+    if (!ownedSlots.size) return;
     for (let slot; (slot = e.sods_released_slot() >>> 0) !== 0xffffffff; )
       if (ownedSlots.has(slot)) release(slot);
   }
@@ -186,8 +198,9 @@ export function attach(e: EngineExports, {realtimeMilliseconds = Date.now, priva
     e.sods_root_release?.();
     // Image owners consume the real entry section first. A sole reader can
     // pause subsequent self-imports only after that initial empty commit.
-    firstCut=Boolean(observeFirst && catalogOwner?.isSoleFirst()
-      && e.sods_catalog_pause_empty && e.sods_catalog_resume_consuming && e.sods_retain_preparation);
+    const canPause = observeFirst && catalogOwner?.isSoleFirst()
+      && e.sods_catalog_pause_empty && e.sods_catalog_resume_consuming && e.sods_retain_preparation;
+    intake = canPause ? 'first' : 'active';
     restoreLearning(!producerOnly);
   }
   function restoreLearning(consume=true) {
@@ -257,7 +270,7 @@ export function attach(e: EngineExports, {realtimeMilliseconds = Date.now, priva
           if(retained && e.sods_retain_preparation?.(request,retained)!==1)learning!.refused();
           const scoped=e.sods_region_scoped_read && hasScopedRead(compiled);
           const region=new WebAssembly.Instance(compiled,{engine:{memory,
-            read:scoped?e.sods_region_scoped_read!:e.sods_region_read,stack:e.sods_region_stack}});
+            read:scoped?e.sods_region_scoped_read!:e.sods_region_read,stack:e.sods_region_stack,effect:e.sods_region_effect!}});
           check?.();
           const slot=freeSlots.length?freeSlots.pop()!:e.__indirect_function_table.grow(1);
           // No slot is installed during native compilation. Only the exact
@@ -283,59 +296,62 @@ export function attach(e: EngineExports, {realtimeMilliseconds = Date.now, priva
     const receipt=learning?exported(1):undefined;
     return submitPendingModule(receipt).then(ready);
   }
+  const advance = copiedRun ? (fuel: number) => copiedRun(fuel, 0, snapshotSlot) : e.sods_run;
+  const cooperate = copiedRun ? (fuel: number) => copiedRun(fuel, 1, snapshotSlot) : e.sods_run_cooperative;
+
   function drive(budget: number, cooperative: boolean): RunResult;
   function drive(budget: number, cooperative: boolean, unitsAtEntry: bigint): OwnedRunResult;
   function drive(budget: number, cooperative: boolean, unitsAtEntry?: bigint): RunResult | OwnedRunResult {
     if (!Number.isSafeInteger(budget) || budget < 0 || budget > 0xffffffff) throw new RangeError("budget must be a u32 integer");
-    const run=copiedRun ? (fuel: number) => copiedRun(fuel, cooperative ? 1 : 0, snapshotSlot)
-      : cooperative ? e.sods_run_cooperative : e.sods_run;
-    let left=budget;
-    // Catalog intake is synchronous advisory work, not a CPU Stop. Consume
-    // the exact residual once, without refilling fuel on a metadata reply.
-    // A paused owner keeps its real cursor but has no peer updates to
-    // process until another reader joins. Refresh before resuming intake.
-    const resume=left && exclusive && !catalogOwner!.isSoleFirst();
-    if(left && catalogOwner && (!exclusive || resume))syncCatalog();
-    if(resume){
-      if(e.sods_catalog_resume_consuming!(catalogOwner!.imageTag,catalogOwner!.readerTag)!==1)
-        throw Error('could not start shared catalog consumption');
-      exclusive=false;
-    }
+    const run = cooperative ? cooperate : advance;
+
     let code: StopCode;
-    if(catalogOwner && left && !exclusive){
-     // The owned SDK drive can supply the same owner's preceding work
-     // snapshot; metadata intake here never runs or retires guest code.
-     const start=unitsAtEntry??e.sods_work(10);
-     for(;;){
-      code=run(left);
-      if(code!==11)break;
-      const used=BigInt.asUintN(64,e.sods_work(10)-start);
-      if(used>BigInt(budget)||!serviceCatalog())throw Error('catalog service exceeded execution budget');
-      left=budget-Number(used);
-      if(firstCut){
-        firstCut=false;
-        exclusive=catalogOwner.isSoleFirst()
-          && e.sods_catalog_pause_empty!(catalogOwner.imageTag,catalogOwner.readerTag)===1;
+    if (!budget || !catalogOwner || (intake === 'paused' && catalogOwner.isSoleFirst())) {
+      code = run(budget);
+    } else {
+      syncCatalog();
+      if (intake === 'paused') {
+        if (e.sods_catalog_resume_consuming!(catalogOwner.imageTag, catalogOwner.readerTag) !== 1)
+          throw Error('could not start shared catalog consumption');
+        intake = 'active';
       }
-     }
-    }else code=run(left);
+
+      // Every synchronous catalog reply continues the original grant.
+      const start = unitsAtEntry ?? e.sods_work(10);
+      code = run(budget);
+      while (code === STOP.catalog) {
+        const used = BigInt.asUintN(64, e.sods_work(10) - start);
+        if (used > BigInt(budget) || !serviceCatalog())
+          throw Error('catalog service exceeded execution budget');
+        if (intake === 'first') {
+          const paused = catalogOwner.isSoleFirst()
+            && e.sods_catalog_pause_empty!(catalogOwner.imageTag, catalogOwner.readerTag) === 1;
+          intake = paused ? 'paused' : 'active';
+        }
+        code = run(budget - Number(used));
+      }
+    }
     collect();
     drainReleased();
     // runProcess consumes only the stop reason on normal grants. Keep
     // full diagnostics for traps and the public engine.run interface.
     if (unitsAtEntry !== undefined) {
-      if (code === 0 || code === 6) return {code} as {code: 0} | {code: 6};
-      if (code === 1) return {code, exit: e.sods_exit()};
+      if (code === STOP.budget) return {code};
+      if (code === STOP.compile) return {code};
+      if (code === STOP.exit) return {code, exit: e.sods_exit()};
     }
-    return { code, exit: code === 1 ? e.sods_exit() : null, pc: BigInt.asUintN(64, e.sods_pc()),
+    return { code, exit: code === STOP.exit ? e.sods_exit() : null, pc: BigInt.asUintN(64, e.sods_pc()),
       flags: BigInt.asUintN(64, e.sods_flags()), fault: BigInt.asUintN(64, e.sods_fault_address()),
-      ...(code === 12 ? {cutRefusal: cutReasons[e.sods_cut_refusal?.() ?? 0] ?? 'unknown'} : {}),
+      ...(code === STOP.cutRefused ? {cutRefusal: cutReasons[e.sods_cut_refusal?.() ?? 0] ?? 'unknown'} : {}),
     } as RunResult;
   }
   return {
     start, restoreLearning, collect, serviceCatalog,
     enableEntry() {
       if (e.sods_entry_enable && e.sods_entry_enable() !== 1) throw Error('entry not available');
+    },
+    nextGrant() {
+      return (e.sods_next_grant?.() ?? 0) >>> 0;
     },
     startupGrant() {
       // The admitted entry's real start count is the only work estimate

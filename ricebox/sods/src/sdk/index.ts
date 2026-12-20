@@ -1,19 +1,285 @@
 import type {DirectoryExports, EngineExports} from './abi.ts';
 import type {Bytes, CompilerInput, OutputSink, RunOptions, SourceOptions} from './contracts.ts';
-import type {Admission, EntryWork, ProgramImage, ProgramOrigin, SourceWork} from './image.ts';
 import type {DirectoryFactory, PreparationCache, PreparationProfile} from './learning.ts';
+import {attach, instantiate, residentExports} from './engine.ts';
+import {recordCompilation} from './work.ts';
+import {observeOutput, runProcess} from './launch.ts';
+import {programImage, imageState, type EntryWork, type ProgramImage, type ProgramOrigin} from './image.ts';
+import {learningCache, preparationProfile} from './learning.ts';
+import {captureInputs, namespaceInput} from './input.ts';
 
 export type {CompilerInput, InputFile, OutputSink, RunOptions, SourceOptions} from './contracts.ts';
 export type {ProgramImage} from './image.ts';
-export type ImageCompiler = (elf: Uint8Array, options?: SourceOptions) => ProgramImage;
 export type ElfRunner = (elf: Uint8Array, write: OutputSink, options?: RunOptions) => Promise<number>;
-/** Owned ELF images and fresh processes, backed by one resident Rust CPU. */
-import {attach,instantiate,residentExports} from './engine.ts';
-import {recordCompilation} from './work.ts';
-import {observeOutput,runProcess} from './launch.ts';
-import {programImage,imageState} from './image.ts';
-import {learningCache,preparationProfile} from './learning.ts';
-import {captureInputs,namespaceInput} from './input.ts';
+export type ImageCompiler = (elf: Uint8Array, options?: SourceOptions) => ProgramImage;
+
+/** Compile the engine once. Each call starts a fresh process from the supplied ELF. */
+export async function createElfRunner(compilerBytes: CompilerInput): Promise<ElfRunner> {
+  const module = await compileResident(compilerBytes);
+  const makeDirectory = directoryFactory(module);
+
+  return async function runElf(elf, write, options = {}) {
+    const {realtimeMilliseconds, inputs} = runOptions(write, options);
+    const parsed = sourceOptions(elf, options);
+    const output = observeOutput(write);
+    const owner = residentExports(module, output.write);
+    if (typeof owner.sods_prepare_direct_v1 !== 'function')
+      throw new TypeError('incompatible Sods direct entry compiler');
+    feedSource(owner, parsed);
+    if (owner.sods_prepare_direct_v1(parsed.bias, parsed.explicit) !== 1)
+      throw new RangeError('unsupported program input');
+
+    // ELF and seed are owned now. Read argv and env elements after yielding.
+    await undefined;
+    const profile = preparationProfile(owner.sods_program_contract?.());
+    const learning = directLearning(owner, makeDirectory, profile);
+    const process = attach(owner, {
+      realtimeMilliseconds, privateCatalog: profile === 'S20JQ002', directSnapshot: true,
+    }, learning);
+    return runProcess(process, inputs, output, {kind: 'elf'});
+  };
+}
+
+/** Translate once and reuse the image across independent launches. */
+export function createImageCompiler(compiler: CompilerInput) {
+  return openImageCompiler(compiler, 'standalone');
+}
+
+/** Keep the resident module and install the entry in each new owner's table. */
+export function createFixedImageCompiler(compiler: CompilerInput) {
+  return openImageCompiler(compiler, 'fixed');
+}
+
+/** Only an owned image can share preparation across launches. */
+export async function runImage(
+  input: CompilerInput | ProgramImage, write: OutputSink, options: RunOptions = {},
+): Promise<number> {
+  const {realtimeMilliseconds, inputs} = runOptions(write, options);
+  const image = imageState(input);
+
+  // A precompiled module needs the same yield before reading argv and env.
+  // Do not await a caller-supplied object.
+  let module: WebAssembly.Module;
+  if (image?.fixed) {
+    module = image.fixed.module;
+    await undefined;
+  } else if (image) {
+    module = await image.module();
+  } else if (input instanceof WebAssembly.Module) {
+    module = input;
+    await undefined;
+  } else {
+    module = await WebAssembly.compile(ownedBytes(input));
+  }
+
+  const output = observeOutput(write);
+  const observeFirst = image !== undefined && !image.fixed && realtimeMilliseconds === undefined;
+  const process = instantiate(
+    module, output.write, {realtimeMilliseconds}, image?.learning,
+    image && (() => recordCompilation(image.work)), image?.fixed?.boot,
+    observeFirst,
+  );
+  return runProcess(process, inputs, output, image
+    ? {kind: 'image', work: image.work, options}
+    : {kind: 'wasm', options});
+}
+
+export {
+  createElfRunner as openDirect,
+  createImageCompiler as open,
+  createFixedImageCompiler as openFixed,
+  runImage as run,
+};
+
+function runOptions(write: OutputSink, options: RunOptions) {
+  const {realtimeMilliseconds} = options;
+  if (realtimeMilliseconds !== undefined && typeof realtimeMilliseconds !== 'function')
+    throw new TypeError('realtimeMilliseconds must be a synchronous clock');
+  if (typeof write !== 'function') throw new TypeError('an output transport is required');
+  return {realtimeMilliseconds, inputs: captureInputs(options)};
+}
+
+async function openImageCompiler(compilerBytes: CompilerInput, format: 'standalone' | 'fixed'): Promise<ImageCompiler> {
+  const fixed = format === 'fixed';
+  const module = compilerBytes instanceof WebAssembly.Module ? compilerBytes : await compileResident(compilerBytes);
+  const templates = WebAssembly.Module.customSections(module, 'sods.engine');
+  if (templates.length !== 1) throw new TypeError('compiler needs exactly one sods.engine section');
+  const bytes = new Uint8Array(templates[0]);
+  const compiler = new WebAssembly.Instance(module, {io: {write() {
+    throw new Error('translation cannot perform guest output');
+  }}}).exports as EngineExports;
+  if (fixed && typeof compiler.sods_entry_packet !== 'function')
+    throw new TypeError('incompatible Sods fixed entry compiler');
+  transfer(compiler, bytes);
+  if (compiler.sods_compiler() !== 1) throw new TypeError('incompatible Sods compiler');
+  const makeDirectory = directoryFactory(module);
+  return function translate(elf: Uint8Array, options: SourceOptions = {}) {
+    const parsed = sourceOptions(elf, options);
+    const {bias, explicit} = parsed;
+    feedSource(compiler, parsed);
+    const prepare = fixed ? compiler.sods_prepare_input : compiler.sods_translate;
+    if (prepare(bias, explicit) !== 1) throw new RangeError('unsupported program input');
+
+    const wire = copyOutput(compiler);
+    const admission = counters('translation', [
+      'inputBytes', 'elfBytes', 'ownedElfCopiedBytes', 'filePayloadCopiedBytes', 'declaredBssBytes',
+      'composedPageZeroedBytes', 'frameAllocatedZeroedBytes', 'frameClearedBytes', 'frameCopiedBytes',
+      'initialStarts', 'initialFetchedBytes', 'initialDecoded', 'initialEmitted', 'initialGeneratedUnits', 'rootBytes',
+    ], i => compiler.sods_admission_work(i));
+    const source = counters('source', [
+      'transferred', 'headers', 'ranges', 'mapped', 'zero', 'staged', 'reserved',
+    ], i => compiler.sods_source_work(i));
+
+    // The final passive segment owns the exact source and namespace bytes.
+    const origin: ProgramOrigin = {
+      contract: compiler.sods_program_contract?.(), templates: compiler.sods_template_contract?.(),
+      explicit, bias, input: wire.subarray(wire.length - admission.inputBytes),
+    };
+    if (compiler.sods_entry_work) {
+      const names = ['starts', 'fetched', 'decoded', 'emitted', 'edges', 'codeBytes', 'frontier'];
+      origin.entry = Object.freeze(Object.fromEntries(
+        names.map((name, i) => [name, compiler.sods_entry_work!(i) >>> 0]),
+      )) as EntryWork;
+    }
+    origin.cmc = compiler.sods_cmc_contract?.();
+    if (!fixed) return programImage(wire, admission, source, makeDirectory, origin);
+
+    const entry = entryObject(compiler);
+    return programImage({
+      module,
+      boot(owner) {
+        transfer(owner, wire);
+        if (owner.sods_program_load(bias, explicit) !== 1) throw new RangeError('unsupported program input');
+        entry.link(owner);
+      },
+      wrap() {
+        if (entry.wrap(compiler, wire, bias, explicit) !== 1) throw new RangeError('unsupported program input');
+        return copyOutput(compiler);
+      },
+    }, admission, source, makeDirectory, origin);
+  };
+}
+
+function copyOutput(compiler: EngineExports) {
+  return new Uint8Array(compiler.memory.buffer, compiler.sods_output_pointer() >>> 0,
+    compiler.sods_output_length() >>> 0).slice();
+}
+
+function counters<K extends string>(label: string, names: K[], read: (index: number) => bigint) {
+  return Object.freeze(Object.fromEntries(names.map((name, i) => {
+    const value = BigInt.asUintN(64, read(i));
+    if (value > BigInt(Number.MAX_SAFE_INTEGER)) throw new Error(label + ' measurement unavailable');
+    return [name, Number(value)];
+  }))) as Readonly<Record<K, number>>;
+}
+
+function sourceOptions(elf: Uint8Array, options: SourceOptions) {
+  if (options.profile === 'userspace' && options.files !== undefined)
+    throw new TypeError('the external process owner supplies its namespace');
+  const bias = options.loadBias;
+  if (bias !== undefined && (typeof bias !== 'bigint' || bias < 0n ||
+      bias > 0xffff_ffff_ffff_ffffn || (bias & 4095n) !== 0n))
+    throw new RangeError('load bias must be page-aligned u64');
+  const source = ownedBytes(elf);
+  const namespace = namespaceInput(options.files);
+  const explicit: 0 | 1 = bias === undefined ? 0 : 1;
+  return {source, namespace, bias: bias ?? 0n, explicit};
+}
+
+// Rust asks for each range. Copy only the requested bytes into the owner's memory.
+function feedSource(ingress: EngineExports, {source, namespace, bias, explicit}: ReturnType<typeof sourceOptions>) {
+  if (ingress.sods_source_begin(BigInt(source.length), bias, explicit) !== 1)
+    throw new RangeError('unsupported program input');
+  for (;;) {
+    const length = ingress.sods_source_length() >>> 0;
+    if (!length) break;
+    const offset = Number(BigInt.asUintN(64, ingress.sods_source_offset()));
+    const pointer = ingress.sods_source_pointer() >>> 0;
+    if (!pointer || !Number.isSafeInteger(offset) || offset > source.length - length)
+      throw new RangeError('invalid source request');
+    new Uint8Array(ingress.memory.buffer, pointer, length)
+      .set(new Uint8Array(source.buffer, source.byteOffset + offset, length));
+    if (ingress.sods_source_commit() === 0) throw new RangeError('unsupported program input');
+  }
+  transfer(ingress, namespace);
+}
+
+// Fixed images keep one relocatable object and at most one compiled entry
+// module. Each launch installs its functions in that owner's table; neither
+// instruction dispatch nor a guest callback goes through this adapter.
+function entryObject(e: EngineExports) {
+  const length = e.sods_entry_packet!(1) >>> 0;
+  if (length < 16) throw new Error('invalid initial entry packet');
+  const packet = new Uint8Array(e.memory.buffer, e.sods_entry_packet!(0) >>> 0, length).slice();
+  e.sods_entry_packet!(2);
+  const view = new DataView(packet.buffer);
+  const n = view.getUint32(0, true), end = 16 + view.getUint32(4, true);
+  const at = end + 4 * view.getUint32(8, true) + view.getUint32(12, true);
+  if (at > length || (n === 0) !== (at === length))
+    throw new Error('invalid initial entry packet');
+  let module: WebAssembly.Module | undefined;
+  return {
+    link(owner: EngineExports) {
+      const table = owner.__indirect_function_table;
+      const base = table.grow(n);
+      if (n) {
+        module ??= new WebAssembly.Module(packet.subarray(at));
+        installEntry(owner, table, base, module);
+      }
+      transfer(owner, packet.subarray(16, end));
+      if (owner.sods_entry_bind(base) !== 1) throw new Error('invalid initial entry binding');
+    },
+    wrap(compiler: EngineExports, wire: Bytes, bias: bigint, explicit: number) {
+      // Do not charge generated code against the frame's input-size limit.
+      transfer(compiler, packet.subarray(0, at));
+      if (compiler.sods_stage_entry() !== 1) return 0;
+      transfer(compiler, wire);
+      return compiler.sods_wrap_entry(bias, explicit);
+    }
+  };
+}
+
+function installEntry(owner: EngineExports, table: WebAssembly.Table, base: number, module: WebAssembly.Module) {
+  new WebAssembly.Instance(module, {entry: {
+    memory: owner.memory, read: owner.sods_region_read, table, base
+  }});
+}
+
+// Private recipe retention never consumes catalog updates or templates.
+// Keep Rust negotiation at start, and allocate the JS maps on first use.
+function directLearning(e: EngineExports, makeDirectory: DirectoryFactory, profile: PreparationProfile | undefined): PreparationCache | undefined {
+  if (profile === undefined) return;
+  if (profile !== 'S20JQ002' || typeof e.sods_retain_preparation !== 'function'
+      || typeof e.sods_private_recipe_retention !== 'function')
+    return learningCache(makeDirectory, profile);
+  let cache: PreparationCache | undefined;
+  const get = () => cache ??= learningCache(makeDirectory, profile);
+  return {
+    compile(...args) { return get().compile(...args); },
+    module(id, cap) { return get().module(id, cap); },
+    refused() { get().refused(); }
+  };
+}
+
+const directoryModules=new WeakMap<WebAssembly.Module, WebAssembly.Module>();
+function directoryFactory(module: WebAssembly.Module): DirectoryFactory{
+  // A reader disappears with its owner. The only Image-wide mutable Rust
+  // instance is an import-free metadata map, not a spare guest CPU or RAM.
+  let directoryModule: WebAssembly.Module | undefined;
+  function makeDirectory(){
+    if(!directoryModule){
+      directoryModule=directoryModules.get(module);
+      if(!directoryModule){
+        const sections=WebAssembly.Module.customSections(module,'sods.directory');
+        if(sections.length!==1)throw Error('compiler needs one directory index');
+        directoryModule=new WebAssembly.Module(sections[0]);
+        directoryModules.set(module,directoryModule);
+      }
+    }
+    return new WebAssembly.Instance(directoryModule).exports as DirectoryExports;
+  }
+  return makeDirectory;
+}
 
 // Invoke intrinsic accessors, not caller-defined buffer/subarray hooks. The
 // ArrayBuffer accessor rejects SharedArrayBuffer even from another realm.
@@ -72,231 +338,66 @@ function compileResident(input: CompilerInput): WebAssembly.Module | Promise<Web
   // without any caller getters or an intermediate Uint8Array.
   return compile(input as Bytes);
 }
-const directoryModules=new WeakMap<WebAssembly.Module, WebAssembly.Module>();
-function directoryFactory(module: WebAssembly.Module): DirectoryFactory{
-  // A reader disappears with its owner. The only Image-wide mutable Rust
-  // instance is an import-free metadata map, not a spare guest CPU or RAM.
-  let directoryModule: WebAssembly.Module | undefined;
-  function makeDirectory(){
-    if(!directoryModule){
-      directoryModule=directoryModules.get(module);
-      if(!directoryModule){
-        const sections=WebAssembly.Module.customSections(module,'sods.directory');
-        if(sections.length!==1)throw Error('compiler needs one directory index');
-        directoryModule=new WebAssembly.Module(sections[0]);
-        directoryModules.set(module,directoryModule);
-      }
-    }
-    return new WebAssembly.Instance(directoryModule).exports as DirectoryExports;
-  }
-  return makeDirectory;
-}
-function sourceOptions(elf: Uint8Array, options: SourceOptions){
-  if (options.profile === 'userspace' && options.files !== undefined)
-    throw new TypeError('the external process owner supplies its namespace');
-  if (options.loadBias !== undefined && (typeof options.loadBias !== 'bigint' || options.loadBias < 0n || options.loadBias > 0xffffffffffffffffn || (options.loadBias & 4095n) !== 0n))
-    throw new RangeError('load bias must be page-aligned u64');
-  const source=ownedBytes(elf),namespace=namespaceInput(options.files);
-  return {source,namespace,bias:options.loadBias??0n,explicit:(options.loadBias===undefined?0:1) as 0 | 1};
-}
-function feedSource(ingress: EngineExports,{source,namespace,bias,explicit}: ReturnType<typeof sourceOptions>){
-  if (ingress.sods_source_begin(BigInt(source.length),bias,explicit)!==1)
-    throw new RangeError('unsupported program input');
-  for (;;) {
-    const length=ingress.sods_source_length()>>>0;
-    if (!length) break;
-    const offset=Number(BigInt.asUintN(64,ingress.sods_source_offset()));
-    const pointer=ingress.sods_source_pointer()>>>0;
-    if (!pointer || !Number.isSafeInteger(offset) || offset>source.length-length)
-      throw new RangeError('invalid source request');
-    new Uint8Array(ingress.memory.buffer,pointer,length)
-      .set(new Uint8Array(source.buffer,source.byteOffset+offset,length));
-    if (ingress.sods_source_commit()===0) throw new RangeError('unsupported program input');
-  }
-  transfer(ingress,namespace);
+export interface LinuxBoot {
+  image: Bytes;
+  initrd?: Bytes;
+  commandLine?: string;
+  ramBytes?: number;
 }
 
-function installEntry(owner: EngineExports, table: WebAssembly.Table, base: number, module: WebAssembly.Module) {
-  new WebAssembly.Instance(module, {entry: {
-    memory: owner.memory, read: owner.sods_region_read, table, base
-  }});
-}
-
-// Fixed images keep one relocatable object and at most one compiled entry
-// module. Each launch installs its functions in that owner's table; neither
-// instruction dispatch nor a guest callback goes through this adapter.
-function entryObject(e: EngineExports) {
-  const length = e.sods_entry_packet!(1) >>> 0;
-  if (length < 16) throw new Error('invalid initial entry packet');
-  const packet = new Uint8Array(e.memory.buffer, e.sods_entry_packet!(0) >>> 0, length).slice();
-  e.sods_entry_packet!(2);
-  const view = new DataView(packet.buffer);
-  const n = view.getUint32(0, true), end = 16 + view.getUint32(4, true);
-  const at = end + 4 * view.getUint32(8, true) + view.getUint32(12, true);
-  if (at > length || (n === 0) !== (at === length))
-    throw new Error('invalid initial entry packet');
-  let module: WebAssembly.Module | undefined;
-  return {
-    link(owner: EngineExports) {
-      const table = owner.__indirect_function_table;
-      const base = table.grow(n);
-      if (n) {
-        module ??= new WebAssembly.Module(packet.subarray(at));
-        installEntry(owner, table, base, module);
-      }
-      transfer(owner, packet.subarray(16, end));
-      if (owner.sods_entry_bind(base) !== 1) throw new Error('invalid initial entry binding');
+/** Prepare Linux's protected entry. No instruction is funded by loading. */
+export async function startMachine(compiler: CompilerInput, options: LinuxBoot) {
+  const {image, initrd, commandLine = '', ramBytes = 512 * 1024 * 1024} = options;
+  if (!Number.isSafeInteger(ramBytes) || ramBytes < 2097152 ||
+      ramBytes > 1073741824 || ramBytes % 4096) throw new RangeError('physical RAM size');
+  if (typeof commandLine !== 'string' || commandLine.includes('\0')) throw new RangeError('invalid command line');
+  const kernel = ownedBytes(image);
+  const disk = initrd === undefined ? new Uint8Array() : ownedBytes(initrd);
+  const cmd = new TextEncoder().encode(commandLine);
+  const length = kernel.length + disk.length + cmd.length;
+  if (length > 64 * 1024 * 1024) throw new RangeError('boot input capacity');
+  // Capture bytes before the first asynchronous boundary.
+  const bytes = new Uint8Array(length);
+  bytes.set(kernel);
+  bytes.set(disk, kernel.length);
+  bytes.set(cmd, kernel.length + disk.length);
+  const kernelSize = kernel.length, diskSize = disk.length;
+  const module = await compileResident(compiler);
+  const e = residentExports(module, () => { throw new Error('unexpected process write from guest CPU'); });
+  if (!e.sods_linux || !e.sods_mode || !e.sods_physical || !e.sods_instruction_byte ||
+      !e.sods_transmit || !e.sods_receive) throw new TypeError('machine ABI unavailable');
+  transfer(e, bytes);
+  if (e.sods_linux(kernelSize, diskSize, ramBytes) !== 1) throw new RangeError('invalid Linux boot layout');
+  const cpu = attach(e, {});
+  return Object.freeze({
+    context: cpu.context, work: cpu.work, run: cpu.run, compilePending: cpu.compilePending,
+    discard: cpu.discard, mode: e.sods_mode,
+    /** Drain one byte from COM1. An empty queue has no byte. */
+    transmit() {
+      const byte = e.sods_transmit!();
+      return byte < 0 ? undefined : byte;
     },
-    wrap(compiler: EngineExports, wire: Bytes, bias: bigint, explicit: number) {
-      // Do not charge generated code against the frame's input-size limit.
-      transfer(compiler, packet.subarray(0, at));
-      if (compiler.sods_stage_entry() !== 1) return 0;
-      transfer(compiler, wire);
-      return compiler.sods_wrap_entry(bias, explicit);
-    }
-  };
-}
-
-/** Compile the resident engine once. Translation admits and owns the source. */
-export function createImageCompiler(compilerBytes: CompilerInput) { return openImageCompiler(compilerBytes, false); }
-// Keep the compact source frame separate from the reusable resident module.
-export function createFixedImageCompiler(compilerBytes: CompilerInput) { return openImageCompiler(compilerBytes, true); }
-async function openImageCompiler(compilerBytes: CompilerInput, fixed: boolean): Promise<ImageCompiler> {
-  const module = compilerBytes instanceof WebAssembly.Module ? compilerBytes : await compileResident(compilerBytes);
-  const templates = WebAssembly.Module.customSections(module, 'sods.engine');
-  if (templates.length !== 1) throw new TypeError('compiler needs exactly one sods.engine section');
-  const bytes = new Uint8Array(templates[0]);
-  const compiler = new WebAssembly.Instance(module, {io: {write() {
-    throw new Error('translation cannot perform guest output');
-  }}}).exports as EngineExports;
-  if (fixed && typeof compiler.sods_entry_packet !== 'function')
-    throw new TypeError('incompatible Sods fixed entry compiler');
-  transfer(compiler, bytes);
-  if (compiler.sods_compiler() !== 1) throw new TypeError('incompatible Sods compiler');
-  const makeDirectory = directoryFactory(module);
-  return function translate(elf: Uint8Array, options: SourceOptions = {}) {
-    const parsed = sourceOptions(elf, options);
-    const {bias,explicit}=parsed;
-    feedSource(compiler,parsed);
-    const prepare = fixed ? compiler.sods_prepare_input : compiler.sods_translate;
-    if (prepare(bias, explicit)!==1) throw new RangeError('unsupported program input');
-    const output = () => new Uint8Array(compiler.memory.buffer, compiler.sods_output_pointer() >>> 0,
-      compiler.sods_output_length() >>> 0).slice();
-    const wire = output();
-    const names=['inputBytes','elfBytes','ownedElfCopiedBytes','filePayloadCopiedBytes','declaredBssBytes','composedPageZeroedBytes','frameAllocatedZeroedBytes','frameClearedBytes','frameCopiedBytes','initialStarts','initialFetchedBytes','initialDecoded','initialEmitted','initialGeneratedUnits','rootBytes'];
-    const admission=Object.freeze(Object.fromEntries(names.map((name,index)=>{
-      const value=BigInt.asUintN(64,compiler.sods_admission_work(index));
-      if(value>BigInt(Number.MAX_SAFE_INTEGER))throw new Error('translation measurement unavailable');
-      return [name,Number(value)];
-    }))) as Admission;
-    const sourceWork=Object.freeze(Object.fromEntries(['transferred','headers','ranges','mapped','zero','staged','reserved'].map((name,i)=>{
-      const value=BigInt.asUintN(64,compiler.sods_source_work(i));
-      if(value>BigInt(Number.MAX_SAFE_INTEGER))throw new Error('source measurement unavailable');
-      return [name,Number(value)];
-    }))) as SourceWork;
-    // The canonical source/namespace frame is the final passive segment.
-    // Borrow it from the owned root; do not retain or re-read the caller's ELF.
-    const origin: ProgramOrigin={contract:compiler.sods_program_contract?.(),templates:compiler.sods_template_contract?.(),explicit,bias,
-      input:wire.subarray(wire.length-admission.inputBytes)};
-    if (compiler.sods_entry_work) {
-      origin.entry = Object.freeze(Object.fromEntries(
-        ['starts','fetched','decoded','emitted','edges','codeBytes','frontier'].map(
-          (key,i) => [key,compiler.sods_entry_work!(i) >>> 0]))) as EntryWork;
-    }
-    origin.cmc = compiler.sods_cmc_contract?.();
-    if (!fixed) return programImage(wire,admission,sourceWork,makeDirectory,origin);
-    const entry = entryObject(compiler);
-    return programImage(undefined,admission,sourceWork,makeDirectory,origin,{
-      module,
-      boot(owner){
-        transfer(owner,wire);
-        if(owner.sods_program_load(bias,explicit)!==1)throw new RangeError('unsupported program input');
-        entry.link(owner);
-      },
-      wrap(){
-        if(entry.wrap(compiler, wire, bias, explicit)!==1)throw new RangeError('unsupported program input');
-        return output();
+    /** A full receive buffer refuses the byte without overwriting guest data. */
+    receive(byte: number) {
+      if (!Number.isInteger(byte) || byte < 0 || byte > 255) throw new RangeError('serial byte');
+      return e.sods_receive!(byte) === 1;
+    },
+    /** Up to 15 executable bytes at the current PC, without a guest fetch. */
+    instructionBytes() {
+      const bytes: number[] = [];
+      for (let i = 0; i < 15; i++) {
+        const value = e.sods_instruction_byte!(i);
+        if (value < 0) break;
+        bytes.push(value);
       }
-    });
-  };
+      return Uint8Array.from(bytes);
+    },
+    physical8(address: bigint) {
+      if (typeof address !== 'bigint' || address < 0n || address >= BigInt(ramBytes))
+        throw new RangeError('physical address');
+      const value = e.sods_physical!(address);
+      if (value < 0) throw new RangeError('physical RAM unavailable');
+      return value;
+    },
+  });
 }
-
-// Private recipe retention never consumes catalog updates or templates.
-// Keep Rust negotiation at start, and allocate the JS maps on first use.
-function directLearning(e: EngineExports, makeDirectory: DirectoryFactory, profile: PreparationProfile | undefined): PreparationCache | undefined {
-  if (profile === undefined) return;
-  if (profile !== 'S20JQ002' || typeof e.sods_retain_preparation !== 'function'
-      || typeof e.sods_private_recipe_retention !== 'function')
-    return learningCache(makeDirectory, profile);
-  let cache: PreparationCache | undefined;
-  const get = () => cache ??= learningCache(makeDirectory, profile);
-  return {
-    compile(...args) { return get().compile(...args); },
-    module(id, cap) { return get().module(id, cap); },
-    refused() { get().refused(); }
-  };
-}
-
-/** Launch an ELF in a fresh resident instance without creating a reusable Image.
- * The private instance belongs to this launch. */
-export async function createElfRunner(compilerBytes: CompilerInput): Promise<ElfRunner> {
-  const module = await compileResident(compilerBytes);
-  const makeDirectory = directoryFactory(module);
-  return async function runElf(elf: Uint8Array, write: OutputSink, options: RunOptions = {}) {
-    const {realtimeMilliseconds,inputs}=runOptions(write,options);
-    const parsed=sourceOptions(elf,options);
-    const output=observeOutput(write);
-    const e=residentExports(module,output.write);
-    if (typeof e.sods_prepare_direct_v1 !== 'function')
-      throw new TypeError('incompatible Sods direct entry compiler');
-    feedSource(e,parsed);
-    if(e.sods_prepare_direct_v1(parsed.bias,parsed.explicit)!==1)
-      throw new RangeError('unsupported program input');
-    // Capture source synchronously; keep the same launch yield before
-    // consuming argv/env values and attaching owner-local learning.
-    await undefined;
-    const profile=preparationProfile(e.sods_program_contract?.());
-    const learning=directLearning(e,makeDirectory,profile);
-    const state={learning};
-    const process=attach(e,{
-      realtimeMilliseconds,privateCatalog:profile==='S20JQ002',directSnapshot:true
-    },learning);
-    return runProcess(process,state,inputs,output);
-  };
-}
-
-function runOptions(write: OutputSink, options: RunOptions){
-  const {realtimeMilliseconds}=options;
-  if(realtimeMilliseconds!==undefined && typeof realtimeMilliseconds!=='function')
-    throw new TypeError('realtimeMilliseconds must be a synchronous clock');
-  if(typeof write!=='function') throw new TypeError('an output transport is required');
-  return {realtimeMilliseconds,inputs:captureInputs(options)};
-}
-
-/** A raw independent Wasm root, compiled root, or owned Image has one CPU path. */
-export async function runImage(input: CompilerInput | ProgramImage, write: OutputSink, options: RunOptions = {}): Promise<number> {
-  // Seed bytes are owned before yielding; argv/env values are read on entry.
-  const {realtimeMilliseconds,inputs}=runOptions(write,options);
-  const state = imageState(input);
-  let module: WebAssembly.Module;
-  if (state?.fixed) { module=state.fixed.module; await undefined; }
-  else if (state) module = await (input as ProgramImage).module();
-  else if (input instanceof WebAssembly.Module) {
-    // A precompiled image owes no compilation, but the public launch still
-    // yields before it reads the selected vectors. Do not await a caller object.
-    module = input;
-    await undefined;
-  } else module = await WebAssembly.compile(ownedBytes(input));
-  const observeFirst=Boolean(state && !state.fixed && realtimeMilliseconds===undefined);
-  const output=observeOutput(write);
-  const process = instantiate(module, output.write, {realtimeMilliseconds}, state?.learning,
-    state && (()=>recordCompilation(state.work)),state?.fixed?.boot,observeFirst);
-  return runProcess(process,state,inputs,output,options);
-}
-
-export {
-  createImageCompiler as open,
-  createFixedImageCompiler as openFixed,
-  createElfRunner as openDirect,
-  runImage as run,
-};

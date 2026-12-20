@@ -366,3 +366,38 @@ fn inline_saved_header_and_interior_removal_are_not_predictions() {
     pair.go(0, 101, 7);
     assert!(!pair.oracle.saved[&100].live && pair.oracle.saved[&140].live);
 }
+
+#[test]
+fn leaving_a_loop_does_not_earn_another_review_in_the_same_window() {
+    let mut loops = HotLoops::new(0, 32);
+    let mut reviews = Vec::new();
+    for retired in 1..=4096 {
+        loops.leave();
+        if loops.observe_branch(10, 0, true, retired).unwrap().review {
+            reviews.push(retired);
+        }
+    }
+    let expected: Vec<_> = std::iter::once(1).chain((128..=4096).step_by(128)).collect();
+    assert_eq!(reviews, expected);
+}
+
+#[test]
+fn forward_branches_only_observe_exits_and_restarts_clear_all_credit() {
+    let mut hot = HotLoops::new(0, 32);
+    assert!(!hot.observes(1, 4));
+    assert!(hot.observes(8, 4));
+    assert!(hot.observes(8, 8));
+    hot.branch(8, 4, true, 20);
+    assert!(hot.observes(5, 12));
+    hot.branch(5, 12, true, 21);
+    assert!(!hot.observes(5, 12));
+    hot.branch(8, 4, true, 23);
+    hot.restart(1 << 32, 32);
+    assert!(!hot.observes(5, 12));
+    assert!(hot.profiles.is_empty());
+    assert!(hot.index.get(8).is_none());
+    hot.restart(0, 32);
+    hot.branch(8, 4, true, 24);
+    assert_eq!(hot.profiles.len(), 1);
+    assert_eq!(hot.profiles[0].entries, 1);
+}

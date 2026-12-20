@@ -20,7 +20,6 @@ mod register_span;
 use register_span::{Reached, RegisterSpans};
 #[path = "../../compiler/wasm/entry_latch.rs"]
 mod latch;
-mod carry;
 mod resident;
 
 const LIMIT: usize = 4096;
@@ -462,6 +461,7 @@ fn emit(b: &mut Bytes, pc: u64, record: RuleRecord, fixes: Option<&mut Vec<u32>>
         b.load(136);
         b.set(FLAGS);
     }
+    let operation = Operation { pc, rule, taken: Target::Inside(0), fallthrough: Target::Inside(0) };
     if let Some((a, w)) = memory_operand(op) {
         // A resumed owner may have a scoped address callback. Its operand is
         // consumed by the resident fault/permission path exactly once.
@@ -469,7 +469,7 @@ fn emit(b: &mut Bytes, pc: u64, record: RuleRecord, fixes: Option<&mut Vec<u32>>
         leave(b, pc);
         b.op(0x0b);
         b.0.extend_from_slice(&[0x20, 0, 0x28, 2, 4]);
-        b.address(a, pc.wrapping_add(u64::from(rule.length)), 0);
+        b.address(a, &operation, 0);
         b.i32((w.bits() / 8) as i32);
         b.0.extend_from_slice(&[0x20, 0, 0x41, 8, 0x6a, 0x10]);
         if let Some(fixes) = fixes { fixes.push(b.0.len() as u32); }
@@ -485,16 +485,7 @@ fn emit(b: &mut Bytes, pc: u64, record: RuleRecord, fixes: Option<&mut Vec<u32>>
         b.op(0x85);
         b.write(r, w);
     } else {
-        emit_pure(
-            b,
-            &Operation {
-                pc,
-                rule,
-                taken: Target::Inside(0),
-                fallthrough: Target::Inside(0),
-            },
-            0,
-        );
+        emit_pure(b, &operation, 0);
     }
     if let Some(r) = dst {
         b.local(CPU);
@@ -799,6 +790,29 @@ impl Binding {
         }
     }
 
+    #[cfg(target_arch = "wasm32")]
+    pub(crate) fn next_grant(&self, cpu: &Cpu, memory: &Memory, index: &crate::cache::SpanIndex) -> u32 {
+        if !self.enabled { return 0; }
+        let Some(Reached::Checked(cut)) = self.spans.as_ref().and_then(|p| p.at(cpu.pc)) else { return 0 };
+        let Ok(current) = cut.authorize(memory, index, cpu) else { return 0 };
+        crate::runtime::checked_cut::next_grant(current, cpu)
+    }
+
+    /// Entry dispatch always precedes a graph successor, including a
+    /// refusal or a pending continuation left by an actual host call.
+    pub(crate) fn claims(&self, pc: u64) -> bool {
+        if !self.enabled { return false; }
+        #[cfg(target_arch = "wasm32")]
+        if self.spans.as_ref().is_some_and(|spans| spans.at(pc).is_some()) { return true; }
+        self.resident.as_ref().is_some_and(|p| p.contains_boundary(pc))
+            || self.entries.binary_search_by_key(&pc, |e| e.0).is_ok()
+            || match &self.continuation {
+                Some(Continuation::Pending(start)) => pc == *start,
+                Some(Continuation::Ready(p)) => p.contains_boundary(pc),
+                _ => false,
+            }
+    }
+
     pub(crate) fn has_checked_cut(&self, pc: u64) -> bool {
         #[cfg(target_arch = "wasm32")]
         { self.enabled && self.spans.as_ref().is_some_and(|spans| spans.protects(pc)) }
@@ -816,19 +830,13 @@ impl Binding {
     #[cfg(target_arch = "wasm32")]
     pub(crate) fn remember_reached_span(
         binding: &mut Option<Box<Self>>, memory: &Memory, index: &mut crate::cache::SpanIndex, pc: u64,
-        instruction: Instruction, work: &mut Work, known: Option<(&RuleStore, u32)>, checked: bool,
+        instruction: Instruction, work: &mut Work, known: Option<(&RuleStore, u32)>, checked: bool, state: &[u64;16],
     ) -> Result<bool, crate::runtime::CutRefusal> {
         if binding.as_ref().is_some_and(|entry| !entry.enabled) { return Ok(false); }
-        let draft = register_span::Span::discover(memory, pc, instruction, work, known);
-        let polynomial = if checked && draft.as_ref().is_none_or(|d| !d.direct_translation()) {
-            register_span::discover_polynomial(memory, pc, instruction, work, known)
-        } else { None };
-        if draft.is_none() && polynomial.is_none() { return Ok(false); }
+        let Some(draft) = register_span::Draft::discover(memory, pc, instruction, work, known, checked)
+            else { return Ok(false); };
         let binding = binding.get_or_insert_with(|| Box::new(Self { enabled: true, ..Self::default() }));
-        let spans = binding.spans.get_or_insert_with(RegisterSpans::default);
-        if let Some(meaning) = polynomial { spans.admit_polynomial(meaning, memory, index)?; }
-        else if let Some(draft) = draft { spans.admit_mode(draft, memory, index, checked)?; }
-        Ok(true)
+        binding.spans.get_or_insert_with(RegisterSpans::default).admit_at(draft, memory, index, state)
     }
 
     pub(crate) fn host_next(&self, memory: &Memory, pc: u64) -> Option<u64> {
@@ -836,16 +844,6 @@ impl Binding {
             None => self.resident.as_ref()?.host_next(memory, pc),
             Some(Continuation::Ready(p)) => p.host_next(memory, pc),
             _ => None,
-        }
-    }
-
-    pub(crate) fn run_certified(
-        &mut self, cpu: &mut Cpu, memory: &Memory, left: u32, work: &mut Work,
-    ) -> Option<u32> {
-        if self.continuation.is_none() {
-            self.run_resident(cpu, memory, left)
-        } else {
-            self.run_continuation(cpu, memory, left, work)
         }
     }
 
@@ -899,7 +897,7 @@ impl Binding {
                 // A selected cut is never passed to a resident or region evaluator.
                 // Even an invalidated cut keeps its named stop at the exact PC.
                 let checked = cut.authorize(memory, index, cpu)?;
-                let applied = crate::runtime::affine_cut::publish(checked, cpu, left)?;
+                let applied = crate::runtime::checked_cut::publish(checked, cpu, left)?;
                 if applied.returned {
                     hot.leave();
                 }

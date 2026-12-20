@@ -129,7 +129,7 @@ impl Engine {
         if owner == 0
             || realm == [0, 0]
             || self.acknowledged.is_some()
-            || self.external_calls
+            || !self.environment.local()
             || self.call_pending
             || self.memory.is_external()
             || self.cpu.registers[4] == 0
@@ -224,7 +224,7 @@ impl Engine {
         self.hot.leave();
         self.work.units += 1;
         self.work.retired += 1;
-        self.graph.retired(node, next);
+        self.window.graph.retired(node, next);
         output.pending = None;
         true
     }

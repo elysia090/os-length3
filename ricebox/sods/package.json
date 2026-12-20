@@ -6,7 +6,7 @@
     "node": ">=22.18"
   },
   "type": "module",
-  "description": "Owned x86-64 process images and an external-memory CPU on WebAssembly",
+  "description": "One x86 engine for ELF processes, delegated tasks and guest kernels on WebAssembly",
   "exports": {
     ".": "./src/index.mjs",
     "./userspace": {
@@ -22,6 +22,7 @@
   "files": [
     "./README.md",
     "src/process.md",
+    "src/ownership.md",
     "src/compilation.md",
     "compiler.wasm",
     "src/engine.mjs",

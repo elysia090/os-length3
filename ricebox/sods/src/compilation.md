@@ -57,6 +57,146 @@ bindings; the ordinary SDK and bare root enable their own initial code.
 
 ## Dynamic compilation work
 
+The [graph](compiler/region.rs) visits up to 512 observed starts per
+ordinary local region. It admits only live, reached successors. The
+portable format keeps its own 128-operation limit. An observed register
+lap has one dependency per start and can use the whole 65,536-slot
+window. Its [cursor](compiler/wasm/register_block.rs) selects a group of
+256 starts, then the exact start within that group. The grant can cover
+many laps. The number of starts limits code size. Dynamic retirement depends on the grant.
+
+A real exit from generated code counts once at its destination, even
+when both starts belonged to the same earlier plan. A sequential
+instruction that cannot chain also hands off to its successor. The
+successor begins a new block even when the addresses are adjacent. A known interior
+entry needs 512 visits to request a bridge. A new root uses the ordinary
+4,096 work threshold. An admitted root gets one observation on arrival
+and one more for each complete group of 64 further instructions.
+Several dispatch roots can feed the same straight run. Once a checked
+prefix there has completed 64 steps, settle only the work before that
+run and move the counting origin to its start. Settle the final segment
+when the chain ends. Each step belongs to at most one segment. Each
+segment pays for at most 512 steps, the size of one plan. No rescanning
+or new per-edge state is needed. An ordinary interior instruction with
+no prior entry, an owned start or a pending request earns no bonus.
+The count excludes separately funded streams and failed instructions. Scheduling changes neither the guest budget nor
+the checks on a plan.
+
+A bridge can hand off to a live loop. If the
+graph was renewed, a short bridge ending in a direct call or jump can
+still reach a live entry outside the current graph. Recheck the binding
+when deciding whether to build the bridge. Dispatch at the destination
+still checks the actual PC and permissions. A paid backedge can include
+earlier fragments in its new immutable plan.
+Open candidates without a loop or handoff need an estimated eleven units
+of work. Count each distinct start once and add two for a guarded
+load or a store. A control transfer through the stack or an indirect
+operand gets three extra units for the access and target check. Both
+observed arms contribute. This heuristic scans at most ten operations.
+The [emitter](compiler/wasm/mod.rs) charges only actual execution.
+A loop offer also records its header as requested. Continuing without
+binding cannot trigger a second offer for the same header as a bridge.
+
+A direct call has a static edge. A return or indirect transfer has only a
+hint. A destination observed twice in succession can join the queue
+even while another branch arm is pending. Each such transfer
+uses the same visited marks and the same plan limit as a direct edge.
+A repeated destination can close a cycle without duplicating its code.
+A plan cannot begin at a return.
+The [CPU](execution/interpreter.rs) reads a memory target using the old
+stack pointer and checks the two accesses of an indirect call in order.
+Both tiers commit the stack pointer and PC together after success.
+After success the actual target must match the captured successor and the
+epochs must still agree to stay inside the grant. A mismatch resumes at
+the actual PC. A linked caller's origin hint can also be lost at this
+point. No instruction fetch or stack read is skipped by this prediction.
+
+The [general emitter](compiler/wasm/mod.rs) keeps observation order for
+callbacks and resumes. It schedules forward edges in linear time using
+a stack of ready operations. A new continuation usually falls through.
+Branch destinations, joins, backward targets and externally resumable
+operations start blocks. Only a backward transfer or a resume needs
+the loop selector. A single header needs no table without a cursor.
+
+When the caller supplies an observed binding, the general emitter
+compares the remaining grant with the block length once at entry. In a funded block, the schedule already gives the
+last completed PC and the exact debit at every possible exit. A failed
+operand at offset `k` commits the first `k` instructions. A store that
+revokes executable code commits `k+1` and resumes at the actual destination.
+A successful block debits its full length once.
+
+Only the last block of a grant can need a strict prefix. Its first ordinal
+travels in the current [call frame](execution/compiled_code/mod.rs).
+Zero remaining work stops before any effect. Otherwise the same binding
+finishes the prefix with the [ordinary actions](execution/runtime/scalar.rs)
+on its validated operations. It follows actual PCs, stops on a fault,
+changed prediction or generation, then discards the ordinal. No lookup,
+replay or second emitted body is needed. `tier1Retired` counts the work
+of the binding, including these instructions. A later grant still checks
+its own entry and permissions.
+
+The caller opts into this contract by supplying the table for operation
+ordinals. A standalone export has no owner to finish a prefix. Its grant
+covers one instruction at a time. The same emitter therefore makes every
+cut visible and preserves the arithmetic flags at each step.
+
+One reverse scan marks the flag bits needed after each operation. Start
+with the full set at the block exit. Remove definite writes, add bits
+read by the instruction, and require every input bit before a possible
+fault or owner effect. INC preserves carry, ADC reads it and a masked
+shift count can be zero. A product whose overflow and carry are both
+dead needs only its low word. A short prefix executes ordinary flag
+semantics, so it can end at any offset.
+
+For `N` scheduled operations and `E` edges, layout and demand take
+`O(N + E)` time and space. For `B` dynamic block entries using an
+observed binding the emitter executes `B` grant comparisons. Finishing short grants takes `O(P)`
+ordinary actions for `P` actual prefix instructions. One-instruction
+blocks and repeated tiny grants can still require linear work.
+Memory effects and the guest operations themselves have their own costs.
+
+Extensions, moves and flag consumers use local values. The [bit
+emitter](compiler/wasm/bits.rs) handles register shifts, rotates, bit
+tests and updates, scans and population counts. It masks the shift count to
+five or six bits and writes the same subregister and arithmetic flags
+as the scalar step. For a bit string in memory, a signed register index
+selects a word before address-size wrapping and segment addition. An
+immediate stays in the addressed word. BT uses the ordinary read guard.
+BTS, BTR and BTC need the same read and write checks as a memory ALU
+update. SETcc stores the condition as one byte and preserves the flags.
+A guarded read checks the address even for a conditional move.
+
+A signed multiply with a single destination keeps the low word and
+sets only CF and OF on overflow. Narrow operands fit a full product
+in i64. For a 64-bit product, division of the wrapped result by the
+second operand recovers the first exactly when the product fits. A
+nonzero wrap changes the dividend by at least 2^64, more than any
+possible remainder. The emitter handles zero and minus one before
+division, including the minimum signed integer times minus one.
+
+A region can import `engine.effect` for stores, stack transfers, double
+shifts, wide products and division. The [owner](execution/compiled_code/mod.rs)
+uses the bound operation and the ordinary memory or arithmetic semantics.
+Memory XCHG, XADD and CMPXCHG use the same checked exchange as a scalar
+step. Even a failed comparison requires write permission and writes back
+the old value. The register result and flags become visible only after
+the write succeeds. A failed store or divide leaves the exact PC, spends
+one attempt and never retires. A store that revokes code retires once
+and returns before executing another captured operation. Use the matching
+SDK to bind these imports.
+
+When the owner offers [committed word translations](ownership.md#committed-word-translations),
+both the general graph and the acyclic schedule use the same operand guard.
+The module defines one lookup after `run`. Each invocation can retain
+one checked virtual page for reads and one for writes. A word must
+fit entirely in its page. An access outside the current page calls
+the lookup, which can also approve just that word. A miss still calls
+the usual owner operation. Such a call ends both page permissions.
+A read, a store, an arithmetic update or a single-word stack transfer
+consumes its verified address immediately.
+A linked caller retains the owner callback for origin tracking. The
+bound frame supplies the current owner at every call.
+
 Hosted static launches can select an actual taken back edge within the first
 64 instructions. A linked graph can check the whole register-only lap at
 once; the resident observer can use up to two laps. Both arms must be known,
@@ -208,7 +348,12 @@ permission mismatch do not authorize execution. Execution still uses the same
 Rust CPU and its current owner's ordinary permission checks. An unvisited page's
 cache-validation failure is not prematurely reported as a guest exception.
 
-The Image retains at most 65,536 rule records and 1,024 compiled recipes, with a
+A rule describes content and can occur at many addresses. The Image
+directory holds at most 131,072 addresses across at most 65,536 sections.
+This covers two placement sets so one full turnover can still reuse
+earlier observations. A single process can publish at most that many
+address observations. The Image retains at most 65,536 different rule
+records and 1,024 compiled recipes, with a
 16-MiB limit on retained record and generated-Wasm byte lengths. These are source
 storage bounds, not a measured V8 native-code memory bound. Cache refusal counts
 and real emitted bytes/compilation/binding counts remain separate. Different

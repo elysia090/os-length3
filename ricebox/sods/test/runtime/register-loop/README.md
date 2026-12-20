@@ -20,9 +20,9 @@ and signed result differ in both directions when comparing 0 and UINT64_MAX.
 For every budget from 0 to 28 compare the 16 integer registers, RIP, RFLAGS,
 last completed RIP, and retired count. A legal frame with a nonzero previous
 RIP survives a zero budget untouched. Checking the actual code before the
-first frame load also excludes hidden reads. The memory case stays on the
-general nine-way dispatch and performs exactly one eight-byte read per
-entered lap; it makes no assertion about an empty private frame.
+first frame load also excludes hidden reads. The memory case has nine budget checks and a
+direct branch to the header. Its guarded eight-byte read runs once per
+entered lap. A rejected read leaves through the same exit as its budget cut.
 
 The portable digests come from the real CPU, not from the translator. The
 observer checks the same digests with LF and CRLF record delimiters. For each

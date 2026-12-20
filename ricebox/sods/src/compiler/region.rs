@@ -1,26 +1,32 @@
 //! Observed control flow and immutable compilation plans.
 //!
-//! Instruction identities own executable dependencies. Basic blocks are merely
-//! editable views of adjacent identities: splitting a view does not revoke code.
-//! Block boundaries use an ordered start-index: a split never relabels a tail.
-//! Reverse edges are intrusive and live, so replacing one edge touches its two
-//! endpoints rather than rescanning the graph or leaving tombstones.
+//! Each observed start stores its own boundary bit and up to two static
+//! successors. An edge exists exactly when its target has been observed.
+//! Only the placement handle and the memory owner confer execution rights.
 use crate::{
-    cache::{RelImage, SpanHandle, SpanIndex},
+    cache::{IdImage, SpanHandle, SpanIndex},
+    cpu::step::Step,
     rule::Rule,
     x86::Instruction,
 };
 
-use std::collections::BTreeMap;
 pub type NodeId = u32;
 const NONE: u32 = u32::MAX;
-const LIMIT: usize = 65536;
-// The open graph walk and its portable reader share a work budget.
+use crate::limits::START_LIMIT;
+// Keep the portable format bounded independently of local observation.
 // An owner-proved linear lap is neither: every live start has its own
 // dependency, and no cold successor is explored to form it.
 pub(crate) const REGION_LIMIT: usize = 128;
+pub(crate) const OBSERVED_LIMIT: usize = 512;
+pub(crate) const WORK_CHUNK: u32 = 64;
 #[derive(Default, Clone, Copy, Debug)]
 pub struct Work {
+    #[cfg(test)]
+    pub(crate) followed: u64,
+    #[cfg(test)]
+    pub(crate) groups: u64,
+    #[cfg(test)]
+    pub(crate) stream_lookups: u64,
     pub admitted: u64,
     pub splits: u64,
     pub split_nodes: u64,
@@ -36,34 +42,33 @@ struct Node {
     pc: u64,
     rule: Rule,
     dependency: SpanHandle,
-    edges: [Edge;2],
-    incoming: u32,
-    entry_hits: u64,
+    stamp: Stamp,
+    stream_bytes: u8,
+    block_start: bool,
+    // Chainable with no binding at this address. A fresh graph must
+    // discover any existing binding on the first attempted transfer.
+    open: bool,
+    edges: [NodeId; 2],
+    // A dynamic target is an observation, never a static successor.
+    dynamic_to: NodeId,
+    repeated_target: bool,
+    // Saturation above the largest threshold cannot change an admission.
+    entry_work: u16,
     owner: u64,
     requested: bool,
     mark: u64,
-    position: u32,
+    position: u16,
 }
-#[derive(Clone, Copy)]
-struct Block {
-    first: u32,
-    end: u32,
-}
-#[derive(Clone, Copy)]
-struct Edge {
-    target: u32,
-    previous: u32,
-    next: u32,
-    count: u64,
-}
-impl Default for Edge {
-    fn default() -> Self {
-        Self {
-            target: NONE,
-            previous: NONE,
-            next: NONE,
-            count: 0,
-        }
+// The queue visits each start at most once. Even an uncapped closed
+// walk fits because its largest zero-based index is START_LIMIT - 1.
+const _: () = assert!(START_LIMIT - 1 <= u16::MAX as usize);
+const _: () = assert!(crate::hot::COLD_WORK <= u16::MAX as u64);
+
+impl Node {
+    // A known interior entry can reuse its owner. A new root pays for
+    // planning with the same work threshold as ordinary loop observation.
+    fn entry_threshold(&self) -> u16 {
+        if self.owner != 0 { 512 } else { crate::hot::COLD_WORK as u16 }
     }
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -100,56 +105,99 @@ pub struct Plan {
     pub dependencies: Vec<SpanHandle>,
     pub handoffs: usize,
 }
-// One-block and small graphs use an inline predecessor set. In particular
-// the first executed instruction does not invoke B-tree allocation or code.
-const INLINE_BOUNDARIES: usize = 16;
-#[derive(Default)]
-struct BlockBoundaries {
-    // Admissions append increasing IDs. Middle splits never move that log.
-    inline: crate::inline::InlineBuf<(u32,u32),INLINE_BOUNDARIES>,
-    tree: Option<BTreeMap<u32,u32>>,
-}
-impl BlockBoundaries {
-    #[inline]
-    fn append(&mut self,node:u32,block:u32) {
-        debug_assert!(self.inline.last().is_none_or(|&(k,_)| k<node));
-        self.inline.push((node,block));
+impl Plan {
+    pub(crate) fn returns_to_entry(&self) -> bool {
+        self.operations.iter().any(|op| {
+            matches!(op.taken, Target::Inside(0)) || matches!(op.fallthrough, Target::Inside(0))
+        })
     }
-    fn insert(&mut self,node:u32,block:u32) {
-        if self.inline.last().is_none_or(|&(k,_)|k<node) {self.append(node,block);return;}
-        if self.inline.len()<INLINE_BOUNDARIES {
-            let i=self.inline.partition_point(|&(k,_)| k<node);
-            self.inline.insert(i,(node,block));
+
+    /// An internal edge can cross the current instruction ordinal. A
+    /// straight prefix has at most operations.len() retirements per call.
+    pub(crate) fn has_backedge(&self) -> bool {
+        self.operations.iter().enumerate().any(|(i, op)| {
+            [op.taken, op.fallthrough].iter()
+                .any(|edge| matches!(edge, Target::Inside(j) if *j as usize <= i))
+        })
+    }
+}
+
+/// The actual edge is local to one retirement. Only a dispatch boundary
+/// needs to save it for the next admission. An ID never grants execution.
+#[derive(Clone, Copy)]
+pub(crate) struct Reached {
+    from: NodeId,
+    pc: u64,
+    target: Option<NodeId>,
+}
+
+/// An active execution grant is valid until either owner changes. A fetch
+/// carries the epoch from *before* the fetch and the resulting placement
+/// revision. The fetch itself may have changed the epoch.
+#[derive(Clone, Copy, Default, Debug, PartialEq, Eq)]
+pub(crate) struct Stamp {
+    pub(crate) epoch: u64,
+    pub(crate) revision: u64,
+}
+
+impl Stamp {
+    #[inline]
+    pub(crate) fn current(memory: &crate::memory::Memory, index: &SpanIndex) -> Self {
+        Self { epoch: memory.code_epoch(), revision: index.revision() }
+    }
+}
+
+/// Bit i joins i to i+1. Only an actual, admitted fallthrough sets a bit.
+/// When both decodes live in one placement, granting the first grants both.
+/// Otherwise the join expires with either owner. A new entry or replacement
+/// cuts the exact link, including one crossing a word boundary.
+#[derive(Default)]
+struct Links {
+    shared: u64,
+    checked: u64,
+    stamp: Stamp,
+}
+
+impl Links {
+    #[inline]
+    fn mask(&self, now: Stamp) -> u64 {
+        self.shared | if self.stamp == now { self.checked } else { 0 }
+    }
+
+    fn cut(&mut self, bit: u32) {
+        let keep = !(1u64 << bit);
+        self.shared &= keep;
+        self.checked &= keep;
+    }
+
+    #[inline]
+    fn join(&mut self, bit: u32, now: Stamp, shared: bool) {
+        if shared {
+            self.shared |= 1u64 << bit;
         } else {
-            self.insert_middle(node,block)
+            if self.stamp != now {
+                self.checked = 0;
+                self.stamp = now;
+            }
+            self.checked |= 1u64 << bit;
         }
     }
-    #[cold] #[inline(never)]
-    fn insert_middle(&mut self,node:u32,block:u32) {
-        let old=self.tree.get_or_insert_with(BTreeMap::new).insert(node,block);
-        debug_assert!(old.is_none());
-    }
-    fn preceding(&self,node:u32)->Option<u32> {
-        let end=self.inline.partition_point(|&(k,_)| k<=node);
-        let linear=end.checked_sub(1).map(|i|self.inline[i]);
-        let other=self.tree.as_ref().and_then(|t|Self::preceding_middle(t,node));
-        linear.into_iter().chain(other).max_by_key(|&(k,_)|k).map(|(_,b)|b)
-    }
-    #[inline(never)]
-    fn preceding_middle(tree:&BTreeMap<u32,u32>,node:u32)->Option<(u32,u32)> {
-        tree.range(..=node).next_back().map(|(&k,&v)|(k,v))
-    }
 }
-/// Dense instruction/block/edge arenas; the address index allocates only used
-/// pages. There is no whole-image walk on admission, splitting or region build.
+
+
+/// IDs are stable within the window. No operation needs the head of
+/// a block or a list of its predecessors.
 pub struct Graph {
     base: u64,
-    by_pc: RelImage<u32>,
-    nodes: crate::inline::InlineBuf<Node,16>,
-    blocks: crate::inline::InlineBuf<Block,16>,
-    boundaries: BlockBoundaries,
-    rightmost: u32,
-    previous: Option<(NodeId, u64, bool)>,
+    by_pc: IdImage,
+    // A window switch moves only a vector header. Edges keep integer
+    // indices across growth, including the first sixteen observations.
+    nodes: Vec<Node>,
+    // The executable column has exactly the same lifetime and indices as nodes.
+    // It carries no authority to execute a successor.
+    steps: Vec<Step>,
+    links: Vec<Links>,
+    previous: Option<Reached>,
     generation: u64,
     pub work: Work,
 }
@@ -157,146 +205,152 @@ impl Graph {
     pub fn new(base: u64, length: u32) -> Self {
         Self {
             base,
-            by_pc: RelImage::new_adaptive(length),
+            by_pc: IdImage::new(length),
             nodes: Default::default(),
-            blocks: Default::default(),
-            boundaries: BlockBoundaries::default(),
-            rightmost: 0,
+            steps: Default::default(),
+            links: Vec::new(),
             previous: None,
             generation: 0,
             work: Work::default(),
         }
     }
+    /// Observed edges and past promotion attempts describe this address
+    /// range. Only the pending transition belongs to a continuous run.
+    /// No execution or compilation rights are stored in this history.
+    pub(crate) fn leave(&mut self) {
+        self.previous = None;
+    }
+
+    /// The edge and the address table name the same node. Neither grants
+    /// access to the bytes. Resolve once and keep the identity for admission.
+    #[inline]
+    pub(crate) fn locate(&self, pc: u64, offset: u32) -> Option<NodeId> {
+        self.previous.filter(|e| e.pc == pc).and_then(|e| e.target)
+            .or_else(|| self.by_pc.get(offset))
+    }
+
+    #[inline]
+    pub(crate) fn observed(&self, id: NodeId) -> (Rule, SpanHandle) {
+        let n = &self.nodes[id as usize];
+        (n.rule, n.dependency)
+    }
+
     fn lookup(&self, pc: u64) -> Option<NodeId> {
         self.by_pc
             .get(u32::try_from(pc.checked_sub(self.base)?).ok()?)
     }
+
     #[inline]
-    fn sequential(n: &Node) -> bool { n.rule.flags & crate::x86::RULE_SEQ != 0 }
-    #[inline]
-    fn edge(&self,i:u32)->&Edge{&self.nodes[(i>>1) as usize].edges[(i&1) as usize]}
-    #[inline]
-    fn edge_mut(&mut self,i:u32)->&mut Edge{&mut self.nodes[(i>>1) as usize].edges[(i&1) as usize]}
-    /// Only an already-decoded instruction start can split a block. A new start
-    /// inside another instruction has a distinct identity and its own block.
-    /// Splitting only the graph view leaves captured byte dependencies and
-    /// compiled code unchanged; a changed dependency is handled separately.
+    fn sequential(n: &Node) -> bool {
+        n.rule.flags & crate::x86::RULE_SEQ != 0
+    }
+
+    /// Blocks only split. Setting a bit preserves every other identity
+    /// and the dependencies already captured by compiled plans.
     fn split(&mut self, id: NodeId) {
-        let b = self.block_at(id) as usize;
-        let old = self.blocks[b];
-        if id == old.first {
-            return;
-        }
-        let tail = self.blocks.len() as u32;
-        self.blocks.push(Block {
-            first: id,
-            end: old.end,
-        });
-        self.blocks[b].end = id;
-        self.boundaries.insert(id, tail);
-        if self.rightmost == b as u32 {
-            self.rightmost = tail;
-        }
-        self.work.splits += 1;
-    }
-    fn block_at(&self, id: NodeId) -> u32 {
-        self.boundaries
-            .preceding(id)
-            .expect("admitted instruction has a block")
-    }
-    #[cold] #[inline(never)]
-    fn unlink(&mut self, edge: u32) {
-        let old = *self.edge(edge);
-        if old.target != NONE {
-            if old.previous == NONE {
-                self.nodes[old.target as usize].incoming = old.next;
-            } else {
-                self.edge_mut(old.previous).next = old.next;
-            }
-            if old.next != NONE {
-                self.edge_mut(old.next).previous = old.previous;
-            }
-        }
-        *self.edge_mut(edge) = Edge::default();
-    }
-    #[cold] #[inline(never)]
-    fn branch_slot(ins:&Instruction,next:u64,pc:u64)->Option<u32>{
-        match *ins {
-            Instruction::Branch(_,d)|Instruction::Jump(d) if pc==next.wrapping_add(d as u64)=>Some(0),
-            Instruction::Branch(..) if pc==next =>Some(1),
-            _=>None
+        if let Some(node) = self.nodes.get_mut(id as usize) && !node.block_start {
+            node.block_start = true;
+            self.work.splits += 1;
         }
     }
+
+    /// Keep dynamic predictions separate from proved, static successors.
     #[inline(never)]
-    fn connect(&mut self, from:NodeId,to:NodeId) {
-        let n=&self.nodes[from as usize];
-        let next=n.pc.wrapping_add(n.rule.length as u64);
-        let pc=self.nodes[to as usize].pc;
-        let slot=if Self::sequential(n)&&pc==next {0}
-                 else {let Some(s)=Self::branch_slot(&n.rule.instruction,next,pc) else {return;};s};
-        let id=2*from+slot;
-        let target=self.edge(id).target;
-        if target==to {
-            let e=self.edge_mut(id); e.count=e.count.saturating_add(1);return;
+    fn connect(&mut self, from: NodeId, to: NodeId) {
+        let node = &self.nodes[from as usize];
+        let next = node.pc.wrapping_add(node.rule.length as u64);
+        let pc = self.nodes[to as usize].pc;
+        let slot = match node.rule.instruction {
+            Instruction::Return(_) | Instruction::Indirect(..) => {
+                let source = &mut self.nodes[from as usize];
+                source.repeated_target = source.dynamic_to == to;
+                source.dynamic_to = to;
+                return;
+            }
+            Instruction::Branch(_, d) | Instruction::Jump(d) | Instruction::Call(d)
+                if pc == next.wrapping_add(d as u64) => 0,
+            Instruction::Branch(..) if pc == next => 1,
+            _ if Self::sequential(node) && pc == next => 0,
+            _ => return,
+        };
+        let edge = &mut self.nodes[from as usize].edges[slot];
+        if *edge != to {
+            *edge = to;
+            self.work.edge_updates += 1;
         }
-        if target!=NONE {self.unlink(id);}
-        let head=self.nodes[to as usize].incoming;
-        *self.edge_mut(id)=Edge{target:to,previous:NONE,next:head,count:1};
-        if head!=NONE {self.edge_mut(head).previous=id;}
-        self.nodes[to as usize].incoming=id;
-        self.work.edge_updates+=1;
     }
-    pub fn admit(&mut self,pc:u64,rule:Rule,dependency:SpanHandle)->Option<NodeId>{
-        let offset=u32::try_from(pc.checked_sub(self.base)?).ok()?;
-        self.admit_at(pc,offset,rule,dependency)
+
+    /// Observation capacity cannot limit execution. After START_LIMIT distinct
+    /// starts the next miss can discard the old graph. Code authority lives
+    /// in the span index. Every rebuild is paid for by a full graph.
+    #[cold]
+    pub(crate) fn renew(&mut self) {
+        let work = self.work;
+        *self = Self::new(self.base, self.by_pc.extent());
+        self.work = work;
     }
+
+    pub fn admit(&mut self, pc: u64, rule: Rule, dependency: SpanHandle) -> Option<NodeId> {
+        let offset = u32::try_from(pc.checked_sub(self.base)?).ok()?;
+        self.admit_at(pc, offset, rule, dependency, Stamp::default())
+    }
+
+    pub(crate) fn admit_at(
+        &mut self, pc: u64, offset: u32, rule: Rule, dependency: SpanHandle, stamp: Stamp,
+    ) -> Option<NodeId> {
+        let found = self.locate(pc, offset);
+        self.admit_located(pc, offset, found, rule, dependency, stamp)
+    }
+
     #[inline(never)]
-    pub(crate) fn admit_at(&mut self,pc:u64,offset:u32,rule:Rule,dependency:SpanHandle)->Option<NodeId> {
-        if !self.by_pc.contains_offset(offset){return None;}
-        let previous = self.previous.take().filter(|(_, target, _)| *target == pc);
-        let connected = previous.is_some_and(|(_, _, connected)| connected);
-        let previous = previous.map(|(id, _, _)| id);
+    pub(crate) fn admit_located(
+        &mut self, pc: u64, offset: u32, found: Option<NodeId>,
+        rule: Rule, dependency: SpanHandle, stamp: Stamp,
+    ) -> Option<NodeId> {
+        if !self.by_pc.contains_offset(offset) {
+            return None;
+        }
+        debug_assert_eq!(found, self.by_pc.get(offset));
+        let edge = self.previous.take().filter(|e| e.pc == pc);
+        let known = edge.and_then(|e| e.target);
+        let previous = edge.map(|e| e.from);
         let natural = previous.is_some_and(|id| {
             let n = &self.nodes[id as usize];
-            Self::sequential(n) && n.pc.wrapping_add(n.rule.length as u64) == pc
+            // An instruction that ends its grant always hands off. Even
+            // its fallthrough must earn entry work and start a new block.
+            Self::sequential(n) && n.rule.can_chain() && n.pc.wrapping_add(n.rule.length as u64) == pc
         });
-        let id = if let Some(id) = self.by_pc.get(offset) {
-            self.admit_existing(id,rule,dependency,natural);
+        // A deferred transfer can still identify the reached address. Always
+        // install the dependency returned by the current fetch.
+        let id = if let Some(id) = found {
+            self.admit_existing(id, rule, dependency, natural);
+            self.nodes[id as usize].stamp = stamp;
             id
         } else {
-            if self.nodes.len() == LIMIT {
+            if self.nodes.len() == START_LIMIT {
                 return None;
             }
             let id = self.nodes.len() as u32;
-            let append = previous.filter(|&prev| {
-                natural && self.blocks[self.rightmost as usize].end == id && prev + 1 == id
-            });
-            let block = if let Some(prev) = append {
-                let _ = prev;
-                let b = self.rightmost;
-                self.blocks[b as usize].end = id + 1;
-                b
-            } else {
-                let b = self.blocks.len() as u32;
-                self.blocks.push(Block {
-                    first: id,
-                    end: id + 1,
-                });
-                self.boundaries.append(id,b);
-                self.rightmost = b;
-                b
-            };
-            let _ = block;
+            let append = natural && previous == id.checked_sub(1);
             if !self.by_pc.set(offset, id) {
                 return None;
             }
+            if id.is_multiple_of(64) {
+                self.links.push(Links::default());
+            }
+            self.steps.push(Step::new(pc, &rule));
             self.nodes.push(Node {
                 pc,
                 rule,
                 dependency,
-                edges:[Edge::default();2],
-                incoming: NONE,
-                entry_hits: 0,
+                stamp,
+                stream_bytes: 0,
+                block_start: !append,
+                open: false,
+                edges: [NONE; 2],
+                dynamic_to: NONE,
+                repeated_target: false,
+                entry_work: 0,
                 owner: 0,
                 requested: false,
                 mark: 0,
@@ -305,7 +359,7 @@ impl Graph {
             self.work.admitted += 1;
             id
         };
-        if let Some(from) = previous.filter(|_| !connected) {
+        if let Some(from) = previous.filter(|_| known.is_none()) {
             self.connect(from, id);
         }
         let same_region = previous.is_some_and(|p| {
@@ -313,32 +367,37 @@ impl Graph {
                 && self.nodes[p as usize].owner == self.nodes[id as usize].owner
         });
         if !natural && !same_region {
-            self.nodes[id as usize].entry_hits =
-                self.nodes[id as usize].entry_hits.saturating_add(1);
+            self.nodes[id as usize].entry_work =
+                self.nodes[id as usize].entry_work.saturating_add(1);
         }
         Some(id)
     }
-    #[cold] #[inline(never)]
-    fn admit_existing(&mut self,id:u32,rule:Rule,dependency:SpanHandle,natural:bool){
-            if self.nodes[id as usize].dependency != dependency {
-                self.split(id);
-                let block = self.block_at(id) as usize;
-                if self.blocks[block].end > id + 1 {
-                    self.split(id + 1);
-                }
-                self.unlink(id * 2);
-                self.unlink(id * 2 + 1);
-                let n = &mut self.nodes[id as usize];
-                n.rule = rule;
-                n.dependency = dependency;
-                n.requested = false;
-                n.owner = 0;
-                n.entry_hits = 0;
-            }
-            if !natural {
-                self.split(id);
-            }
+
+    fn admit_existing(&mut self, id: NodeId, rule: Rule, dependency: SpanHandle, natural: bool) {
+        if self.nodes[id as usize].dependency != dependency {
+            // Isolate a replaced instruction. Incoming edges still name
+            // this address, but its old successors are no longer evidence.
+            self.split(id);
+            self.split(id + 1);
+            if id != 0 { self.cut(id - 1); }
+            self.cut(id);
+            let n = &mut self.nodes[id as usize];
+            n.rule = rule;
+            self.steps[id as usize] = Step::new(n.pc, &rule);
+            n.stream_bytes = 0;
+            n.open = false;
+            n.dependency = dependency;
+            n.edges = [NONE; 2];
+            n.dynamic_to = NONE;
+            n.repeated_target = false;
+            n.requested = false;
+            n.owner = 0;
+            n.entry_work = 0;
+        } else if !natural {
+            self.split(id);
+        }
     }
+
     #[cfg(target_arch = "wasm32")]
     pub(crate) fn dependency_at(&self, id: NodeId, pc: u64) -> Option<SpanHandle> {
         let node = self.nodes.get(id as usize)?;
@@ -346,33 +405,234 @@ impl Graph {
     }
 
     pub fn retired(&mut self, from: NodeId, to: u64) {
-        let target = self.lookup(to);
-        self.previous = Some((from, to, target.is_some()));
-        if let Some(target) = target {
-            self.connect(from, target);
+        self.previous = Some(self.reach(from, to, &mut None));
+    }
+
+    // A completed group can suggest an earlier check on the next entry.
+    // The length is only a hint. Neither addresses nor grants are cached.
+    pub(crate) fn remember_stream(&mut self, first: u64, last: u64) {
+        #[cfg(test)]
+        { self.work.groups += 1; }
+        if let Some(id) = self.lookup(first) {
+            if id != 0 { self.cut(id - 1); }
+            self.nodes[id as usize].stream_bytes = u8::try_from(last-first).unwrap_or(0);
         }
     }
+
+    /// Generated exits and system operations report only the actual PC.
+    #[inline]
+    pub(crate) fn reach(
+        &mut self, from: NodeId, pc: u64, stream: &mut Option<(u64, u64)>,
+    ) -> Reached {
+        let arms = self.nodes[from as usize].edges;
+        let id = arms.into_iter().find(|&id| id != NONE && self.nodes[id as usize].pc == pc);
+        self.select(from, pc, id.unwrap_or(NONE), stream)
+    }
+
+    /// An ordinary step already selected its static arm. The PC still
+    /// has to match any predicted indirect destination.
+    #[inline(always)]
+    pub(crate) fn reach_arm(
+        &mut self, from: NodeId, pc: u64, fallthrough: bool, stream: &mut Option<(u64, u64)>,
+    ) -> Reached {
+        let id = self.nodes[from as usize].edges[usize::from(fallthrough)];
+        self.select(from, pc, id, stream)
+    }
+
+    #[inline(always)]
+    fn select(
+        &mut self, from: NodeId, pc: u64, id: NodeId, stream: &mut Option<(u64, u64)>,
+    ) -> Reached {
+        let nodes = self.nodes.as_mut_slice();
+        if id != NONE {
+            let target = &mut nodes[id as usize];
+            debug_assert_eq!(target.pc, pc);
+            if target.stream_bytes != 0 {
+                let len = std::mem::take(&mut target.stream_bytes);
+                *stream = Some((pc, pc + u64::from(len)));
+            }
+            return Reached { from, pc, target: Some(id) };
+        }
+        // Repeated dynamic transfers still compare the actual destination.
+        // They never create a static edge or grant execution permission.
+        let id = nodes[from as usize].dynamic_to;
+        if id != NONE && nodes[id as usize].pc == pc {
+            nodes[from as usize].repeated_target = true;
+            return Reached { from, pc, target: Some(id) };
+        }
+        self.connect_reached(from, pc)
+    }
+
+    #[inline(never)]
+    fn connect_reached(&mut self, from: NodeId, pc: u64) -> Reached {
+        let target = self.lookup(pc);
+        if let Some(id) = target {
+            self.connect(from, id);
+        }
+        Reached { from, pc, target }
+    }
+
+    pub(crate) fn defer(&mut self, edge: Reached) {
+        self.previous = Some(edge);
+    }
+
+    /// The first start was fetched by the caller. Reuse its stamp only
+    /// when the fetch and any preparation left both owners unchanged.
+    #[inline]
+    pub(crate) fn stamp(&self, at: NodeId) -> Stamp {
+        self.nodes[at as usize].stamp
+    }
+
+    /// The caller has already earned the first start. Find the first
+    /// unjoined edge with a word operation. Never look ahead past the
+    /// deadline or more than one planning window, even on an early fault.
+    #[inline]
+    pub(crate) fn end(&self, start: NodeId, now: Stamp, remaining: u32) -> NodeId {
+        let limit = start + (remaining - 1).min(OBSERVED_LIMIT as u32);
+        let mut at = start;
+        loop {
+            let shift = at % 64;
+            let bits = self.links[at as usize / 64].mask(now);
+            let count = (bits >> shift).trailing_ones();
+            at += count;
+            if at >= limit || count != 64 - shift {
+                return at.min(limit);
+            }
+        }
+    }
+
+    fn cut(&mut self, from: NodeId) {
+        self.links[from as usize / 64].cut(from % 64);
+    }
+
+    /// Resolve a previously unseen or expired destination. A failed
+    /// permission check never fetches the next instruction speculatively.
+    #[inline(never)]
+    fn open(
+        target: &mut Node, now: Stamp, index: &SpanIndex,
+        fetched: impl FnOnce(SpanHandle, u64) -> bool, compiled: impl FnOnce() -> bool,
+    ) -> Option<()> {
+        if !target.rule.can_chain() {
+            return None;
+        }
+        if target.stamp.epoch == now.epoch {
+            index.hit(target.dependency)?;
+        } else if !fetched(target.dependency, now.epoch) {
+            return None;
+        }
+        target.stamp = now;
+        if !target.open {
+            if compiled() { return None; }
+            target.open = true;
+        }
+        Some(())
+    }
+
+    /// Branches choose an observed start inside the current grant. Only a
+    /// closed entry or a change of authority needs a placement lookup.
+    #[inline(always)]
+    pub(crate) fn arrive(
+        &mut self, edge: Reached, active: Stamp, now: Stamp, index: &SpanIndex,
+        fetched: impl FnOnce(SpanHandle, u64) -> bool, compiled: impl FnOnce() -> bool,
+    ) -> Option<NodeId> {
+        let id = edge.target?;
+        let nodes = self.nodes.as_mut_slice();
+        let source = &nodes[edge.from as usize];
+        let target = &nodes[id as usize];
+        let linear = Self::sequential(source);
+        let adjacent = linear && id == edge.from + 1 && source.edges[0] == id;
+        let entering = !linear && (source.owner == 0 || source.owner != target.owner);
+        let shared = source.dependency.shares_grant(target.dependency);
+        let target = &mut nodes[id as usize];
+        if !target.open || (target.stamp != now && !(shared && active == now)) {
+            Self::open(target, now, index, fetched, compiled)?;
+        }
+        if entering {
+            // A real arrival, including one within a page, still earns work.
+            if target.entry_work == 0 || !target.requested && target.entry_work >= target.entry_threshold() - 1 {
+                return None;
+            }
+            target.entry_work = target.entry_work.saturating_add(1);
+        }
+        if adjacent {
+            self.links[edge.from as usize / 64].join(edge.from % 64, now, shared);
+        }
+        Some(id)
+    }
+
+
+    #[inline(always)]
+    pub(crate) fn steps(&self, first: NodeId, end: NodeId) -> &[Step] {
+        &self.steps[first as usize..=end as usize]
+    }
+
+    #[inline(always)]
+    pub(crate) fn site(&self, id: NodeId) -> (u64, &Rule) {
+        let n = &self.nodes[id as usize];
+        (n.pc, &n.rule)
+    }
+
     pub fn compiled_exit(&mut self, from: u64, to: u64) {
         if let Some(id) = self.lookup(from) {
             self.retired(id, to);
+            // An actual generated exit is an entry observation even if
+            // the two starts once belonged to the same, now obsolete plan.
+            // Other control edges are already counted at admission.
+            if let Some(next) = self.previous.and_then(|e| e.target) {
+                let source = &self.nodes[id as usize];
+                let owner = source.owner;
+                if Self::sequential(source) || owner != 0 && self.nodes[next as usize].owner == owner {
+                    let work = &mut self.nodes[next as usize].entry_work;
+                    *work = work.saturating_add(1);
+                }
+            }
         } else {
             self.previous = None;
         }
     }
-    pub fn compiled(&mut self, artifact: u64, plan: &Plan) {
-        for op in &plan.operations {
+    pub fn compiled(&mut self, artifact: u64, plan: &Plan, mut heads: &[u16]) {
+        // Both lists use operation order. Close each newly callable
+        // block to incoming scalar links in the same linear pass.
+        for (i, op) in plan.operations.iter().enumerate() {
+            let head = heads.first().is_some_and(|&j| usize::from(j) == i);
+            if head { heads = &heads[1..]; }
             if let Some(id) = self.lookup(op.pc) {
+                if (head || op.pc == plan.entry) && id != 0 { self.cut(id - 1); }
                 let n = &mut self.nodes[id as usize];
+                // A bound entry runs before admission. Only real arrivals
+                // after losing the binding can pay for another open plan.
+                if head || op.pc == plan.entry { n.open = false; }
+                if op.pc == plan.entry {
+                    n.requested = false;
+                    n.entry_work = 0;
+                }
                 if n.owner == 0 {
                     n.owner = artifact;
-                    n.entry_hits = 0;
+                    n.entry_work = 0;
                 }
             }
         }
     }
+
+    /// Amortize a new root over the scalar work it could replace. The
+    /// arrival already paid one unit. Cap the extra work at one plan,
+    /// so even a full grant needs 512 visits, like an interior entry.
+    /// Zero still means no non-sequential admission at this address.
+    #[inline]
+    pub(crate) fn completed_grant(&mut self, first: NodeId, retired: u32) {
+        if retired <= WORK_CHUNK {
+            return;
+        }
+        let n = &mut self.nodes[first as usize];
+        if n.entry_work != 0 && n.owner == 0 && !n.requested {
+            let extra = (retired.min(OBSERVED_LIMIT as u32) - 1) / WORK_CHUNK;
+            n.entry_work = n.entry_work.saturating_add(extra as u16);
+        }
+    }
+
     pub fn bridge_due(&self, id: NodeId) -> bool {
         let n = &self.nodes[id as usize];
-        n.entry_hits >= 512 && !n.requested
+        n.entry_work >= n.entry_threshold() && !n.requested
     }
     pub fn requested(&mut self, id: NodeId) {
         self.nodes[id as usize].requested = true;
@@ -387,7 +647,7 @@ impl Graph {
             return None;
         }
         let dec = &self.nodes[last as usize - 1];
-        if dec.edges[0].target != last || dec.pc.checked_add(u64::from(dec.rule.length))? != branch {
+        if dec.edges[0] != last || dec.pc.checked_add(u64::from(dec.rule.length))? != branch {
             return None;
         }
         let (width, register) = match dec.rule.instruction {
@@ -418,7 +678,7 @@ impl Graph {
             return None;
         }
         let dec = &self.nodes[last as usize - 1];
-        if dec.edges[0].target != last || dec.pc + u64::from(dec.rule.length) != branch {
+        if dec.edges[0] != last || dec.pc + u64::from(dec.rule.length) != branch {
             return None;
         }
         let (width, reg) = match dec.rule.instruction {
@@ -524,7 +784,7 @@ impl Graph {
             }
             let next = n.pc.checked_add(u64::from(n.rule.length))?;
             let edge = self.nodes[id as usize].edges[0];
-            if edge.target == NONE || edge.count == 0 {
+            if edge == NONE {
                 return None;
             }
             let taken = if i < 5 {
@@ -540,8 +800,8 @@ impl Graph {
                     kind: ExitKind::Cold,
                 })
             };
-            if i < 5 && self.nodes[edge.target as usize].pc != next
-                || i == 5 && edge.target != first
+            if i < 5 && self.nodes[edge as usize].pc != next
+                || i == 5 && edge != first
             {
                 return None;
             }
@@ -552,7 +812,7 @@ impl Graph {
                 fallthrough,
             };
             deps[i as usize] = n.dependency;
-            id = edge.target;
+            id = edge;
         }
         if word {
             let shape = crate::tier::word_copy::WordCopy::recognize(&ops)?;
@@ -660,7 +920,8 @@ impl Graph {
         // dependency is checked below and the resulting loop must close.
         let head = self.nodes[first as usize].rule.instruction;
         let mut local = allow_local && crate::tier::owner_local_instruction(head);
-        if !local && !crate::tier::supported(head) {
+        // A standalone RET has no static work before the stack guard.
+        if matches!(head, Instruction::Return(_)) || !local && !crate::tier::region_instruction(head) {
             return None;
         }
         self.generation = self.generation.checked_add(1)?;
@@ -693,14 +954,18 @@ impl Graph {
                 pc: next,
                 kind: ExitKind::Cold,
             }); 2];
-            let count = if matches!(node.rule.instruction, Instruction::Branch(_, _)) {
-                2
-            } else {
-                1
+            let count = match node.rule.instruction {
+                // Pending siblings do not change an observed target.
+                // As for static edges, the mark and the plan limit bound work.
+                Instruction::Return(_) | Instruction::Indirect(..) =>
+                    usize::from(node.repeated_target),
+                Instruction::Branch(..) => 2,
+                _ => 1,
             };
             for (side, target) in targets.iter_mut().enumerate().take(count) {
                 let pc = match (node.rule.instruction, side) {
-                    (Instruction::Branch(_, d) | Instruction::Jump(d), 0) => {
+                    (Instruction::Return(_) | Instruction::Indirect(..), _) => self.nodes[node.dynamic_to as usize].pc,
+                    (Instruction::Branch(_, d) | Instruction::Jump(d) | Instruction::Call(d), 0) => {
                         next.wrapping_add(d as u64)
                     }
                     _ => next,
@@ -733,16 +998,19 @@ impl Graph {
                     handoffs += 1;
                     continue;
                 }
-                let edge = self.nodes[id as usize].edges[side];
-                if edge.target == NONE || edge.count == 0 {
+                let edge = match node.rule.instruction {
+                    Instruction::Return(_) | Instruction::Indirect(..) => node.dynamic_to,
+                    _ => node.edges[side],
+                };
+                if edge == NONE {
                     continue;
                 }
-                let target_node = self.nodes[edge.target as usize];
+                let target_node = self.nodes[edge as usize];
                 if target_node.pc != pc || index.get(target_node.dependency).is_none() {
                     continue;
                 }
                 let insn = target_node.rule.instruction;
-                if !crate::tier::supported(insn) {
+                if !crate::tier::region_instruction(insn) {
                     // A closed chain may start with padding. A later vector
                     // operation still needs a proof over the entire chain.
                     if (local || closing.is_some() && allow_local)
@@ -755,15 +1023,15 @@ impl Graph {
                     }
                 }
                 if target_node.mark != generation {
-                    if closing.is_none() && queue.len() == REGION_LIMIT {
+                    if closing.is_none() && queue.len() == OBSERVED_LIMIT {
                         continue;
                     }
-                    let n = &mut self.nodes[edge.target as usize];
+                    let n = &mut self.nodes[edge as usize];
                     n.mark = generation;
-                    n.position = queue.len() as u32;
-                    queue.push(edge.target);
+                    n.position = queue.len() as u16;
+                    queue.push(edge);
                 }
-                *target = Target::Inside(self.nodes[edge.target as usize].position);
+                *target = Target::Inside(u32::from(self.nodes[edge as usize].position));
             }
             if closing.is_some() && !matches!(targets[0], Target::Inside(_)) {
                 return None;

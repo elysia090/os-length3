@@ -24,7 +24,7 @@ export async function verifyCatalogRaw(compiler,fixtures,cancelTurn=async()=>{})
    if(collectOnly)ok(e.sods_learning_enable(0)===1,'collect without consume');
    else resume=image.connect({...e,sods_program_check(owner,ticket,pc,phase,left){
     phases.push({owner,ticket,pc,phase,left,units:e.sods_work(10)});
-    if(left!==0)ok(e.sods_work(10)+BigInt(left)===8192n,'raw metadata preserves residual execution fuel');
+    if(left!==0)ok(e.sods_work(10)+BigInt(left>>>0)===0xffff_ffffn,'raw metadata preserves residual execution fuel');
     ok(e.sods_program_check(owner+1n,ticket,pc,phase,left)===0,'other owner is not current');
     ok(e.sods_program_check(owner,ticket,pc,phase,left+1)===0,'residual fuel exact');
     if(checkHook){ok(e.sods_run(0)===7,'execution reentry rejected');ok(e.sods_start()===0,'start reentry rejected');ok(e.sods_program_resume()===-1,'raw resume reentry rejected');ok(e.sods_mapped_new(0n,0n,0,0,0,0,0)===0,'owner replacement reentry rejected');ok(e.sods_mapped_enter(owner)===0,'context reentry rejected');ok(e.sods_bind(ticket,0)===0,'binding reentry rejected');}

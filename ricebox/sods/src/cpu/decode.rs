@@ -4,19 +4,15 @@ use crate::fetch::{DecodeError, InstructionBytes};
 use crate::rule::Fetch;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Width {
-    Byte,
-    Word,
-    Dword,
-    Qword,
+    // The discriminant is log2(bytes).
+    Byte = 0,
+    Word = 1,
+    Dword = 2,
+    Qword = 3,
 }
 impl Width {
     pub fn bits(self) -> u32 {
-        match self {
-            Self::Byte => 8,
-            Self::Word => 16,
-            Self::Dword => 32,
-            Self::Qword => 64,
-        }
+        8 << (self as u32)
     }
     pub fn mask(self) -> u64 {
         u64::MAX >> (64 - self.bits())
@@ -28,19 +24,26 @@ pub struct Register {
     pub high: bool,
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Segment {
+    Flat,
+    Fs,
+    Gs,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Address {
     pub base: Option<u8>,
     pub index: Option<u8>,
     pub scale: u8,
     pub displacement: i32,
     pub rip: bool,
-    pub fs: bool,
+    pub segment: Segment,
     pub narrow: bool,
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Operand {
+pub enum Operand<A = Address> {
     Register(Register),
-    Memory(Address),
+    Memory(A),
     Immediate(u64),
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -94,9 +97,56 @@ pub enum VectorOp {
     Greater(u8),
     Sub(u8),
     Add(u8),
+    MinU8,
+    MaxU8,
+}
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Mmx {
+    Empty,
+    Move(bool, u8, Operand),
+    Scalar(bool, Width, u8, Operand),
+    Shift(Shift, u8, u8, u8),
+    Binary(VectorOp, u8, Operand),
+}
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Mode {
+    User,
+    Protected,
+    Long,
+}
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum System {
+    FxState(bool, Address),
+    LoadMxcsr(Address),
+    FnWait,
+    FnInit,
+    FnStore(bool, Address),
+    Task(bool, Operand),
+    VerifySegment(bool, Operand),
+    Interrupt(bool),
+    PopFlags(Width),
+    LoadTable(bool, Address),
+    StoreTable(bool, Address),
+    Segment(u8, Operand),
+    ReadSegment(u8, Width, Operand),
+    Breakpoint,
+    Sysret,
+    InterruptReturn,
+    FarReturn(Width),
+    CpuId,
+    Control(bool, u8, u8),
+    Debug(bool, u8, u8),
+    Msr(bool),
+    Tsc,
+    Port(bool, Width, Option<u8>),
+    Halt,
+    SwapGs,
+    Invalidate(Address),
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Instruction {
+    System(System),
+    ByteSwap(Width, Register),
     Nop,
     SignedIntToDouble(Width, u8, Operand),
     StoreMxcsr(Address),
@@ -105,7 +155,9 @@ pub enum Instruction {
     TruncateDouble(Width, Register, Operand),
     NormalScalarMath(u8, u8, Operand),
     BitScan(bool, Width, Register, Operand),
+    PopCount(Width, Register, Operand),
     BitTest(BitOp, Width, Operand, Operand),
+    Mmx(Mmx),
     VectorLoad(u8, Operand, bool),
     VectorShuffle(u8, u8, u8, u8),
     VectorSelect(bool, u8, u8, u8),
@@ -141,28 +193,21 @@ pub enum Instruction {
     Syscall,
     Carry(bool),
     Direction(bool),
-    String {
-        op: StringOp,
-        width: Width,
-        repeat: u8,
-        narrow: bool,
-        fs: bool,
-    },
+    String { op: StringOp, width: Width, repeat: u8, narrow: bool, segment: Segment },
     Leave(Width),
     PushFlags(Width),
     ComplementCarry,
 }
 fn register(bits: u8, rex: u8, byte: bool) -> Register {
     Register {
-        index: if byte && rex == 0 && bits >= 4 {
-            bits - 4
-        } else {
-            bits
-        },
+        index: if byte && rex == 0 && bits >= 4 { bits - 4 } else { bits },
         high: byte && rex == 0 && bits >= 4,
     }
 }
 impl InstructionBytes for Fetch<'_> {
+    fn protected(&self) -> bool {
+        self.mode == Mode::Protected
+    }
     fn consumed(&self) -> u8 {
         Fetch::consumed(self)
     }
@@ -177,17 +222,13 @@ fn operand(
     modrm: u8,
     rex: u8,
     byte: bool,
-    fs: bool,
+    segment: Segment,
     narrow: bool,
 ) -> Result<Operand, DecodeError> {
     let mode = modrm >> 6;
     let rm = modrm & 7;
     if mode == 3 {
-        return Ok(Operand::Register(register(
-            rm + ((rex & 1) << 3),
-            rex,
-            byte,
-        )));
+        return Ok(Operand::Register(register(rm + ((rex & 1) << 3), rex, byte)));
     }
     let mut a = Address {
         base: Some(rm + ((rex & 1) << 3)),
@@ -195,7 +236,7 @@ fn operand(
         scale: 0,
         displacement: 0,
         rip: false,
-        fs,
+        segment,
         narrow,
     };
     if rm == 4 {
@@ -212,7 +253,7 @@ fn operand(
         }
     } else if mode == 0 && rm == 5 {
         a.base = None;
-        a.rip = true;
+        a.rip = !f.protected();
         a.displacement = f.immediate(4)? as u32 as i32;
     }
     if mode == 1 {
@@ -232,11 +273,14 @@ pub(crate) const RULE_STATIC_FORBIDDEN: u8 = 1 << 5;
 impl Instruction {
     pub(crate) fn rule_flags(self) -> u8 {
         match self {
-            Self::Jump(_) | Self::Branch(_, _) | Self::Call(_) | Self::Indirect(_, _) | Self::Return(_) => RULE_CTRL,
+            Self::Jump(_) | Self::Branch(_, _) | Self::Call(_) | Self::Indirect(_, _) | Self::Return(_) => {
+                RULE_CTRL
+            }
             Self::Syscall => RULE_SYSCALL,
             Self::String { op: StringOp::Move, repeat: 0xf3, .. } => RULE_REP_MOVS | RULE_STRING,
             Self::String { .. } => RULE_STRING,
-            Self::Push(Width::Word, _) | Self::Pop(Width::Word, _)
+            Self::Push(Width::Word, _)
+            | Self::Pop(Width::Word, _)
             | Self::Push(_, Operand::Memory(Address { narrow: true, .. }))
             | Self::Pop(_, Operand::Memory(Address { narrow: true, .. })) => RULE_SEQ | RULE_STATIC_FORBIDDEN,
             _ => RULE_SEQ,
@@ -244,31 +288,55 @@ impl Instruction {
     }
 }
 
-/// Keep the full REX byte: 40 (present with zero bits) is distinct from no REX
-/// for byte registers. The independent legacy groups occupy the high byte.
-#[derive(Default, Clone, Copy)]
-struct Prefixes(u16);
+/// A present REX 40 differs from no REX for byte registers. The last
+/// prefix from each legacy group wins and cancels any earlier REX.
+#[derive(Clone, Copy)]
+struct Prefixes {
+    mode: Mode,
+    rex: u8,
+    repeat: u8,
+    segment: Segment,
+    narrow: bool,
+    lock: bool,
+    word: bool,
+}
+
 impl Prefixes {
-    const WORD: u16 = 1 << 8;
-    const FS: u16 = 1 << 9;
-    const NARROW: u16 = 1 << 10;
-    const LOCK: u16 = 1 << 11;
-    const REPEAT: u16 = 3 << 12;
-    const F3: u16 = 2 << 12;
-    #[inline]
-    fn unpack(self) -> (u8, bool, bool, bool, u8, bool) {
-        let x = self.0;
-        let repeat = match x & Self::REPEAT {
-            0x1000 => 0xf2,
-            Self::F3 => 0xf3,
-            _ => 0,
-        };
-        (x as u8, x & Self::WORD != 0, x & Self::FS != 0, x & Self::NARROW != 0, repeat, x & Self::LOCK != 0)
+    fn new(mode: Mode, rex: u8) -> Self {
+        Self {
+            mode,
+            rex,
+            repeat: 0,
+            segment: Segment::Flat,
+            narrow: mode == Mode::Protected,
+            lock: false,
+            word: false,
+        }
+    }
+
+    fn legacy(self) -> bool {
+        self.mode == Mode::Protected
+    }
+    fn machine(self) -> bool {
+        self.mode != Mode::User
+    }
+    fn stack(self, word: bool) -> Width {
+        if word {
+            Width::Word
+        } else if self.legacy() {
+            Width::Dword
+        } else {
+            Width::Qword
+        }
     }
 }
 #[inline(never)]
 pub(super) fn decode_fast(f: &mut Fetch<'_>) -> Result<(Instruction, u8), DecodeError> {
     let mut opcode = f.byte()?;
+    // The short recognizers below assume long-mode addressing and stack width.
+    if f.protected() {
+        return decode_prefixed_cold(f, opcode, Prefixes::new(f.mode, 0));
+    }
     let mut rex = 0;
     if opcode & 0xf0 == 0x40 {
         rex = opcode;
@@ -278,14 +346,25 @@ pub(super) fn decode_fast(f: &mut Fetch<'_>) -> Result<(Instruction, u8), Decode
     match opcode {
         0xb8..=0xbf if rex & 8 == 0 => {
             let dst = Register { index: (opcode & 7) + ((rex & 1) << 3), high: false };
-            Ok((Instruction::Mov(Width::Dword, Operand::Register(dst), Operand::Immediate(u64::from(f.u32_le()?))), RULE_SEQ))
+            Ok((
+                Instruction::Mov(Width::Dword, Operand::Register(dst), Operand::Immediate(u64::from(f.u32_le()?))),
+                RULE_SEQ,
+            ))
         }
         0x8d => {
             let modrm = f.byte()?;
             let addr = if modrm & 0xc7 == 5 {
-                Address { base: None, index: None, scale: 0, displacement: f.u32_le()? as i32, rip: true, fs: false, narrow: false }
+                Address {
+                    base: None,
+                    index: None,
+                    scale: 0,
+                    displacement: f.u32_le()? as i32,
+                    rip: true,
+                    segment: Segment::Flat,
+                    narrow: false,
+                }
             } else {
-                lea_address(f, modrm, rex, false, false)?
+                lea_address(f, modrm, rex, Segment::Flat, false)?
             };
             let dst = Register { index: ((modrm >> 3) & 7) + ((rex & 4) << 1), high: false };
             Ok((Instruction::Lea(width, dst, addr), RULE_SEQ))
@@ -300,36 +379,48 @@ pub(super) fn decode_fast(f: &mut Fetch<'_>) -> Result<(Instruction, u8), Decode
         }
         // Includes a second REX and a legacy prefix after REX. Never fetch
         // another byte until the original prefix/opcode actually requires it.
-        _ => decode_prefixed_cold(f, opcode, Prefixes(u16::from(rex))),
+        _ => decode_prefixed_cold(f, opcode, Prefixes::new(f.mode, rex)),
     }
 }
 #[cold]
 #[inline(never)]
-fn decode_extended_cold(f: &mut Fetch<'_>, second: u8, rex: u8, width: Width) -> Result<(Instruction, u8), DecodeError> {
-    let instruction = decode_extended(f, second, Prefixes(u16::from(rex)), width)?;
+fn decode_extended_cold(
+    f: &mut Fetch<'_>,
+    second: u8,
+    rex: u8,
+    width: Width,
+) -> Result<(Instruction, u8), DecodeError> {
+    let instruction = decode_extended(f, second, Prefixes::new(f.mode, rex), width)?;
     Ok((instruction, instruction.rule_flags()))
 }
 #[cold]
 #[inline(never)]
-fn decode_prefixed_cold(f: &mut Fetch<'_>, mut opcode: u8, mut p: Prefixes) -> Result<(Instruction, u8), DecodeError> {
+fn decode_prefixed_cold(
+    f: &mut Fetch<'_>,
+    mut opcode: u8,
+    mut p: Prefixes,
+) -> Result<(Instruction, u8), DecodeError> {
     loop {
-        // Every accepted legacy prefix cancels an earlier REX. GS (65)
-        // remains unsupported in this profile, at precisely the original byte.
-        let high = p.0 & !0xff;
-        p.0 = match opcode {
-            0x66 => high | Prefixes::WORD,
-            0x67 => high | Prefixes::NARROW,
-            0x64 => high | Prefixes::FS,
-            0xf0 => high | Prefixes::LOCK,
-            0xf2 => (high & !Prefixes::REPEAT) | 0x1000,
-            0xf3 => (high & !Prefixes::REPEAT) | Prefixes::F3,
-            0x40..=0x4f => high | u16::from(opcode),
-            0x2e | 0x3e | 0x26 | 0x36 => high,
+        match opcode {
+            0x66 => p.word = true,
+            0x67 if p.legacy() => return Err(DecodeError::Unsupported),
+            0x67 => p.narrow = true,
+            0x64 => p.segment = Segment::Fs,
+            0x65 => p.segment = Segment::Gs,
+            0x2e | 0x3e | 0x26 | 0x36 => p.segment = Segment::Flat,
+            0xf0 => p.lock = true,
+            0xf2 | 0xf3 => p.repeat = opcode,
+            0x40..=0x4f if !p.legacy() => {
+                p.rex = opcode;
+                opcode = f.byte()?;
+                continue;
+            }
             _ => {
                 let instruction = decode_body(f, opcode, p)?;
                 return Ok((instruction, instruction.rule_flags()));
             }
-        };
+        }
+        p.rex = 0;
         opcode = f.byte()?;
     }
 }
@@ -342,12 +433,8 @@ fn primary_immediate(f: &mut impl InstructionBytes, count: usize) -> Result<u64,
 }
 
 #[inline(never)]
-fn decode_body(
-    f: &mut impl InstructionBytes,
-    opcode: u8,
-    p: Prefixes,
-) -> Result<Instruction, DecodeError> {
-    let (rex, word, fs, narrow, _, lock) = p.unpack();
+fn decode_body(f: &mut impl InstructionBytes, opcode: u8, p: Prefixes) -> Result<Instruction, DecodeError> {
+    let Prefixes { rex, word, segment, narrow, lock, .. } = p;
     let width = if rex & 8 != 0 {
         Width::Qword
     } else if word {
@@ -361,28 +448,15 @@ fn decode_body(
             let byte = opcode < 0xb8;
             let w = if byte { Width::Byte } else { width };
             let v = primary_immediate(f, (w.bits() / 8) as usize)?;
-            Instruction::Mov(
-                w,
-                reg((opcode & 7) + ((rex & 1) << 3), byte),
-                Operand::Immediate(v),
-            )
+            Instruction::Mov(w, reg((opcode & 7) + ((rex & 1) << 3), byte), Operand::Immediate(v))
         }
         0xe9 => Instruction::Jump(primary_immediate(f, 4)? as u32 as i32 as i64),
         0xeb => Instruction::Jump(f.byte()? as i8 as i64),
         0x70..=0x7f => Instruction::Branch(opcode & 15, f.byte()? as i8 as i64),
         0x0f => {
             let second = f.byte()?;
-            if second == 0x05 {
-                Instruction::Syscall
-            } else {
-                decode_extended(
-                    f,
-                    second,
-                    p,
-                    width,
-                )?
-            }
-        },
+            if second == 0x05 { Instruction::Syscall } else { decode_extended(f, second, p, width)? }
+        }
         0x8d => {
             let modrm = f.byte()?;
             let address = if modrm & 0xc7 == 5 {
@@ -393,12 +467,12 @@ fn decode_body(
                     index: None,
                     scale: 0,
                     displacement: primary_immediate(f, 4)? as u32 as i32,
-                    rip: true,
-                    fs,
+                    rip: !f.protected(),
+                    segment,
                     narrow,
                 }
             } else {
-                lea_address(f, modrm, rex, fs, narrow)?
+                lea_address(f, modrm, rex, segment, narrow)?
             };
             let dst = register(((modrm >> 3) & 7) + ((rex & 4) << 1), rex, false);
             Instruction::Lea(width, dst, address)
@@ -420,10 +494,10 @@ fn lea_address(
     f: &mut impl InstructionBytes,
     modrm: u8,
     rex: u8,
-    fs: bool,
+    segment: Segment,
     narrow: bool,
 ) -> Result<Address, DecodeError> {
-    match operand(f, modrm, rex, false, fs, narrow)? {
+    match operand(f, modrm, rex, false, segment, narrow)? {
         Operand::Memory(address) => Ok(address),
         _ => Err(DecodeError::Unsupported),
     }
@@ -447,20 +521,28 @@ fn check_lock(instruction: &Instruction) -> Result<(), DecodeError> {
 /// A caller does not fetch a ModRM or an immediate merely to classify them.
 /// Preserve the common LOCK check in decode_body, including errors.
 #[inline(never)]
-fn decode_primary_fixed(opcode: u8, p: Prefixes, width: Width)
-    -> Result<Option<Instruction>, DecodeError>
-{
-    let (rex, word, fs, narrow, repeat, _) = p.unpack();
+fn decode_primary_fixed(opcode: u8, p: Prefixes, width: Width) -> Result<Option<Instruction>, DecodeError> {
+    let Prefixes { rex, word, segment, narrow, repeat, .. } = p;
     let reg = |r, byte| Operand::Register(register(r, rex, byte));
-    let stack_width = if word { Width::Word } else { Width::Qword };
+    let stack_width = p.stack(word);
     Ok(Some(match opcode {
+        0x40..=0x4f if p.legacy() => Instruction::Alu(
+            if opcode & 8 == 0 { Alu::Inc } else { Alu::Dec },
+            width,
+            reg(opcode & 7, false),
+            Operand::Immediate(1),
+        ),
+        0xfa | 0xfb if p.machine() => Instruction::System(System::Interrupt(opcode == 0xfb)),
+        0xf4 if p.machine() => Instruction::System(System::Halt),
+        0xcc if p.machine() => Instruction::System(System::Breakpoint),
+        0xcf if p.machine() && width == Width::Qword => Instruction::System(System::InterruptReturn),
+        0xcb if p.machine() => Instruction::System(System::FarReturn(width)),
+        0x9b if p.machine() => Instruction::System(System::FnWait),
+        0x9d if p.machine() => Instruction::System(System::PopFlags(stack_width)),
+        0x90 if p.machine() && rex & 1 == 0 && repeat == 0xf3 => Instruction::Nop,
         0x90 if rex & 1 == 0 && repeat == 0xf3 => return Err(DecodeError::Unsupported),
         0x90 if rex & 1 == 0 => Instruction::Nop,
-        0x90..=0x97 => Instruction::Exchange(
-            width,
-            reg(0, false),
-            reg((opcode & 7) + ((rex & 1) << 3), false),
-        ),
+        0x90..=0x97 => Instruction::Exchange(width, reg(0, false), reg((opcode & 7) + ((rex & 1) << 3), false)),
         0xfc => Instruction::Direction(false),
         0xfd => Instruction::Direction(true),
         0xa4..=0xa7 | 0xaa..=0xaf => Instruction::String {
@@ -474,7 +556,7 @@ fn decode_primary_fixed(opcode: u8, p: Prefixes, width: Width)
             width: if opcode & 1 == 0 { Width::Byte } else { width },
             repeat,
             narrow,
-            fs,
+            segment,
         },
         0xf5 => Instruction::ComplementCarry,
         0xf8 => Instruction::Carry(false),
@@ -509,13 +591,48 @@ fn decode_primary_other(
     p: Prefixes,
     width: Width,
 ) -> Result<Instruction, DecodeError> {
-    let (rex, word, fs, narrow, _, _) = p.unpack();
+    let Prefixes { rex, word, segment, narrow, .. } = p;
     let reg = |r, byte| Operand::Register(register(r, rex, byte));
-    let stack_width = if word { Width::Word } else { Width::Qword };
+    let stack_width = p.stack(word);
     Ok(match opcode {
-        0x63 => {
+        0xdb if p.machine() && f.byte()? == 0xe3 => Instruction::System(System::FnInit),
+        0xd9 | 0xdd if p.machine() => {
             let m = f.byte()?;
-            let src = operand(f, m, rex, false, fs, narrow)?;
+            if (m >> 3) & 7 != 7 {
+                return Err(DecodeError::Unsupported);
+            }
+            Instruction::System(System::FnStore(opcode == 0xd9, lea_address(f, m, rex, segment, narrow)?))
+        }
+        0x8c | 0x8e if p.machine() => {
+            let m = f.byte()?;
+            let seg = (m >> 3) & 7;
+            if seg > 5 || (opcode == 0x8e && seg == 1) {
+                return Err(DecodeError::Unsupported);
+            }
+            let rm = operand(f, m, rex, false, segment, narrow)?;
+            Instruction::System(if opcode == 0x8e {
+                System::Segment(seg, rm)
+            } else {
+                System::ReadSegment(seg, if m >= 0xc0 { width } else { Width::Word }, rm)
+            })
+        }
+        0xe4..=0xe7 | 0xec..=0xef if p.machine() => {
+            let port = if opcode & 8 == 0 { Some(f.byte()?) } else { None };
+            Instruction::System(System::Port(
+                opcode & 2 != 0,
+                if opcode & 1 == 0 {
+                    Width::Byte
+                } else if word {
+                    Width::Word
+                } else {
+                    Width::Dword
+                },
+                port,
+            ))
+        }
+        0x63 if !p.legacy() => {
+            let m = f.byte()?;
+            let src = operand(f, m, rex, false, segment, narrow)?;
             Instruction::Extend(
                 width,
                 Width::Dword,
@@ -526,7 +643,7 @@ fn decode_primary_other(
         }
         0x69 | 0x6b => {
             let m = f.byte()?;
-            let src = operand(f, m, rex, false, fs, narrow)?;
+            let src = operand(f, m, rex, false, segment, narrow)?;
             let value = if opcode == 0x6b {
                 f.byte()? as i8 as i64 as u64
             } else if width == Width::Word {
@@ -546,7 +663,7 @@ fn decode_primary_other(
             let w = if byte { Width::Byte } else { width };
             let m = f.byte()?;
             let group = (m >> 3) & 7;
-            let dst = operand(f, m, rex, byte, fs, narrow)?;
+            let dst = operand(f, m, rex, byte, segment, narrow)?;
             let count = if opcode < 0xd0 {
                 Operand::Immediate(f.byte()? as u64)
             } else if opcode & 2 == 0 {
@@ -571,11 +688,7 @@ fn decode_primary_other(
                 Alu::Test,
                 w,
                 reg(0, opcode == 0xa8),
-                Operand::Immediate(if w == Width::Qword {
-                    v as u32 as i32 as i64 as u64
-                } else {
-                    v
-                }),
+                Operand::Immediate(if w == Width::Qword { v as u32 as i32 as i64 as u64 } else { v }),
             )
         }
         0xf6 | 0xf7 => {
@@ -583,7 +696,7 @@ fn decode_primary_other(
             let w = if byte { Width::Byte } else { width };
             let m = f.byte()?;
             let group = (m >> 3) & 7;
-            let dst = operand(f, m, rex, byte, fs, narrow)?;
+            let dst = operand(f, m, rex, byte, segment, narrow)?;
             match group {
                 0 => {
                     let v = f.immediate((w.bits() / 8).min(4) as usize)?;
@@ -591,11 +704,7 @@ fn decode_primary_other(
                         Alu::Test,
                         w,
                         dst,
-                        Operand::Immediate(if w == Width::Qword {
-                            v as u32 as i32 as i64 as u64
-                        } else {
-                            v
-                        }),
+                        Operand::Immediate(if w == Width::Qword { v as u32 as i32 as i64 as u64 } else { v }),
                     )
                 }
                 2 => Instruction::Alu(Alu::Not, w, dst, Operand::Immediate(0)),
@@ -610,24 +719,20 @@ fn decode_primary_other(
             if (m >> 3) & 7 != 0 {
                 return Err(DecodeError::Unsupported);
             }
-            Instruction::Pop(stack_width, operand(f, m, rex, false, fs, narrow)?)
+            Instruction::Pop(stack_width, operand(f, m, rex, false, segment, narrow)?)
         }
         0x68 | 0x6a => Instruction::Push(
             stack_width,
             Operand::Immediate(if opcode == 0x6a {
                 f.byte()? as i8 as i64 as u64
             } else {
-                if word {
-                    f.immediate(2)?
-                } else {
-                    f.immediate(4)? as u32 as i32 as i64 as u64
-                }
+                if word { f.immediate(2)? } else { f.immediate(4)? as u32 as i32 as i64 as u64 }
             }),
         ),
         0x86 | 0x87 => {
             let m = f.byte()?;
             let byte = opcode == 0x86;
-            let dst = operand(f, m, rex, byte, fs, narrow)?;
+            let dst = operand(f, m, rex, byte, segment, narrow)?;
             Instruction::Exchange(
                 if byte { Width::Byte } else { width },
                 dst,
@@ -637,7 +742,7 @@ fn decode_primary_other(
         0x88..=0x8b => {
             let byte = opcode & 1 == 0;
             let m = f.byte()?;
-            let src = operand(f, m, rex, byte, fs, narrow)?;
+            let src = operand(f, m, rex, byte, segment, narrow)?;
             let dst = register(((m >> 3) & 7) + ((rex & 4) << 1), rex, byte);
             let w = if byte { Width::Byte } else { width };
             if opcode & 2 != 0 {
@@ -652,16 +757,12 @@ fn decode_primary_other(
                 return Err(DecodeError::Unsupported);
             }
             let w = if opcode == 0xc6 { Width::Byte } else { width };
-            let dst = operand(f, m, rex, opcode == 0xc6, fs, narrow)?;
+            let dst = operand(f, m, rex, opcode == 0xc6, segment, narrow)?;
             let v = f.immediate((w.bits() / 8).min(4) as usize)?;
             Instruction::Mov(
                 w,
                 dst,
-                Operand::Immediate(if w == Width::Qword {
-                    v as u32 as i32 as i64 as u64
-                } else {
-                    v
-                }),
+                Operand::Immediate(if w == Width::Qword { v as u32 as i32 as i64 as u64 } else { v }),
             )
         }
         0x00..=0x3d if opcode & 7 <= 5 => {
@@ -674,15 +775,11 @@ fn decode_primary_other(
                     op,
                     w,
                     reg(0, byte),
-                    Operand::Immediate(if w == Width::Qword {
-                        v as u32 as i32 as i64 as u64
-                    } else {
-                        v
-                    }),
+                    Operand::Immediate(if w == Width::Qword { v as u32 as i32 as i64 as u64 } else { v }),
                 )
             } else {
                 let m = f.byte()?;
-                let rm = operand(f, m, rex, byte, fs, narrow)?;
+                let rm = operand(f, m, rex, byte, segment, narrow)?;
                 let r = reg(((m >> 3) & 7) + ((rex & 4) << 1), byte);
                 let (dst, src) = if opcode & 2 == 0 { (rm, r) } else { (r, rm) };
                 Instruction::Alu(op, w, dst, src)
@@ -692,12 +789,8 @@ fn decode_primary_other(
             let byte = opcode == 0x80;
             let w = if byte { Width::Byte } else { width };
             let m = f.byte()?;
-            let dst = operand(f, m, rex, byte, fs, narrow)?;
-            let count = if opcode == 0x81 {
-                (w.bits() / 8).min(4) as usize
-            } else {
-                1
-            };
+            let dst = operand(f, m, rex, byte, segment, narrow)?;
+            let count = if opcode == 0x81 { (w.bits() / 8).min(4) as usize } else { 1 };
             let value = f.immediate(count)?;
             let v = if opcode == 0x83 {
                 value as u8 as i8 as i64 as u64
@@ -712,19 +805,14 @@ fn decode_primary_other(
             let byte = opcode == 0x84;
             let w = if byte { Width::Byte } else { width };
             let m = f.byte()?;
-            let dst = operand(f, m, rex, byte, fs, narrow)?;
-            Instruction::Alu(
-                Alu::Test,
-                w,
-                dst,
-                reg(((m >> 3) & 7) + ((rex & 4) << 1), byte),
-            )
+            let dst = operand(f, m, rex, byte, segment, narrow)?;
+            Instruction::Alu(Alu::Test, w, dst, reg(((m >> 3) & 7) + ((rex & 4) << 1), byte))
         }
         0xfe | 0xff => {
             let byte = opcode == 0xfe;
             let m = f.byte()?;
             let group = (m >> 3) & 7;
-            let dst = operand(f, m, rex, byte, fs, narrow)?;
+            let dst = operand(f, m, rex, byte, segment, narrow)?;
             match group {
                 0 | 1 => Instruction::Alu(
                     if group == 0 { Alu::Inc } else { Alu::Dec },
@@ -754,9 +842,54 @@ fn decode_extended(
     p: Prefixes,
     width: Width,
 ) -> Result<Instruction, DecodeError> {
-    let (rex, word, fs, narrow, repeat, lock) = p.unpack();
+    let Prefixes { rex, word, segment, narrow, repeat, lock, .. } = p;
     let reg = |r, byte| Operand::Register(register(r, rex, byte));
     Ok(match opcode {
+        0xc8..=0xcf if matches!(width, Width::Dword | Width::Qword) => {
+            Instruction::ByteSwap(width, register((opcode & 7) | ((rex & 1) << 3), rex, false))
+        }
+        0x07 if p.machine() && width == Width::Qword => Instruction::System(System::Sysret),
+        0x00 if p.machine() => {
+            let m = f.byte()?;
+            let group = (m >> 3) & 7;
+            if !(2..=5).contains(&group) {
+                return Err(DecodeError::Unsupported);
+            }
+            let src = operand(f, m, rex, false, segment, narrow)?;
+            Instruction::System(match group {
+                2 | 3 => System::Task(group == 3, src),
+                _ => System::VerifySegment(group == 5, src),
+            })
+        }
+        0x01 if p.machine() => {
+            let m = f.byte()?;
+            if m == 0xf8 && !p.legacy() {
+                Instruction::System(System::SwapGs)
+            } else {
+                let a = lea_address(f, m, rex, segment, narrow)?;
+                Instruction::System(match (m >> 3) & 7 {
+                    0 | 1 => System::StoreTable(m & 8 != 0, a),
+                    2 | 3 => System::LoadTable(m & 8 != 0, a),
+                    7 => System::Invalidate(a),
+                    _ => return Err(DecodeError::Unsupported),
+                })
+            }
+        }
+        0x20..=0x23 if p.machine() => {
+            let m = f.byte()?;
+            if m >> 6 != 3 {
+                return Err(DecodeError::Unsupported);
+            }
+            let (write, index, reg) = (opcode & 2 != 0, (m >> 3) & 7 | ((rex & 4) << 1), m & 7 | ((rex & 1) << 3));
+            Instruction::System(if opcode & 1 == 0 {
+                System::Control(write, index, reg)
+            } else {
+                System::Debug(write, index, reg)
+            })
+        }
+        0x30 | 0x32 if p.machine() => Instruction::System(System::Msr(opcode == 0x30)),
+        0x31 if p.machine() => Instruction::System(System::Tsc),
+        0xa2 if p.machine() => Instruction::System(System::CpuId),
         0xc6 if repeat == 0 => {
             let m = f.byte()?;
             if m >> 6 != 3 {
@@ -769,26 +902,28 @@ fn decode_extended(
                 f.byte()?,
             )
         }
-        op @ 0x71..=0x73 if word && repeat == 0 => {
+        0x77 if !word && repeat == 0 => Instruction::Mmx(Mmx::Empty),
+        op @ 0x71..=0x73 if repeat == 0 => {
             let m = f.byte()?;
             if m >> 6 != 3 {
                 return Err(DecodeError::Unsupported);
             }
             let group = (m >> 3) & 7;
-            let width = if op == 0x73 && matches!(group, 3 | 7) {
-                16
-            } else {
-                1 << (op - 0x70)
-            };
+            let width = if op == 0x73 && matches!(group, 3 | 7) { 16 } else { 1 << (op - 0x70) };
             let kind = match group {
                 2 => Shift::Right,
                 4 if op != 0x73 => Shift::Arithmetic,
                 6 => Shift::Left,
-                3 if op == 0x73 => Shift::Right,
-                7 if op == 0x73 => Shift::Left,
+                3 if word && op == 0x73 => Shift::Right,
+                7 if word && op == 0x73 => Shift::Left,
                 _ => return Err(DecodeError::Unsupported),
             };
-            Instruction::VectorShift(kind, width, (m & 7) + ((rex & 1) << 3), f.byte()?)
+            let count = f.byte()?;
+            if word {
+                Instruction::VectorShift(kind, width, (m & 7) + ((rex & 1) << 3), count)
+            } else {
+                Instruction::Mmx(Mmx::Shift(kind, width, m & 7, count))
+            }
         }
         0x70 if word || matches!(repeat, 0xf2 | 0xf3) => {
             let m = f.byte()?;
@@ -811,20 +946,15 @@ fn decode_extended(
         }
         op @ (0x12 | 0x13 | 0x16 | 0x17) if repeat == 0 => {
             let m = f.byte()?;
-            let o = operand(f, m, rex, false, fs, narrow)?;
+            let o = operand(f, m, rex, false, segment, narrow)?;
             if m >> 6 == 3 && (word || op & 1 != 0) {
                 return Err(DecodeError::Unsupported);
             }
-            Instruction::VectorHalf(
-                op & 1 != 0,
-                op & 4 != 0,
-                ((m >> 3) & 7) + ((rex & 4) << 1),
-                o,
-            )
+            Instruction::VectorHalf(op & 1 != 0, op & 4 != 0, ((m >> 3) & 7) + ((rex & 4) << 1), o)
         }
         op @ (0xa3 | 0xab | 0xb3 | 0xbb | 0xba) => {
             let m = f.byte()?;
-            let dst = operand(f, m, rex, false, fs, narrow)?;
+            let dst = operand(f, m, rex, false, segment, narrow)?;
             let (kind, bit) = if op == 0xba {
                 let kind = (m >> 3) & 7;
                 if kind < 4 {
@@ -832,10 +962,7 @@ fn decode_extended(
                 }
                 (kind - 4, Operand::Immediate(f.byte()? as u64))
             } else {
-                (
-                    (op - 0xa3) / 8,
-                    reg(((m >> 3) & 7) + ((rex & 4) << 1), false),
-                )
+                ((op - 0xa3) / 8, reg(((m >> 3) & 7) + ((rex & 4) << 1), false))
             };
             Instruction::BitTest(
                 match kind {
@@ -849,34 +976,34 @@ fn decode_extended(
                 bit,
             )
         }
-        op @ (0xbc | 0xbd) if repeat == 0 => {
+        0xb8 if repeat == 0xf3 => {
             let m = f.byte()?;
-            let src = operand(f, m, rex, false, fs, narrow)?;
-            Instruction::BitScan(
-                op == 0xbd,
-                width,
-                register(((m >> 3) & 7) + ((rex & 4) << 1), rex, false),
-                src,
-            )
+            let dst = register(((m >> 3) & 7) + ((rex & 4) << 1), rex, false);
+            Instruction::PopCount(width, dst, operand(f, m, rex, false, segment, narrow)?)
+        }
+        // F3 selects TZCNT/LZCNT on newer CPUs. The fixed board has
+        // neither BMI1 nor ABM, so only its known ISA permits the legacy
+        // interpretation. A portable ELF cannot assume either result.
+        op @ (0xbc | 0xbd) if repeat == 0 || (p.machine() && repeat == 0xf3) => {
+            let m = f.byte()?;
+            let src = operand(f, m, rex, false, segment, narrow)?;
+            Instruction::BitScan(op == 0xbd, width, register(((m >> 3) & 7) + ((rex & 4) << 1), rex, false), src)
         }
         op @ (0xa4 | 0xa5 | 0xac | 0xad) => {
             let m = f.byte()?;
-            let dst = operand(f, m, rex, false, fs, narrow)?;
+            let dst = operand(f, m, rex, false, segment, narrow)?;
             let src = register(((m >> 3) & 7) + ((rex & 4) << 1), rex, false);
             let count = if op & 1 == 0 {
                 Operand::Immediate(f.byte()? as u64)
             } else {
-                Operand::Register(Register {
-                    index: 1,
-                    high: false,
-                })
+                Operand::Register(Register { index: 1, high: false })
             };
             Instruction::DoubleShift(op & 8 != 0, width, dst, src, count)
         }
         op @ (0xb0 | 0xb1 | 0xc0 | 0xc1) => {
             let m = f.byte()?;
             let byte = op & 1 == 0;
-            let dst = operand(f, m, rex, byte, fs, narrow)?;
+            let dst = operand(f, m, rex, byte, segment, narrow)?;
             let src = register(((m >> 3) & 7) + ((rex & 4) << 1), rex, byte);
             let w = if byte { Width::Byte } else { width };
             if op & 0x40 == 0 {
@@ -887,29 +1014,24 @@ fn decode_extended(
         }
         op @ 0x40..=0x4f => {
             let m = f.byte()?;
-            let src = operand(f, m, rex, false, fs, narrow)?;
-            Instruction::Conditional(
-                op & 15,
-                width,
-                register(((m >> 3) & 7) + ((rex & 4) << 1), rex, false),
-                src,
-            )
+            let src = operand(f, m, rex, false, segment, narrow)?;
+            Instruction::Conditional(op & 15, width, register(((m >> 3) & 7) + ((rex & 4) << 1), rex, false), src)
         }
         op @ 0x90..=0x9f => {
             let m = f.byte()?;
-            let dst = operand(f, m, rex, true, fs, narrow)?;
+            let dst = operand(f, m, rex, true, segment, narrow)?;
             Instruction::Set(op & 15, dst)
         }
         0xaf => {
             let m = f.byte()?;
-            let src = operand(f, m, rex, false, fs, narrow)?;
+            let src = operand(f, m, rex, false, segment, narrow)?;
             let dst = register(((m >> 3) & 7) + ((rex & 4) << 1), rex, false);
             Instruction::Multiply(width, dst, Operand::Register(dst), src)
         }
         // Scalar memory loads zero the upper lane; memory stores do not touch XMM.
         op @ (0x10 | 0x11) if repeat == 0xf2 && !word && !lock => {
             let m = f.byte()?;
-            let rm = operand(f, m, rex, false, fs, narrow)?;
+            let rm = operand(f, m, rex, false, segment, narrow)?;
             let r = ((m >> 3) & 7) + ((rex & 4) << 1);
             match rm {
                 Operand::Memory(_) => Instruction::VectorLow(op == 0x10, r, rm),
@@ -918,54 +1040,50 @@ fn decode_extended(
         }
         0x2a if repeat == 0xf2 && !word && !lock => {
             let m = f.byte()?;
-            let src = operand(f, m, rex, false, fs, narrow)?;
+            let src = operand(f, m, rex, false, segment, narrow)?;
             Instruction::SignedIntToDouble(
-                if rex & 8 != 0 {
-                    Width::Qword
-                } else {
-                    Width::Dword
-                },
+                if rex & 8 != 0 { Width::Qword } else { Width::Dword },
                 ((m >> 3) & 7) + ((rex & 4) << 1),
                 src,
             )
         }
         0xae if repeat == 0 && !word && !lock => {
             let m = f.byte()?;
-            if m >> 6 == 3 || (m >> 3) & 7 != 3 {
-                return Err(DecodeError::Unsupported);
+            if matches!(m, 0xe8 | 0xf0 | 0xf8) {
+                // The single CPU performs all memory effects synchronously.
+                Instruction::Nop
+            } else {
+                let group = (m >> 3) & 7;
+                if group > 3 || (group < 3 && !p.machine()) {
+                    return Err(DecodeError::Unsupported);
+                }
+                let a = lea_address(f, m, rex, segment, narrow)?;
+                match group {
+                    3 => Instruction::StoreMxcsr(a),
+                    2 => Instruction::System(System::LoadMxcsr(a)),
+                    _ => Instruction::System(System::FxState(group == 1, a)),
+                }
             }
-            let Operand::Memory(a) = operand(f, m, rex, false, fs, narrow)? else {
-                return Err(DecodeError::Unsupported);
-            };
-            Instruction::StoreMxcsr(a)
         }
         op @ (0x2e | 0x2f) if repeat == 0 && word && !lock => {
             let m = f.byte()?;
-            let src = operand(f, m, rex, false, fs, narrow)?;
+            let src = operand(f, m, rex, false, segment, narrow)?;
             Instruction::CompareDoubles(op == 0x2f, ((m >> 3) & 7) + ((rex & 4) << 1), src)
         }
         0x5f if repeat == 0xf2 && !word && !lock => {
             let m = f.byte()?;
-            let src = operand(f, m, rex, false, fs, narrow)?;
+            let src = operand(f, m, rex, false, segment, narrow)?;
             Instruction::MaxDouble(((m >> 3) & 7) + ((rex & 4) << 1), src)
         }
         0x2c if repeat == 0xf2 && !word && !lock => {
             let m = f.byte()?;
-            let src = operand(f, m, rex, false, fs, narrow)?;
+            let src = operand(f, m, rex, false, segment, narrow)?;
             let d = register(((m >> 3) & 7) + ((rex & 4) << 1), rex, false);
-            Instruction::TruncateDouble(
-                if rex & 8 != 0 {
-                    Width::Qword
-                } else {
-                    Width::Dword
-                },
-                d,
-                src,
-            )
+            Instruction::TruncateDouble(if rex & 8 != 0 { Width::Qword } else { Width::Dword }, d, src)
         }
         op @ (0x58 | 0x59 | 0x5c | 0x5e) if repeat == 0xf2 && !word && !lock => {
             let m = f.byte()?;
-            let src = operand(f, m, rex, false, fs, narrow)?;
+            let src = operand(f, m, rex, false, segment, narrow)?;
             Instruction::NormalScalarMath(
                 match op {
                     0x58 => 0,
@@ -981,40 +1099,32 @@ fn decode_extended(
             if repeat == 0 || repeat == 0xf3 && matches!(op, 0x6f | 0x7f) =>
         {
             let m = f.byte()?;
-            let operand = operand(f, m, rex, false, fs, narrow)?;
+            let operand = operand(f, m, rex, false, segment, narrow)?;
             let v = ((m >> 3) & 7) + ((rex & 4) << 1);
-            let aligned =
-                matches!(op, 0x28 | 0x29) || matches!(op, 0x6f | 0x7f) && repeat == 0 && word;
+            let aligned = matches!(op, 0x28 | 0x29) || matches!(op, 0x6f | 0x7f) && repeat == 0 && word;
             if matches!(op, 0x6f | 0x7f) && !word && repeat == 0 {
-                return Err(DecodeError::Unsupported);
-            }
-            if matches!(op, 0x11 | 0x29 | 0x7f) {
+                Instruction::Mmx(Mmx::Move(op == 0x6f, v & 7, operand))
+            } else if matches!(op, 0x11 | 0x29 | 0x7f) {
                 Instruction::VectorStore(operand, v, aligned)
             } else {
                 Instruction::VectorLoad(v, operand, aligned)
             }
         }
-        op @ (0x7e | 0xd6)
-            if (op == 0x7e && repeat == 0xf3) || (op == 0xd6 && word && repeat == 0) =>
-        {
+        op @ (0x7e | 0xd6) if (op == 0x7e && repeat == 0xf3) || (op == 0xd6 && word && repeat == 0) => {
             let m = f.byte()?;
-            let o = operand(f, m, rex, false, fs, narrow)?;
+            let o = operand(f, m, rex, false, segment, narrow)?;
             Instruction::VectorLow(op == 0x7e, ((m >> 3) & 7) + ((rex & 4) << 1), o)
         }
-        op @ (0x6e | 0x7e) if word && repeat == 0 => {
+        op @ (0x6e | 0x7e) if repeat == 0 => {
             let m = f.byte()?;
-            let operand = operand(f, m, rex, false, fs, narrow)?;
-            let v = ((m >> 3) & 7) + ((rex & 4) << 1);
-            Instruction::VectorScalar(
-                op == 0x6e,
-                if rex & 8 != 0 {
-                    Width::Qword
-                } else {
-                    Width::Dword
-                },
-                v,
-                operand,
-            )
+            let rm = operand(f, m, rex, false, segment, narrow)?;
+            let v = (m >> 3) & 7;
+            let w = if rex & 8 != 0 { Width::Qword } else { Width::Dword };
+            if word {
+                Instruction::VectorScalar(op == 0x6e, w, v + ((rex & 4) << 1), rm)
+            } else {
+                Instruction::Mmx(Mmx::Scalar(op == 0x6e, w, v, rm))
+            }
         }
         0xd7 if word && repeat == 0 => {
             let m = f.byte()?;
@@ -1026,18 +1136,10 @@ fn decode_extended(
                 (m & 7) + ((rex & 1) << 3),
             )
         }
-        op @ (0x54..=0x57
-        | 0x60..=0x66
-        | 0x68..=0x6d
-        | 0x74..=0x76
-        | 0xdb
-        | 0xdf
-        | 0xeb
-        | 0xef
-        | 0xf8..=0xfe)
+        op @ (0x54..=0x57 | 0x60..=0x66 | 0x68..=0x6d | 0x74..=0x76 | 0xd4 | 0xda | 0xdb | 0xde | 0xdf | 0xeb | 0xef | 0xf8..=0xfe)
             if repeat == 0 =>
         {
-            if op > 0x57 && !word {
+            if matches!(op, 0x6c | 0x6d) && !word {
                 return Err(DecodeError::Unsupported);
             }
             let operation = match op {
@@ -1051,19 +1153,37 @@ fn decode_extended(
                 0x6d => VectorOp::UnpackHigh(8),
                 0x64..=0x66 => VectorOp::Greater(1 << (op - 0x64)),
                 0x74..=0x76 => VectorOp::Equal(1 << (op - 0x74)),
+                0xd4 => VectorOp::Add(8),
+                0xda => VectorOp::MinU8,
+                0xde => VectorOp::MaxU8,
                 0xf8..=0xfb => VectorOp::Sub(1 << (op - 0xf8)),
                 0xfc..=0xfe => VectorOp::Add(1 << (op - 0xfc)),
                 _ => return Err(DecodeError::Unsupported),
             };
             let m = f.byte()?;
-            let src = operand(f, m, rex, false, fs, narrow)?;
-            Instruction::VectorBinary(operation, ((m >> 3) & 7) + ((rex & 4) << 1), src)
+            let src = operand(f, m, rex, false, segment, narrow)?;
+            let v = (m >> 3) & 7;
+            if !word && op > 0x57 {
+                Instruction::Mmx(Mmx::Binary(operation, v, src))
+            } else {
+                Instruction::VectorBinary(operation, v + ((rex & 4) << 1), src)
+            }
         }
-        0x1e if p.0 == Prefixes::F3 && f.consumed() == 3 => {
+        0x1e if repeat == 0xf3 && f.consumed() == 3 => {
             // Accept only F3 0F 1E FA. Without IBT, ENDBR64 has no effect.
             if f.byte()? != 0xfa {
                 return Err(DecodeError::Unsupported);
             }
+            Instruction::Nop
+        }
+        0x18 => {
+            // PREFETCHh is a cache hint. Decode its complete memory operand
+            // without reading data or raising a fault for an unmapped target.
+            let m = f.byte()?;
+            if m >= 0xc0 || m & 0x20 != 0 {
+                return Err(DecodeError::Unsupported);
+            }
+            operand(f, m, rex, false, segment, narrow)?;
             Instruction::Nop
         }
         0x1f => {
@@ -1071,17 +1191,13 @@ fn decode_extended(
             if (m >> 3) & 7 != 0 {
                 return Err(DecodeError::Unsupported);
             }
-            operand(f, m, rex, false, fs, narrow)?;
+            operand(f, m, rex, false, segment, narrow)?;
             Instruction::Nop
         }
         op @ (0xb6 | 0xb7 | 0xbe | 0xbf) => {
             let m = f.byte()?;
-            let sw = if op & 1 == 0 {
-                Width::Byte
-            } else {
-                Width::Word
-            };
-            let src = operand(f, m, rex, sw == Width::Byte, fs, narrow)?;
+            let sw = if op & 1 == 0 { Width::Byte } else { Width::Word };
+            let src = operand(f, m, rex, sw == Width::Byte, segment, narrow)?;
             Instruction::Extend(
                 width,
                 sw,

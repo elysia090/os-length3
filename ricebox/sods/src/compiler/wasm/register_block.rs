@@ -203,6 +203,26 @@ impl<'a> RegisterLoop<'a> {
         }
     }
 
+    // A cursor selects a block, then a label within that block. Bound
+    // both table dimensions by 256 for up to 65,536 operations.
+    fn labels(b: &mut Bytes, count: usize, outer: usize, shift: bool) {
+        for _ in 0..count {
+            b.op(0x02);
+            b.byte(0x40);
+        }
+        b.local(INDEX);
+        if shift {
+            b.i32(8);
+            b.op(0x76); // i32.shr_u
+        }
+        b.op(0x0e);
+        b.u(count as u64);
+        for i in 0..count {
+            b.u(i as u64);
+        }
+        b.u((count + outer) as u64); // invalid cursor
+    }
+
     // A resume selects a starting label once. Every remaining operation
     // falls straight through, including direct jumps in the certified chain.
     // Only a real cut needs a result PC, LAST and the full arithmetic flags.
@@ -227,31 +247,32 @@ impl<'a> RegisterLoop<'a> {
             b.op(0x02);
             b.byte(0x40);
         }
-        if cursor {
-            for _ in 0..n {
-                b.op(0x02);
-                b.byte(0x40);
-            }
-            // Header cuts, including tails after a paid batch, start
-            // directly at operation zero. Only an interior entry selects.
-            b.local(INDEX);
-            b.op(0x45);
-            b.op(0x0d);
-            b.u(0);
-            b.local(INDEX);
-            b.op(0x0e);
-            b.u(n as u64);
-            for i in 0..=n {
-                b.u(i as u64);
-            }
+        const WIDTH: usize = 256;
+        let groups = n.div_ceil(WIDTH);
+        if cursor && groups > 1 {
+            Self::labels(b, groups, 0, true);
         }
-        for (i, op) in self.operations.iter().enumerate() {
+        // Includes the closing branch, which is also a legal resume point.
+        for i in 0..n {
+            let end = (i / WIDTH * WIDTH + WIDTH).min(n);
+            let outer = groups - 1 - i / WIDTH;
             if cursor {
+                if i % WIDTH == 0 {
+                    if groups > 1 {
+                        b.op(0x0b); // selected group
+                        b.local(INDEX);
+                        b.i32(255);
+                        b.op(0x71);
+                        b.set(INDEX);
+                    }
+                    Self::labels(b, end - i, outer, false);
+                }
                 b.op(0x0b);
             }
+            let Some(op) = self.operations.get(i) else { break };
             let next = self.operations.get(i + 1);
             let next_pc = next.map_or(self.branch_pc, |op| op.pc);
-            let remaining = if cursor { n - i - 1 } else { 0 };
+            let remaining = if cursor { outer + end - i - 1 } else { 0 };
             let target = if let Some((kind, live)) = Self::deferred_flags(op, next) {
                 RegisterArithmetic::from(op).emit(b, live);
                 1 + kinds.iter().position(|&k| k == kind).expect("registered flag publisher") as u64
@@ -271,9 +292,12 @@ impl<'a> RegisterLoop<'a> {
             b.op(0x0c);
             b.u(1 + remaining as u64 + target);
             b.op(0x0b);
+            if cursor && i + 1 == end {
+                b.i32(0); // fall through to the beginning of the next group
+                b.set(INDEX);
+            }
         }
         if cursor {
-            b.op(0x0b); // Jcc is itself a legal resume point
             b.i32(0);
             b.set(INDEX);
         }
@@ -316,10 +340,9 @@ impl<'a> RegisterLoop<'a> {
         if let Some(latch) = DecLatch::recognize(&chain) {
             return (None, Some(CountdownLoop { chain, latch }));
         }
-        // The carry-dependent register block needs adjacent Qword ALUs.
-        if chain.operations.iter().all(|op| {
-            matches!(op.rule.instruction, Instruction::Alu(_, Width::Qword, ..))
-        }) {
+        // from_operations has proved each step to be arithmetic or
+        // transparent. Keep the original ordinals for all partial laps.
+        if chain.operations.iter().any(|op| register_arithmetic(op.rule.instruction)) {
             (Some(chain), None)
         } else {
             (None, None)
@@ -427,13 +450,15 @@ impl<'a> RegisterLoop<'a> {
         // INC and DEC pass CF through. Each new carry producer only
         // needs to look up to the next one, which consumes CF for ADC/SBB.
         // The searches are disjoint; if none follows, CF survives to exit.
-        let (last, earlier) = self.operations.split_last().expect("nonempty register loop");
-        let last = RegisterArithmetic::from(last);
-        for (i, op) in earlier.iter().enumerate() {
-            let op = RegisterArithmetic::from(op);
+        // Full laps charge every step. Only arithmetic can change state.
+        // The last producer supplies Jcc even when padding precedes it.
+        let mut effects = self.operations.iter()
+            .filter(|op| !preserves_registers_and_flags(op.rule.instruction))
+            .map(RegisterArithmetic::from);
+        let last = effects.next_back().expect("a register lap contains arithmetic");
+        while let Some(op) = effects.next() {
             let live = !op.preserves_carry()
-                && self.operations[i + 1..].iter().map(RegisterArithmetic::from)
-                    .find(|next| !next.preserves_carry())
+                && effects.clone().chain([last]).find(|next| !next.preserves_carry())
                     .is_none_or(|next| next.reads_carry());
             op.emit(b, if live { CF } else { 0 });
         }
@@ -460,12 +485,16 @@ impl<'a> RegisterLoop<'a> {
         b.op(0x71);
         b.op(0x04);
         b.byte(0x40);
-        // The next operation defines every non-carry lane; no observer can
-        // see those old values on this edge. Carry alone may survive a prefix.
-        let first = RegisterArithmetic::from(&self.operations[0]);
-        if first.reads_carry() || first.preserves_carry() {
-            last.publish(b, CF & !condition_mask);
-        }
+        // A cut in leading padding can observe every flag from this
+        // lap. An arithmetic first step can only consume or preserve CF.
+        let head = &self.operations[0];
+        let live = if preserves_registers_and_flags(head.rule.instruction) {
+            ARITHMETIC
+        } else {
+            let first = RegisterArithmetic::from(head);
+            if first.reads_carry() || first.preserves_carry() { CF } else { 0 }
+        };
+        last.publish(b, live & !condition_mask);
         b.op(0x0c);
         b.u(1); // loop, through the taken/nonempty if
         b.op(0x0b);
@@ -484,15 +513,16 @@ fn debit(b: &mut Bytes, n: i32) {
 #[derive(Clone, Copy)]
 struct RegisterArithmetic {
     op: Alu,
+    width: Width,
     dst: Operand,
     src: Operand,
 }
 impl From<&Operation> for RegisterArithmetic {
     fn from(op: &Operation) -> Self {
-        let Instruction::Alu(op, Width::Qword, dst, src) = op.rule.instruction else {
+        let Instruction::Alu(op, width, dst, src) = op.rule.instruction else {
             unreachable!("checked by RegisterLoop::read_operations")
         };
-        Self { op, dst, src }
+        Self { op, width, dst, src }
     }
 }
 impl RegisterArithmetic {
@@ -513,7 +543,7 @@ impl RegisterArithmetic {
         arithmetic(
             b,
             self.op,
-            Width::Qword,
+            self.width,
             self.dst,
             self.src,
             self.defines() & requested,

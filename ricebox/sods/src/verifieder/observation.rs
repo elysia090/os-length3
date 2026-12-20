@@ -43,18 +43,19 @@ impl Window {
 pub(crate) struct Grant {
     pub length: u32,
     pub start: u32,
-    pub budget: u32,
+    pub budget: u64,
 }
 
 impl Grant {
     fn window(self, position: u32) -> Option<Window> {
         debug_assert!(position < self.length && self.start < self.length);
         let lo = u64::from(position < self.start);
-        let hi = (u64::from(self.start) + u64::from(self.budget))
+        let hi = (u64::from(self.start) + self.budget)
             .checked_sub(u64::from(position) + 1)? / u64::from(self.length);
         (lo <= hi).then_some(Window { lo, hi })
     }
 
+    #[cfg(test)]
     pub fn candidate(self, position: u32, first: impl FnOnce(u64, u64) -> Option<u64>) -> Option<Event> {
         let Window { lo, hi } = self.window(position)?;
         let lap = first(lo, hi)?;
@@ -80,9 +81,10 @@ impl Grant {
         Ok(best)
     }
 
+    #[cfg(test)]
     pub fn paid(self, event: Event) -> u32 {
         let distance = event.lap * u64::from(self.length) + u64::from(event.position) + 1 - u64::from(self.start);
-        debug_assert!(distance > 0 && distance <= u64::from(self.budget));
+        debug_assert!(distance > 0 && distance <= self.budget);
         distance as u32
     }
 }

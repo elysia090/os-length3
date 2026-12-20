@@ -69,7 +69,7 @@ test('more than 1,024 distinct cold entry PCs share an exact typed module, not d
 test('budget cuts within a learned prefix keep flags, memory reads and entry rights after eviction',async()=>{
   const [invoke, bodies] = calls(68,i=>'mov $'+i+',%eax');
   const f = await assemble(linked+invoke+
-    'call prefix\n.rept 9000\nnop\n.endr\ncall prefix\n'+exit+bodies+
+    'call prefix\n.rept 65536\nnop\n.endr\ncall prefix\n'+exit+bodies+
     'prefix: mov data(%rip),%r9; add $1,%r9; cmp $43,%r9; mov %r9,data(%rip); ret\n.data\ndata: .quad 41');
   assert.equal(f.native.status,37);
   const image = translate(f.bytes), mod = await image.module(), cache=imageState(image).learning;

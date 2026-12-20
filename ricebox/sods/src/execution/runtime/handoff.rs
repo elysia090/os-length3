@@ -21,7 +21,7 @@ impl Engine {
         if self.linked.is_none()
             || self.entry_code.as_ref().is_some_and(|entry| entry.has_checked_cut(self.cpu.pc))
             || self.catalog.request().is_some()
-            || self.external_calls
+            || !self.environment.local()
             || self.acknowledged_enabled()
         {
             return None;
@@ -99,7 +99,7 @@ impl Engine {
         if self.work.units != units
             || self.cpu.pc != header
             || self.catalog.request().is_some()
-            || self.external_calls
+            || !self.environment.local()
             || self.acknowledged_enabled()
         {
             self.code.decline(request);

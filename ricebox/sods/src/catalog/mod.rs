@@ -238,7 +238,7 @@ impl Owner {
     pub fn observe(&mut self, offset: u32, rule: u32, record: RuleRecord) {
         if !self.publishing_rules
             || !record.shareable()
-            || self.count == learning::MAX_RULES
+            || self.count == crate::limits::ENTRY_LIMIT
             || self.observed.get(offset) == Some(rule)
         {
             return;

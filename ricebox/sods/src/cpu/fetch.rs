@@ -15,6 +15,7 @@ pub enum DecodeError {
 /// The same opcode body can read from a process translation or a physical
 /// machine. Both readers enforce their own fetch authority and precise boundary.
 pub(crate) trait InstructionBytes {
+    fn protected(&self) -> bool { false }
     /// Current instruction offset, including any prefix bytes.
     fn consumed(&self) -> u8;
     fn byte(&mut self) -> Result<u8, DecodeError>;

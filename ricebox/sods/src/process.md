@@ -14,7 +14,9 @@ A normal instruction costs one work unit. Each REP element costs one unit, while
 its instruction retires only upon completion. Inspect both `units` and `retired`.
 Stop is resumable; the adapter does not itself implement browser Worker termination.
 
-An authorized placement hit reads zero code bytes and decodes nothing. Reusing a
+An authorized placement hit reads zero code bytes and decodes nothing.
+`placementHits` includes identical live placements reached through
+[observed successors](compiler/region.rs) in the current grant. Reusing a
 rule at a new location reads the exact instruction length and separately acquires
 that owner's mapping authorization. A new load currently creates a new owner and
 new placement and dependency stores. Owned Images additionally share immutable
@@ -368,11 +370,27 @@ receipts, remain owned snapshots. Memory growth or transport-input reuse after
 the native compile call cannot change the submitted module. Test witnesses check
 that boundary with actual compilation, generated guest retirement, and warm reuse.
 
+## Synchronous execution
+
+Raw Wasm `run` and the synchronous external process driver use up to
+`0xffff_ffff` units per grant. Syscalls, faults, compilation and exit keep
+their usual stops. Raw i32 residuals represent unsigned u32 values, so
+JavaScript observers use `left >>> 0`. The mapped default of 8,192 units
+and explicit low-level budgets retain their own contracts.
+
 ## Cooperative asynchronous execution
 
 `runImage` and `createElfRunner` retain one owner and CPU across finite work grants.
-The SDK sizes the next grant from work actually retired or charged during the
-previous dispatch and the time left before yielding to host tasks. A completed
+The SDK starts with the admitted entry size. The next ordinary grant grows
+by at most twice the work just charged. Below the default 8,192-unit sample
+this growth bound protects startup from noisy clock measurements. For
+larger grants the SDK estimates throughput from elapsed dispatch time.
+A compilation delay can trigger a host turn. After that turn the CPU
+resumes the unspent grant. A checked register interval may supply a single grant through its
+first proved observation. This excludes memory and I/O. Its speed does
+not affect the next ordinary estimate. An explicit budget still bounds
+every call, including calls that begin inside a repeated instruction run.
+A completed
 output always gets a task turn, even when it exactly exhausts a grant. The host
 turn target is 4 ms of monotonic elapsed time, not a hard real-time bound: one
 synchronous dispatch, syscall or host callback can overrun it. A task turn

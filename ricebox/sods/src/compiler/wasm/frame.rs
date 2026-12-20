@@ -7,7 +7,7 @@ use core::mem::{offset_of, size_of};
 const FRAME: u32 = 0;
 const GRANT: u32 = 1;
 const PC_OFFSET: u32 = offset_of!(Cpu, pc) as u32;
-const FLAG_OFFSET: u32 = offset_of!(Cpu, flags) as u32;
+pub(super) const FLAG_OFFSET: u32 = offset_of!(Cpu, flags) as u32;
 const REG_COUNT: u32 = FLAGS - REGS;
 const _: () = {
     assert!(REG_COUNT == 16 && offset_of!(Cpu, registers) == 0);

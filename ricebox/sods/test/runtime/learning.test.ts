@@ -128,7 +128,7 @@ ret`);
 test('placement-capacity eviction rebinds retained content without regenerating code',async t=>{
   const f=await assemble(`lea handler(%rip),%r11
 call *%r11
-.rept 9000
+.rept 65536
 nop
 .endr
 lea handler(%rip),%r11
@@ -151,7 +151,7 @@ data:.quad 0x1234567890abcdef`);
   for(let owner=0;owner<2;owner++){
     const chunks: Buffer[]=[],engine=instantiate(await image.module(),(fd,b)=>{assert.equal(fd,1);chunks.push(Buffer.from(b));return b.length;},{},cache);
     engine.start(options);engine.compileEntries();let stop,requests=0;
-    for(let turn=0;turn<100;turn++){
+    for(let turn=0;turn<280;turn++){
       stop=engine.run(257);
       if(stop.code===6){requests++;assert.equal(await engine.compilePending(),true);continue;}
       if(stop.code!==0)break;
@@ -199,3 +199,39 @@ data:.quad 17`,false,false);
 });
 
 import './register-loop/owner.ts';
+
+test('a slow host turn cannot fragment a short learned indirect loop', async t => {
+  const f = await assemble(`lea first(%rip),%r10
+mov %r10,ptr(%rip)
+mov $5,%r12d
+xor %r13d,%r13d
+jump: inc %r13d
+jmp *ptr(%rip)
+ud2
+first: lea second(%rip),%r10
+mov %r10,ptr(%rip)
+jmp jump
+second: dec %r12d
+jne jump
+cmp $6,%r13d
+jne bad
+mov $37,%edi
+mov $60,%eax
+syscall
+bad: ud2
+.data
+ptr: .quad 0`);
+  assert.equal(f.native.status, 37);
+  const image = (await open(compiler))(f.bytes);
+  let now = 0, tick = 0;
+  t.mock.method(performance, 'now', () => now += tick);
+  const launch = () => run(image, () => assert.fail('unexpected write'));
+  assert.equal(await launch(), 37);
+  const first = {...image.work};
+  assert.ok(first.compiled > 0);
+  for (tick of [10, 1, 3, 0]) {
+    assert.equal(await launch(), 37);
+    for (const field of ['decoded','emitted','units','compiled'] as const)
+      assert.equal(image.work[field], first[field], field);
+  }
+});

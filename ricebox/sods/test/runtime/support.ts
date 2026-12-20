@@ -27,6 +27,28 @@ export function assemble(code: string, pie?: boolean, executeNative?: true, stdi
 export function assemble(code: string, pie: boolean, executeNative: false, stdin?: NativeStdin): Promise<Fixture<null>>;
 export function assemble(code: string, pie: boolean, executeNative: boolean, stdin?: NativeStdin): Promise<Fixture<SpawnSyncReturns<Buffer> | null>>;
 export async function assemble(code: string, pie = false, executeNative = true, stdin?: NativeStdin): Promise<Fixture<SpawnSyncReturns<Buffer> | null>> {
+  return withExecutable(code, pie, async path => {
+    const bytes = await readFile(path);
+    const native = executeNative ? execute(path, stdin) : null;
+    const symbols = new Map<string, bigint>();
+    for (const line of execFileSync('nm', ['-n', path], {encoding: 'utf8'}).trim().split('\n')) {
+      const [address, , name] = line.trim().split(/\s+/);
+      symbols.set(name!, BigInt('0x' + address));
+    }
+    return {bytes, native, symbols};
+  });
+}
+
+// A native-only comparison needs neither a copy of the ELF nor its symbols.
+export function runNative(code: string) {
+  return withExecutable(code, false, path => execute(path));
+}
+
+function execute(path: string, stdin?: NativeStdin) {
+  return spawnSync(path, [], {timeout: 3000, input: stdin});
+}
+
+async function withExecutable<T>(code: string, pie: boolean, read: (path: string) => T | Promise<T>): Promise<T> {
   const dir = await mkdtemp(join(tmpdir(), 'sods-native-'));
   try {
     await writeFile(join(dir, 'test.s'), `.global _start
@@ -39,16 +61,7 @@ ${code}
       ...(pie ? ['-pie', '--no-dynamic-linker'] : []), '-o', join(dir, 'test'),
       join(dir, 'test.o')
     ]);
-    const bytes = await readFile(join(dir, 'test'));
-    const native = executeNative ? spawnSync(join(dir, 'test'), [], {timeout: 3000, input: stdin}) : null;
-    const symbols = new Map(execFileSync('nm', ['-n', join(dir, 'test')], {encoding: 'utf8'})
-                                .trim()
-                                .split('\n')
-                                .map(line => {
-                                  const [address, , name] = line.trim().split(/\s+/);
-                                  return [name, BigInt('0x' + address)] as const;
-                                }));
-    return {bytes, native, symbols};
+    return await read(join(dir, 'test'));
   } finally {
     await rm(dir, {recursive: true, force: true});
   }

@@ -1,22 +1,45 @@
 # TSLinux
 
-TSLinux is Ricebox's **kernel-less** execution mode. Sods translates x86-64
-Linux user programs; TSLinux answers the Linux ABI those programs expect.
-It does not boot a kernel and is not an automatic fallback if a guest Linux
-fails to boot.
+One launch chooses one owner of the Linux ABI. The instruction engine
+does not decide this from the syscall number, the program's name or a
+failed boot. See [execution ownership](../sods/src/ownership.md).
 
-| Owner | Responsibility |
-| --- | --- |
-| TSLinux | Process/exec/signal/credential/syscall semantics, virtual memory and per-guest VFS, devices and terminal, inline scheduler and the syscall/Worker channel |
-| [Sods](../sods) | ISA and compiled artifact formats (including the translated-user ABI), translator, and host facilities; the independent system route and its CPU/device execution |
-| [Ricebox distribution](../distribution) | Authenticated package names, manifests, executable/payload acquisition, AOT and startup admission, embedding and serving its Worker graph |
-| [Muk](../muk) | OCI bundle setup and admission. The kernel-less path executes the same C program; with real Linux, OCI belongs in the guest |
+| Launch | CPU and instruction retirement | Linux ABI, processes, VFS and scheduling |
+|---|---|---|
+| TSLinux with Sods userspace | Sods dispatches x86 and yields a syscall ticket. The mapped interface can also delegate memory. | TSLinux owns the task, files, grants, signals and the reply. |
+| Standalone Sods ELF | The same Sods CPU | The embedded process model handles its limited local calls. |
+| Sods with a guest kernel | The same Sods CPU plus physical RAM, translation and device effects | The guest kernel owns tasks, page tables, the filesystem, system calls and terminal drivers. |
 
-The existing Ricebox launch path still explicitly uses TSLinux; this change does
-not switch it to the guest system route. Both currently supported TSLinux
-scheduling modes (inline and one Worker per translated thread) are unchanged.
+Ricebox distribution authenticates and supplies inputs. Muk handles
+container setup. Neither is a CPU tier. The existing Ricebox launch keeps
+its explicit TSLinux selection, inline or with Workers. No failed machine
+launch is converted into a kernel-less task.
 
 ## Entry and verification
+
+The current [file process](file-process.ts) and [mapped task](mapped-files.ts)
+consume the [userspace API](../sods/userspace.d.mts). Sods returns the
+task's pending call. TSLinux decides which descriptor or mapping it
+denotes, transfers data under the current grant and replies once.
+The [machine entry](../sods/src/sdk/index.ts) is independent of this API.
+
+From `ricebox/sods`, check these boundaries with the same Wasm artifact.
+
+```sh
+make compiler runtime-test-fixtures
+SODS_WASM="$PWD/compiler.wasm" node --test \
+  ../tslinux/test/file-process.test.mjs ../tslinux/test/launch-input.test.mjs \
+  ../tslinux/test/mapped-task-stop.test.mjs test/runtime/machine.test.ts
+```
+
+## Earlier Ricebox translator interface
+
+The examples below describe the wider Ricebox integration. The top-level
+`index.ts` and `run.ts` still depend on the former
+`sods/runtime/translation/translator.ts`. The older kernel dispatcher
+also imports `sods/runtime/translation/x87.ts`. Both files are absent
+from this revision. The checks above cover the live userspace interfaces.
+The older launcher still needs a migration.
 
 The private Ricebox npm tarball exposes `ricebox/tslinux`. Supply verified
 translator bytes and file data; imports do not start a guest.

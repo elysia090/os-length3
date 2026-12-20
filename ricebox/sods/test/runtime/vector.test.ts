@@ -114,3 +114,62 @@ mov $37,%edi
 syscall`;
   await equivalent(code, [1, 8192]);
 });
+
+test('PADDQ wraps the two qwords independently for register and memory inputs', async () => {
+  await equivalent(
+      `sub $32,%rsp
+movdqa a(%rip),%xmm1
+paddq b(%rip),%xmm1
+movdqu %xmm1,(%rsp)
+paddq %xmm1,%xmm1
+movdqu %xmm1,16(%rsp)
+mov $1,%eax
+mov $1,%edi
+mov %rsp,%rsi
+mov $32,%edx
+syscall
+mov $60,%eax
+mov $37,%edi
+syscall
+.data
+.balign 16
+a:.quad -1,0x7fffffffffffffff
+b:.quad 1,2`,
+      [1, 8192]);
+});
+
+test('MMX and XMM byte extrema, unpack and shifts share lane semantics', async () => {
+  await equivalent(
+      `sub $64,%rsp
+movq a(%rip),%mm1
+movq b(%rip),%mm2
+pminub %mm2,%mm1
+movq %mm1,(%rsp)
+pmaxub a(%rip),%mm2
+movq %mm2,8(%rsp)
+punpckhbw %mm2,%mm1
+psraw $4,%mm1
+paddq %mm1,%mm2
+movq %mm1,16(%rsp)
+movq %mm2,24(%rsp)
+emms
+movdqa a(%rip),%xmm1
+movdqa b(%rip),%xmm2
+pminub %xmm2,%xmm1
+pmaxub a(%rip),%xmm2
+movdqu %xmm1,32(%rsp)
+movdqu %xmm2,48(%rsp)
+mov $1,%eax
+mov $1,%edi
+mov %rsp,%rsi
+mov $64,%edx
+syscall
+mov $60,%eax
+mov $37,%edi
+syscall
+.data
+.balign 16
+a:.quad 0x81ff853cfef011aa,0x007f80ff00112233
+b:.quad 0xeb7f0026e180243e,0x7700808044556677`,
+      [1, 8192]);
+});

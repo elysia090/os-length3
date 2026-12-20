@@ -1,7 +1,7 @@
 // Typed JavaScript view of the wasm32 C ABI. Pointer/i32 values are JS numbers;
 // i64 arguments/results are bigints. Optional exports have existing runtime
 // capability checks; a type does not grant ownership or authorize a binding.
-export type StopCode = 0 | 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9 | 10 | 11 | 12;
+export type StopCode = 0 | 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9 | 10 | 11 | 12 | 13;
 interface ResidentBindings {
   memory: WebAssembly.Memory;
   __indirect_function_table: WebAssembly.Table;
@@ -34,6 +34,7 @@ interface ResidentBindings {
   sods_clock(slot: number): void;
   sods_discard(): void;
   sods_entry_enable?(): number;
+  sods_next_grant?(): number;
   sods_entry_work?(i: number): number;
   sods_exit(): number;
   sods_fault_address(): bigint;
@@ -41,6 +42,12 @@ interface ResidentBindings {
   sods_flags(): bigint;
   sods_grant(): bigint;
   sods_load(): number;
+  sods_linux?(kernel: number, initrd: number, ram: number): number;
+  sods_mode?(): number;
+  sods_transmit?(): number;
+  sods_receive?(byte: number): number;
+  sods_instruction_byte?(offset: number): number;
+  sods_physical?(address: bigint): number;
   sods_owner(): bigint;
   sods_pc(): bigint;
   sods_register(index: number): bigint;
@@ -76,6 +83,7 @@ interface ResidentBindings {
   sods_private_recipe_retention?(): number;
   sods_region_read(memory: number, address: bigint, length: number, out: number): number;
   sods_region_scoped_read?(memory: number, address: bigint, length: number, out: number): number;
+  sods_region_effect?(frame: number, index: number, a: bigint, b: bigint, flags: bigint): number;
   sods_region_stack(frame: number, first: bigint, second: bigint): number;
   sods_released_slot(): number;
   sods_retain_preparation?(request: bigint, artifact: number): number;

@@ -1,5 +1,5 @@
-//! Guest-owned pages. Every decoded placement subscribes to physical bytes and
-//! mapping identity; writes and remaps revoke both before further execution.
+//! A local mapping grants access within a page. An external owner defines
+//! its own access granularity and reports changes through its execution epoch.
 use crate::cache::{ByteSource, SpanIndex};
 use std::{
     cell::{Cell, RefCell},
@@ -11,13 +11,45 @@ pub(crate) mod byte_stream;
 mod backing;
 mod initial_extent;
 mod page_table;
+pub(crate) mod pages;
+pub use pages::WordPages;
 use backing::{Allocation, Backing};
 use initial_extent::{InitialExtent, RetiredPages};
 mod repeated;
+pub use repeated::{Transfer, Progress};
 #[cfg(any(target_arch = "wasm32", test))]
 mod ticket;
 use page_table::PageTable;
 pub const PAGE: usize = 4096;
+/// Load only the authorized bytes. Keep ordinary widths as a single
+/// unaligned little-endian load, including at the end of a page.
+#[inline]
+pub(crate) fn load_word(bytes: &[u8]) -> u64 {
+    match bytes.len() {
+        1 => u64::from(bytes[0]),
+        2 => u64::from(u16::from_le_bytes(bytes.try_into().unwrap())),
+        4 => u64::from(u32::from_le_bytes(bytes.try_into().unwrap())),
+        8 => u64::from_le_bytes(bytes.try_into().unwrap()),
+        n => {
+            let mut word = [0; 8];
+            word[..n].copy_from_slice(bytes);
+            u64::from_le_bytes(word)
+        }
+    }
+}
+
+/// Store exactly the authorized bytes in the same widths as load_word.
+#[inline]
+fn store_word(dst: &mut [u8], value: u64) {
+    match dst.len() {
+        1 => dst[0] = value as u8,
+        2 => dst.copy_from_slice(&(value as u16).to_le_bytes()),
+        4 => dst.copy_from_slice(&(value as u32).to_le_bytes()),
+        8 => dst.copy_from_slice(&value.to_le_bytes()),
+        n => dst.copy_from_slice(&value.to_le_bytes()[..n]),
+    }
+}
+
 pub const READ: u8 = 1;
 pub const WRITE: u8 = 2;
 pub use crate::fetch::{EXECUTE, Fault};
@@ -197,20 +229,105 @@ impl AddressView {
         self.span(address, length, access).map(|span| span.pointer)
     }
 }
-/// An external OS owns data and immutable execute grants. Callbacks transport
+/// An owner may share its live counter. No copied value or pointer into a
+/// borrowed page survives a call. Only the owner can advance the counter.
+#[derive(Clone)]
+pub struct ExecutionClock(Rc<Cell<u64>>);
+
+impl ExecutionClock {
+    pub(crate) fn new() -> Self { Self(Rc::new(Cell::new(1))) }
+    #[inline]
+    pub(crate) fn get(&self) -> u64 { self.0.get() }
+    pub(crate) fn advance(&self) { self.0.set(self.get() + 1); }
+}
+
+/// An external address space owns data and execution grants. Callbacks transport
 /// only requested bytes; permission probes have no materialization side effect.
 pub trait ExternalMemory {
+    /// Opt in only if the shared page store implements the entire word
+    /// contract, including faults and store notifications.
+    fn word_pages(&self) -> Option<WordPages> { None }
+    /// Opt in only for ordinary memory. Complete a whole-element prefix
+    /// under one exclusive borrow, or decline without any visible effect.
+    /// Device callbacks and delegated mappings keep per-operand checks.
+    fn transfer(&self, _request: Transfer) -> Option<Progress> { None }
     fn fetch(&self, address: u64) -> Result<(u8, ByteSource), Fault>;
+    /// Commit the first byte and expose a nonempty contiguous prefix in
+    /// the same frame. Only unobservable memory may supply further bytes.
+    fn fetch_prefix(&self, address: u64, dst: &mut [u8]) -> Result<(ByteSource, usize), Fault> {
+        let (byte, source) = self.fetch(address)?;
+        dst[0] = byte;
+        Ok((source, 1))
+    }
     fn read(&self, address: u64, bytes: &mut [u8]) -> Result<(), Fault>;
+    /// One scalar operand (up to eight bytes), including any observable
+    /// reader call. RAM can consume it directly from its translated page.
+    fn read_word(&self, address: u64, length: usize) -> Result<u64, Fault> {
+        let mut bytes = [0; 8];
+        self.read(address, &mut bytes[..length])?;
+        Ok(u64::from_le_bytes(bytes))
+    }
     fn write(&self, address: u64, bytes: &[u8]) -> Result<(), Fault>;
+    fn write_word(&self, address: u64, length: usize, value: u64) -> Result<(), Fault> {
+        self.write(address, &value.to_le_bytes()[..length])
+    }
     fn permits(&self, address: u64, length: usize, access: u8) -> bool;
+    fn check(&self, address: u64, length: usize, access: u8) -> Result<(), Fault> {
+        if address.checked_add(length.saturating_sub(1) as u64).is_some() && self.permits(address, length, access) {
+            Ok(())
+        } else {
+            Err(Fault { address, access, present: false })
+        }
+    }
     fn epoch(&self) -> u64;
+    /// If supplied, this counter always equals epoch() for the lifetime of
+    /// this owner. Other implementations retain their observable callback.
+    fn execution_clock(&self) -> Option<ExecutionClock> { None }
     fn authorized(&self, address: u64, source: ByteSource) -> bool;
+    /// A probe on a captured run must not consume the effects of a fetch.
+    fn authorized_run(&self, address: u64, start: ByteSource, len: u16) -> bool {
+        check_bytes(address, start, len, |a, s| self.authorized(a, s))
+    }
+    /// Reacquire a previously observed byte for actual instruction fetch.
+    /// A paged owner may need to set accessed bits even if the same
+    /// physical byte is visible again. Planning uses only authorized().
+    fn refetch(&self, address: u64, source: ByteSource) -> bool {
+        self.authorized(address, source)
+    }
+    /// Permission probes cover an aligned page, and a committed fetch
+    /// establishes fetch effects throughout that page until epoch() changes.
+    /// Both preserve the page offset. A probe never commits a fetch.
+    /// Device hooks and nonuniform owners must decline.
+    fn uniform_fetch_page(&self) -> bool { false }
+
+    /// Consecutive physical offsets in one frame and one mapping. An owner
+    /// may combine checks only when its permission and effects cover the run.
+    fn refetch_run(&self, address: u64, start: ByteSource, len: u16) -> bool {
+        check_bytes(address, start, len, |a, s| self.refetch(a, s))
+    }
 }
+
+pub(crate) fn check_bytes(
+    address: u64, start: ByteSource, len: u16, mut check: impl FnMut(u64, ByteSource) -> bool,
+) -> bool {
+    if usize::from(start.offset) + usize::from(len) > PAGE {
+        return false;
+    }
+    (0..len).all(|delta| {
+        address.checked_add(u64::from(delta)).is_some_and(|a|
+            check(a, ByteSource { offset: start.offset + delta, ..start }))
+    })
+}
+// A resident page has one mapping and permission set for every
+// operand width. All mapping edits clear this small translation cache.
+const TRANSLATIONS: usize = 8;
+
 #[derive(Clone, Copy)]
-struct ReadableWordPage {
-    guest_page: u64,
-    frame_slot: u32,
+struct Translation {
+    page: u64,
+    frame: u32,
+    mapping: u32,
+    permissions: u8,
 }
 
 /// The page-table allocation is an owner identity even if Memory is moved.
@@ -224,15 +341,46 @@ impl CodeOwner {
     }
 }
 
+/// A complete page identity, independent of the time it was checked.
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+pub(crate) struct ExecutePage {
+    page: u64,
+    frame: u32,
+    mapping: u32,
+}
+
+impl ExecutePage {
+    pub(crate) fn of(address: u64, source: ByteSource, len: u16) -> Option<Self> {
+        if address as usize % PAGE != usize::from(source.offset)
+            || usize::from(source.offset) + usize::from(len) > PAGE
+        {
+            return None;
+        }
+        Some(Self { page: address / PAGE as u64, frame: source.frame, mapping: source.mapping })
+    }
+
+    pub(crate) fn source(self, offset: u16) -> ByteSource {
+        ByteSource { frame: self.frame, mapping: self.mapping, offset }
+    }
+
+    pub(crate) fn permitted(self, memory: &Memory) -> bool {
+        memory.authorized(self.page * PAGE as u64, self.source(0))
+    }
+}
+
 #[derive(Default)]
 pub struct Memory {
+    execution_clock: Option<ExecutionClock>,
+    word_pages: Option<WordPages>,
+    // Only a committed refetch can populate this entry.
+    fetched_page: Option<(u64, ExecutePage)>,
     frames: Vec<Frame>,
     allocations: Vec<Allocation>,
     free_allocations: BTreeMap<usize, Vec<usize>>,
     next_range: u64,
     free: Vec<u32>,
     maps: Rc<RefCell<PageTable>>,
-    word_read_page: Cell<Option<ReadableWordPage>>,
+    translations: [Cell<Option<Translation>>; TRANSLATIONS],
     #[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
     lookups: Rc<Cell<Option<LookupRequest>>>,
     #[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
@@ -249,6 +397,8 @@ impl Memory {
 
     pub fn external(source: Box<dyn ExternalMemory>) -> Self {
         Self {
+            execution_clock: source.execution_clock(),
+            word_pages: source.word_pages(),
             external: Some(source),
             ..Self::default()
         }
@@ -258,11 +408,51 @@ impl Memory {
     pub(crate) fn local_read_scope(&self) -> bool {
         self.external.is_none() && self.lookup_slot.is_none()
     }
+    pub(crate) fn has_word_pages(&self) -> bool {
+        self.word_pages.is_some()
+    }
+    #[cfg(target_arch = "wasm32")]
+    pub(crate) fn word_view(&self, epoch: u64) -> pages::WordView {
+        self.word_pages.as_ref().map_or_else(Default::default, |p| p.view(epoch))
+    }
     pub fn is_external(&self) -> bool {
         self.external.is_some()
     }
+    #[inline]
     pub fn code_epoch(&self) -> u64 {
+        if let Some(clock) = &self.execution_clock {
+            return clock.get();
+        }
         self.external.as_ref().map_or(0, |m| m.epoch())
+    }
+    pub(crate) fn uniform_fetch_page(&self) -> bool {
+        self.external.as_ref().is_some_and(|m| m.uniform_fetch_page())
+    }
+    pub(crate) fn fetched(&self, epoch: u64, address: u64, start: ByteSource, len: u16) -> bool {
+        self.fetched_page.is_some_and(|(seen, page)| {
+            seen == epoch && ExecutePage::of(address, start, len) == Some(page)
+        })
+    }
+
+    pub(crate) fn refetch(&mut self, epoch: u64, address: u64, start: ByteSource, len: u16) -> bool {
+        let Some(owner) = &self.external else { return true };
+        if self.fetched(epoch, address, start, len) {
+            return true;
+        }
+        // A miss can change the epoch during a multi-run placement.
+        // Do not reuse the old page in any later run of the same walk.
+        self.fetched_page = None;
+        if !owner.refetch_run(address, start, len) {
+            return false;
+        }
+        // A page walk may itself write to a watched page.
+        if owner.uniform_fetch_page() && self.code_epoch() == epoch {
+            self.fetched_page = ExecutePage::of(address, start, len).map(|page| (epoch, page));
+        }
+        true
+    }
+    pub(crate) fn authorized_run(&self, address: u64, start: ByteSource, len: u16) -> bool {
+        self.external.as_ref().is_none_or(|m| m.authorized_run(address, start, len))
     }
     pub fn authorized(&self, address: u64, source: ByteSource) -> bool {
         self.external
@@ -274,24 +464,24 @@ impl Memory {
             return Ok(());
         }
         if let Some(m) = &self.external {
-            if address.checked_add(length as u64 - 1).is_some()
-                && m.permits(address, length, access)
-            {
-                return Ok(());
-            }
-            return Err(Fault {
-                address,
-                access,
-                present: false,
-            });
+            return m.check(address, length, access);
         }
-        for i in 0..length {
-            let at = address.checked_add(i as u64).ok_or(Fault {
-                address,
-                access,
-                present: false,
-            })?;
-            self.source(at, access)?;
+        self.visit_pages(address, length, access, |_, _, _| {})
+    }
+
+    /// Each permission applies to a page. Stop on the first failing byte,
+    /// including overflow after an otherwise accessible final page.
+    fn visit_pages(
+        &self, address: u64, length: usize, access: u8,
+        mut visit: impl FnMut(ByteSource, usize, usize),
+    ) -> Result<(), Fault> {
+        let mut done = 0;
+        while done < length {
+            let at = address.checked_add(done as u64).ok_or(Fault { address, access, present: false })?;
+            let source = self.source(at, access)?;
+            let n = (PAGE - usize::from(source.offset)).min(length - done);
+            visit(source, done, n);
+            done += n;
         }
         Ok(())
     }
@@ -300,6 +490,7 @@ impl Memory {
         let frame = &self.frames[slot as usize];
         &self.allocations[frame.allocation].read(frame.offset + PAGE)[frame.offset..]
     }
+    #[inline]
     fn frame_bytes_mut(&mut self, slot: u32) -> &mut [u8] {
         let frame = &self.frames[slot as usize];
         &mut self.allocations[frame.allocation].write(frame.offset + PAGE)[frame.offset..]
@@ -677,7 +868,7 @@ impl Memory {
                 && frame.offset == offset + i * PAGE);
             frame.aliases = 1;
         }
-        self.word_read_page.set(None);
+        self.translations = Default::default();
         self.lookups.set(None);
         self.maps.borrow_mut().install_initial_extent(InitialExtent {
             lo, hi, first, mapping, permissions, offset, allocation,
@@ -736,7 +927,7 @@ impl Memory {
             return Err("obsolete frame");
         }
         let page = address >> 12;
-        self.word_read_page.set(None);
+        self.translations = Default::default();
         let old = self.maps.borrow().view(page).map(|m| (m.id, m.frame));
         self.lookups.set(None);
         let id = if let Some(ref old) = old {
@@ -773,7 +964,7 @@ impl Memory {
         Ok(())
     }
     pub fn unmap(&mut self, address: u64, index: &mut SpanIndex) {
-        self.word_read_page.set(None);
+        self.translations = Default::default();
         self.lookups.set(None);
         let mapping = self.maps.borrow_mut().remove(&(address >> 12));
         if let Some((id, frame)) = mapping {
@@ -794,7 +985,7 @@ impl Memory {
             return Err("invalid mapping");
         }
         self.lookups.set(None);
-        self.word_read_page.set(None);
+        self.translations = Default::default();
         let mut maps = self.maps.borrow_mut();
         let m = maps.get_mut(&(address >> 12)).ok_or("unmapped page")?;
         index.remap(m.id);
@@ -807,24 +998,32 @@ impl Memory {
     pub fn resident_frames(&self) -> usize {
         self.frames.len()
     }
-    #[inline(never)]
+    #[inline]
     fn source(&self, address: u64, access: u8) -> Result<ByteSource, Fault> {
-        let fail = |present| Fault {
-            address,
-            access,
-            present,
+        let page = address >> 12;
+        let slot = &self.translations[page as usize % TRANSLATIONS];
+        let t = match slot.get() {
+            Some(t) if t.page == page => t,
+            _ => self.translate(address, access, slot)?,
         };
-        let maps = self.maps.borrow();
-        let m = maps.view(address >> 12).ok_or_else(|| fail(false))?;
-        if m.permissions & access != access {
-            return Err(fail(true));
+        if t.permissions & access != access {
+            return Err(Fault { address, access, present: true });
         }
-        Ok(ByteSource {
-            frame: m.frame.slot,
-            offset: (address & 4095) as u16,
-            mapping: m.id,
-        })
+        Ok(ByteSource { frame: t.frame, mapping: t.mapping, offset: (address & 4095) as u16 })
     }
+
+    #[inline(never)]
+    fn translate(
+        &self, address: u64, access: u8, slot: &Cell<Option<Translation>>,
+    ) -> Result<Translation, Fault> {
+        let page = address >> 12;
+        let maps = self.maps.borrow();
+        let m = maps.view(page).ok_or(Fault { address, access, present: false })?;
+        let t = Translation { page, frame: m.frame.slot, mapping: m.id, permissions: m.permissions };
+        slot.set(Some(t));
+        Ok(t)
+    }
+
     /// The direct view shares the authoritative page map, not CPU state. It is
     /// weak: dropping the owner also revokes every previously exported view.
     #[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
@@ -877,15 +1076,14 @@ impl Memory {
         Ok(None)
     }
     fn read_span(&self, source: ByteSource, length: usize) -> u64 {
-        let mut bytes = [0; 8];
         let frame = &self.frames[source.frame as usize];
         let first = frame.offset + source.offset as usize;
         let allocation = &self.allocations[frame.allocation];
+        // A scalar read of a deferred zero suffix needs no materialization.
         if first >= allocation.base.initialized() {
             return 0;
         }
-        bytes[..length].copy_from_slice(&allocation.read(first + length)[first..]);
-        u64::from_le_bytes(bytes)
+        load_word(&allocation.read(first + length)[first..])
     }
     fn write_span(&mut self, span: ResolvedSpan, length: usize, value: u64, index: &mut SpanIndex) {
         let first_length = length.min(PAGE - span.source.offset as usize);
@@ -895,8 +1093,7 @@ impl Memory {
         }
         let frame = &self.frames[span.source.frame as usize];
         let first = frame.offset + span.source.offset as usize;
-        self.allocations[frame.allocation].write(first + length)[first..]
-            .copy_from_slice(&value.to_le_bytes()[..length]);
+        store_word(&mut self.allocations[frame.allocation].write(first + length)[first..], value);
     }
     fn word_span(&self, address: u64, access: u8) -> Result<ResolvedSpan, Fault> {
         if let Some(span) = self.host_span(address, 8, access)? {
@@ -1082,8 +1279,18 @@ impl Memory {
     }
     #[cold] #[inline(never)]
     fn fetch_external(x:&dyn ExternalMemory,address:u64)->Result<(u8,ByteSource),Fault>{x.fetch(address)}
-    // Only resident mappings grant a whole page. An external grant can end at
-    // any byte and its provider is consulted for each byte actually requested.
+    pub(crate) fn fetch_prefix(&self, address: u64, dst: &mut [u8]) -> Result<(ByteSource, usize), Fault> {
+        if let Some(owner) = &self.external {
+            return owner.fetch_prefix(address, dst);
+        }
+        let src = self.source(address, EXECUTE)?;
+        let data = &self.frame_bytes(src.frame)[usize::from(src.offset)..];
+        let n = dst.len().min(data.len());
+        dst[..n].copy_from_slice(&data[..n]);
+        Ok((src, n))
+    }
+
+    // Borrowed page data cannot outlive an external owner's callback.
     #[inline]
     pub(crate) fn fetch_slice(&self,address:u64)->Result<Option<(&[u8],ByteSource)>,Fault>{
         if self.external.is_some(){return Ok(None);}
@@ -1121,42 +1328,28 @@ impl Memory {
         Ok(Some((total, loaded, words as u32)))
     }
 
-    /// Cache page authority, not the bytes. Mapping operations clear the
-    /// hint before changing permissions or recycling frames.
-    fn read_resident_word(&self, address: u64, offset: usize) -> Result<u64, Fault> {
-        let page = address >> 12;
-        let frame = if let Some(cached) = self.word_read_page.get()
-            && cached.guest_page == page
-        {
-            cached.frame_slot
-        } else {
-            let frame = self.source(address, READ)?.frame;
-            self.word_read_page.set(Some(ReadableWordPage { guest_page: page, frame_slot: frame }));
-            frame
-        };
-        // An interrupted fold may read one word on the scalar path. Its
-        // page still needs authorization, but a zero word needs no storage.
-        let f = &self.frames[frame as usize];
-        let begin = f.offset + offset;
-        let allocation = &self.allocations[f.allocation];
-        if begin >= allocation.base.initialized() {
-            return Ok(0);
+    /// Validate both permissions before an observable external read.
+    pub(crate) fn read_for_update(&self, address: u64, length: usize) -> Result<u64, Fault> {
+        if self.is_external() {
+            self.check(address, length, READ)?;
+            self.check(address, length, WRITE)?;
         }
-        let bytes = &allocation.read(begin + 8)[begin..];
-        Ok(u64::from_le_bytes(bytes.try_into().unwrap()))
+        self.read(address, length)
     }
 
+    #[inline]
     pub fn read(&self, address: u64, length: usize) -> Result<u64, Fault> {
         assert!(length <= 8);
-        if let Some(m) = &self.external {
-            let mut bytes = [0; 8];
-            m.read(address, &mut bytes[..length])?;
-            return Ok(u64::from_le_bytes(bytes));
+        let Some(owner) = &self.external else {
+            return self.read_local(address, length);
+        };
+        match &self.word_pages {
+            Some(pages) => pages.0.borrow_mut().read_word(address, length),
+            None => owner.read_word(address, length),
         }
-        let offset = address as usize & (PAGE - 1);
-        if self.lookup_slot.is_none() && length == 8 && offset <= PAGE - 8 {
-            return self.read_resident_word(address, offset);
-        }
+    }
+
+    fn read_local(&self, address: u64, length: usize) -> Result<u64, Fault> {
         if let Some(span) = self.host_span(address, length, READ)? {
             return Ok(self.read_span(span.source, length));
         }
@@ -1165,57 +1358,37 @@ impl Memory {
         if length != 0 && length <= PAGE - (address as usize & (PAGE - 1)) {
             return Ok(self.read_span(self.source(address, READ)?, length));
         }
-        let mut value = 0;
-        for i in 0..length {
-            let a = address.checked_add(i as u64).ok_or(Fault {
-                address,
-                access: READ,
-                present: false,
-            })?;
-            let s = self.source(a, READ)?;
-            value |= (self.frame_bytes(s.frame)[s.offset as usize] as u64) << (i * 8);
-        }
-        Ok(value)
+        let mut bytes = [0; 8];
+        self.read_into(address, &mut bytes[..length])?;
+        Ok(u64::from_le_bytes(bytes))
     }
+    #[inline]
     pub fn write(
-        &mut self,
-        address: u64,
-        length: usize,
-        value: u64,
-        index: &mut SpanIndex,
+        &mut self, address: u64, length: usize, value: u64, index: &mut SpanIndex,
     ) -> Result<(), Fault> {
         assert!(length <= 8);
-        if let Some(m) = &self.external {
-            return m.write(address, &value.to_le_bytes()[..length]);
+        let Some(owner) = &self.external else {
+            return self.write_local(address, length, value, index);
+        };
+        match &self.word_pages {
+            Some(pages) => pages.0.borrow_mut().write_word(address, length, value),
+            None => owner.write_word(address, length, value),
         }
+    }
+
+    fn write_local(
+        &mut self, address: u64, length: usize, value: u64, index: &mut SpanIndex,
+    ) -> Result<(), Fault> {
         if let Some(span) = self.host_span(address, length, WRITE)? {
             self.write_span(span, length, value, index);
             return Ok(());
         }
         if length != 0 && length <= PAGE - (address as usize & (PAGE - 1)) {
             let source = self.source(address, WRITE)?;
-            self.write_page_bytes(source, &value.to_le_bytes()[..length], index);
+            store_word(self.page_destination(source, length, index), value);
             return Ok(());
         }
-        let mut sources = [ByteSource {
-            frame: 0,
-            offset: 0,
-            mapping: 0,
-        }; 8];
-        for (i, s) in sources.iter_mut().take(length).enumerate() {
-            let a = address.checked_add(i as u64).ok_or(Fault {
-                address,
-                access: WRITE,
-                present: false,
-            })?;
-            *s = self.source(a, WRITE)?;
-        }
-        // Complete authorization before the first byte or invalidation commits.
-        for (i, s) in sources.iter().take(length).enumerate() {
-            index.write(s.frame, s.offset, 1);
-            self.frame_bytes_mut(s.frame)[s.offset as usize] = (value >> (8 * i)) as u8;
-        }
-        Ok(())
+        self.write_bytes(address, &value.to_le_bytes()[..length], index)
     }
     /// Record what this synchronous write revoked in the current index.
     /// A successful receipt does not authorize the next operation.
@@ -1237,113 +1410,52 @@ impl Memory {
         })
     }
 
-    // A resident vector read contained in one page needs a single lookup.
-    fn vector_source(&self, address: u64, access: u8) -> Result<Option<ByteSource>, Fault> {
-        let offset = address as usize & (PAGE - 1);
-        if self.external.is_some() || self.lookup_slot.is_some() || offset > PAGE - 16 {
-            return Ok(None);
-        }
-        self.source(address, access).map(Some)
-    }
-
     pub(crate) fn read_vector(&self, address: u64) -> Result<[u8; 16], Fault> {
-        let Some(source) = self.vector_source(address, READ)? else {
-            return self.block(address);
-        };
-        let offset = usize::from(source.offset);
-        let mut value = [0; 16];
-        value.copy_from_slice(&self.frame_bytes(source.frame)[offset..offset + 16]);
-        Ok(value)
+        self.block(address)
     }
 
     pub(crate) fn write_vector(
-        &mut self,
-        address: u64,
-        bytes: &[u8; 16],
-        index: &mut SpanIndex,
+        &mut self, address: u64, bytes: &[u8; 16], index: &mut SpanIndex,
     ) -> Result<(), Fault> {
-        if self.external.is_some() || self.lookup_slot.is_some() {
-            return self.write_block(address, bytes, index);
+        self.write_block(address, bytes, index)
+    }
+
+    fn read_into(&self, address: u64, out: &mut [u8]) -> Result<(), Fault> {
+        if let Some(m) = &self.external {
+            return m.read(address, out);
         }
-        let first = self.source(address, WRITE)?;
-        let split = PAGE - usize::from(first.offset);
-        if split >= bytes.len() {
-            self.write_page_bytes(first, bytes, index);
-            return Ok(());
-        }
-        // Check both pages in guest order before changing bytes or watches.
-        // Each half keeps its own frame, including aliases of the same frame.
-        let next = address.checked_add(split as u64).ok_or(Fault {
-            address,
-            access: WRITE,
-            present: false,
-        })?;
-        let second = self.source(next, WRITE)?;
-        self.write_page_bytes(first, &bytes[..split], index);
-        self.write_page_bytes(second, &bytes[split..], index);
-        Ok(())
+        self.visit_pages(address, out.len(), READ, |source, done, n| {
+            let start = usize::from(source.offset);
+            out[done..done + n].copy_from_slice(&self.frame_bytes(source.frame)[start..start + n]);
+        })
     }
 
     pub fn block<const N: usize>(&self, address: u64) -> Result<[u8; N], Fault> {
         let mut result = [0; N];
-        if let Some(m) = &self.external {
-            m.read(address, &mut result)?;
-            return Ok(result);
-        }
-        for (i, b) in result.iter_mut().enumerate() {
-            let at = address.checked_add(i as u64).ok_or(Fault {
-                address,
-                access: READ,
-                present: false,
-            })?;
-            let s = self.source(at, READ)?;
-            *b = self.frame_bytes(s.frame)[s.offset as usize];
-        }
+        self.read_into(address, &mut result)?;
         Ok(result)
     }
     pub fn write_block<const N: usize>(
-        &mut self,
-        address: u64,
-        bytes: &[u8; N],
-        index: &mut SpanIndex,
+        &mut self, address: u64, bytes: &[u8; N], index: &mut SpanIndex,
     ) -> Result<(), Fault> {
-        if let Some(m) = &self.external {
-            return m.write(address, bytes);
-        }
-        let mut sources = [ByteSource {
-            frame: 0,
-            offset: 0,
-            mapping: 0,
-        }; N];
-        for (i, s) in sources.iter_mut().enumerate() {
-            let at = address.checked_add(i as u64).ok_or(Fault {
-                address,
-                access: WRITE,
-                present: false,
-            })?;
-            *s = self.source(at, WRITE)?;
-        }
-        for (s, &b) in sources.iter().zip(bytes) {
-            index.write(s.frame, s.offset, 1);
-            self.frame_bytes_mut(s.frame)[s.offset as usize] = b;
-        }
-        Ok(())
+        self.write_bytes(address, bytes, index)
     }
-    /// The caller has authorized this entire page-local slice. An eligible
-    /// physical alias may be executable even when the writer is not.
-    fn write_page_bytes(&mut self, source: ByteSource, bytes: &[u8], index: &mut SpanIndex) {
+
+    // A single interval walk visits classes in first-overlap order.
+    // No callback can observe an intermediate byte of this resident store.
+    #[inline]
+    fn page_destination(&mut self, source: ByteSource, length: usize, index: &mut SpanIndex) -> &mut [u8] {
+        if !index.advance_if_unwatched_frame(source.frame, length as u16) {
+            index.write(source.frame, source.offset, length);
+        }
         let offset = usize::from(source.offset);
-        let dst = &mut self.frame_bytes_mut(source.frame)[offset..offset + bytes.len()];
-        if index.advance_if_unwatched_frame(source.frame, bytes.len() as u16) {
-            dst.copy_from_slice(bytes);
-        } else {
-            // Preserve one notification per accepted byte, in address order.
-            for (i, (slot, &value)) in dst.iter_mut().zip(bytes).enumerate() {
-                index.write(source.frame, (offset + i) as u16, 1);
-                *slot = value;
-            }
-        }
+        &mut self.frame_bytes_mut(source.frame)[offset..offset + length]
     }
+
+    fn write_page_bytes(&mut self, source: ByteSource, bytes: &[u8], index: &mut SpanIndex) {
+        self.page_destination(source, bytes.len(), index).copy_from_slice(bytes);
+    }
+
     /// uname is a Linux copy-out, not an atomic CPU store. A later fault
     /// leaves the authorized prefix, including writes through aliases.
     pub(crate) fn write_uname(
@@ -1417,24 +1529,14 @@ impl Memory {
         if let Some(m) = &self.external {
             return m.write(address, bytes);
         }
-        let mut chunks = Vec::new();
-        let mut done = 0;
-        while done < bytes.len() {
-            let at = address.checked_add(done as u64).ok_or(Fault {
-                address,
-                access: WRITE,
-                present: false,
-            })?;
-            let source = self.source(at, WRITE)?;
-            let length = (PAGE - source.offset as usize).min(bytes.len() - done);
-            chunks.push((source, done, length));
-            done += length;
-        }
-        for (source, start, length) in chunks {
-            index.write(source.frame, source.offset, length);
-            let offset = source.offset as usize;
-            self.frame_bytes_mut(source.frame)[offset..offset + length]
-                .copy_from_slice(&bytes[start..start + length]);
+        // Authorize before committing any byte. Scalar and vector stores
+        // need at most two runs and do not allocate a temporary vector.
+        let mut chunks = crate::inline::InlineBuf::<_, 2>::default();
+        self.visit_pages(address, bytes.len(), WRITE, |source, start, n| {
+            chunks.push((source, start, n));
+        })?;
+        for &(source, start, n) in chunks.iter() {
+            self.write_page_bytes(source, &bytes[start..start + n], index);
         }
         Ok(())
     }
@@ -1503,19 +1605,10 @@ impl Memory {
             return Ok(bytes);
         }
         let mut result = Vec::with_capacity(length);
-        let mut done = 0;
-        while done < length {
-            let at = address.checked_add(done as u64).ok_or(Fault {
-                address,
-                access: READ,
-                present: false,
-            })?;
-            let source = self.source(at, READ)?;
-            let offset = source.offset as usize;
-            let count = (PAGE - offset).min(length - done);
-            result.extend_from_slice(&self.frame_bytes(source.frame)[offset..offset + count]);
-            done += count;
-        }
+        self.visit_pages(address, length, READ, |source, _, n| {
+            let offset = usize::from(source.offset);
+            result.extend_from_slice(&self.frame_bytes(source.frame)[offset..offset + n]);
+        })?;
         Ok(result)
     }
 }

@@ -9,8 +9,10 @@ pub(crate) mod fp_tape;
 #[cfg_attr(not(target_arch="wasm32"), allow(dead_code))]
 #[path = "../../execution/entry/mod.rs"]
 pub(crate) mod entry;
+mod bits;
 mod direct_dag;
 mod frame;
+mod words;
 mod xmm_bitlap;
 pub(crate) mod xmm_loop;
 mod register_block;
@@ -19,7 +21,7 @@ pub(crate) use register_block::unfinished_register_chain;
 pub(crate) use register_block::CountdownDemand;
 #[cfg(any(test, target_arch = "wasm32"))]
 pub(crate) use register_block::handoff_lap::join as join_handoff_lap;
-#[cfg(any(test, target_arch = "wasm32"))]
+#[cfg(target_arch = "wasm32")]
 pub(crate) use register_block::HandoffCountdown;
 mod scoped_read;
 pub(crate) mod template;
@@ -27,7 +29,7 @@ pub(crate) mod template;
 use crate::{
     cpu::{AF, ARITHMETIC, CF, OF, PF, SF, ZF},
     region::{Exit, ExitKind, Plan, Target},
-    x86::{Address, Alu, Instruction, Operand, Register, Width},
+    x86::{Address, Alu, BitOp, Instruction, Operand, Register, Width},
 };
 const REGS: u32 = 2;
 const FLAGS: u32 = 18;
@@ -106,6 +108,14 @@ impl Bytes {
             self.op(0x83);
         }
     }
+    fn sign_extend(&mut self, w: Width) {
+        match w {
+            Width::Byte => self.op(0xc2),
+            Width::Word => self.op(0xc3),
+            Width::Dword => self.op(0xc4),
+            Width::Qword => {}
+        }
+    }
     fn load(&mut self, offset: u32) {
         self.local(CPU);
         self.op(0x29);
@@ -125,6 +135,13 @@ impl Bytes {
             Operand::Immediate(v) => self.i64(v & w.mask()),
             Operand::Memory(_) => self.local(LOADED),
         }
+    }
+    fn write_scratch(&mut self, r: Register, w: Width) {
+        self.local(SCRATCH);
+        self.op(0x29);
+        self.u(3);
+        self.u(0);
+        self.write(r, w);
     }
     fn write(&mut self, r: Register, w: Width) {
         self.mask(w);
@@ -183,7 +200,11 @@ fn countdown_trips(b: &mut Bytes, counter: u32, width: Width, cost: i32) -> u32 
 fn arithmetic(b: &mut Bytes, op: Alu, w: Width, dst: Operand, src: Operand, live: u64) {
     b.value(dst, w);
     b.set(A);
-    b.value(src, w);
+    if op == Alu::Not {
+        b.i64(w.mask());
+    } else {
+        b.value(src, w);
+    }
     b.set(B);
     if matches!(op, Alu::Adc | Alu::Sbb) {
         b.local(FLAGS);
@@ -204,8 +225,7 @@ fn arithmetic(b: &mut Bytes, op: Alu, w: Width, dst: Operand, src: Operand, live
         Alu::Sub | Alu::Sbb | Alu::Compare | Alu::Dec | Alu::Neg => 0x7d,
         Alu::And | Alu::Test => 0x83,
         Alu::Or => 0x84,
-        Alu::Xor => 0x85,
-        Alu::Not => unreachable!(),
+        Alu::Xor | Alu::Not => 0x85,
     });
     if matches!(op, Alu::Adc | Alu::Sbb) {
         b.local(CARRY);
@@ -214,10 +234,7 @@ fn arithmetic(b: &mut Bytes, op: Alu, w: Width, dst: Operand, src: Operand, live
     b.mask(w);
     b.set(RESULT);
     publish_arithmetic(b, op, w, live);
-    if !matches!(op, Alu::Compare | Alu::Test) {
-        let Operand::Register(r) = dst else {
-            unreachable!()
-        };
+    if let Operand::Register(r) = dst && crate::cpu::effect::writes_destination(op) {
         b.local(RESULT);
         b.write(r, w);
     }
@@ -375,20 +392,216 @@ pub fn supported(i: Instruction) -> bool {
         _ => false,
     }
 }
+fn stack_address(displacement: i32) -> Address {
+    Address {
+        base: Some(4), index: None, scale: 0, displacement, rip: false,
+        segment: crate::x86::Segment::Flat, narrow: false,
+    }
+}
+
+/// The instruction determines its two inputs and where to commit the
+/// result. Selection and emission share this one description. Each memory
+/// source still goes through the normal read guard.
+#[derive(Clone, Copy)]
+enum Effect {
+    Register(Width, Register, Operand, Operand),
+    Store(Width, Address, Operand),
+    StackControl,
+}
+
+/// One word, one effective address and one source. The same description
+/// is used for selection, a committed page hit and an owner miss.
+pub(crate) fn word_store(i: Instruction) -> Option<(Width, Address, Operand)> {
+    use Instruction::*;
+    use Operand::{Immediate as Imm, Memory as Mem, Register as Reg};
+    Some(match i {
+        Mov(w, Mem(a), src @ (Reg(_) | Imm(_))) => (w, a, src),
+        Set(_, Mem(a)) => (Width::Byte, a, Imm(0)),
+        BitTest(op, w, Mem(a), src @ (Reg(_) | Imm(_))) if op != BitOp::Test => (w, a, src),
+        Alu(op, w, Mem(a), src @ (Reg(_) | Imm(_))) if crate::cpu::effect::writes_destination(op) =>
+            (w, a, src),
+        Push(w @ Width::Qword, src @ (Reg(_) | Imm(_))) => (w, stack_address(-8), src),
+        PushFlags(w @ Width::Qword) => (w, stack_address(-8), Imm(0)),
+        _ => return None,
+    })
+}
+
+fn owner_effect(i: Instruction) -> Option<Effect> {
+    use Instruction::*;
+    use Operand::{Immediate as Imm, Memory as Mem, Register as Reg};
+    Some(match i {
+        Call(_) | Return(_) | Indirect(..) => Effect::StackControl,
+        Exchange(w, Mem(a), Reg(src)) | ExchangeAdd(w, Mem(a), src)
+        | CompareExchange(w, Mem(a), src) => Effect::Store(w, a, Reg(src)),
+        DoubleShift(_, w, Reg(r), src, Imm(n))
+            if w != Width::Word || n & 31 <= 16 =>
+            Effect::Register(w, r, Reg(r), Reg(src)),
+        Divide(_, w, src) | WideMultiply(_, w, src) => {
+            let ax = Register { index: 0, high: false };
+            Effect::Register(w, ax, Reg(ax), src)
+        }
+        _ => {
+            let (w, a, src) = word_store(i)?;
+            Effect::Store(w, a, src)
+        }
+    })
+}
+
+fn single_word(i: Instruction) -> bool {
+    matches!(i, Instruction::Call(_) | Instruction::Return(_) | Instruction::Indirect(true, Operand::Register(_)))
+        || word_store(i).is_some()
+}
+
+impl Effect {
+    fn emit(self, b: &mut Bytes, plan: &Plan, i: usize, import: u64, check: impl FnOnce(&mut Bytes), lookup: Option<u64>) {
+        let o = &plan.operations[i];
+        let instruction = o.rule.instruction;
+        let divide = matches!(instruction, Instruction::Divide(..));
+        let guarded = lookup.filter(|_| single_word(instruction));
+        if let Some(f) = guarded {
+            match self {
+                Effect::StackControl => b.stack_hit(f, plan, i),
+                Effect::Store(w, a, src) => {
+                    b.address(a, o, plan.entry);
+                    b.set(LOADED);
+                    b.store_hit(f, w, src, instruction);
+                }
+                Effect::Register(..) => unreachable!(),
+            }
+        }
+        if lookup.is_some() && !matches!(self, Effect::Register(..)) { b.forget_words(); }
+        b.local(0);
+        b.i32(i as i32);
+        match self {
+            Effect::Register(w, _, a, src) => {
+                b.value(a, if divide && w == Width::Byte { Width::Word } else { w });
+                b.value(src, w);
+            }
+            Effect::StackControl => {
+                b.local(REGS + 4);
+                match instruction {
+                    Instruction::Indirect(_, Operand::Memory(a)) =>
+                        b.address(a, o, plan.entry),
+                    Instruction::Indirect(_, src) => b.value(src, Width::Qword),
+                    _ => b.i64(0),
+                }
+            }
+            Effect::Store(w, a, src) => {
+                // The ordinary scratch word carries the extra input into
+                // CMPXCHG and the previous memory value out of all exchanges.
+                if matches!(instruction, Instruction::CompareExchange(..)) {
+                    b.local(SCRATCH);
+                    b.local(REGS);
+                    b.mask(w);
+                    b.op(0x37);
+                    b.u(3);
+                    b.u(0);
+                }
+                if guarded.is_some() { b.local(LOADED); }
+                else { b.address(a, o, plan.entry); }
+                b.store_input(instruction, src, w);
+            }
+        }
+        // DIV leaves flags untouched and uses the third input for DX.
+        b.local(if divide { REGS + 2 } else { FLAGS });
+        b.op(0x10);
+        b.u(import);
+        if guarded.is_some() { b.op(0x0b); }
+        let store = !matches!(self, Effect::Register(..));
+        if store || divide {
+            if store {
+                b.op(0x22); // preserve disposition until retirement
+                b.u(INDEX.into());
+            }
+            check(b);
+        } else {
+            b.op(0x1a);
+        }
+        if let Effect::Register(w, r, ..) = self {
+            let wide = divide || matches!(instruction, Instruction::WideMultiply(..));
+            b.write_scratch(r, if wide && w == Width::Byte { Width::Word } else { w });
+            if wide && w != Width::Byte {
+                b.local(0);
+                b.op(0x29);
+                b.u(3);
+                b.u(crate::code::frame_offset::NEXT.into());
+                b.write(Register { index: 2, high: false }, w);
+            }
+        } else {
+            if matches!(self, Effect::StackControl) {
+                b.write_scratch(Register { index: 4, high: false }, Width::Qword);
+                return;
+            }
+            if matches!(instruction, Instruction::Push(..) | Instruction::PushFlags(_)) {
+                b.local(REGS + 4);
+                b.i64(8);
+                b.op(0x7d);
+                b.set(REGS + 4);
+            }
+        }
+        if !divide && !matches!(instruction, Instruction::Mov(..) | Instruction::Set(..) | Instruction::Push(..) | Instruction::PushFlags(_)) {
+            b.load(frame::FLAG_OFFSET);
+            b.set(FLAGS);
+        }
+        match instruction {
+            Instruction::Exchange(w, _, Operand::Register(r)) | Instruction::ExchangeAdd(w, _, r) =>
+                b.write_scratch(r, w),
+            Instruction::CompareExchange(w, ..) => {
+                condition(b, 5); // NZ updates the accumulator only on failure.
+                b.op(0x04);
+                b.byte(0x40);
+                b.write_scratch(Register { index: 0, high: false }, w);
+                b.op(0x0b);
+            }
+            _ => {}
+        }
+    }
+}
+
+/// Linked entry objects have a smaller, read-only import contract.
+pub(crate) fn region_instruction(i: Instruction) -> bool {
+    use Instruction::*;
+    use Operand::{Register as Reg, Memory as Mem, Immediate as Imm};
+    supported(i) || owner_effect(i).is_some()
+        || matches!(i, Multiply(_, _, a, b) if !matches!((a, b), (Mem(_), Mem(_))))
+        || matches!(i,
+        Extend(..) | Conditional(..) | Set(_, Reg(_)) | Pop(Width::Qword, Reg(_))
+        | Shift(_, _, Reg(_), Reg(_) | Imm(_)) | BitTest(BitOp::Test, _, Mem(_), Reg(_) | Imm(_))
+        | BitTest(_, _, Reg(_), Reg(_) | Imm(_))
+        | BitScan(..) | PopCount(..)
+        | Alu(crate::x86::Alu::Not, _, Reg(_), _)
+        | Alu(crate::x86::Alu::Compare | crate::x86::Alu::Test, _, Mem(_), Reg(_) | Imm(_))
+    )
+}
+
 /// No load, store or stack effect. LEA itself does not dereference memory.
 pub(crate) fn register_only(i: Instruction) -> bool {
     supported(i)
         && !matches!(i, Instruction::Push(..) | Instruction::Pop(..))
         && memory_operand(i).is_none()
 }
-/// A RET inside an arbitrary plan is not a fallthrough. Only a terminal
-/// operation can reuse the normal precise return implementation.
+/// Portable records keep their previous terminal-return contract.
 pub(crate) fn supported_at(i: Instruction, terminal: bool) -> bool {
-    supported(i) || (terminal && matches!(i, Instruction::Return(_)))
+    match i {
+        Instruction::Return(_) => terminal,
+        Instruction::Call(_) | Instruction::Indirect(..) => false,
+        _ => region_instruction(i),
+    }
 }
 fn memory_operand(i: Instruction) -> Option<(crate::x86::Address, Width)> {
     match i {
-        Instruction::Mov(w, _, Operand::Memory(a))
+        Instruction::Pop(w @ Width::Qword, Operand::Register(_)) => Some((stack_address(0), w)),
+        Instruction::BitTest(BitOp::Test, w, Operand::Memory(a), _)
+        | Instruction::BitScan(_, w, _, Operand::Memory(a))
+        | Instruction::PopCount(w, _, Operand::Memory(a))
+        | Instruction::Divide(_, w, Operand::Memory(a))
+        | Instruction::WideMultiply(_, w, Operand::Memory(a))
+        | Instruction::Multiply(w, _, Operand::Memory(a), _)
+        | Instruction::Multiply(w, _, _, Operand::Memory(a))
+        | Instruction::Extend(_, w, _, _, Operand::Memory(a))
+        | Instruction::Conditional(_, w, _, Operand::Memory(a))
+        | Instruction::Alu(Alu::Compare | Alu::Test, w, Operand::Memory(a), _)
+        | Instruction::Mov(w, _, Operand::Memory(a))
         | Instruction::Alu(_, w, _, Operand::Memory(a)) => Some((a, w)),
         _ => None,
     }
@@ -396,12 +609,14 @@ fn memory_operand(i: Instruction) -> Option<(crate::x86::Address, Width)> {
 impl Bytes {
     fn location(&mut self, pc: u64, entry: u64) {
         self.local(START);
-        self.i64(pc.wrapping_sub(entry));
-        self.op(0x7c);
+        if pc != entry {
+            self.i64(pc.wrapping_sub(entry));
+            self.op(0x7c);
+        }
     }
-    fn address(&mut self, a: crate::x86::Address, next: u64, entry: u64) {
+    fn address(&mut self, a: Address, o: &crate::region::Operation, entry: u64) {
         if a.rip {
-            self.location(next, entry);
+            self.location(o.pc.wrapping_add(u64::from(o.rule.length)), entry);
         } else if let Some(r) = a.base {
             self.local(REGS + r as u32);
         } else {
@@ -415,69 +630,338 @@ impl Bytes {
         }
         self.i64(a.displacement as i64 as u64);
         self.op(0x7c);
+        // Register bit indices address a signed bit string. Round down
+        // to the containing word before address-size wrap and FS/GS.
+        // An immediate only selects a bit in the addressed word.
+        if let Instruction::BitTest(_, w, _, src @ Operand::Register(_)) = o.rule.instruction {
+            self.value(src, w);
+            self.sign_extend(w);
+            self.i64(3);
+            self.op(0x87); // signed bit offset -> byte offset
+            self.i64(!(u64::from(w.bits() / 8) - 1));
+            self.op(0x83);
+            self.op(0x7c);
+        }
         if a.narrow {
             self.i64(u32::MAX as u64);
             self.op(0x83);
         }
-        if a.fs {
-            self.load(144);
+        if a.segment != crate::x86::Segment::Flat {
+            self.load(if a.segment == crate::x86::Segment::Fs { 144 } else { 152 });
             self.op(0x7c);
         }
     }
-    fn go(&mut self, target: Target, plan: &Plan, depth: u32) {
-        let pc = match target {
-            Target::Inside(n) => plan.operations[n as usize].pc,
-            Target::Outside(e) => e.pc,
-        };
-        self.location(pc, plan.entry);
+    fn exit(&mut self, pc: u64, entry: u64, depth: u32) {
+        self.location(pc, entry);
         self.set(PC);
-        match target {
-            Target::Inside(n) => {
-                self.i32(n as i32);
-                self.set(INDEX);
-                self.op(0x0c);
-                self.u(depth as u64);
+        self.op(0x0c);
+        self.u(u64::from(depth) + 1);
+    }
+}
+
+/// The prefix is compile-time information. Only a fault, invalidation or
+/// block boundary has to make it visible in the generated function.
+#[derive(Clone, Copy)]
+struct Prefix<'a> {
+    plan: &'a Plan,
+    done: &'a [usize],
+}
+
+impl Prefix<'_> {
+    fn commit(self, b: &mut Bytes) {
+        if let Some(&last) = self.done.last() {
+            b.location(self.plan.operations[last].pc, self.plan.entry);
+            b.set(LAST);
+            b.local(LEFT);
+            b.i32(self.done.len() as i32);
+            b.op(0x6b);
+            b.set(LEFT);
+        }
+    }
+
+    /// The preceding prefix is funded, so a single additional operation
+    /// can fail only at equality. A longer grant names its first operation
+    /// for the binding to finish if the budget falls inside the block.
+    fn fund(self, b: &mut Bytes, pc: u64, ordinal: usize, end: usize, depth: u32) {
+        b.local(LEFT);
+        if end == self.done.len() + 1 {
+            b.i32(self.done.len() as i32);
+            b.op(0x46); // i32.eq
+            self.reject_if(b, pc, depth);
+        } else {
+            b.i32(end as i32);
+            b.op(0x49); // i32.lt_u
+            b.op(0x04);
+            b.byte(0x40);
+            b.local(0);
+            b.i32(ordinal as i32 + 1);
+            b.op(0x3b); // i32.store16
+            b.u(1);
+            b.u(crate::code::frame_offset::SHORT.into());
+            self.commit(b);
+            b.exit(pc, self.plan.entry, depth + 1);
+            b.op(0x0b);
+        }
+    }
+
+    fn reject_if(self, b: &mut Bytes, pc: u64, depth: u32) {
+        b.op(0x04);
+        b.byte(0x40);
+        self.commit(b);
+        b.exit(pc, self.plan.entry, depth + 1);
+        b.op(0x0b);
+    }
+
+    fn require(self, b: &mut Bytes, pc: u64, depth: u32) {
+        b.op(0x45);
+        self.reject_if(b, pc, depth);
+    }
+}
+
+/// Operation ordinals are the stable ABI for callbacks and resumes. Layout
+/// is private to this function. Schedule the forward DAG with a LIFO ready
+/// list so a newly available continuation normally falls through. Each edge
+/// is visited a constant number of times, including at joins and cycles.
+struct Labels {
+    order: Vec<usize>,
+    starts: Vec<usize>,
+    rank: Vec<u32>,
+    selectors: Vec<u32>,
+    table_len: u32,
+}
+
+impl Labels {
+    fn new(plan: &Plan, cursor: bool, heads: Option<&mut Vec<u16>>) -> Self {
+        let n = plan.operations.len();
+        let successors = |i: usize| {
+            let op = &plan.operations[i];
+            let branch = matches!(op.rule.instruction, Instruction::Branch(..));
+            [op.taken, op.fallthrough].into_iter().take(if branch { 2 } else { 1 })
+                .filter_map(|t| if let Target::Inside(j) = t { Some(j as usize) } else { None })
+        };
+        let mut pending = vec![0u32; n];
+        for i in 0..n {
+            for j in successors(i).filter(|&j| j > i) {
+                pending[j] += 1;
             }
-            Target::Outside(_) => {
-                self.op(0x0c);
-                self.u(depth as u64 + 1);
+        }
+        let mut head: Vec<_> = pending.iter().map(|&n| cursor || n == 0).collect();
+        let mut ready: Vec<_> = (0..n).rev().filter(|&i| pending[i] == 0).collect();
+        let mut order = Vec::with_capacity(n);
+        let mut rank = vec![0; n];
+        while let Some(i) = ready.pop() {
+            rank[i] = order.len() as u32;
+            order.push(i);
+            for j in successors(i).filter(|&j| j > i) {
+                pending[j] -= 1;
+                if pending[j] == 0 { ready.push(j); }
+            }
+        }
+        // Only a direct continuation with no alternate entry may share
+        // a grant. Cursor ordinals are externally reachable entries too.
+        for i in 0..n {
+            let branch = matches!(plan.operations[i].rule.instruction, Instruction::Branch(..));
+            for j in successors(i) {
+                head[j] |= branch || rank[j] != rank[i] + 1;
+            }
+        }
+        let mut starts = Vec::new();
+        for (pos, &i) in order.iter().enumerate() {
+            if head[i] { starts.push(pos); }
+            rank[i] = starts.len() as u32 - 1;
+        }
+        starts.push(n);
+        let mut selectors = vec![u32::MAX; n];
+        selectors[0] = 0;
+        for block in starts.windows(2) {
+            let i = order[block[1] - 1];
+            for j in successors(i) {
+                if rank[j] <= rank[i] { selectors[j] = 0; }
+            }
+        }
+        // Export only real block boundaries. The selector order is the
+        // operation order used by the br_table below, not the layout order.
+        if let Some(heads) = heads {
+            for (i, &start) in head.iter().enumerate() {
+                if start {
+                    selectors[i] = 0;
+                    heads.push(i as u16);
+                }
+            }
+        }
+        let mut count = 0;
+        for slot in &mut selectors {
+            if cursor || *slot == 0 {
+                *slot = count;
+                count += 1;
+            }
+        }
+        let table_len = if cursor || count > 1 { count } else { 0 };
+        Self { order, starts, rank, selectors, table_len }
+    }
+
+    fn enter(&self, b: &mut Bytes) {
+        b.op(0x02);
+        b.byte(0x40); // materialization exit
+        b.op(0x03);
+        b.byte(0x40); // loop
+        b.op(0x02);
+        b.byte(0x40); // reject an invalid selector
+        for _ in 1..self.starts.len() {
+            b.op(0x02);
+            b.byte(0x40);
+        }
+        if self.table_len != 0 {
+            b.local(INDEX);
+            b.op(0x0e);
+            b.u(u64::from(self.table_len));
+            for (i, &slot) in self.selectors.iter().enumerate() {
+                if slot != u32::MAX {
+                    b.u(self.rank[i].into());
+                }
+            }
+            b.u((self.starts.len() - 1) as u64);
+        }
+    }
+
+    // After the current label closes, the enclosing blocks are the
+    // remaining labels, the invalid-selector trap, the loop and the exit.
+    fn depth(&self, i: usize) -> u32 {
+        (self.starts.len() - 1 - i) as u32
+    }
+
+    fn edge(&self, b: &mut Bytes, i: usize, target: Target, entry: u64, nested: u32) {
+        let depth = self.depth(i) + nested;
+        match target {
+            Target::Outside(e) => b.exit(e.pc, entry, depth),
+            Target::Inside(j) if self.rank[j as usize] > i as u32 => {
+                // A taken branch must also leave the condition's if.
+                let skip = self.rank[j as usize] - i as u32 - 1;
+                if skip + nested != 0 {
+                    b.op(0x0c);
+                    b.u(u64::from(skip + nested));
+                }
+            }
+            Target::Inside(j) => {
+                if self.table_len != 0 {
+                    b.i32(self.selectors[j as usize] as i32);
+                    b.set(INDEX);
+                }
+                b.op(0x0c);
+                b.u(u64::from(depth));
             }
         }
     }
 }
+
 fn pure_or_guarded(i: Instruction) -> bool {
     supported(i) && !matches!(i, Instruction::Push(..) | Instruction::Pop(..))
 }
+/// A read can reuse one stable value or an owner's committed address.
+/// Both privileges end when the current call returns.
+#[derive(Clone, Copy, Default)]
+enum ReadGuard {
+    #[default]
+    Ordinary,
+    Invariant(usize),
+    Paged(u64),
+}
+
+impl ReadGuard {
+    fn at(self, i: usize) -> Self {
+        match self {
+            Self::Invariant(site) if site != i => Self::Ordinary,
+            _ => self,
+        }
+    }
+    fn lookup(self) -> Option<u64> {
+        if let Self::Paged(f) = self { Some(f) } else { None }
+    }
+}
+
+#[derive(Default)]
+struct Imports {
+    read: bool,
+    stack: bool,
+    effect: bool,
+}
+
+impl Imports {
+    fn count(&self) -> u64 {
+        u64::from(self.read) + u64::from(self.stack) + u64::from(self.effect)
+    }
+}
+
 fn guarded_operand(
     b: &mut Bytes,
     a: crate::x86::Address,
     w: Width,
-    next: u64,
+    o: &crate::region::Operation,
     entry: u64,
-    once: bool,
-    fail: impl FnOnce(&mut Bytes),
+    guard: ReadGuard,
+    check: impl FnOnce(&mut Bytes, u32),
 ) {
-    if once {b.local(scoped_read::VALID);b.op(0x45);b.op(0x04);b.byte(0x40);}
+    let once = matches!(guard, ReadGuard::Invariant(_));
+    let lookup = guard.lookup();
+    if once {
+        b.local(scoped_read::VALID);
+        b.op(0x45);
+        b.op(0x04);
+        b.byte(0x40);
+    }
+    if let Some(f) = lookup {
+        b.address(a, o, entry);
+        b.set(LOADED);
+        b.read_hit(f, w);
+        b.forget_words();
+    }
     b.local(MEMORY);
-    b.address(a, next, entry);
+    if lookup.is_some() { b.local(LOADED); } else { b.address(a, o, entry); }
     b.i32((w.bits() / 8) as i32);
     b.local(SCRATCH);
     b.op(0x10);
     b.u(0);
-    if once {b.op(0x22);b.u(scoped_read::VALID.into());}
-    b.op(0x45);
-    b.op(0x04);
-    b.byte(0x40);
-    fail(b);
-    b.op(0x0b);
+    if once { b.op(0x22); b.u(scoped_read::VALID.into()); }
+    check(b, u32::from(once || lookup.is_some()));
     b.local(SCRATCH);
     b.op(0x29);
     b.u(3);
     b.u(0);
     b.set(LOADED);
-    if once { b.local(scoped_read::VALID);b.i32(2);b.op(0x46);b.set(scoped_read::VALID);b.op(0x0b);}
+    if once {
+        b.local(scoped_read::VALID);
+        b.i32(2);
+        b.op(0x46);
+        b.set(scoped_read::VALID);
+    }
+    if once || lookup.is_some() { b.op(0x0b); }
 }
+/// A funded block has no interior budget cuts. Start with every flag
+/// observable and undo one instruction at a time. A possible fault or
+/// transfer exposes the complete input state before that instruction.
+fn flags_before(ins: Instruction, live: u64) -> u64 {
+    use crate::cpu::effect::{arithmetic_flags_written, PRODUCT_FLAGS};
+    if memory_operand(ins).is_some() || owner_effect(ins).is_some() {
+        return ARITHMETIC;
+    }
+    match ins {
+        Instruction::Branch(cc, _) | Instruction::Conditional(cc, ..) | Instruction::Set(cc, _) =>
+            live | condition_lanes(cc),
+        Instruction::Carry(_) => live & !CF,
+        Instruction::Alu(Alu::Adc | Alu::Sbb, ..) => CF,
+        Instruction::Alu(op, ..) => live & !arithmetic_flags_written(op),
+        Instruction::Multiply(..) => live & !PRODUCT_FLAGS,
+        Instruction::Nop | Instruction::Jump(_) | Instruction::Mov(..) | Instruction::Extend(..)
+        | Instruction::Lea(..) | Instruction::Shift(..) => live,
+        _ => ARITHMETIC,
+    }
+}
+
 fn emit_pure(b: &mut Bytes, o: &crate::region::Operation, entry: u64) {
+    emit_value(b, o, entry, ARITHMETIC)
+}
+
+fn emit_value(b: &mut Bytes, o: &crate::region::Operation, entry: u64, live: u64) {
     match o.rule.instruction {
         Instruction::Nop | Instruction::Branch(_, _) | Instruction::Jump(_) => {}
         Instruction::Carry(on) => {
@@ -494,18 +978,40 @@ fn emit_pure(b: &mut Bytes, o: &crate::region::Operation, entry: u64) {
             b.value(source, w);
             b.write(r, w);
         }
+        Instruction::Extend(w, source, signed, r, v) => {
+            b.value(v, source);
+            if signed {
+                b.sign_extend(source);
+            }
+            b.write(r, w);
+        }
+        Instruction::Conditional(cc, w, r, v) => {
+            b.value(v, w);
+            b.value(Operand::Register(r), w);
+            condition(b, cc);
+            b.op(0x1b);
+            b.write(r, w);
+        }
+        Instruction::Multiply(w, r, lhs, rhs) => bits::multiply(b, w, r, lhs, rhs, live),
+        Instruction::Shift(op, w, Operand::Register(r), count) => bits::shift(b, op, w, r, count, live),
+        Instruction::BitTest(op, w, dst, src) => bits::test(b, op, w, dst, src),
+        Instruction::BitScan(back, w, r, src) => bits::scan(b, Some(back), w, r, src),
+        Instruction::PopCount(w, r, src) => bits::scan(b, None, w, r, src),
+        Instruction::Set(cc, Operand::Register(r)) => {
+            condition(b, cc);
+            b.op(0xad);
+            b.write(r, Width::Byte);
+        }
         Instruction::Lea(w, r, mut a) => {
-            a.fs = false;
-            b.address(a, o.pc.wrapping_add(o.rule.length as u64), entry);
+            a.segment = crate::x86::Segment::Flat;
+            b.address(a, o, entry);
             b.write(r, w);
         }
         Instruction::Alu(op, w, dst, src) => {
-            let live = if matches!(op, Alu::Inc | Alu::Dec) {
-                ARITHMETIC & !CF
-            } else {
-                ARITHMETIC
-            };
-            arithmetic(b, op, w, dst, src, live);
+            let flags = live & crate::cpu::effect::arithmetic_flags_written(op);
+            if flags != 0 || crate::cpu::effect::writes_destination(op) {
+                arithmetic(b, op, w, dst, src, flags);
+            }
         }
         _ => unreachable!(),
     }
@@ -523,7 +1029,7 @@ pub(crate) enum SpanKernel {
 
 // Decode the forms common to word loops, not their alias or exit proofs.
 fn word_base(a: Address, displacement: i32) -> Option<u8> {
-    (a.index.is_none() && a.displacement == displacement && !a.rip && !a.narrow && !a.fs)
+    (a.index.is_none() && a.displacement == displacement && !a.rip && !a.narrow && a.segment == crate::x86::Segment::Flat)
         .then_some(a.base?)
 }
 
@@ -554,6 +1060,23 @@ pub(crate) fn owner_local_instruction(instruction: Instruction) -> bool {
 }
 
 impl Plan {
+    // Estimate the work saved by an open grant. A memory operation
+    // includes an address and a checked access. Never bill this estimate
+    // to the guest. Only plans shorter than the threshold need a scan.
+    pub(crate) fn worth_dispatch(&self) -> bool {
+        const MIN_WORK: usize = 11;
+        self.operations.len() >= MIN_WORK || self.operations.iter().map(|o| {
+            let op = o.rule.instruction;
+            // A control transfer also resolves and checks the actual target.
+            match owner_effect(op) {
+                Some(Effect::StackControl) => 4,
+                Some(Effect::Store(..)) => 3,
+                _ if memory_operand(op).is_some() => 3,
+                _ => 1,
+            }
+        }).sum::<usize>() >= MIN_WORK
+    }
+
     fn starts_vector_tape(&self) -> bool {
         self.operations.iter()
             .find(|op| !matches!(op.rule.instruction, Instruction::Nop))
@@ -594,6 +1117,11 @@ impl Plan {
         self.compile_with_loops(false, false)
     }
     pub(crate) fn compile_with_loops(&self, direct_loops: bool, allow_cursor: bool) -> Option<Vec<u8>> {
+        self.compile_for(direct_loops, allow_cursor, false, None)
+    }
+    pub(crate) fn compile_for(
+        &self, direct_loops: bool, allow_cursor: bool, paged: bool, heads: Option<&mut Vec<u16>>,
+    ) -> Option<Vec<u8>> {
         if let Some(kernel) = self.span_kernel(direct_loops) {
             return Some(match kernel {
                 SpanKernel::ByteCopy(_) => byte_copy::ByteCopy::module(),
@@ -602,12 +1130,14 @@ impl Plan {
                     .unwrap_or_else(|| byte_copy::ByteCopy::span_module(true)),
             });
         }
-        self.compile_region(direct_loops, allow_cursor)
+        self.compile_region(direct_loops, allow_cursor, paged, heads)
     }
 
     // Span kernels return their own module without entering the region emitter.
     #[inline(never)]
-    fn compile_region(&self, direct_loops: bool, allow_cursor: bool) -> Option<Vec<u8>> {
+    fn compile_region(
+        &self, direct_loops: bool, allow_cursor: bool, paged: bool, heads: Option<&mut Vec<u16>>,
+    ) -> Option<Vec<u8>> {
         let n = self.operations.len();
         if n == 0 {
             return None;
@@ -617,36 +1147,38 @@ impl Plan {
             if self.entry != self.operations[0].pc || !xmm_loop::closed(&self.operations) {
                 return None;
             }
-        } else if self.operations.iter().enumerate()
-            .any(|(i, o)| !supported_at(o.rule.instruction, i + 1 == n))
+        } else if self.operations.iter().any(|o| !region_instruction(o.rule.instruction))
         {
             return None;
         }
-        let reads_memory = self.operations.iter().any(|o| {
-            memory_operand(o.rule.instruction).is_some()
-                || matches!(o.rule.instruction, Instruction::Return(_))
-        });
-        let stack_memory = self.operations.iter().any(|o| {
-            matches!(
-                o.rule.instruction,
-                Instruction::Push(Width::Qword, Operand::Memory(_))
-                    | Instruction::Pop(Width::Qword, Operand::Memory(_))
-            )
-        });
-        let scoped = if direct_loops && !local {
-            scoped_read::one_site(self)
+        let mut imports = Imports::default();
+        let mut words = false;
+        for o in &self.operations {
+            let ins = o.rule.instruction;
+            imports.read |= memory_operand(ins).is_some();
+            imports.effect |= owner_effect(ins).is_some();
+            imports.stack |= matches!(ins, Instruction::Push(Width::Qword, Operand::Memory(_))
+                | Instruction::Pop(Width::Qword, Operand::Memory(_)));
+            words |= single_word(ins);
+        }
+        let guard = if paged && (imports.read || words) {
+            // run follows the imports, then the module-local word lookup.
+            ReadGuard::Paged(imports.count() + 1)
+        } else if direct_loops && !local && !imports.effect {
+            scoped_read::one_site(self).map_or(ReadGuard::Ordinary, ReadGuard::Invariant)
         } else {
-            None
+            ReadGuard::Ordinary
         };
+        let auxiliary = !matches!(guard, ReadGuard::Ordinary);
         let (block, latch) = if local {
             (None, None)
         } else {
             register_block::RegisterLoop::select(self)
         };
-        // Only a verified straight closed register lap can exceed a
-        // transportable region. Never emit a giant general dispatch.
+        // Only a proved register lap can exceed a bounded graph walk.
+
         if n > crate::runtime::Engine::SPAN_CAPACITY
-            || (n > crate::region::REGION_LIMIT && block.is_none() && latch.is_none())
+            || (n > crate::region::OBSERVED_LIMIT && block.is_none() && latch.is_none())
         {
             return None;
         }
@@ -658,12 +1190,9 @@ impl Plan {
             None
         };
         // An authorized cursor can start at a validated operation index.
-        let cursor = allow_cursor
-            && self.operations.iter().enumerate().any(|(i, op)| {
-                matches!(op.taken, Target::Inside(j) if j as usize <= i)
-            });
+        let cursor = allow_cursor && self.has_backedge();
         let mut b = Bytes(Vec::with_capacity(256));
-        b.u(if scoped.is_some() { 6 } else { 5 });
+        b.u(5 + u64::from(auxiliary) + u64::from(guard.lookup().is_some()));
         b.u(17);
         b.byte(0x7e);
         b.u(1);
@@ -674,7 +1203,13 @@ impl Plan {
         b.byte(0x7f);
         b.u(1);
         b.byte(0x7e);
-        if scoped.is_some(){b.u(1);b.byte(0x7f);}
+        if auxiliary {
+            if guard.lookup().is_some() {
+                b.0.extend([3, 0x7f, 2, 0x7e]); // pointer, two biases, two virtual page bases
+            } else {
+                b.0.extend([1, 0x7f]);
+            }
+        }
         if block.is_some() || latch.is_some() || dag.is_some() {
             // A zero grant has no effect: return before reading even a valid frame.
             b.local(1);
@@ -685,6 +1220,13 @@ impl Plan {
             b.op(0x0f);
             b.op(0x0b);
         }
+        // The observed binding owns the operation ordinals and can
+        // complete a strict prefix. A standalone export has to materialize
+        // every possible cut itself, including before its first read.
+        let bound = heads.is_some();
+        // Entry labels must be independent of earlier reads and resume state.
+        let heads = heads.filter(|_| !cursor && !local && block.is_none() && latch.is_none()
+            && dag.is_none() && !matches!(guard, ReadGuard::Invariant(..)));
         b.0.extend_from_slice(&frame::ENTER);
         if cursor {
             // The owner supplies (entry-relative displacement, op index)
@@ -700,6 +1242,18 @@ impl Plan {
             b.op(0x28);
             b.u(2);
             b.u(0);
+        } else if heads.is_some() {
+            // PC is the actual destination. Relative offsets use the
+            // original base, also for a block located below that base.
+            b.local(0);
+            b.op(0x29);
+            b.u(3);
+            b.u(crate::code::frame_offset::LAST_PC.into());
+            b.set(START);
+            b.local(SCRATCH);
+            b.op(0x28);
+            b.u(2);
+            b.u(0);
         } else {
             b.i32(0);
         }
@@ -707,168 +1261,136 @@ impl Plan {
         if let Some(block) = block {
             block.emit(&mut b, cursor);
         } else if let Some(dag) = dag {
-            dag.emit(&mut b, self, scoped, cursor);
+            dag.emit(&mut b, self, guard, cursor);
         } else if let Some(latch) = latch {
             latch.emit(&mut b, cursor);
         } else {
-            b.op(0x02);
-            b.byte(0x40); // materialization exit
-            b.op(0x03);
-            b.byte(0x40); // dispatch
-            b.local(LEFT);
-            b.op(0x45);
-            b.op(0x0d);
-            b.u(1);
-            b.op(0x02);
-            b.byte(0x40); // invalid dispatch
-            for _ in 0..n {
-                b.op(0x02);
-                b.byte(0x40);
-            }
-            b.local(INDEX);
-            b.op(0x0e);
-            b.u(n as u64);
-            for i in 0..n {
-                b.u(i as u64);
-            }
-            b.u(n as u64);
-            for (i, o) in self.operations.iter().enumerate() {
+            let labels = Labels::new(self, cursor, heads);
+            let mut demand = vec![0; n];
+            labels.enter(&mut b);
+            for (pos, range) in labels.starts.windows(2).enumerate() {
                 b.op(0x0b);
-                let depth = (n - i) as u32;
-                let instruction = o.rule.instruction;
-                if let Some((a, w)) = memory_operand(instruction) {
-                    guarded_operand(
-                        &mut b,
-                        a,
-                        w,
-                        o.pc.wrapping_add(o.rule.length as u64),
-                        self.entry,
-                        scoped==Some(i),
-                        |b| {
-                            b.go(
-                                Target::Outside(Exit {
-                                    pc: o.pc,
-                                    kind: ExitKind::ReadGuard,
-                                }),
-                                self,
-                                depth + 1 + u32::from(scoped==Some(i)),
-                            );
-                        },
-                    );
+                let depth = labels.depth(pos);
+                let block = &labels.order[range[0]..range[1]];
+                let mut live = ARITHMETIC;
+                for &i in block.iter().rev() {
+                    demand[i] = live;
+                    if bound { live = flags_before(self.operations[i].rule.instruction, live); }
                 }
-                match instruction {
-                    Instruction::Return(extra) => {
-                        // The exact stack word is read before RSP or the dynamic
-                        // PC is committed. A refusal materializes the unchanged
-                        // RET so resident execution, not preparation, owns it.
-                        b.local(MEMORY);
-                        b.local(REGS + 4);
-                        b.i32(8);
-                        b.local(SCRATCH);
-                        b.op(0x10);
-                        b.u(0);
-                        b.op(0x45);
+                let prefix = |len| Prefix { plan: self, done: &block[..len] };
+                for (k, &i) in block.iter().enumerate() {
+                    let o = &self.operations[i];
+                    if k == 0 || !bound {
+                        let end = if bound { block.len() } else { k + 1 };
+                        prefix(k).fund(&mut b, o.pc, i, end, depth);
+                    }
+                    let check = |b: &mut Bytes, nested| prefix(k).require(b, o.pc, depth + nested);
+                    let instruction = o.rule.instruction;
+                    if let Some((a, w)) = memory_operand(instruction) {
+                        guarded_operand(
+                            &mut b,
+                            a,
+                            w,
+                            o,
+                            self.entry,
+                            guard.at(i),
+                            check,
+                        );
+                    }
+                    let effect = owner_effect(instruction);
+                    let store = matches!(effect, Some(Effect::Store(..) | Effect::StackControl));
+                    if let Some(effect) = effect {
+                        let import = u64::from(imports.read) + u64::from(imports.stack);
+                        effect.emit(&mut b, self, i, import, |b| check(b, 0), guard.lookup());
+                    } else {
+                        match instruction {
+                            Instruction::Pop(Width::Qword, Operand::Register(r)) => {
+                                b.local(REGS + 4);
+                                b.i64(8);
+                                b.op(0x7c);
+                                b.set(REGS + 4);
+                                b.local(LOADED); // POP RSP commits the popped value last.
+                                b.write(r, Width::Qword);
+                            }
+                            Instruction::Push(Width::Qword, Operand::Memory(a))
+                            | Instruction::Pop(Width::Qword, Operand::Memory(a)) => {
+                                let pop = matches!(instruction, Instruction::Pop(_, _));
+                                b.local(REGS + 4);
+                                b.set(A); // old RSP, also the rollback value
+                                b.local(A);
+                                b.i64(8);
+                                b.op(if pop { 0x7c } else { 0x7d });
+                                b.set(B);
+                                b.local(0); // owner-local call frame
+                                if pop {
+                                    b.local(A);
+                                } else {
+                                    b.address(a, o, self.entry);
+                                }
+                                if pop {
+                                    b.local(B);
+                                    b.set(REGS + 4); // effective address uses new RSP
+                                    b.address(a, o, self.entry);
+                                    b.local(A);
+                                    b.set(REGS + 4); // no architectural effect before success
+                                } else {
+                                    b.local(B);
+                                }
+                                b.op(0x10);
+                                b.u(u64::from(imports.read));
+                                check(&mut b, 0);
+                                b.local(B);
+                                b.set(REGS + 4);
+                            }
+                            Instruction::VectorBinary(..) | Instruction::VectorShuffle(..) | Instruction::SignedIntToDouble(..) => {
+                                xmm_loop::decode(instruction)?.emit(&mut b);
+                            }
+                            _ => emit_value(&mut b, o, self.entry, demand[i]),
+                        }
+                    }
+                    if store {
+                        b.local(INDEX);
+                        b.i32(1);
+                        b.op(0x47); // store committed and invalidated code
                         b.op(0x04);
                         b.byte(0x40);
-                        b.go(
-                            Target::Outside(Exit {
-                                pc: o.pc,
-                                kind: ExitKind::ReadGuard,
-                            }),
-                            self,
-                            depth + 1,
-                        );
-                        b.op(0x0b);
-                        b.local(SCRATCH);
-                        b.op(0x29);
-                        b.u(3);
-                        b.u(0);
-                        b.set(PC);
-                        b.local(REGS + 4);
-                        b.i64(8 + u64::from(extra));
-                        b.op(0x7c);
-                        b.set(REGS + 4);
-                    }
-                    Instruction::Push(Width::Qword, Operand::Memory(a))
-                    | Instruction::Pop(Width::Qword, Operand::Memory(a)) => {
-                        let pop = matches!(instruction, Instruction::Pop(_, _));
-                        b.local(REGS + 4);
-                        b.set(A); // old RSP, also the rollback value
-                        b.local(A);
-                        b.i64(8);
-                        b.op(if pop { 0x7c } else { 0x7d });
-                        b.set(B);
-                        b.local(0); // owner-local call frame
-                        if pop {
-                            b.local(A);
+                        prefix(k + 1).commit(&mut b);
+                        if matches!(effect, Some(Effect::StackControl)) {
+                            b.local(0);
+                            b.op(0x29);
+                            b.u(3);
+                            b.u(crate::code::frame_offset::NEXT.into());
+                            b.set(PC);
+                            b.op(0x0c);
+                            b.u(u64::from(depth) + 2);
                         } else {
-                            b.address(a, o.pc.wrapping_add(o.rule.length as u64), self.entry);
+                            let pc = o.pc.wrapping_add(o.rule.length as u64);
+                            b.exit(pc, self.entry, depth + 1);
                         }
-                        if pop {
-                            b.local(B);
-                            b.set(REGS + 4); // effective address uses new RSP
-                            b.address(a, o.pc.wrapping_add(o.rule.length as u64), self.entry);
-                            b.local(A);
-                            b.set(REGS + 4); // no architectural effect before success
-                        } else {
-                            b.local(B);
-                        }
-                        b.op(0x10);
-                        b.u(u64::from(reads_memory));
-                        b.op(0x45);
-                        b.op(0x04);
-                        b.byte(0x40);
-                        b.go(
-                            Target::Outside(Exit {
-                                pc: o.pc,
-                                kind: ExitKind::ReadGuard,
-                            }),
-                            self,
-                            depth + 1,
-                        );
                         b.op(0x0b);
-                        b.local(B);
-                        b.set(REGS + 4);
                     }
-                    Instruction::VectorBinary(..) | Instruction::VectorShuffle(..) | Instruction::SignedIntToDouble(..) => {
-                        xmm_loop::decode(instruction)?.emit(&mut b);
+                    if matches!(
+                        instruction,
+                        Instruction::Push(_, Operand::Memory(_)) | Instruction::Pop(_, Operand::Memory(_))
+                    ) {
+                        // A store may revoke executable dependencies. Re-enter the
+                        // dispatcher after this committed instruction, before using any
+                        // later captured operation from the current artifact.
+                        prefix(k + 1).commit(&mut b);
+                        b.exit(o.pc.wrapping_add(o.rule.length as u64), self.entry, depth);
                     }
-                    _ => emit_pure(&mut b, o, self.entry),
                 }
-                b.location(o.pc, self.entry);
-                b.set(LAST);
-                b.local(LEFT);
-                b.i32(1);
-                b.op(0x6b);
-                b.set(LEFT);
-                if matches!(
-                    instruction,
-                    Instruction::Push(_, _) | Instruction::Pop(_, _)
-                ) {
-                    // A store may revoke executable dependencies. Re-enter the
-                    // dispatcher after this committed instruction, before using any
-                    // later captured operation from the current artifact.
-                    b.go(
-                        Target::Outside(Exit {
-                            pc: o.pc.wrapping_add(o.rule.length as u64),
-                            kind: ExitKind::Cold,
-                        }),
-                        self,
-                        depth,
-                    );
-                } else if matches!(instruction, Instruction::Return(_)) {
-                    b.op(0x0c);
-                    b.u(u64::from(depth) + 1);
-                } else if let Instruction::Branch(cc, _) = instruction {
+                prefix(block.len()).commit(&mut b);
+                let o = &self.operations[*block.last().unwrap()];
+                if let Instruction::Branch(cc, _) = o.rule.instruction {
                     condition(&mut b, cc);
                     b.op(0x04);
                     b.byte(0x40);
-                    b.go(o.taken, self, depth + 1);
-                    b.op(0x05);
-                    b.go(o.fallthrough, self, depth + 1);
+                    labels.edge(&mut b, pos, o.taken, self.entry, 1);
                     b.op(0x0b);
+                    labels.edge(&mut b, pos, o.fallthrough, self.entry, 0);
                 } else {
-                    b.go(o.taken, self, depth);
+                    labels.edge(&mut b, pos, o.taken, self.entry, 0);
                 }
             }
             b.op(0x0b);
@@ -877,46 +1399,29 @@ impl Plan {
             b.op(0x0b);
         }
         b.0.extend_from_slice(&frame::LEAVE);
-        Some(Self::module_bytes(
-            b,
-            scoped.is_some(),
-            reads_memory,
-            stack_memory,
-            cursor,
-        ))
+        Some(Self::module_bytes(b, imports, guard, cursor))
     }
 
-    fn module_bytes(
-        b: Bytes,
-        scoped: bool,
-        reads_memory: bool,
-        stack_memory: bool,
-        cursor: bool,
-    ) -> Vec<u8> {
+    fn module_bytes(b: Bytes, imports: Imports, guard: ReadGuard, cursor: bool) -> Vec<u8> {
+        let function = imports.count();
+        let Imports { read: reads_memory, stack: stack_memory, effect: effects } = imports;
+        let lookup = guard.lookup().is_some();
         let mut module = Bytes(b"\0asm\x01\0\0\0".to_vec());
-        if scoped {
+        if matches!(guard, ReadGuard::Invariant(_)) {
             let mut marker = Bytes::default();
             marker.name("sods.scoped-read.v1");
             module.section(0, marker);
         }
         let mut ty = Bytes::default();
-        ty.u(1 + u64::from(reads_memory) + u64::from(stack_memory));
+        ty.u(1 + function + u64::from(lookup));
         ty.byte(0x60);
         ty.u(2);
         ty.byte(0x7f);
         ty.byte(0x7f);
         ty.u(1);
         ty.byte(0x7f);
-        if reads_memory {
-            ty.byte(0x60);
-            ty.u(4);
-            ty.byte(0x7f);
-            ty.byte(0x7e);
-            ty.byte(0x7f);
-            ty.byte(0x7f);
-            ty.u(1);
-            ty.byte(0x7f);
-        }
+        const WORD: [u8; 8] = [0x60, 4, 0x7f, 0x7e, 0x7f, 0x7f, 1, 0x7f];
+        if reads_memory { ty.0.extend(WORD); }
         if stack_memory {
             ty.byte(0x60);
             ty.u(3);
@@ -926,9 +1431,16 @@ impl Plan {
             ty.u(1);
             ty.byte(0x7f);
         }
+        if effects {
+            // (frame, operation, lhs, rhs, flags) -> disposition
+            ty.0.extend([0x60, 5, 0x7f, 0x7f, 0x7e, 0x7e, 0x7e, 1, 0x7f]);
+        }
+        if lookup {
+            ty.0.extend([0x60, 4, 0x7f, 0x7e, 0x7f, 0x7f, 3, 0x7f, 0x7e, 0x7f]);
+        }
         module.section(1, ty);
         let mut imports = Bytes::default();
-        imports.u(1 + u64::from(reads_memory) + u64::from(stack_memory));
+        imports.u(1 + function);
         imports.name("engine");
         imports.name("memory");
         imports.byte(2);
@@ -946,14 +1458,20 @@ impl Plan {
             imports.byte(0);
             imports.u(1 + u64::from(reads_memory));
         }
+        if effects {
+            imports.name("engine");
+            imports.name("effect");
+            imports.byte(0);
+            imports.u(function);
+        }
         module.section(2, imports);
         let mut functions = Bytes::default();
-        functions.u(1);
+        functions.u(1 + u64::from(lookup));
         functions.u(0);
+        if lookup { functions.u(1 + function); }
         module.section(3, functions);
         let mut exports = Bytes::default();
         exports.u(1 + u64::from(cursor));
-        let function = u64::from(reads_memory) + u64::from(stack_memory);
         exports.name("run");
         exports.byte(0);
         exports.u(function);
@@ -964,9 +1482,14 @@ impl Plan {
         }
         module.section(7, exports);
         let mut code = Bytes::default();
-        code.u(1);
+        code.u(1 + u64::from(lookup));
         code.u(b.0.len() as u64);
         code.0.extend(b.0);
+        if lookup {
+            let body = words::lookup();
+            code.u(body.0.len() as u64);
+            code.0.extend(body.0);
+        }
         module.section(10, code);
         module.0
     }

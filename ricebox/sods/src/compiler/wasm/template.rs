@@ -239,6 +239,6 @@ impl Shape {
         }
         b.i32(self.len() as i32);
         b.op(0x0b);
-        Plan::module_bytes(b, false, false, true, false)
+        Plan::module_bytes(b, super::Imports { stack: true, ..Default::default() }, Default::default(), false)
     }
 }

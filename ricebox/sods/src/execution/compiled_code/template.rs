@@ -44,8 +44,7 @@ impl Code {
         shared: Option<u32>,
     ) -> Option<(u32, Shape, Option<[u32; LIMIT]>)> {
         let prior = self
-            .addresses
-            .get(self.offset(pc)?)
+            .root(pc)
             .and_then(|i| self.entries[i as usize].binding);
         let artifact = prior.map(|b| b.artifact).or(shared)?;
         Some((
@@ -55,7 +54,7 @@ impl Code {
         ))
     }
     pub(crate) fn forget_shape(&mut self, pc: u64) {
-        if let Some(id) = self.offset(pc).and_then(|o| self.addresses.get(o)) {
+        if let Some(id) = self.root(pc) {
             self.entries[id as usize].binding = None;
         }
     }
@@ -104,7 +103,7 @@ pub(super) fn stage(frame: &mut CallFrame<'_>, index: u64, expected: u64) -> Opt
         I::Nop => (0, 0),
         I::Branch(_, d) => (0, next.wrapping_add(d as u64)),
         I::Lea(_, r, mut a) => {
-            a.fs = false;
+            a.segment = crate::x86::Segment::Flat;
             (r.index, cpu.address_with_stack(a, next, None))
         }
         I::Mov(w, Operand::Register(r), src) | I::Alu(_, w, Operand::Register(r), src) => {

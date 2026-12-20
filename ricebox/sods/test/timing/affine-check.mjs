@@ -115,6 +115,7 @@ report:
     assert.equal(owner.context().gpr[1], count);
   }
   const before = owner?.work();
+  const entry = owner?.entryWork().retired;
   const state = {rcx: count, flags: 0n};
   for (const [r, v] of Object.entries(initial)) state[r] = BigInt.asUintN(64, v);
   let pc = 0;
@@ -148,7 +149,9 @@ report:
   assert.equal(output.readBigUInt64LE(8 * names.length) & ARITH, state.flags, name + ' flags');
   if (owner) {
     const after = owner.work();
-    for (const key of ['units', 'retired', 'tier1Retired'])
+    assert.equal(after.tier1Retired - before.tier1Retired + owner.entryWork().retired - entry,
+      BigInt(laps * length), name + ' accelerated retirements');
+    for (const key of ['units', 'retired'])
       assert.equal(after[key] - before[key], BigInt(laps * length), name + ' ' + key);
     let stop;
     for (let i = 0; i < 20; i++) {

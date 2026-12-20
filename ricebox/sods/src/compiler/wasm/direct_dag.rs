@@ -31,22 +31,6 @@ fn same_lap(p: &Plan, t: Target) -> Option<&Operation> {
     }
 }
 
-// Full laps have no budget cut between internal operations. Work backwards
-// from each possible observation, including a failed read before its ALU.
-fn flags_before(instruction: Instruction, live: u64) -> u64 {
-    if memory_operand(instruction).is_some() {
-        return ARITHMETIC;
-    }
-    match instruction {
-        Instruction::Branch(cc, _) => live | condition_lanes(cc),
-        Instruction::Carry(_) => live & !CF,
-        Instruction::Alu(Alu::Inc | Alu::Dec, ..) => live & CF,
-        Instruction::Alu(Alu::Adc | Alu::Sbb, ..) => CF,
-        Instruction::Alu(..) => 0,
-        _ => live,
-    }
-}
-
 fn flags_after(incoming: &[u64], op: &Operation) -> u64 {
     let (out, n) = edges(op);
     out[..n].iter().fold(0, |live, edge| {
@@ -234,7 +218,7 @@ impl Dag {
         }
     }
 
-    pub(super) fn emit(mut self, b: &mut Bytes, p: &Plan, scoped: Option<usize>, cursor: bool) {
+    pub(super) fn emit(mut self, b: &mut Bytes, p: &Plan, guard: ReadGuard, cursor: bool) {
         b.op(0x02);
         b.byte(0x40); // publish
         b.op(0x03);
@@ -271,7 +255,7 @@ impl Dag {
         } else {
             Self::adjust(b, -self.longest[0]);
         }
-        self.traverse(b, p, scoped, true, batch.is_some(), final_carry);
+        self.traverse(b, p, guard, true, batch.is_some(), final_carry);
         b.op(0x0b); // full laps
         b.op(0x0b); // cut
 
@@ -281,7 +265,7 @@ impl Dag {
         b.u(1); // at a header with no remaining grant
         b.op(0x02);
         b.byte(0x40); // invalid cursor
-        self.traverse(b, p, scoped, false, false, None);
+        self.traverse(b, p, guard, false, false, None);
         b.op(0x0b);
         b.op(0x00); // only the invalid cursor can reach this trap
         b.op(0x0b); // header
@@ -289,7 +273,7 @@ impl Dag {
     }
 
     fn traverse(
-        &self, b: &mut Bytes, p: &Plan, scoped: Option<usize>, whole: bool,
+        &self, b: &mut Bytes, p: &Plan, guard: ReadGuard, whole: bool,
         counted: bool, final_carry: Option<(Alu, Width)>,
     ) {
         // A counted body opens its JNZ label only after the payload loop.
@@ -345,17 +329,21 @@ impl Dag {
                     b,
                     a,
                     w,
-                    o.pc.wrapping_add(o.rule.length as u64),
+                    o,
                     p.entry,
-                    scoped==Some(i),
-                    |b| {
+                    guard.at(i),
+                    |b, nested| {
+                        b.op(0x45);
+                        b.op(0x04);
+                        b.byte(0x40);
                         if whole {
                             Self::adjust(b, self.longest[i]);
                         }
                         b.location(o.pc, p.entry);
                         b.set(PC);
                         b.op(0x0c);
-                        b.u(u64::from(labels + 3 + u32::from(whole) + u32::from(scoped == Some(i))));
+                        b.u(u64::from(labels + 3 + u32::from(whole) + nested));
+                        b.op(0x0b);
                     },
                 );
             }

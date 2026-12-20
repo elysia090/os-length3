@@ -2,7 +2,7 @@ import type {Bytes, CompilerInput} from './contracts.ts';
 import type {MappedCodeReady, MappedContext, MappedEngine, MappedSpace, MappedStop} from '../mapped.d.mts';
 /** An external process owner supplies text grants and data-memory operations.
  * All instruction, flag and retirement semantics run in the same resident CPU. */
-import {instantiate} from './engine.ts';
+import {defaultWorkGrant, instantiate} from './engine.ts';
 const word=(value: unknown,name: string)=> {
   if(typeof value!=='bigint'||value<0n||value>0xffffffffffffffffn)throw new RangeError(`${name} must be u64`);
   return value;
@@ -15,7 +15,7 @@ export async function openMapped(compiler: CompilerInput,options: {readTsc?: () 
   for(const name of ['sods_mapped_new','sods_mapped_enter','sods_context_word'])
     if(!names.has(name))throw new TypeError(`Incompatible Sods mapped compiler: missing function export "${name}"`);
   const stats={compilations:0,reflections:1,instances:0,links:0,generations:0,retained:0,retired:0,reuses:0,rechecks:0,conflicts:0,evictions:0,entries:0,bytes:0,proofBytes:0,peakBytes:0,limit:0};
-  const create=(space: MappedSpace,{entry,stack,budget=8192}: {entry?: bigint; stack?: bigint; budget?: number}={}): MappedStop => {
+  const create=(space: MappedSpace,{entry,stack,budget=defaultWorkGrant}: {entry?: bigint; stack?: bigint; budget?: number}={}): MappedStop => {
     word(entry,'entry');word(stack,'stack');
     if(!Number.isSafeInteger(budget)||budget<0||budget>0xffffffff)throw new RangeError('mapped budget must be a u32');
     if(!(space?.memory instanceof WebAssembly.Memory)||(['find','permits','beginRead','beginWrite'] as const).some(name=>typeof space[name]!=='function'))throw new TypeError('invalid mapped address space');

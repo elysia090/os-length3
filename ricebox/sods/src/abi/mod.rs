@@ -3,6 +3,7 @@
 use crate::runtime::{Engine, Stop};
 use std::cell::RefCell;
 mod mapped;
+mod machine;
 mod program;
 mod userspace;
 mod transport;
@@ -89,6 +90,7 @@ fn run(
         let stop = e.run(budget, &mut Transport::new(cooperative, snapshot));
         let code = match stop {
             Stop::Budget => 0,
+            Stop::Halt => 13,
             Stop::Syscall => 10,
             Stop::Exit(_) => 1,
             Stop::Fault(_) => 2,
@@ -181,6 +183,10 @@ pub extern "C" fn sods_work(index: u32) -> u64 {
             })
             .unwrap_or(0)
     })
+}
+#[unsafe(no_mangle)]
+pub extern "C" fn sods_next_grant() -> u32 {
+    CONTEXT.with_borrow(|c| c.engine.as_ref().map_or(0, Engine::next_grant))
 }
 #[unsafe(no_mangle)]
 pub extern "C" fn sods_cut_refusal() -> u32 {

@@ -18,6 +18,8 @@ import './userspace.test.ts';
 import './namespace.test.ts';
 
 import './mapped.test.ts';
+import './machine.test.ts';
+import './algorithm-io.test.ts';
 
 import './cold.test.ts';
 

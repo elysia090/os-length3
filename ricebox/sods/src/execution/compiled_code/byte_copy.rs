@@ -128,7 +128,7 @@ pub(super) fn execute(f: &mut CallFrame, budget: u32, shape: ByteCopy) -> u32 {
         left: budget,
         last: 0,
     };
-    f.fault = run.run(&mut window);
+    f.fault = run.run(&mut window).map(crate::runtime::Stop::Fault);
     f.last_pc = run.last;
     budget - run.left
 }

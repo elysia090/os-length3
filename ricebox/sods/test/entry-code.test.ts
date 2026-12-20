@@ -261,7 +261,7 @@ test('a long bare loop tail-calls its own header; finite cuts agree with the CPU
   const {status, e} = raw(m, 1, silent);
   assert.equal(status, native.status);
   assert.equal(wasmWord(e, 'sods_work', 2), 0n);
-  assert.equal(wasmWord(e, 'sods_work', 34), (450003n + 8191n) / 8192n);
+  assert.equal(wasmWord(e, 'sods_work', 34), 1n, 'the synchronous owner submits the whole interval once');
   assert.equal(wasmWord(e, 'sods_work', 35), 450003n);
   const a = instantiate(m, silent), b = instantiate(m, silent);
   a.start(opts(1)); a.enableEntry(); b.start(opts(1));

@@ -114,7 +114,7 @@ pub(super) fn execute(frame: &mut CallFrame, budget: u32, shape: WordFold) -> u3
     }
     let entry = cpu.pc.wrapping_sub(u64::from(shape.offsets[phase]));
     let mut run = Run { cpu, shape, entry, left: budget, phase, last: 0 };
-    frame.fault = run.run(memory).err();
+    frame.fault = run.run(memory).err().map(crate::runtime::Stop::Fault);
     frame.last_pc = run.last;
     budget - run.left
 }

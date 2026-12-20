@@ -9,8 +9,9 @@ mod slot_rows;
 use slot_rows::SlotRows;
 use std::{cell::RefCell, collections::HashMap};
 
-const SECTION_LIMIT: usize = 65_536;
-const ENTRY_LIMIT: usize = 65_536;
+#[path = "../support/limits.rs"]
+mod limits;
+use limits::{ENTRY_LIMIT, START_LIMIT as SECTION_LIMIT};
 const DELETION_LIMIT: usize = 8;
 const NO_SECTION: u32 = u32::MAX;
 const EMPTY: u16 = 256;

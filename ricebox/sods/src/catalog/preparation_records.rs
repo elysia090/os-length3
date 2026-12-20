@@ -18,7 +18,7 @@ pub(crate) const PROFILE: &[u8; 8] = b"S20JQ002";
 const RULE_SCOPE: u8 = 0x40;
 #[cfg(target_arch = "wasm32")]
 pub(crate) const PREPARATION_CONTRACT: u32 = 0x2014_5102;
-pub(crate) const MAX_RULES: usize = 65536;
+pub(crate) const MAX_RULES: usize = crate::limits::START_LIMIT;
 pub(crate) const MAX_PLANS: usize = 1024;
 
 /// Canonical owned instruction prefix. Bytes beyond len are always zero and
@@ -150,9 +150,11 @@ tagged!(Alu { 0 => Add, 1 => Or, 2 => Adc, 3 => Sbb, 4 => And, 5 => Sub,
     6 => Xor, 7 => Compare, 8 => Test, 9 => Inc, 10 => Dec, 11 => Neg, 12 => Not });
 tagged!(BitOp { 0 => Test, 1 => Set, 2 => Reset, 3 => Complement });
 tagged!(Shift { 0 => Left, 1 => Right, 2 => Arithmetic, 3 => RotateLeft, 4 => RotateRight });
+tagged!(Segment { 0 => Flat, 1 => Fs, 2 => Gs });
 tagged!(StringOp { 0 => Move, 1 => Store, 2 => Load, 3 => Compare, 4 => Scan });
 tagged!(VectorOp { 0 => Xor, 1 => And, 2 => AndNot, 3 => Or, 4 => UnpackLow(a:u8),
-    5 => UnpackHigh(a:u8), 6 => Equal(a:u8), 7 => Greater(a:u8), 8 => Sub(a:u8), 9 => Add(a:u8) });
+    5 => UnpackHigh(a:u8), 6 => Equal(a:u8), 7 => Greater(a:u8), 8 => Sub(a:u8), 9 => Add(a:u8),
+    10 => MinU8, 11 => MaxU8 });
 tagged!(Operand { 0 => Register(a:Register), 1 => Memory(a:Address), 2 => Immediate(a:u64) });
 tagged!(ExitKind { 0 => Cold, 1 => Handoff, 2 => SideEffect, 3 => ReadGuard, 4 => Budget });
 tagged!(Target { 0 => Inside(a:u32), 1 => Outside(a:Exit) });
@@ -176,7 +178,7 @@ impl Wire for Address {
         self.scale.put(out);
         self.displacement.put(out);
         self.rip.put(out);
-        self.fs.put(out);
+        self.segment.put(out);
         self.narrow.put(out);
     }
     fn get(input: &mut Reader<'_>) -> Option<Self> {
@@ -186,7 +188,7 @@ impl Wire for Address {
             scale: u8::get(input)?,
             displacement: i32::get(input)?,
             rip: bool::get(input)?,
-            fs: bool::get(input)?,
+            segment: Segment::get(input)?,
             narrow: bool::get(input)?,
         };
         (value.base.is_none_or(|x| x < 16) && value.index.is_none_or(|x| x < 16) && value.scale < 4)
@@ -260,11 +262,11 @@ impl Wire for Instruction {
                 width,
                 repeat,
                 narrow,
-                fs,
-            } => fields!(38, op, width, repeat, narrow, fs),
+                segment,
+            } => fields!(38, op, width, repeat, narrow, segment),
             Self::Leave(a) => fields!(39, a),
             Self::PushFlags(a) => fields!(40, a),
-            Self::ComplementCarry => unreachable!("owner-local instruction has no wire tag"),
+            Self::System(_) | Self::Mmx(_) | Self::ByteSwap(..) | Self::ComplementCarry | Self::PopCount(..) => unreachable!("owner-local instruction has no wire tag"),
         }
     }
     fn get(input: &mut Reader<'_>) -> Option<Self> {
@@ -335,7 +337,7 @@ impl Wire for Instruction {
                 width: get!(Width),
                 repeat: get!(u8),
                 narrow: get!(bool),
-                fs: get!(bool),
+                segment: get!(Segment),
             },
             39 => Self::Leave(get!(Width)),
             40 => Self::PushFlags(get!(Width)),
@@ -391,7 +393,7 @@ impl RuleRecord {
     /// Owner-local scalar extensions are not part of the shared vocabulary.
     /// Keep the original profile closed even for a reader without negotiation.
     pub(crate) fn shareable(&self) -> bool {
-        !matches!(self.rule.instruction, Instruction::ComplementCarry)
+        !matches!(self.rule.instruction, Instruction::System(_) | Instruction::Mmx(_) | Instruction::ByteSwap(..) | Instruction::ComplementCarry | Instruction::PopCount(..))
     }
     fn try_put(&self, out: &mut Vec<u8>) -> bool {
         if !self.shareable() {

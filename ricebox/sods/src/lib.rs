@@ -1,4 +1,4 @@
-//! Linux ELF execution and x86 instruction decoding.
+//! Shared x86 execution for local processes, delegated processes and guest kernels.
 #[path = "cpu/fetch.rs"]
 mod fetch;
 pub mod cpu;
@@ -22,11 +22,14 @@ mod execute;
 pub mod hot;
 #[path = "support/inline_storage.rs"]
 mod inline;
+#[path = "support/limits.rs"]
+mod limits;
 #[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
 #[path = "catalog/preparation_records.rs"]
 mod learning;
 pub mod memory;
 mod process;
+pub mod machine;
 pub mod program;
 #[path = "compiler/region.rs"]
 pub mod region;
