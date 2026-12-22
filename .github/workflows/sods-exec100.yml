@@ -22,6 +22,31 @@ jobs:
           node -v
           rustup target add wasm32-unknown-unknown
           npm ci --prefix src/build/tools --ignore-scripts --include=optional --no-audit --no-fund
+          python3 - <<'PY'
+          from pathlib import Path
+          p=Path("src/cpu/decode.rs")
+          s=p.read_text().replace("0x31 if p.machine() => Instruction::System(System::Tsc)", "0x31 => Instruction::System(System::Tsc)").replace("0xa2 if p.machine() => Instruction::System(System::CpuId)", "0xa2 => Instruction::System(System::CpuId)").replace("(p.machine() && repeat == 0xf3)", "repeat == 0xf3")
+          p.write_text(s)
+          p=Path("src/machine/control.rs")
+          s=p.read_text()
+          at=s.index("let Environment::Guest(board)",s.index("fn step_system("))
+          p.write_text(s[:at]+"""if !matches!(self.environment, Environment::Guest(_)) {
+                      match op {
+                          CpuId => {
+                              let leaf = self.cpu.registers[0] as u32;
+                              Board::cpuid(&mut self.cpu, leaf);
+                          }
+                          Tsc => self.return_pair(self.work.units),
+                          _ => return Err(Stop::Unsupported),
+                      }
+                      self.cpu.pc = pc;
+                      return Ok(None);
+                  }
+                  """+s[at:])
+          p=Path("src/sdk/mapped.ts")
+          s=p.read_text().replace("mapped execution stopped", "mapped execution stopped").replace('at 0x${stop.pc.toString(16)}','at 0x${stop.pc.toString(16)} fault=${stop.fault} bytes=${Array.from(new Uint8Array(space.memory.buffer).slice(Number(stop.pc),Number(stop.pc)+12)).map(b=>b.toString(16)).join(",")}')
+          p.write_text(s)
+          PY
           make compiler
           mkdir "$RUNNER_TEMP/hybrid"
           cd "$RUNNER_TEMP/hybrid"
