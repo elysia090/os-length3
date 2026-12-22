@@ -1,4 +1,4 @@
-name: Sods Chromium exec100
+name: unkernel Sods Chromium exec100
 on:
   push:
     branches: [bench/sods-chromium-true100-b0928a5]
@@ -23,101 +23,66 @@ jobs:
           rustup target add wasm32-unknown-unknown
           npm ci --prefix src/build/tools --ignore-scripts --include=optional --no-audit --no-fund
           make compiler
-          cp compiler.wasm normal.wasm
-          python3 - <<'PY'
-          from pathlib import Path
-          def edit(name,a,b):
-              path=Path(name)
-              s=path.read_text()
-              assert s.count(a)==1
-              path.write_text(s.replace(a,b))
-          edit('src/machine/memory.rs','self.user = user;', '''self.user = user;
-                      #[cfg(target_arch="wasm32")]
-                      {
-                          #[link(wasm_import_module="io")]
-                          unsafe extern "C" {fn privilege(user: u32);}
-                          unsafe {privilege(user as u32);}
-                      }''')
-          edit('src/sdk/engine.ts','{io:{write:snapshot}}','{io:{write:snapshot,privilege:(globalThis as any).privilege}}')
-          PY
-          make compiler
-          mkdir "$RUNNER_TEMP/exec100"
-          RUNNER_TEMP="$RUNNER_TEMP/exec100"
-          npm install --prefix "$RUNNER_TEMP" --ignore-scripts --no-audit --no-fund playwright-core@1.56.1
-          cat > "$RUNNER_TEMP/exec.mjs" <<'JS'
-          import { chromium } from 'playwright-core';
-          import { readdir, readFile } from 'node:fs/promises';
-          import { createServer } from 'node:http';
-          import { once } from 'node:events';
-          import { extname } from 'node:path';
-          const [compiler,kernel,core] = process.argv.slice(2);
-          const layers = (await readdir(core)).sort();
-          const paths = new Map([['/profile','compiler.wasm'],['/compiler',compiler],['/kernel',kernel], ...layers.map(n=>['/fs/'+n,core+'/'+n])]);
-          const srv = createServer(async (req,res)=>{
-            const path = req.url;
-            if (path==='/') return res.end('<!DOCTYPE html>');
-            const file=paths.get(path) ?? (/^\/src\/[a-z0-9_-]+\.mjs$/.test(path)?'.'+path:null);
-            if (!file) return res.writeHead(404).end();
+          mkdir "$RUNNER_TEMP/hybrid"
+          cd "$RUNNER_TEMP/hybrid"
+          npm install --ignore-scripts --no-audit --no-fund playwright-core@1.56.1 unkernel@0.3.0
+          ls node_modules/unkernel/dist
+          cp "$GITHUB_WORKSPACE/ricebox/sods/compiler.wasm" .
+          mkdir src
+          cp "$GITHUB_WORKSPACE"/ricebox/sods/src/*.mjs src/
+          cat > probe.mjs <<'JS'
+          import {createKernel} from '/node_modules/unkernel/dist/web.mjs';
+          import {openMapped} from '/src/mapped.mjs';
+          const bytes=async p=>new Uint8Array(await (await fetch('/'+p)).arrayBuffer());
+          export async function main(){
+           const [wasm,target,ld,libc,bridge]=await Promise.all(['compiler.wasm','target','ld','libc','bridge'].map(bytes));
+           const start=await openMapped(wasm);
+           console.log('Sods ready');
+           const vm=await createKernel({mounts:{'/mnt/bin':{target,ld,libc,bridge}}});
+           const check=await vm.exec('/bin/sh',['-c','set -ex; uname -a; ls -l /usr/bin/true; cat /proc/filesystems; mkdir -p /tmp/x; cp /mnt/bin/* /tmp/x; chmod +x /tmp/x/bridge; /tmp/x/bridge']);
+           console.log('setup',JSON.stringify(check).slice(0,450));
+           console.log('setup tail',JSON.stringify(check).slice(-440));
+           if(check.exitCode!==0)throw Error(check.stderr);
+          }
+          JS
+          cat > bridge.c <<'C'
+          #include <stdio.h>
+          int main(){puts("ready");return 0;}
+          C
+          cat > run.mjs <<'JS'
+          import {chromium} from 'playwright-core';
+          import {createServer} from 'node:http';
+          import {readFile} from 'node:fs/promises';
+          import {once} from 'node:events';
+          const srv=createServer(async (req,res)=>{
+            const p=req.url.split('?')[0];
+            if(p==='/')return res.end('<!DOCTYPE html>');
+            if(!/^\/(?:src\/|node_modules\/unkernel\/dist\/)?[\w.-]+$/.test(p)||p.includes('..'))return res.writeHead(404).end();
             try {
-              const data=await readFile(file);
-              res.setHeader('Content-Type',extname(file)==='.mjs'?'text/javascript':'application/octet-stream');
+              const data=await readFile('.'+p);
+              res.setHeader('Content-Type',p.endsWith('.mjs')?'text/javascript':p.endsWith('.wasm')?'application/wasm':'application/octet-stream');
               res.end(data);
-            } catch {res.writeHead(404).end();}
+            } catch {console.log('missing',p);res.writeHead(404).end();}
           });
           srv.listen(0,'127.0.0.1');
           await once(srv,'listening');
-          let browser;
-          try {
-            browser=await chromium.launch({executablePath:process.env.CHROMIUM||'/usr/bin/chromium'});
-            console.log('Chromium',browser.version());
-            const page=await browser.newPage();
-            page.on('console',m=>console.log(m.text()));
+          const b=await chromium.launch({executablePath:'/usr/bin/chromium'});
+          try{
+            console.log('Chromium',b.version());
+            const page=await b.newPage();
+            page.on('console',m=>console.log('WEB',m.text().slice(0,500)));
+            page.on('pageerror',e=>console.log('WEB error',e.message));
             await page.goto('http://127.0.0.1:'+srv.address().port+'/');
-            await page.evaluate(async layers=>{
-              const {startMachine}=await import('/src/index.mjs');
-              const bytes=async p=>new Uint8Array(await (await fetch(p)).arrayBuffer());
-              const [wasm,image,...rootfs]=await Promise.all(['/compiler','/kernel',...layers.map(n=>'/fs/'+n)].map(bytes));
-              const text=new TextDecoder();
-              const profile=await bytes('/profile');
-              let last=0,mode=0,durations=[0,0],edges=0;
-              globalThis.privilege=u=>{
-                const now=performance.now();
-                durations[mode]+=now-last; last=now; mode=u; edges++;
-              };
-              for (const key of ['/usr/bin/true','true','(exit 0)','profile']) {
-                const cmd=key==='profile'?'/usr/bin/true':key;
-                const vm=await startMachine(key==='profile'?profile:wasm,{image,rootfs,ramBytes:32*1048576,bootUnits:200_000_000n});
-                const times=[];
-                try {
-                  for(let i=0;i<6;i++){
-                    const argv=['bash','-c','for ((i=0;i<100;i++));do '+cmd+' || exit;done;echo ok'];
-                    const before=vm.resources().compilations,t=performance.now();
-                    durations=[0,0]; edges=mode=0; last=t; const r=await vm.runBatch(argv,new Uint8Array(),2_000_000_000n);
-                    const end=performance.now(),ms=end-t; durations[mode]+=end-last;
-                    if(key==='profile') console.log('CPL '+JSON.stringify({i,ms,kernelAndHost:durations[0],user:durations[1],edges,mode}));
-                    if(r.exit!==0||text.decode(r.stdout)!=='ok\n'||r.stderr.length||(r.restoredPages===0)!==(i===0))throw Error('bad run '+cmd+' '+r.exit+' '+text.decode(r.stderr));
-                    console.log(JSON.stringify({cmd,i,ms,pages:Number(r.restoredPages),compilations:Number(vm.resources().compilations-before)}));
-                    if(i) times.push(ms);
-                  }
-                  console.log('restored median ms '+key+' '+[...times].sort((a,b)=>a-b)[2]);
-                } finally {vm.discard();}
-              }
-            },layers);
-          } finally {await browser?.close();srv.close();}
+            await page.evaluate(()=>Promise.race([import('/probe.mjs').then(m=>m.main()),new Promise((_,r)=>setTimeout(()=>r(Error("timeout")),300000))]));
+          } finally {await b.close();srv.close()}
           JS
-          docker run --rm -v "$GITHUB_WORKSPACE/ricebox:/repo:ro" -v "$RUNNER_TEMP:/bench:ro" -w /repo/sods debian:trixie bash -euxo pipefail -c '
+          docker run --rm -v "$PWD:/bench" -w /bench debian:trixie bash -euxo pipefail -c '
             apt-get update -qq
-            apt-get install -y --no-install-recommends build-essential bc bison flex libssl-dev libelf-dev ca-certificates curl xz-utils erofs-utils python3 jq mawk chromium nodejs kmod rsync cpio
-            cd /tmp
-            curl -fSL --retry 3 https://cdn.kernel.org/pub/linux/kernel/v6.x/linux-6.12.117.tar.xz -o linux.tar.xz
-            curl -fSL --retry 3 https://cdn.kernel.org/pub/linux/kernel/v6.x/sha256sums.asc | grep " linux-6.12.117.tar.xz$" | sed "s/linux-6.12.117.tar.xz/linux.tar.xz/" | sha256sum -c -
-            tar xf linux.tar.xz
-            cd linux-6.12.117
-            KBUILD_OUTPUT=/tmp/kernel JOBS=$(nproc) sh /repo/sods/linux/kernel.sh
-            cd /tmp
-            bash /repo/sods/linux/debian.sh /tmp/images
-            cd images
-            python3 /repo/sods/linux/merge.py core base.erofs
-            cd /repo/sods
-            node /bench/exec.mjs normal.wasm /tmp/kernel/vmlinux /tmp/images/core
+            apt-get install -y --no-install-recommends chromium nodejs gcc-aarch64-linux-gnu libc6-dev-arm64-cross
+            aarch64-linux-gnu-gcc -O2 -static bridge.c -o bridge
+            cp -L /usr/bin/true target
+            cp -L /lib64/ld-linux-x86-64.so.2 ld
+            cp -L /lib/x86_64-linux-gnu/libc.so.6 libc
+            sha256sum target ld libc
+            node run.mjs
           '
