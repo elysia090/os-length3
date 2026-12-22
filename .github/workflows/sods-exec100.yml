@@ -70,17 +70,18 @@ jobs:
            console.log('setup tail',JSON.stringify(check).slice(-440));
            if(check.exitCode!==0)throw Error(check.stderr);
           
-           const magic=Array.from(target.subarray(0,20),b=>'\\x'+b.toString(16).padStart(2,'0')).join('');
-           const reg=await vm.exec('/bin/sh',['-ec','d=/proc/sys/fs/binfmt_misc; test -e $d/register || mount -t binfmt_misc binfmt_misc $d; printf "%s\\n" "$1" > $d/register; cat $d/sods','sh',':sods:M::'+magic+'::/tmp/x/bridge:']);
+           const info=await vm.exec('/bin/sh',['-xc','d=/proc/sys/fs/binfmt_misc; grep binfmt /proc/filesystems; test -e $d/register || mount -t binfmt_misc binfmt_misc $d; ls -l $d; cat $d/status']);
+           console.log('fs',JSON.stringify(info));
+           const reg=await vm.exec('/tmp/x/bridge',['register',':sods:M:18:\\x3e\\x00::/tmp/x/bridge:']);
            console.log('binfmt',JSON.stringify(reg));
-           if(reg.exitCode!==0)throw Error('binfmt unavailable');
+           const direct=reg.exitCode===0; if(direct)console.log('registration',JSON.stringify(await vm.exec('cat',['/proc/sys/fs/binfmt_misc/sods'])));
            for(const [path,expected] of [['/usr/bin/true',target],['/tmp/x/ld',ld],['/tmp/x/libc',libc]]){
-             const r=await vm.exec('/bin/cat',[path],{encoding:'buffer'});
+             const r=await vm.exec('cat',[path],{encoding:'buffer'});
              if(r.exitCode||r.stdout.length!==expected.length||!expected.every((x,i)=>x===r.stdout[i]))throw Error('guest input '+path);
            }
            async function batch(n){
             const m={rpc:0,requests:0,setup:0,wait:0,cpu:0};const before=start.cacheStats(),pids=new Set(),t=performance.now();
-            const sh=await vm.spawn('/bin/sh',['-c','i=0; while [ "$i" -lt '+n+' ]; do /usr/bin/true || exit 111; i=$((i+1)); done'],{pty:false});
+            const sh=await vm.spawn('/bin/sh',['-c','i=0; while [ "$i" -lt '+n+' ]; do '+(direct?'':'/tmp/x/bridge ')+'/usr/bin/true || exit 111; i=$((i+1)); done'],{pty:false});
             const tx=sh.stdin.getWriter(),reader=sh.stdout.getReader(),errors=new Response(sh.stderr).text();
             let pending=new Uint8Array();
             const rx=async len=>{
@@ -96,7 +97,7 @@ jobs:
             for(let i=0;i<n;i++)pids.add(await drive(start,target,ld,libc,rx,tx,n===1,m));
             const status=await sh.ended,stderr=await errors;
             const ms=performance.now()-t,after=start.cacheStats();
-            console.log('batch',JSON.stringify({n,ms,m,status,pids:pids.size,stderr,instances:after.instances-before.instances,compiles:after.compilations-before.compilations}));
+            console.log('batch',JSON.stringify({n,direct,ms,m,status,pids:pids.size,stderr,instances:after.instances-before.instances,compiles:after.compilations-before.compilations}));
             if(status.code!==0||pids.size!==n||stderr||after.instances-before.instances!==n)throw Error('check failed');
             return ms;
            }
@@ -119,7 +120,7 @@ jobs:
              for(let i=a>>>12;i<Math.ceil((a+n)/4096);i++)if(!(prot[i]&m))return false;
              return true};
            const space={memory,generation:{},find(pc,g){
-            if(Number(pc)===0x400000+Number(new DataView(target.buffer,target.byteOffset).getBigUint64(24,true)))space.appSeen=true;let k=Number(pc)>>>12;
+            if(!space.appSeen&&Number(pc)===app.entry)space.appSeen=true;let k=Number(pc)>>>12;
             if(g!==space.generation||!allowed(pc,1,4))return null;
             if(!grants.has(k))grants.set(k,{window(gen,a,n){if(gen!==space.generation||!allowed(a,n,4))throw Error('RX');return u.subarray(Number(a),Number(a)+n)}});
             return grants.get(k);
@@ -229,6 +230,12 @@ jobs:
           }
           static char buf[65536];
           int main(int argc,char **argv){
+           if(argc==3 && !strcmp(argv[1],"register")){
+            int fd=open("/proc/sys/fs/binfmt_misc/register",O_WRONLY);
+            if(fd<0){perror("open binfmt");return 98;}
+            int n=write(fd,argv[2],strlen(argv[2]));if(n<0){perror("register");return 99;}
+            fprintf(stderr,"registered %d bytes\\n",n);close(fd);return 0;
+           }
            if(argc!=2)return 90;
            int app=open(argv[1],O_RDONLY),ld=open("/tmp/x/ld",O_RDONLY);
            if(app<0||ld<0)return 91;
