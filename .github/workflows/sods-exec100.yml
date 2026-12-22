@@ -1,4 +1,4 @@
-name: unkernel Sods Chromium exec100
+name: Chromium kwbench and BusyBox on Sods and unkernel
 on:
   push:
     branches: [bench/sods-chromium-true100-b0928a5]
@@ -24,33 +24,6 @@ jobs:
           npm ci --prefix src/build/tools --ignore-scripts --include=optional --no-audit --no-fund
           make compiler
           mkdir "$RUNNER_TEMP/hybrid"
-          cp compiler.wasm "$RUNNER_TEMP/hybrid/system.wasm"
-          python3 - <<'PY'
-          from pathlib import Path
-          p=Path("src/cpu/decode.rs")
-          s=p.read_text().replace("0x31 if p.machine() => Instruction::System(System::Tsc)", "0x31 => Instruction::System(System::Tsc)").replace("0xa2 if p.machine() => Instruction::System(System::CpuId)", "0xa2 => Instruction::System(System::CpuId)").replace("(p.machine() && repeat == 0xf3)", "repeat == 0xf3")
-          p.write_text(s)
-          p=Path("src/machine/control.rs")
-          s=p.read_text()
-          at=s.index("let Environment::Guest(board)",s.index("fn step_system("))
-          p.write_text(s[:at]+"""if !matches!(self.environment, Environment::Guest(_)) {
-                      match op {
-                          CpuId => {
-                              let leaf = self.cpu.registers[0] as u32;
-                              Board::cpuid(&mut self.cpu, leaf);
-                          }
-                          Tsc => self.return_pair(self.work.units),
-                          _ => return Err(Stop::Unsupported),
-                      }
-                      self.cpu.pc = pc;
-                      return Ok(None);
-                  }
-                  """+s[at:])
-          p=Path("src/sdk/mapped.ts")
-          s=p.read_text().replace("mapped execution stopped", "mapped execution stopped").replace('at 0x${stop.pc.toString(16)}','at 0x${stop.pc.toString(16)} fault=${stop.fault} bytes=${Array.from(new Uint8Array(space.memory.buffer).slice(Number(stop.pc),Number(stop.pc)+12)).map(b=>b.toString(16)).join(",")}')
-          p.write_text(s)
-          PY
-          make compiler
           cd "$RUNNER_TEMP/hybrid"
           npm install --ignore-scripts --no-audit --no-fund playwright-core@1.56.1 unkernel@0.3.0-261211-8c60aa6
           npm ls unkernel
@@ -59,266 +32,92 @@ jobs:
           mkdir src
           cp "$GITHUB_WORKSPACE"/ricebox/sods/src/*.mjs src/
           cat > probe.mjs <<'JS'
-          import {startMachine} from '/src/index.mjs';
           import {createKernel} from '/node_modules/unkernel/dist/web.mjs';
-          import {openMapped} from '/src/mapped.mjs';
+          import {startMachine} from '/src/index.mjs';
           const bytes=async p=>new Uint8Array(await (await fetch('/'+p)).arrayBuffer());
+          const dec=new TextDecoder();
           export async function main(){
-           const [wasm,target,ld,libc,bridge]=await Promise.all(['compiler.wasm','target','ld','libc','bridge'].map(bytes));
-           const start=await openMapped(wasm);
-           console.log('Sods ready');
-           const vm=await createKernel({mounts:{'/mnt/bin':{target,ld,libc,bridge}}});
-           const check=await vm.exec('/bin/sh',['-c','set -ex; uname -a; mkdir -p /tmp/x /usr/bin; cp /mnt/bin/* /tmp/x; chmod +x /tmp/x/bridge /tmp/x/target; rm -f /usr/bin/true; cp /tmp/x/target /usr/bin/true; ls -l /usr/bin/true']);
-           console.log('setup',JSON.stringify(check).slice(0,450));
-           console.log('setup tail',JSON.stringify(check).slice(-440));
-           if(check.exitCode!==0)throw Error(check.stderr);
-          
-           const info=await vm.exec('/bin/sh',['-xc','d=/proc/sys/fs/binfmt_misc; grep binfmt /proc/filesystems; test -e $d/register || mount -t binfmt_misc binfmt_misc $d; ls -l $d; cat $d/status']);
-           console.log('fs',JSON.stringify(info));
-           const reg=await vm.exec('/tmp/x/bridge',['register',':sods:M:18:\\x3e\\x00::/tmp/x/bridge:']);
-           console.log('binfmt',JSON.stringify(reg));
-           const direct=reg.exitCode===0; if(direct)console.log('registration',JSON.stringify(await vm.exec('cat',['/proc/sys/fs/binfmt_misc/sods'])));
-           for(const [path,expected] of [['/usr/bin/true',target],['/tmp/x/ld',ld],['/tmp/x/libc',libc]]){
-             const r=await vm.exec('cat',[path],{encoding:'buffer'});
-             if(r.exitCode||r.stdout.length!==expected.length||!expected.every((x,i)=>x===r.stdout[i]))throw Error('guest input '+path);
+           const [wasm,image,meta,files,kw,bb]=await Promise.all(['compiler.wasm','vmlinux','0000','0001','kwarm','bbarm'].map(bytes));
+           const vm=await createKernel({memoryMiB:256,mounts:{'/mnt/bin':{kw,bb}}});
+           const prep=await vm.exec('/bin/sh',['-ec','cp /mnt/bin/kw /tmp/kw; cp /mnt/bin/bb /tmp/busybox; chmod +x /tmp/kw /tmp/busybox; /tmp/kw g 1; /tmp/busybox | head -1']);
+           console.log('prep',JSON.stringify(prep));if(prep.exitCode)throw Error(prep.stderr);
+           const sys=await startMachine(wasm,{image,rootfs:[meta,files],ramBytes:64*1048576,bootUnits:200_000_000n});
+           async function run(kind,op,n){
+             let cmd=typeof n==='string'?['/tmp/busybox','sh','-c','set -o pipefail; '+n,'/tmp/busybox']:['/tmp/kw',op,String(n)];
+             if(kind==='sods')cmd=cmd.map(s=>s.replace('/tmp/','/usr/bin/'));
+             const t=performance.now();
+             const res=kind==='sods'?await sys.runBatch(cmd,new Uint8Array(),30000000000n):await vm.exec(cmd[0],cmd.slice(1));
+             const ms=performance.now()-t;
+             const [code,out,err]=kind==='sods'?[res.exit,dec.decode(res.stdout),dec.decode(res.stderr)]:[res.exitCode,res.stdout,res.stderr];
+             if(code||err||(typeof n==='number'&&!out.endsWith('ok\n')))throw Error(JSON.stringify([code,out,err]));
+             return {ms,out};
            }
-           async function batch(n,run){
-            const m={rpc:0,requests:0,setup:0,wait:0,cpu:0};const before=start.cacheStats(),pids=new Set(),t=performance.now();
-            const sh=await vm.spawn('/bin/sh',['-c','i=0; while [ "$i" -lt '+n+' ]; do '+(direct?'':'/tmp/x/bridge ')+'/usr/bin/true || exit 111; i=$((i+1)); done'],{pty:false});
-            const tx=sh.stdin.getWriter(),reader=sh.stdout.getReader(),errors=new Response(sh.stderr).text();
-            let pending=new Uint8Array();
-            const rx=async len=>{
-              const out=new Uint8Array(len);
-              let p=0;
-              while(p<len){
-                if(!pending.length){const {value,done}=await reader.read();if(done)throw Error("EOF "+await errors+' '+JSON.stringify(await sh.ended));pending=value}
-                let count=Math.min(pending.length,len-p);
-                out.set(pending.subarray(0,count),p);pending=pending.subarray(count);p+=count;
-              }
-              return out;
-            };
-            for(let i=0;i<n;i++){
-              if(!run){pids.add(await drive(start,target,ld,libc,rx,tx,false,m));continue;}
-              const [pid,len]=new BigInt64Array((await rx(16)).buffer);
-              if(pid<=0n||len!==0n)throw Error('bridge pid');
-              pids.add(pid);
-              await run();
-              await tx.write(new Uint8Array(new BigInt64Array([231n,0n,0n,0n,0n,0n,0n]).buffer));
-            }
-            const status=await sh.ended,stderr=await errors;
-            const ms=performance.now()-t,after=start.cacheStats();
-            console.log('batch',JSON.stringify({n,direct,ms,m,status,pids:pids.size,stderr,instances:after.instances-before.instances,compiles:after.compilations-before.compilations}));
-            if(status.code!==0||pids.size!==n||stderr||after.instances-before.instances!==(run?0:n))throw Error('check failed');
-            return ms;
-           }
-           if(!direct)throw Error('binfmt required');
-           const [compiler,image,meta,files]=await Promise.all(['system.wasm','vmlinux','0000','0001'].map(bytes));
-           const paths=['linux-bash','linux-reset','binfmt-linux','binfmt-mapped'];
-           const systems={};
-           for(const path of paths.slice(0,3)){
-             const boot=performance.now();
-             systems[path]=await startMachine(compiler,{image,rootfs:[meta,files],ramBytes:32*1048576,bootUnits:200_000_000n});
-             console.log('boot',path,performance.now()-boot);
-           }
-           async function measure(path,n,round){
-            const sys=systems[path],stats=sys?sys.resources():start.cacheStats();
-            const t=performance.now();
-            let cpu=0,pages=0;
-            async function one(cmd,expected){
-              const tick=performance.now();
-              const r=await sys.runBatch(cmd,new Uint8Array(),2_000_000_000n);
-              cpu+=performance.now()-tick;
-              if(r.exit!==0||dec.decode(r.stdout)!==expected||r.stderr.length)throw Error('Linux exit '+r.exit+' '+dec.decode(r.stderr));
-              pages+=Number(r.restoredPages);
-            }
-            if(path==='linux-bash'){
-              await one(['bash','-c','for ((i=0;i<'+n+';i++));do /usr/bin/true || exit;done;echo ok'],'ok\n');
-            }else if(path==='linux-reset'){
-              for(let i=0;i<n;i++)await one(['/usr/bin/true'],'');
-            }else{
-              await batch(n,sys?()=>one(['/usr/bin/true'],''):null);
-            }
-            const ms=performance.now()-t;
-            const delta=Number((sys?sys.resources():start.cacheStats()).compilations-stats.compilations);
-            if(round>=0&&sys&&pages===0)throw Error('no restore');
-            console.log('sample',JSON.stringify({path,round,n,ms,cpu,pages,delta}));
-            return ms;
-           }
-           const times={};
-           for(const path of paths){times[path]=[];await measure(path,1,-1);}
-           for(let i=0;i<5;i++){
-             for(let j=0;j<paths.length;j++){
-               const path=paths[(i+j)%paths.length];
-               times[path].push(await measure(path,100,i));
+           const tasks={getppid:100000,read:100000,pipe:100000,fork:200,clock:100000,time:100000,int:50000000,mem:8,double:10000000,
+           ash:'i=0; while [ $i -lt 30000 ]; do i=$((i+1)); done; echo $i',
+           sort:'BB=$0; "$BB" seq 100000 | "$BB" sort -r >/dev/null',
+           gzip:'BB=$0; "$BB" seq 250000 | "$BB" gzip | "$BB" gunzip >/dev/null',
+           sha:'BB=$0; "$BB" head -c 8000000 /dev/zero | "$BB" sha256sum'};
+           for(const [op,n] of Object.entries(tasks)){
+             let out;
+             for(const kind of ['unkernel','sods']){
+               try{
+                 const times=[],base=[];
+                 for(let i=0;i<4;i++){
+                   let b=typeof n==='number'?(await run(kind,op,0)).ms:0;
+                   const r=await run(kind,op,n);
+                   if(out===undefined)out=r.out;
+                   if(r.out!==out)throw Error('output mismatch '+r.out+' vs '+out);
+                   if(i){times.push(r.ms);base.push(b);}
+                 }
+                 console.log('bench',JSON.stringify({kind,op,times,base,out}));
+               }catch(e){console.log('failure',kind,op,String(e));}
              }
            }
-           for(const path of paths)console.log('median',path,[...times[path]].sort((a,b)=>a-b)[2]);
-           for(const sys of Object.values(systems))sys.discard();
-          }
-          const enc=new TextEncoder(),dec=new TextDecoder();
-          function prepare(target,ld){
-           const memory=new WebAssembly.Memory({initial:1024}),u=new Uint8Array(memory.buffer),v=new DataView(memory.buffer);
-           const prot=new Uint8Array(u.length/4096),grants=new Map();
-           function protect(a,n,p){
-             if(a<4096||a+n>u.length||n<=0)throw Error('range '+[a,n,p]);
-             prot.fill(p,a>>>12,Math.ceil((a+n)/4096));
-             for(let i=a>>>12;i<Math.ceil((a+n)/4096);i++)grants.delete(i);
-             space.generation={};
-           }
-           const allowed=(a,n,m)=>{a=Number(a);n=Number(n);if(a<0||n<0||a+n>u.length)return false;
-             for(let i=a>>>12;i<Math.ceil((a+n)/4096);i++)if(!(prot[i]&m))return false;
-             return true};
-           const space={memory,generation:{},find(pc,g){
-            if(!space.appSeen&&Number(pc)===app.entry)space.appSeen=true;let k=Number(pc)>>>12;
-            if(g!==space.generation||!allowed(pc,1,4))return null;
-            if(!grants.has(k))grants.set(k,{window(gen,a,n){if(gen!==space.generation||!allowed(a,n,4))throw Error('RX');return u.subarray(Number(a),Number(a)+n)}});
-            return grants.get(k);
-           },permits:(a,n,t)=>allowed(a,n,t==='read'?1:2),beginRead:(a,n)=>allowed(a,n,1),beginWrite:(a,n)=>allowed(a,n,2)};
-           function elf(data,base){
-             const dv=new DataView(data.buffer,data.byteOffset,data.byteLength),q=i=>Number(dv.getBigUint64(i,true)),w=i=>dv.getUint16(i,true);
-             if(w(18)!==62||w(16)!==3)throw Error('ELF');
-             for(let i=0;i<w(56);i++){
-              let j=q(32)+i*w(54);
-              if(dv.getUint32(j,true)!==1)continue;
-              let flags=dv.getUint32(j+4,true),a=base+q(j+16),off=q(j+8);
-              u.set(data.subarray(off,off+q(j+32)),a);
-              protect(a,q(j+40),((flags&4)>>2)|(flags&2)|((flags&1)<<2));
-             }
-             return {entry:base+q(24),ph:base+q(32),size:w(54),num:w(56)};
-           }
-           const app=elf(target,0x400000),loader=elf(ld,0x1000000);
-           let sp=u.length-4096;
-           protect(sp-1048576,1048576,3);
-           function push(data){sp-=data.length;u.set(data,sp);return sp;}
-           const arg=push(enc.encode('/usr/bin/true\0')),random=push(crypto.getRandomValues(new Uint8Array(16)));
-           const words=[1,arg,0,0,3,app.ph,4,app.size,5,app.num,6,4096,7,0x1000000,8,0,9,app.entry,11,0,12,0,13,0,14,0,17,100,23,0,25,random,31,arg,0,0];
-           sp=(sp-words.length*8)&~15;
-           words.forEach((x,i)=>v.setBigUint64(sp+8*i,BigInt(x),true));
-           return {space,u,protect,init:{entry:BigInt(loader.entry),stack:BigInt(sp),budget:1000000}};
-          }
-          async function drive(start,target,ld,libc,rx,tx,verbose,m){
-           const t0=performance.now();
-           const {space,init,u,protect}=prepare(target,ld);
-           const rpc=async (...arr)=>{
-            const t=performance.now();const header=new BigInt64Array(7);
-            header.set(arr.map(BigInt));await tx.write(new Uint8Array(header.buffer));
-            const pair=await response();m.rpc+=performance.now()-t; m.requests++;return pair;
-           };
-           async function response(){
-            const [r,n]=new BigInt64Array((await rx(16)).buffer);
-            return [Number(r),n?await rx(Number(n)):null];
-           }
-           m.setup+=performance.now()-t0; const tw=performance.now();const [pid]=await response();m.wait+=performance.now()-tw;
-           if(pid<=0)throw Error('pid');
-           let brk=0x800000,base=0x2000000;
-           let mark=performance.now(),s=start(space,init),steps=0; m.cpu+=performance.now()-mark;
-           const str=a=>dec.decode(u.subarray(a,u.indexOf(0,a)));
-           for(;;){
-            if(++steps>10000)throw Error('step limit');
-            if(s.kind==='need-code'||s.kind==='timeslice'){mark=performance.now();s=await s.resume();m.cpu+=performance.now()-mark;continue}
-            if(s.kind!=='syscall')throw Error(s.kind);
-            let op=Number(s.number),[a,b,c,d,e,f]=s.args.map(x=>Number(BigInt.asIntN(64,x))),r,data,change;
-            if(verbose)console.log('sys',op,a,b,c,d,e,f,op===257?str(b):'');
-            switch(op){
-             case 231:case 60:
-              if(a!==0)throw Error('exit '+a);
-              if(!space.appSeen)throw Error('true entry not seen');s.exit(a);
-              const h=new BigInt64Array(7);h[0]=BigInt(op);await tx.write(new Uint8Array(h.buffer));return pid;
-             case 12: if(a>brk&&a<0xc00000){protect(brk,a-brk,3);brk=a} r=brk;break;
-             case 21:r=-2;break;
-             case 257:
-              if(!['/lib/x86_64-linux-gnu/libc.so.6','/usr/lib/x86_64-linux-gnu/libc.so.6','/lib64/libc.so.6','/lib/libc.so.6'].includes(str(b)))r=-2;
-              else [r]=await rpc(op);
-              break;
-             case 262:case 5:
-              if(op===262&&str(b)!==''){r=-2;break}
-              [r,data]=await rpc(op,a);if(data)u.set(data,op===262?c:b);break;
-             case 0:case 17: [r,data]=await rpc(op,a,b,c,d);if(data)u.set(data,b);break;
-             case 3:[r]=await rpc(op,a);break;
-             case 9:{
-              if(!(d&16)){a=base;base+=(b+4095)&~4095}
-              [r]=await rpc(9,a,b,c,d,e,f);
-              if(r!==a)throw Error('mmap '+r);
-              const len=(b+4095)&~4095;
-              u.fill(0,a,a+len);
-              if(!(d&32))u.set(libc.subarray(f,f+len),a);
-              protect(a,len,c);break;}
-             case 10:case 11:
-              if(a>=0x2000000)[r]=await rpc(op,a,b,c);else r=0;
-              if(!r)protect(a,b,op===10?c:0);break;
-             case 158:if(a!==0x1002)throw Error('arch_prctl');change={fsBase:BigInt(b)};r=0;break;
-             case 218:r=pid;break;
-             case 273:case 334:r=-38;break;
-             case 302:[r,data]=await rpc(op,a,b);if(data)u.set(data,d);break;
-             case 318:[r,data]=await rpc(op,b);if(data)u.set(data,a);break;
-             case 20:throw Error('writev '+dec.decode(u.subarray(Number(new DataView(u.buffer).getBigUint64(b,true)),Number(new DataView(u.buffer).getBigUint64(b,true))+80)));
-             default:throw Error('unexpected syscall '+op);
-            }
-            mark=performance.now();s=s.resume(BigInt(r),change);m.cpu+=performance.now()-mark;
-           }
+           sys.discard();
           }
           JS
           cat > bridge.c <<'C'
-          #define _GNU_SOURCE
+          // SPDX-License-Identifier: GPL-2.0-or-later
+          // Adapted from pithings/unkernel guest/src/test/kwbench.c
+          // Copyright (C) 2026 Pooya Parsa <pooya@pi0.io>
+          // One workload per invocation. Host-side elapsed time, explicit output checks.
+          #include <sys/wait.h>
           #include <unistd.h>
-          #include <sys/mman.h>
-          #include <sys/stat.h>
-          #include <sys/resource.h>
-          #include <sys/random.h>
-          #include <stdint.h>
           #include <fcntl.h>
-          #include <errno.h>
-          #include <string.h>
-          #include <stdlib.h>
           #include <stdio.h>
-          static void io(int fd,void *p,size_t n){
-           while(n){ssize_t r=fd?write(fd,p,n):read(fd,p,n);if(r<1)_exit(115);p=(char*)p+r;n-=r;}
-          }
-          static void reply(long v,void *data,long n){
-           long h[]={v,n};io(1,h,16);if(n)io(1,data,n);
-          }
-          static char buf[65536];
+          #include <stdlib.h>
+          #include <time.h>
+          #include <stdint.h>
+          #include <math.h>
+          #define OK(x) do{if(!(x))return 77;}while(0)
           int main(int argc,char **argv){
-           if(argc==3 && !strcmp(argv[1],"register")){
-            int fd=open("/proc/sys/fs/binfmt_misc/register",O_WRONLY);
-            if(fd<0){perror("open binfmt");return 98;}
-            int n=write(fd,argv[2],strlen(argv[2]));if(n<0){perror("register");return 99;}
-            fprintf(stderr,"registered %d bytes\\n",n);close(fd);return 0;
+           OK(argc==3);
+           unsigned long n=strtoul(argv[2],0,10),acc=1;
+           int p[2],fd;
+           char buf[64]={0};
+           struct timespec ts;
+           switch(argv[1][0]){
+           case 'i':
+            for(unsigned long i=0;i<n;i++)acc=acc*6364136223846793005UL+i;
+            printf("%lu\n",acc);break;
+           case 'm':{
+            unsigned long *v=calloc(1<<20,sizeof(long));OK(v);
+            for(unsigned long r=0;r<n;r++)for(unsigned long i=0;i<(1<<20);i++)v[i]+=i^r;
+            for(unsigned long i=0;i<(1<<20);i++)acc+=v[i];
+            printf("%lu\n",acc);break;}
+           case 'd':{
+            volatile double seed=1.0;
+            double a=seed,s=0;
+            for(unsigned long i=0;i<n;i++){a=a*1.0000001+1e-9;s+=__builtin_sqrt(a)/(a+1.0);}
+            printf("%lu\n",(unsigned long)s);break;}
+           case 'g':for(unsigned long i=0;i<n;i++)OK(getppid()>0);break;
+           case 'r':fd=open("/dev/zero",O_RDONLY);OK(fd>=0);for(unsigned long i=0;i<n;i++)OK(read(fd,buf,64)==64);break;
+           case 'p':OK(!pipe(p));for(unsigned long i=0;i<n;i++){OK(write(p[1],buf,1)==1);OK(read(p[0],buf,1)==1);}break;
+           case 'c':case 't':for(unsigned long i=0;i<n;i++)OK(!clock_gettime(argv[1][0]=='c'?CLOCK_MONOTONIC:CLOCK_REALTIME,&ts));break;
+           case 'f':for(unsigned long i=0;i<n;i++){int st;pid_t id=fork();if(!id)_exit(0);OK(id>0&&waitpid(id,&st,0)==id&&st==0);}break;
+           default:return 88;
            }
-           if(argc!=2)return 90;
-           int app=open(argv[1],O_RDONLY),ld=open("/tmp/x/ld",O_RDONLY);
-           if(app<0||ld<0)return 91;
-           unsigned char hdr[64];
-           if(read(app,hdr,64)!=64||hdr[18]!=62||read(ld,hdr,64)!=64||hdr[18]!=62)return 92;
-           close(app);close(ld);
-           reply(getpid(),0,0);
-           for(;;){
-            long h[7],r=-1,n=0;io(0,h,sizeof h);
-            long op=h[0],a=h[1],b=h[2],c=h[3],d=h[4],e=h[5],f=h[6];
-            errno=0;
-            switch(op){
-             case 257: r=open("/tmp/x/libc",O_RDONLY|O_CLOEXEC);break;
-             case 3:r=close(a);break;
-             case 0:case 17:
-              if(c<0||c>sizeof buf)return 93;
-              r=op?pread(a,buf,c,d):read(a,buf,c);if(r>0)n=r;break;
-             case 262:case 5:{
-              struct stat s; r=fstat(a,&s);
-              if(!r){long fields[18]={s.st_dev,s.st_ino,s.st_nlink,s.st_mode|((long)s.st_uid<<32),s.st_gid,s.st_rdev,s.st_size,s.st_blksize,s.st_blocks,s.st_atim.tv_sec,s.st_atim.tv_nsec,s.st_mtim.tv_sec,s.st_mtim.tv_nsec,s.st_ctim.tv_sec,s.st_ctim.tv_nsec};
-                n=sizeof fields;memcpy(buf,fields,n);}
-              break;}
-             case 9:
-              if(a<0x2000000||b<=0||b>0x800000||a+b>0x3800000)return 94;
-              r=(long)mmap((void*)a,b,c,d|MAP_FIXED,e,f);break;
-             case 10:case 11:if(a<0x2000000||a+b>0x3800000)return 95;
-              r=op==10?mprotect((void*)a,b,c):munmap((void*)a,b);break;
-             case 318:if(a<0||a>256)return 96;r=getrandom(buf,a,0);if(r>0)n=r;break;
-             case 302:r=getrlimit(b,(void*)buf);if(!r)n=16;break;
-             case 231:case 60:return a;
-             default:return 97;
-            }
-            reply(r==-1?-errno:r,buf,n);
-           }
+           puts("ok");return 0;
           }
           C
           cat > run.mjs <<'JS'
@@ -346,17 +145,21 @@ jobs:
             page.on('console',m=>console.log('WEB',m.text().slice(0,500)));
             page.on('pageerror',e=>console.log('WEB error',e.message));
             await page.goto('http://127.0.0.1:'+srv.address().port+'/');
-            await page.evaluate(()=>Promise.race([import('/probe.mjs').then(m=>m.main()),new Promise((_,r)=>setTimeout(()=>r(Error("timeout")),300000))]));
+            await page.evaluate(()=>Promise.race([import('/probe.mjs').then(m=>m.main()),new Promise((_,r)=>setTimeout(()=>r(Error("timeout")),1500000))]));
           } finally {await b.close();srv.close()}
           JS
           docker run --rm -v "$GITHUB_WORKSPACE/ricebox:/repo:ro" -v "$PWD:/bench" -w /bench debian:trixie bash -euxo pipefail -c '
+            dpkg --add-architecture arm64
             apt-get update -qq
             apt-get install -y --no-install-recommends chromium nodejs gcc-aarch64-linux-gnu libc6-dev-arm64-cross build-essential bc bison flex libssl-dev libelf-dev ca-certificates curl xz-utils erofs-utils python3 jq mawk kmod rsync cpio
-            aarch64-linux-gnu-gcc -O2 -static bridge.c -o bridge
-            cp -L /usr/bin/true target
-            cp -L /lib64/ld-linux-x86-64.so.2 ld
-            cp -L /lib/x86_64-linux-gnu/libc.so.6 libc
-            sha256sum target ld libc
+            gcc -static -O2 -ffp-contract=off -fno-math-errno bridge.c -o kw -lm
+            aarch64-linux-gnu-gcc -static -O2 -ffp-contract=off -fno-math-errno bridge.c -o kwarm -lm
+            apt-get download busybox-static:amd64 busybox-static:arm64
+            dpkg-deb -x *amd64.deb x64
+            dpkg-deb -x *arm64.deb arm
+            cp "$(find arm -name busybox -type f | head -1)" bbarm
+            cp "$(find x64 -name busybox -type f | head -1)" busybox
+            ./busybox | head -1 || true
             cd /tmp
             curl -fSL --retry 3 https://cdn.kernel.org/pub/linux/kernel/v6.x/linux-6.12.117.tar.xz -o linux.tar.xz
             curl -fSL --retry 3 https://cdn.kernel.org/pub/linux/kernel/v6.x/sha256sums.asc | grep " linux-6.12.117.tar.xz$" | sed "s/linux-6.12.117.tar.xz/linux.tar.xz/" | sha256sum -c -
@@ -366,9 +169,11 @@ jobs:
             cd /tmp
             bash /repo/sods/linux/debian.sh /tmp/images
             cd images
+            cp /bench/kw /bench/busybox base/usr/bin/
+            rm base.erofs
+            mkfs.erofs -b4096 -T0 -x-1 -E noinline_data --all-root -U00000000-0000-0000-0000-000000000000 base.erofs base
             python3 /repo/sods/linux/merge.py core base.erofs
             cd /bench
             cp /tmp/kernel/vmlinux /tmp/images/core/0000 /tmp/images/core/0001 .
-            cmp /tmp/images/base/usr/bin/true target
             node run.mjs
           '
