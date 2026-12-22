@@ -22,6 +22,9 @@ jobs:
           node -v
           rustup target add wasm32-unknown-unknown
           npm ci --prefix src/build/tools --ignore-scripts --include=optional --no-audit --no-fund
+          make compiler
+          mkdir "$RUNNER_TEMP/hybrid"
+          cp compiler.wasm "$RUNNER_TEMP/hybrid/system.wasm"
           python3 - <<'PY'
           from pathlib import Path
           p=Path("src/cpu/decode.rs")
@@ -48,7 +51,6 @@ jobs:
           p.write_text(s)
           PY
           make compiler
-          mkdir "$RUNNER_TEMP/hybrid"
           cd "$RUNNER_TEMP/hybrid"
           npm install --ignore-scripts --no-audit --no-fund playwright-core@1.56.1 unkernel@0.3.0-261211-8c60aa6
           npm ls unkernel
@@ -57,6 +59,7 @@ jobs:
           mkdir src
           cp "$GITHUB_WORKSPACE"/ricebox/sods/src/*.mjs src/
           cat > probe.mjs <<'JS'
+          import {startMachine} from '/src/index.mjs';
           import {createKernel} from '/node_modules/unkernel/dist/web.mjs';
           import {openMapped} from '/src/mapped.mjs';
           const bytes=async p=>new Uint8Array(await (await fetch('/'+p)).arrayBuffer());
@@ -79,7 +82,7 @@ jobs:
              const r=await vm.exec('cat',[path],{encoding:'buffer'});
              if(r.exitCode||r.stdout.length!==expected.length||!expected.every((x,i)=>x===r.stdout[i]))throw Error('guest input '+path);
            }
-           async function batch(n){
+           async function batch(n,run){
             const m={rpc:0,requests:0,setup:0,wait:0,cpu:0};const before=start.cacheStats(),pids=new Set(),t=performance.now();
             const sh=await vm.spawn('/bin/sh',['-c','i=0; while [ "$i" -lt '+n+' ]; do '+(direct?'':'/tmp/x/bridge ')+'/usr/bin/true || exit 111; i=$((i+1)); done'],{pty:false});
             const tx=sh.stdin.getWriter(),reader=sh.stdout.getReader(),errors=new Response(sh.stderr).text();
@@ -94,17 +97,63 @@ jobs:
               }
               return out;
             };
-            for(let i=0;i<n;i++)pids.add(await drive(start,target,ld,libc,rx,tx,n===1,m));
+            for(let i=0;i<n;i++){
+              if(!run){pids.add(await drive(start,target,ld,libc,rx,tx,false,m));continue;}
+              const [pid,len]=new BigInt64Array((await rx(16)).buffer);
+              if(pid<=0n||len!==0n)throw Error('bridge pid');
+              pids.add(pid);
+              await run();
+              await tx.write(new Uint8Array(new BigInt64Array([231n,0n,0n,0n,0n,0n,0n]).buffer));
+            }
             const status=await sh.ended,stderr=await errors;
             const ms=performance.now()-t,after=start.cacheStats();
             console.log('batch',JSON.stringify({n,direct,ms,m,status,pids:pids.size,stderr,instances:after.instances-before.instances,compiles:after.compilations-before.compilations}));
-            if(status.code!==0||pids.size!==n||stderr||after.instances-before.instances!==n)throw Error('check failed');
+            if(status.code!==0||pids.size!==n||stderr||after.instances-before.instances!==(run?0:n))throw Error('check failed');
             return ms;
            }
-           await batch(1);
-           const times=[];
-           for(let i=0;i<5;i++)times.push(await batch(100));
-           console.log('median',times.sort((a,b)=>a-b)[2]);
+           if(!direct)throw Error('binfmt required');
+           const [compiler,image,meta,files]=await Promise.all(['system.wasm','vmlinux','0000','0001'].map(bytes));
+           const paths=['linux-bash','linux-reset','binfmt-linux','binfmt-mapped'];
+           const systems={};
+           for(const path of paths.slice(0,3)){
+             const boot=performance.now();
+             systems[path]=await startMachine(compiler,{image,rootfs:[meta,files],ramBytes:32*1048576,bootUnits:200_000_000n});
+             console.log('boot',path,performance.now()-boot);
+           }
+           async function measure(path,n,round){
+            const sys=systems[path],stats=sys?sys.resources():start.cacheStats();
+            const t=performance.now();
+            let cpu=0,pages=0;
+            async function one(cmd,expected){
+              const tick=performance.now();
+              const r=await sys.runBatch(cmd,new Uint8Array(),2_000_000_000n);
+              cpu+=performance.now()-tick;
+              if(r.exit!==0||dec.decode(r.stdout)!==expected||r.stderr.length)throw Error('Linux exit '+r.exit+' '+dec.decode(r.stderr));
+              pages+=Number(r.restoredPages);
+            }
+            if(path==='linux-bash'){
+              await one(['bash','-c','for ((i=0;i<'+n+';i++));do /usr/bin/true || exit;done;echo ok'],'ok\n');
+            }else if(path==='linux-reset'){
+              for(let i=0;i<n;i++)await one(['/usr/bin/true'],'');
+            }else{
+              await batch(n,sys?()=>one(['/usr/bin/true'],''):null);
+            }
+            const ms=performance.now()-t;
+            const delta=Number((sys?sys.resources():start.cacheStats()).compilations-stats.compilations);
+            if(round>=0&&sys&&pages===0)throw Error('no restore');
+            console.log('sample',JSON.stringify({path,round,n,ms,cpu,pages,delta}));
+            return ms;
+           }
+           const times={};
+           for(const path of paths){times[path]=[];await measure(path,1,-1);}
+           for(let i=0;i<5;i++){
+             for(let j=0;j<paths.length;j++){
+               const path=paths[(i+j)%paths.length];
+               times[path].push(await measure(path,100,i));
+             }
+           }
+           for(const path of paths)console.log('median',path,[...times[path]].sort((a,b)=>a-b)[2]);
+           for(const sys of Object.values(systems))sys.discard();
           }
           const enc=new TextEncoder(),dec=new TextDecoder();
           function prepare(target,ld){
@@ -300,13 +349,26 @@ jobs:
             await page.evaluate(()=>Promise.race([import('/probe.mjs').then(m=>m.main()),new Promise((_,r)=>setTimeout(()=>r(Error("timeout")),300000))]));
           } finally {await b.close();srv.close()}
           JS
-          docker run --rm -v "$PWD:/bench" -w /bench debian:trixie bash -euxo pipefail -c '
+          docker run --rm -v "$GITHUB_WORKSPACE/ricebox:/repo:ro" -v "$PWD:/bench" -w /bench debian:trixie bash -euxo pipefail -c '
             apt-get update -qq
-            apt-get install -y --no-install-recommends chromium nodejs gcc-aarch64-linux-gnu libc6-dev-arm64-cross
+            apt-get install -y --no-install-recommends chromium nodejs gcc-aarch64-linux-gnu libc6-dev-arm64-cross build-essential bc bison flex libssl-dev libelf-dev ca-certificates curl xz-utils erofs-utils python3 jq mawk kmod rsync cpio
             aarch64-linux-gnu-gcc -O2 -static bridge.c -o bridge
             cp -L /usr/bin/true target
             cp -L /lib64/ld-linux-x86-64.so.2 ld
             cp -L /lib/x86_64-linux-gnu/libc.so.6 libc
             sha256sum target ld libc
+            cd /tmp
+            curl -fSL --retry 3 https://cdn.kernel.org/pub/linux/kernel/v6.x/linux-6.12.117.tar.xz -o linux.tar.xz
+            curl -fSL --retry 3 https://cdn.kernel.org/pub/linux/kernel/v6.x/sha256sums.asc | grep " linux-6.12.117.tar.xz$" | sed "s/linux-6.12.117.tar.xz/linux.tar.xz/" | sha256sum -c -
+            tar xf linux.tar.xz
+            cd linux-6.12.117
+            KBUILD_OUTPUT=/tmp/kernel JOBS=$(nproc) sh /repo/sods/linux/kernel.sh
+            cd /tmp
+            bash /repo/sods/linux/debian.sh /tmp/images
+            cd images
+            python3 /repo/sods/linux/merge.py core base.erofs
+            cd /bench
+            cp /tmp/kernel/vmlinux /tmp/images/core/0000 /tmp/images/core/0001 .
+            cmp /tmp/images/base/usr/bin/true target
             node run.mjs
           '
