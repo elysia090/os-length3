@@ -25,7 +25,7 @@ jobs:
           make compiler
           mkdir "$RUNNER_TEMP/hybrid"
           cd "$RUNNER_TEMP/hybrid"
-          npm install --ignore-scripts --no-audit --no-fund playwright-core@1.56.1 unkernel@latest
+          npm install --ignore-scripts --no-audit --no-fund playwright-core@1.56.1 unkernel@0.3.0-261211-8c60aa6
           npm ls unkernel
           ls node_modules/unkernel/dist
           cp "$GITHUB_WORKSPACE/ricebox/sods/compiler.wasm" .
@@ -39,12 +39,38 @@ jobs:
            const [wasm,target,ld,libc,bridge]=await Promise.all(['compiler.wasm','target','ld','libc','bridge'].map(bytes));
            const start=await openMapped(wasm);
            console.log('Sods ready');
-           try{const {space,init}=prepare(target,ld);let s=start(space,init);while(s.kind==='need-code')s=await s.resume(); console.log('first',s.kind,String(s.number));}catch(e){console.log('failure',String(e));}
            const vm=await createKernel({mounts:{'/mnt/bin':{target,ld,libc,bridge}}});
-           const check=await vm.exec('/bin/sh',['-c','set -ex; uname -a; ls -l /usr/bin/true; cat /proc/filesystems; mkdir -p /tmp/x; cp /mnt/bin/* /tmp/x; chmod +x /tmp/x/bridge; /tmp/x/bridge']);
+           const check=await vm.exec('/bin/sh',['-c','set -ex; uname -a; mkdir -p /tmp/x /usr/bin; cp /mnt/bin/* /tmp/x; chmod +x /tmp/x/bridge /tmp/x/target; rm -f /usr/bin/true; cp /tmp/x/target /usr/bin/true; ls -l /usr/bin/true']);
            console.log('setup',JSON.stringify(check).slice(0,450));
            console.log('setup tail',JSON.stringify(check).slice(-440));
            if(check.exitCode!==0)throw Error(check.stderr);
+          
+           async function batch(n){
+            const before=start.cacheStats(),pids=new Set(),t=performance.now();
+            const sh=await vm.spawn('/bin/sh',['-c','i=0; while [ "$i" -lt '+n+' ]; do /tmp/x/bridge /usr/bin/true || exit 111; i=$((i+1)); done'],{pty:false});
+            const tx=sh.stdin.getWriter(),reader=sh.stdout.getReader(),errors=new Response(sh.stderr).text();
+            let pending=new Uint8Array();
+            const rx=async len=>{
+              const out=new Uint8Array(len);
+              let p=0;
+              while(p<len){
+                if(!pending.length){const {value,done}=await reader.read();if(done)throw Error("EOF "+await errors+' '+JSON.stringify(await sh.ended));pending=value}
+                let count=Math.min(pending.length,len-p);
+                out.set(pending.subarray(0,count),p);pending=pending.subarray(count);p+=count;
+              }
+              return out;
+            };
+            for(let i=0;i<n;i++)pids.add(await drive(start,target,ld,libc,rx,tx,n===1));
+            const status=await sh.ended,stderr=await errors;
+            const ms=performance.now()-t,after=start.cacheStats();
+            console.log('batch',JSON.stringify({n,ms,status,pids:pids.size,stderr,instances:after.instances-before.instances,compiles:after.compilations-before.compilations}));
+            if(status.code!==0||pids.size!==n||stderr||after.instances-before.instances!==n)throw Error('check failed');
+            return ms;
+           }
+           await batch(1);
+           const times=[];
+           for(let i=0;i<3;i++)times.push(await batch(100));
+           console.log('median',times.sort((a,b)=>a-b)[1]);
           }
           const enc=new TextEncoder(),dec=new TextDecoder();
           function prepare(target,ld){
@@ -87,10 +113,123 @@ jobs:
            words.forEach((x,i)=>v.setBigUint64(sp+8*i,BigInt(x),true));
            return {space,u,protect,init:{entry:BigInt(loader.entry),stack:BigInt(sp),budget:1000000}};
           }
+          async function drive(start,target,ld,libc,rx,tx,verbose){
+           const {space,init,u,protect}=prepare(target,ld);
+           const rpc=async (...arr)=>{
+            const header=new BigInt64Array(7);
+            header.set(arr.map(BigInt));await tx.write(new Uint8Array(header.buffer));
+            return response();
+           };
+           async function response(){
+            const [r,n]=new BigInt64Array((await rx(16)).buffer);
+            return [Number(r),n?await rx(Number(n)):null];
+           }
+           const [pid]=await response();
+           if(pid<=0)throw Error('pid');
+           let brk=0x800000,base=0x2000000;
+           let s=start(space,init),steps=0;
+           const str=a=>dec.decode(u.subarray(a,u.indexOf(0,a)));
+           for(;;){
+            if(++steps>10000)throw Error('step limit');
+            if(s.kind==='need-code'||s.kind==='timeslice'){s=await s.resume();continue}
+            if(s.kind!=='syscall')throw Error(s.kind);
+            let op=Number(s.number),[a,b,c,d,e,f]=s.args.map(x=>Number(BigInt.asIntN(64,x))),r,data,change;
+            if(verbose)console.log('sys',op,a,b,c,d,e,f,op===257?str(b):'');
+            switch(op){
+             case 231:case 60:
+              if(a!==0)throw Error('exit '+a);
+              s.exit(a);
+              const h=new BigInt64Array(7);h[0]=BigInt(op);await tx.write(new Uint8Array(h.buffer));return pid;
+             case 12: if(a>brk&&a<0xc00000){protect(brk,a-brk,3);brk=a} r=brk;break;
+             case 21:r=-2;break;
+             case 257:
+              if(!['/lib/x86_64-linux-gnu/libc.so.6','/usr/lib/x86_64-linux-gnu/libc.so.6','/lib64/libc.so.6','/lib/libc.so.6'].includes(str(b)))r=-2;
+              else [r]=await rpc(op);
+              break;
+             case 262:case 5:
+              if(op===262&&str(b)!==''){r=-2;break}
+              [r,data]=await rpc(op,a);if(data)u.set(data,op===262?c:b);break;
+             case 0:case 17: [r,data]=await rpc(op,a,b,c,d);if(data)u.set(data,b);break;
+             case 3:[r]=await rpc(op,a);break;
+             case 9:{
+              if(!(d&16)){a=base;base+=(b+4095)&~4095}
+              [r]=await rpc(9,a,b,c,d,e,f);
+              if(r!==a)throw Error('mmap '+r);
+              const len=(b+4095)&~4095;
+              u.fill(0,a,a+len);
+              if(!(d&32))u.set(libc.subarray(f,f+len),a);
+              protect(a,len,c);break;}
+             case 10:case 11:
+              if(a>=0x2000000)[r]=await rpc(op,a,b,c);else r=0;
+              if(!r)protect(a,b,op===10?c:0);break;
+             case 158:if(a!==0x1002)throw Error('arch_prctl');change={fsBase:BigInt(b)};r=0;break;
+             case 218:r=pid;break;
+             case 273:case 334:r=-38;break;
+             case 302:[r,data]=await rpc(op,a,b);if(data)u.set(data,d);break;
+             case 318:[r,data]=await rpc(op,b);if(data)u.set(data,a);break;
+             case 20:throw Error('writev '+dec.decode(u.subarray(Number(new DataView(u.buffer).getBigUint64(b,true)),Number(new DataView(u.buffer).getBigUint64(b,true))+80)));
+             default:throw Error('unexpected syscall '+op);
+            }
+            s=s.resume(BigInt(r),change);
+           }
+          }
           JS
           cat > bridge.c <<'C'
+          #define _GNU_SOURCE
+          #include <unistd.h>
+          #include <sys/mman.h>
+          #include <sys/stat.h>
+          #include <sys/resource.h>
+          #include <sys/random.h>
+          #include <stdint.h>
+          #include <fcntl.h>
+          #include <errno.h>
+          #include <string.h>
+          #include <stdlib.h>
           #include <stdio.h>
-          int main(){puts("ready");return 0;}
+          static void io(int fd,void *p,size_t n){
+           while(n){ssize_t r=fd?write(fd,p,n):read(fd,p,n);if(r<1)_exit(115);p=(char*)p+r;n-=r;}
+          }
+          static void reply(long v,void *data,long n){
+           long h[]={v,n};io(1,h,16);if(n)io(1,data,n);
+          }
+          static char buf[65536];
+          int main(int argc,char **argv){
+           if(argc!=2)return 90;
+           int app=open(argv[1],O_RDONLY),ld=open("/tmp/x/ld",O_RDONLY);
+           if(app<0||ld<0)return 91;
+           unsigned char hdr[64];
+           if(read(app,hdr,64)!=64||hdr[18]!=62||read(ld,hdr,64)!=64||hdr[18]!=62)return 92;
+           close(app);close(ld);
+           reply(getpid(),0,0);
+           for(;;){
+            long h[7],r=-1,n=0;io(0,h,sizeof h);
+            long op=h[0],a=h[1],b=h[2],c=h[3],d=h[4],e=h[5],f=h[6];
+            errno=0;
+            switch(op){
+             case 257: r=open("/tmp/x/libc",O_RDONLY|O_CLOEXEC);break;
+             case 3:r=close(a);break;
+             case 0:case 17:
+              if(c<0||c>sizeof buf)return 93;
+              r=op?pread(a,buf,c,d):read(a,buf,c);if(r>0)n=r;break;
+             case 262:case 5:{
+              struct stat s; r=fstat(a,&s);
+              if(!r){long fields[18]={s.st_dev,s.st_ino,s.st_nlink,s.st_mode|((long)s.st_uid<<32),s.st_gid,s.st_rdev,s.st_size,s.st_blksize,s.st_blocks,s.st_atim.tv_sec,s.st_atim.tv_nsec,s.st_mtim.tv_sec,s.st_mtim.tv_nsec,s.st_ctim.tv_sec,s.st_ctim.tv_nsec};
+                n=sizeof fields;memcpy(buf,fields,n);}
+              break;}
+             case 9:
+              if(a<0x2000000||b<=0||b>0x800000||a+b>0x3800000)return 94;
+              r=(long)mmap((void*)a,b,c,d|MAP_FIXED,e,f);break;
+             case 10:case 11:if(a<0x2000000||a+b>0x3800000)return 95;
+              r=op==10?mprotect((void*)a,b,c):munmap((void*)a,b);break;
+             case 318:if(a<0||a>256)return 96;r=getrandom(buf,a,0);if(r>0)n=r;break;
+             case 302:r=getrlimit(b,(void*)buf);if(!r)n=16;break;
+             case 231:case 60:return a;
+             default:return 97;
+            }
+            reply(r==-1?-errno:r,buf,n);
+           }
+          }
           C
           cat > run.mjs <<'JS'
           import {chromium} from 'playwright-core';
@@ -100,7 +239,7 @@ jobs:
           const srv=createServer(async (req,res)=>{
             const p=req.url.split('?')[0];
             if(p==='/')return res.end('<!DOCTYPE html>');
-            if(!/^\/(?:src\/|node_modules\/unkernel\/dist\/)?[\w.-]+$/.test(p)||p.includes('..'))return res.writeHead(404).end();
+            if(!/^\/(?:src\/|node_modules\/unkernel\/dist\/(?:_chunks\/)?)?[\w.-]+$/.test(p)||p.includes('..'))return res.writeHead(404).end();
             try {
               const data=await readFile('.'+p);
               res.setHeader('Content-Type',p.endsWith('.mjs')?'text/javascript':p.endsWith('.wasm')?'application/wasm':'application/octet-stream');
@@ -113,6 +252,7 @@ jobs:
           try{
             console.log('Chromium',b.version());
             const page=await b.newPage();
+            page.on('response',r=>{if(!r.ok())console.log('WEB url',r.url())});
             page.on('console',m=>console.log('WEB',m.text().slice(0,500)));
             page.on('pageerror',e=>console.log('WEB error',e.message));
             await page.goto('http://127.0.0.1:'+srv.address().port+'/');
