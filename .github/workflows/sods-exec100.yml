@@ -70,9 +70,17 @@ jobs:
            console.log('setup tail',JSON.stringify(check).slice(-440));
            if(check.exitCode!==0)throw Error(check.stderr);
           
+           const magic=Array.from(target.subarray(0,20),b=>'\\x'+b.toString(16).padStart(2,'0')).join('');
+           const reg=await vm.exec('/bin/sh',['-ec','d=/proc/sys/fs/binfmt_misc; test -e $d/register || mount -t binfmt_misc binfmt_misc $d; printf "%s\\n" "$1" > $d/register; cat $d/sods','sh',':sods:M::'+magic+'::/tmp/x/bridge:']);
+           console.log('binfmt',JSON.stringify(reg));
+           if(reg.exitCode!==0)throw Error('binfmt unavailable');
+           for(const [path,expected] of [['/usr/bin/true',target],['/tmp/x/ld',ld],['/tmp/x/libc',libc]]){
+             const r=await vm.exec('/bin/cat',[path],{encoding:'buffer'});
+             if(r.exitCode||r.stdout.length!==expected.length||!expected.every((x,i)=>x===r.stdout[i]))throw Error('guest input '+path);
+           }
            async function batch(n){
-            const before=start.cacheStats(),pids=new Set(),t=performance.now();
-            const sh=await vm.spawn('/bin/sh',['-c','i=0; while [ "$i" -lt '+n+' ]; do /tmp/x/bridge /usr/bin/true || exit 111; i=$((i+1)); done'],{pty:false});
+            const m={rpc:0,requests:0,setup:0,wait:0,cpu:0};const before=start.cacheStats(),pids=new Set(),t=performance.now();
+            const sh=await vm.spawn('/bin/sh',['-c','i=0; while [ "$i" -lt '+n+' ]; do /usr/bin/true || exit 111; i=$((i+1)); done'],{pty:false});
             const tx=sh.stdin.getWriter(),reader=sh.stdout.getReader(),errors=new Response(sh.stderr).text();
             let pending=new Uint8Array();
             const rx=async len=>{
@@ -85,17 +93,17 @@ jobs:
               }
               return out;
             };
-            for(let i=0;i<n;i++)pids.add(await drive(start,target,ld,libc,rx,tx,n===1));
+            for(let i=0;i<n;i++)pids.add(await drive(start,target,ld,libc,rx,tx,n===1,m));
             const status=await sh.ended,stderr=await errors;
             const ms=performance.now()-t,after=start.cacheStats();
-            console.log('batch',JSON.stringify({n,ms,status,pids:pids.size,stderr,instances:after.instances-before.instances,compiles:after.compilations-before.compilations}));
+            console.log('batch',JSON.stringify({n,ms,m,status,pids:pids.size,stderr,instances:after.instances-before.instances,compiles:after.compilations-before.compilations}));
             if(status.code!==0||pids.size!==n||stderr||after.instances-before.instances!==n)throw Error('check failed');
             return ms;
            }
            await batch(1);
            const times=[];
-           for(let i=0;i<3;i++)times.push(await batch(100));
-           console.log('median',times.sort((a,b)=>a-b)[1]);
+           for(let i=0;i<5;i++)times.push(await batch(100));
+           console.log('median',times.sort((a,b)=>a-b)[2]);
           }
           const enc=new TextEncoder(),dec=new TextDecoder();
           function prepare(target,ld){
@@ -111,7 +119,7 @@ jobs:
              for(let i=a>>>12;i<Math.ceil((a+n)/4096);i++)if(!(prot[i]&m))return false;
              return true};
            const space={memory,generation:{},find(pc,g){
-            let k=Number(pc)>>>12;
+            if(Number(pc)===0x400000+Number(new DataView(target.buffer,target.byteOffset).getBigUint64(24,true)))space.appSeen=true;let k=Number(pc)>>>12;
             if(g!==space.generation||!allowed(pc,1,4))return null;
             if(!grants.has(k))grants.set(k,{window(gen,a,n){if(gen!==space.generation||!allowed(a,n,4))throw Error('RX');return u.subarray(Number(a),Number(a)+n)}});
             return grants.get(k);
@@ -138,32 +146,33 @@ jobs:
            words.forEach((x,i)=>v.setBigUint64(sp+8*i,BigInt(x),true));
            return {space,u,protect,init:{entry:BigInt(loader.entry),stack:BigInt(sp),budget:1000000}};
           }
-          async function drive(start,target,ld,libc,rx,tx,verbose){
+          async function drive(start,target,ld,libc,rx,tx,verbose,m){
+           const t0=performance.now();
            const {space,init,u,protect}=prepare(target,ld);
            const rpc=async (...arr)=>{
-            const header=new BigInt64Array(7);
+            const t=performance.now();const header=new BigInt64Array(7);
             header.set(arr.map(BigInt));await tx.write(new Uint8Array(header.buffer));
-            return response();
+            const pair=await response();m.rpc+=performance.now()-t; m.requests++;return pair;
            };
            async function response(){
             const [r,n]=new BigInt64Array((await rx(16)).buffer);
             return [Number(r),n?await rx(Number(n)):null];
            }
-           const [pid]=await response();
+           m.setup+=performance.now()-t0; const tw=performance.now();const [pid]=await response();m.wait+=performance.now()-tw;
            if(pid<=0)throw Error('pid');
            let brk=0x800000,base=0x2000000;
-           let s=start(space,init),steps=0;
+           let mark=performance.now(),s=start(space,init),steps=0; m.cpu+=performance.now()-mark;
            const str=a=>dec.decode(u.subarray(a,u.indexOf(0,a)));
            for(;;){
             if(++steps>10000)throw Error('step limit');
-            if(s.kind==='need-code'||s.kind==='timeslice'){s=await s.resume();continue}
+            if(s.kind==='need-code'||s.kind==='timeslice'){mark=performance.now();s=await s.resume();m.cpu+=performance.now()-mark;continue}
             if(s.kind!=='syscall')throw Error(s.kind);
             let op=Number(s.number),[a,b,c,d,e,f]=s.args.map(x=>Number(BigInt.asIntN(64,x))),r,data,change;
             if(verbose)console.log('sys',op,a,b,c,d,e,f,op===257?str(b):'');
             switch(op){
              case 231:case 60:
               if(a!==0)throw Error('exit '+a);
-              s.exit(a);
+              if(!space.appSeen)throw Error('true entry not seen');s.exit(a);
               const h=new BigInt64Array(7);h[0]=BigInt(op);await tx.write(new Uint8Array(h.buffer));return pid;
              case 12: if(a>brk&&a<0xc00000){protect(brk,a-brk,3);brk=a} r=brk;break;
              case 21:r=-2;break;
@@ -195,7 +204,7 @@ jobs:
              case 20:throw Error('writev '+dec.decode(u.subarray(Number(new DataView(u.buffer).getBigUint64(b,true)),Number(new DataView(u.buffer).getBigUint64(b,true))+80)));
              default:throw Error('unexpected syscall '+op);
             }
-            s=s.resume(BigInt(r),change);
+            mark=performance.now();s=s.resume(BigInt(r),change);m.cpu+=performance.now()-mark;
            }
           }
           JS
