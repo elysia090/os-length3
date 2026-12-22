@@ -1,3 +1,4 @@
+import {localModules} from "../../src/sdk/learning.ts";
 import type {Engine} from '../../src/sdk/engine.ts';
 import {imageLearning, learningStats} from './image-observations.ts';
 import {mockInstance} from './startup-observation.ts';
@@ -234,4 +235,72 @@ ptr: .quad 0`);
     for (const field of ['decoded','emitted','units','compiled'] as const)
       assert.equal(image.work[field], first[field], field);
   }
+});
+
+test('private code reuses exact bytes and still binds each current request separately', async t => {
+  // Use the real directory and JS compiler. Only the requesting CPU is scripted.
+  const memory = new WebAssembly.Memory({initial: 1});
+  const table = new WebAssembly.Table({element: 'anyfunc', initial: 1});
+  const code = Uint8Array.of(0,97,115,109,1,0,0,0, 1,5,1,96,0,1,127, 3,2,1,0,
+    7,7,1,3,114,117,110,0,0, 10,6,1,4,0,65,1,11);
+  let owner = 1n, request = 1n;
+  const replies: number[] = [];
+  const e = {
+    memory, __indirect_function_table: table, sods_clock() {},
+    sods_owner: () => owner, sods_loop_request: () => request, sods_loop_artifact: () => 0,
+    sods_loop_pointer: () => 8, sods_loop_length: () => code.length, sods_released_slot: () => -1,
+    sods_bind(id: bigint, slot: number) {
+      assert.equal(id, request);
+      replies.push(table.get(slot)());
+      return 1;
+    },
+    sods_discard() { owner++; }
+  };
+  mockInstance(t, (m, _imports, create) => m === module ? {exports: e} : create());
+  const engine = instantiate(module, () => assert.fail('no output'));
+  const write = () => new Uint8Array(memory.buffer, 8, code.length).set(code);
+  write();
+  const first = engine.compilePending();
+  memory.grow(1);
+  new Uint8Array(memory.buffer, 8, code.length).fill(0);
+  assert.deepEqual(replies, []);
+  assert.equal(await first, true);
+  write();
+  request++;
+  const stale = engine.compilePending();
+  request++;
+  assert.equal(await stale, false);
+  assert.equal(await engine.compilePending(), true);
+  assert.equal(engine.resources().compilations, 1);
+  assert.equal(engine.resources().loopSlots, 2);
+  code[code.length - 2] = 2; // same length, different output
+  write();
+  request++;
+  assert.equal(await engine.compilePending(), true);
+  assert.equal(engine.resources().compilations, 2);
+  const pending = engine.compilePending();
+  engine.discard();
+  assert.equal(await pending, false);
+  assert.deepEqual(replies, [1, 1, 2]);
+  assert.equal(engine.resources().loopSlots, 0);
+});
+
+test('a private directory evicts in insertion order and retries failed compilation', async () => {
+  const cache = localModules(module);
+  const bytes = (n: number) => Uint8Array.of(0,97,115,109,1,0,0,0, 0,3,0,n & 255,n >> 8);
+  let calls = 0;
+  const compile = async (source: Uint8Array<ArrayBuffer>) => {
+    calls++;
+    return new WebAssembly.Module(source);
+  };
+  const first = await cache(bytes(0), compile);
+  for (let n = 1; n < 512; n++) await cache(bytes(n), compile);
+  assert.equal(await cache(bytes(0), compile), first);
+  await cache(bytes(512), compile);
+  assert.equal(calls, 513);
+  assert.notEqual(await cache(bytes(0), compile), first);
+  assert.equal(calls, 514);
+  await assert.rejects(cache(bytes(513), async () => { throw new Error('producer failed'); }), /producer failed/);
+  assert.ok(await cache(bytes(513), compile));
+  assert.equal(calls, 515);
 });

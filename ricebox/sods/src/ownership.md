@@ -32,12 +32,31 @@ share 65,536 generation slots. One 16-byte placement stores the slot,
 generation, decoded rule ID and the exact slice of that slot. Starts at
 different offsets can overlap. Each retains its own rule and length.
 
+The instruction dictionary is a compressed radix tree. An edge borrows
+its bytes from an immutable rule and stores the end position. Imports
+and execution use the same search. The reader compares bytes in order,
+stopping on a terminal, a mismatch or the first unavailable byte.
+Matching L bytes through B forks takes O(L) byte work and O(B + 1)
+table probes including the root. L is at most 15.
+
+Only the root and real forks need a 256-way row (1 KiB each). A zero
+child means absent. A miss records the row, its selected byte and the
+length of the common prefix. After a successful decode, append a leaf
+and, for an interior mismatch, split one edge with one new row. Indices
+survive arena growth. This takes amortized O(1) index updates without
+moving siblings. A shorter local decode can supersede a longer imported
+hint. In that case retrace the bounded prefix to replace its endpoint.
+
 The decoder requests a prefix only when it needs the next byte. The
 default owner returns one byte. Ordinary RAM can grant the rest of the
 instruction buffer up to the end of that page, at most 15 bytes in all.
 Only bytes consumed by the decoder count towards `fetched` and enter
 the placement. A refill across a boundary has its own permission check
-and can fault at the first byte on the next page.
+and can fault at the first byte on the next page. Record a source and a
+start bit once per supplied prefix. A contiguous placement uses the
+first source and the exact consumed length. Only a split placement or
+an explicit request for the public byte array expands the offsets.
+Replaying a decoder prefix performs no additional fetch.
 
 The owner determines the unit of invalidation.
 
@@ -68,14 +87,22 @@ generation checks apply to both rings. Pinned cut leases stay outside both
 and cannot evict an instruction or occupy the last ordinary slot.
 
 A window holds the low 32 bits of addresses under one base. The first 16
-offsets fit inline. Further lookups split an offset into 10 directory bits,
-10 page bits and 12 bits within the leaf. Only visited directories and
-leaves are allocated. The current window and three recent
-ones each pair a placement table with a bounded control-flow graph.
+offsets fit inline. Further lookups split a byte offset into 10 directory
+bits, 14 leaf bits and 8 bits within a leaf. Each visited 4 MiB range
+has a directory of one-based leaf numbers. Zero means absent. Allocate
+256 entries per occupied range and pack 16 leaves in each storage block.
+The last block may have unused leaves. A lookup takes constant work.
+An insertion is amortized constant time, including storage vector growth.
+
+The current window and up to seven parked windows each pair a placement table
+with a bounded control-flow graph.
 The graph keeps two vectors indexed by start ID. One stores observation
-and dependency records. The other stores each PC, decoded rule and
-[scalar action](cpu/step.rs) together. An operand, fault or final PC
-can use the row already being executed. Replacing a placement rewrites
+and dependency records. The other stores the PC, length, flags and
+[scalar action](cpu/step.rs) together. A row holds a ready register
+operation, a resolved direct branch or the decoded instruction and
+its execution family. Each operand has one representation. The planner
+can recover the original displacement by subtracting the wrapping
+fallthrough PC from the branch target. Replacing a placement rewrites
 its row and cuts both adjacent links.
 
 On capacity pressure, the graph compacts these columns in place. Each
@@ -93,8 +120,10 @@ least 15C/16 new admissions precede the next capacity renewal. The two
 column allocations survive. This amortizes the work over admissions,
 without promising that every recurrent PC survives a capacity cycle.
 
-Look up a start once, first by the pending edge if its PC matches, then
-by the window's address index. Use that ID for both the rule and its placement handle.
+A pending edge for the current PC already records the result of looking
+up the start, including absence. Admission consumes that edge before any
+insertion. Renewal and window exit discard it. All other starts go through
+the address index. Use the resulting ID for both the rule and its placement handle.
 Refresh that handle with the memory owner before use. A retired handle
 or a changed mapping goes through ordinary resolution. Static restrictions
 apply to either result. Admission uses the same node ID and consumes the
@@ -106,8 +135,13 @@ The pending predecessor, stream, resume cursor and loop history end there.
 The next interval can reuse the empty profile buffer. Only the active
 window owns cumulative work and the list of slots to release. Restoring
 a window reuses the same entry checks as a local dispatch. Eviction
-returns every remaining slot once. A mode change releases every window
-and clears the decode dictionary. There are at most three parked windows.
+returns every remaining slot once. On a miss with all seven slots occupied,
+rank parked windows from oldest to newest, starting at zero. Evict the
+first one minimizing `(live bindings + 1) << rank`. This gives recently
+observed ranges time to earn their first binding and ages large ranges
+as they move toward the front. Publication and revocation maintain the
+counts. Eviction compares seven counters without scanning the graphs.
+A mode change releases every window and clears the decode dictionary.
 
 On a mapping epoch change, a fetch checks its physical frame, offset and
 source generation again. Guest RAM also updates the page-table accessed
@@ -133,7 +167,8 @@ live. The [scalar loop](execution/runtime/scalar.rs) abandons the rest of
 the slice on the first such change. Only system, host and string operations
 need the whole engine. They always end a slice.
 
-The graph assigns one bit to each observed fallthrough from ID i to i+1.
+The graph assigns one bit to an observed edge from ID i to i+1. Both a
+fallthrough and an arm of a forward direct branch can supply that edge.
 Only a successful transfer to a chainable start without a higher-priority
 entry can join this pair. Two disjoint masks encode the lifetime of a join.
 
@@ -150,6 +185,38 @@ closes the target and clears its incoming bit. The graph also cuts the
 incoming bit when a stream observation is pending. An unretained start
 is always admitted closed because an old binding can survive a rebuild.
 A closed target passes the ordinary entry check before joining.
+
+A grant can span multiple branches. At each interior branch the ordinary
+condition selects a PC. Only a match with the next row can continue.
+Each destination still pays for its actual arrival. On ordinary completion
+the initial unowned entry receives a unit for every four additional
+scalar instructions, up to 512 instructions per grant. A short plan
+waiting for a new edge still earns this work toward its doubled
+threshold. A real offer or an existing owner stops the extra credit.
+The engine computes it once from the remaining budget. Internal branches
+never redistribute the same work. A stream pays separately.
+An active entry proof, another arm or an entry due for review ends the
+slice on the branch. Forward transfers still update active loop exits.
+Backedges keep their normal observation and scheduling point.
+
+The [loop observer](execution/loop_observation/exits.rs) remembers each
+saved interval and its entry ticket. A streak survives if all subsequent
+destinations lie inside that interval. For the header, keep increasing
+pairs of endpoint and earliest surviving ticket. Use complemented values
+for the inclusive upper end. On crossing a boundary, binary search for
+the first failing bound and replace that suffix with one clipped bound.
+Round down to a registered endpoint. Future profiles have newer tickets,
+so no old exit can affect a new entry. Both tables take O(P) space for
+P saved profiles. A transfer within the common bounds and an explicit
+leave both take O(1). A partial exit and later membership test cost
+O(log(2+P)) regardless of how many streaks ended. Only entries predating
+the last restrictive transfer need a membership search.
+
+A grant of up to 512 rows needs at most nine 64-bit mask reads, including
+an unaligned first word. With a cut at a side exit it can stop earlier.
+The bound for K attempted scalar instructions in S such slices is O(K)
+for row execution plus O(S) bounded grant searches. A taken branch needs
+its condition even when no separate successor lookup is needed.
 
 A direct branch chooses an arm already tied to an immutable PC. A return
 or indirect branch compares its actual PC to the observed destination.
@@ -169,6 +236,16 @@ PC in the current plan before validating its permissions. An independently
 bound root takes priority. An authorized cursor retains its own operation
 ordinal and scope.
 
+For cyclic graphs, the [forward bound](../PROOF.md) covers any arm
+up to the next return or exit. Reserve as many paths as the current
+device budget covers. The return count and one signed layout correction
+are private to the generated function. Straight-line operations make no
+updates. On a fault, a clock observation or a transfer, recover the exact
+remaining credit. After a range transfer, retain the paths still covered by the new balance.
+A projection that prices its own complete laps keeps that authority.
+A reservation grants time only. Each actual memory effect retains its
+ordinary address, order, authorization and invalidation rules.
+
 The input PC is the actual destination. The displacement origin is
 the plan entry, supplied in LAST until the first instruction retires.
 A grant cut or failed guard materializes the exact retired prefix,
@@ -179,7 +256,16 @@ last paid edge before returning to dispatch. A refusal spends nothing.
 An interrupt boundary, an explicit handoff, a window change or a fault
 ends the chain. Outstanding owner obligations prevent grouping.
 
-An observed plan may outlive its original mapping. Check its captured
+An active code window with bindings has 4,096 direct successor slots.
+The ordinary resolver and generated transfers use the same folded PC
+and compare all 64 bits on a hit. A collision costs a fresh lookup.
+The generated transfer also requires the current ticket before it can
+borrow a version pointer. Cached misses and selectors expire on binding.
+
+A graph observation may outlive its original mapping. When an open walk
+first reaches a new start on a different grant, probe its executable runs.
+If the probe fails, leave that edge as an exit to ordinary dispatch.
+The graph keeps the observation for a future walk. Check the plan's captured
 spans before offering it to the host and again when the asynchronous
 reply arrives. A revoked binding can earn one new attempt at a subsequent
 observed return. A failed compilation cannot repeatedly trigger that retry.
@@ -231,6 +317,24 @@ extent clears the slots. The cache holds frame and mapping IDs. Reads
 still see the latest bytes, and writes still notify executable aliases.
 
 The machine and the engine borrow [one physical store](memory/pages.rs).
+A first write commits one 64 KiB bank of sixteen frames. Unwritten
+banks read as zero. Pack the committed banks in arrival order inside
+stable spans. A bank maps directly to a span and its starting frame.
+The generated code continues to use the frame address. A sparse write
+therefore initializes at most fifteen unused frames, including padding
+in a short final bank. The physical limit and watches stay per frame.
+
+When the last span is full, reserve another eighth of the committed
+bank count, rounded up and capped at the remaining banks. Push only
+within reserved capacity. Published frame addresses never move, even
+when the vector of span headers grows. After B first writes to distinct
+banks, this needs O(log(B + 1)) backing allocations and O(1) indexing.
+Sharing Wasm memory makes this distinction observable. A memory growth
+can require updating every instance importing the memory.
+
+A transfer between different frames borrows distinct slices. An alias
+within one frame preserves the instruction's ordering on overlap.
+
 A word access compares the page, access class and mapping epoch in the
 same translation cache used for byte access and fetch. A miss calls the
 [owner's page walk](machine/memory.rs). Only a committed access fills
@@ -241,11 +345,22 @@ resolves both ends before writing either half. All RAM writes pass
 through the same per-page watch updates. External readers and address
 hooks keep their per-operand checks.
 
-Resident reads and permission probes visit each touched page once.
-A store validates the entire operand before committing the first part.
-The first two page descriptors fit inline. The index processes one
-interval per page, visiting overlapping watches in address order.
-A syscall that allows a partial copy still commits its accepted prefix.
+Resident permission checks query the maximal intervals for the requested
+bits. Reads and writes also require runs of consecutive frame and mapping
+identities. A run ends at the earliest of the original limit, a hole,
+an explicit page or the loss of a required bit. An unrelated permission
+change leaves the run intact. Every retired original page is a hole or has an explicit
+row. The occupied interval and the next explicit key therefore suffice
+even after an unrelated page changes. The first two run descriptors
+fit inline. A store validates every run before the first effect.
+
+Within a run the physical index seeks to the next watched frame.
+Advance the skipped byte epochs together. After a watch fires, seek
+again because its revocation can remove a later watch. Scalar probes
+retain their hash lookup. For W watched frames and k visited ones,
+this costs O((1+k) log(2+W)) for the ordered lookups plus revocations.
+The actual copy still costs linear byte traffic. A syscall allowing
+a partial copy commits only the accepted prefix.
 
 Moves and scalar integer arithmetic use the same operand reads and writes
 for register and memory destinations. Arithmetic computes the result and
@@ -287,13 +402,28 @@ ordinary access checks and deliver any fault.
 
 ## Committed word translations
 
-The [ordinary memory owner](memory/pages.rs) keeps 64 primary slots
-and 64 slots for displaced entries. During a synchronous generated call
-it can lend the primary table, page directory and live execution clock to the
-[emitted lookup](compiler/wasm/words.rs). A translation records the
-physical base, the exact access class, the full virtual page and the
-translation epoch. It never caches a loaded value. Only a committed
-walk installs it.
+The [ordinary memory owner](memory/pages.rs) keeps 1,024 primary and
+1,024 displaced 4 KiB translations, plus 64 translations of 2 MiB each.
+Together the three arrays occupy 49.5 KiB per paged owner on wasm32.
+A key includes the full virtual page, access class and translation epoch.
+Only a committed walk can establish a translation. A permission probe
+may use one but cannot fill the large table.
+
+A large leaf covers a 2 MiB slice when the entire aligned physical
+range is private RAM. A 1 GiB leaf can prove the same property for
+its current slice. The owner checks the upper bound before publishing
+and keeps image, I/O and sparse mappings on their ordinary checks.
+A large hit combines the aligned physical base with the low 21 virtual
+bits. This saves a walk without joining 512 small translations. Each
+4 KiB frame retains its own backing, snapshot and code watches.
+
+During a synchronous call the [emitted lookup](compiler/wasm/words.rs)
+can read the primary and large tables, the page directory and the execution
+clock. It checks the primary entry first. Both hits select the physical
+4 KiB frame. Cross-page operations still follow the owner's fault order.
+A page invalidation revokes the covering large translation for each
+access class. A watched page table write invalidates all affected slices
+through the shared epoch.
 
 A successful execute probe in [guest RAM](machine/memory.rs) watches
 every page-table entry in its translation. RAM can answer another probe
@@ -307,7 +437,7 @@ A primary collision preserves the evicted translation in a slot chosen
 using additional bits of the virtual page. On a secondary hit the owner
 promotes the same committed translation. A failed walk leaves both tables
 alone. A privilege or translation change makes both tables stale at once.
-Both lookups are bounded. A stride of 64 pages can make every primary
+Both lookups are bounded. A stride of 1,024 pages can make every primary
 access miss. If the displaced keys occupy distinct secondary slots,
 one epoch needs at most one successful committed walk per key, independent
 of the number of passes. Keys that collide in both tables can still
@@ -315,28 +445,57 @@ require a walk on every access.
 
 A lookup checks the current translation and execution epochs, page
 boundary and allocated backing. A write rejects a page with observed
-code. For a page with a table it checks the masks of the first and last
+code. For a page with live watches it checks the masks of the first and last
 eight-byte entries touched by this word. A word has at most eight bytes,
 so these two tests cover the entire write even when unaligned. Any
 nonzero mask returns control to the owner before a byte is written.
 
-Within one invocation a hit can authorize the entire page for that
-access class. Each class keeps a full virtual base and a Wasm address
-bias in locals. The unsigned difference from that base must be at most
-`PAGE - width`, including near the end of the 64-bit address space.
-The bias converts the low 32 bits to the backing address. A zero bias
-disables reuse, even for an identity mapping. A write to a page with a
-table can authorize only the tested word. It leaves no reusable write
-bias, even if both tested masks are clear.
+The page owner keeps two banks for reads and writes. Each bank has
+256 entries selected by the virtual page number modulo 256. Each
+16-byte entry holds the whole virtual page base and a 32-bit bias
+into the stable physical backing. The 8192 bytes of entries have two
+64-bit masks, one per bank. Each bit covers four entries. A successful
+whole-page refill marks its group. A hit reads no mask. Revocation visits
+only marked groups and resets the mask. A page invalidation may leave
+a conservative bit until the next revocation. An identity mapping may
+use zero bias. An empty slot uses
+page zero, except slot zero which uses page one. Neither empty tag
+can hit at its own slot, including near the 64-bit wrap boundary.
 
-A memory callback can install a table on a former data page, change a
-mapping or revoke executable code. Before any such callback the emitter
-either clears both biases or ensures the call exits the region. The next
-lookup reads the live descriptor and epochs again. A register-only
-operation cannot change this authority. Each read loads the current bytes,
-including stores through aliases since the previous read.
+The unsigned difference between the full effective address and the
+base must be at most `PAGE - width`. All reads load live bytes.
+A range and a scalar share this test. A watched destination permits
+only the exact scalar after checking both endpoint masks. Such a
+permission cannot replace a reusable page. A disabled view supplies
+empty tags and a zero cache pointer, which rejects every refill.
 
-* A memory ALU or bit update requires both the write and read slots to name
+The owner revokes both banks on a privilege change, translation flush,
+write to a watched entry or change of executable code. INVLPG clears
+only the matching page in the two banks. A new code watch or the first
+live table watch clears write grants before observation. Walking an
+observed code page also clears grants before changing accessed or dirty
+bits. A function return or a new budget alone preserves the grants.
+
+For each permission, the region can retain a pointer to one range of
+offsets from an unchanged register. Select the most frequently used
+eligible base for reads and for plain stores independently. A partial
+definition of a base excludes it. Include each access width in the
+exclusive end. The first actual use must authorize the whole range
+inside one backed page. A store additionally requires a reusable write
+bias. A page with live watches never supplies one, even if both ends of
+the range are unwatched. An unsuccessful probe delegates only the actual
+word at the original address. Read-modify-write operations retain both
+of their word checks. A callback that can change the mapping clears the
+local range pointers and any loop witness. Reads always load
+live bytes, so a store through an alias is visible immediately.
+
+Field reads in one funded block may share an ordinary word load
+when their union covers every byte, including out-of-order fields. A 32-bit or 64-bit LEA between fields can use an earlier result
+but must leave the address registers intact. Both the successful
+extraction and the individual fallback preserve program order. A
+failure at a later field includes the LEA in the completed prefix.
+
+* A memory ALU, shift or bit update requires both the write and read slots to name
   the same live bytes. Both checks finish before the load. The same
   arithmetic emitter handles register and memory destinations. The
   write and flag publication cannot fault after the checks.
@@ -362,6 +521,11 @@ Each physical page used as a page table gets 512 bytes of access masks,
 one per eight-byte entry. A committed walk marks the entries it used.
 An execute permission probe also marks its walk so a later remap can
 revoke the result, even if the probe set no guest accessed bits.
+The number of nonzero masks fits in the existing 16-byte Wasm page
+descriptor. Adding a second access class to one entry leaves this
+count unchanged. Clearing an already empty entry also leaves it
+unchanged. A recycled page with zero live masks can keep its allocation
+and regain ordinary write grants without scanning 512 entries.
 
 A store takes and clears the masks of precisely the entries it overlaps,
 including partial writes. Any watched entry expires the translation cache.

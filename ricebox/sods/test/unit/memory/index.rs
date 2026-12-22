@@ -288,3 +288,82 @@ fn epoch_owner_keeps_the_exact_runs_without_local_reverse_links() {
     assert!(ix.maps.is_empty());
     assert_eq!(ix.physical.shape(), (0, 0, 0, 0));
 }
+
+#[test]
+fn skipping_unwatched_frames_preserves_order_epoch_and_cross_page_revocations() {
+    for start in [0, 1, 4095] {
+        for pages in [1, 2, 7, 33, 1024] {
+            let mut fast = SpanIndex::new(32);
+            let mut exact = SpanIndex::new(32);
+            let byte = |frame, offset| ByteSource { frame, offset, mapping: frame };
+            let mut handles = Vec::new();
+            for (i, bytes) in [vec![byte(8, 0)], vec![byte(10, 4095), byte(11, 0)],
+                vec![byte(14, 0)], vec![byte(1032, 30)], vec![byte(64, 4095)]].iter().enumerate() {
+                let h = fast.insert(0x1000 * i as u64, i as u32, bytes).unwrap();
+                assert_eq!(exact.insert(0x1000 * i as u64, i as u32, bytes), Some(h));
+                handles.push(h);
+            }
+            fast.write_generation = u64::MAX - 8193;
+            exact.write_generation = fast.write_generation;
+            let len = PAGE * pages + 3;
+            fast.write_run(byte(8, start), len);
+            let mut left = len;
+            let mut offset = start;
+            let mut frame = 8;
+            while left > 0 {
+                let n = left.min(PAGE - usize::from(offset));
+                if !exact.advance_if_unwatched_frame(frame, n as u16) { exact.write(frame, offset, n); }
+                left -= n;
+                offset = 0;
+                frame += 1;
+            }
+            assert_eq!(fast.write_generation, exact.write_generation);
+            assert_eq!(fast.work(), exact.work());
+            assert_eq!(fast.free, exact.free);
+            for h in handles { assert_eq!(fast.get(h), exact.get(h)); }
+        }
+    }
+}
+
+#[test]
+fn remap_run_matches_individual_remaps_including_wrap_and_the_last_id() {
+    for count in [0u32, 1, 2, 5, 11, 20] {
+        let first = u32::MAX - 19;
+        let mut fast = SpanIndex::new(16);
+        let mut scalar = SpanIndex::new(16);
+        let byte = |mapping, offset| ByteSource { frame: 3, mapping, offset };
+        let mut handles = Vec::new();
+        for (i, bytes) in [vec![byte(first - 1, 0)], vec![byte(first, 1)],
+            vec![byte(first + 3, 4095), byte(first + 4, 0)], vec![byte(u32::MAX, 42)]]
+            .iter().enumerate() {
+            let handle = fast.insert(16 * i as u64, i as u32, bytes).unwrap();
+            assert_eq!(scalar.insert(16 * i as u64, i as u32, bytes), Some(handle));
+            handles.push(handle);
+        }
+        fast.write_generation = u64::MAX - 2;
+        scalar.write_generation = fast.write_generation;
+        fast.remap_run(first, count);
+        for i in 0..count { scalar.remap(first + i); }
+        assert_eq!(fast.write_generation, scalar.write_generation);
+        assert_eq!(fast.work(), scalar.work());
+        assert_eq!(fast.free, scalar.free);
+        assert_eq!(fast.maps, scalar.maps);
+        for h in handles { assert_eq!(fast.get(h), scalar.get(h)); }
+    }
+}
+
+#[test]
+fn image_observation_is_page_local_and_never_renews_a_grant() {
+    let mut ix = SpanIndex::with_watches(2, false);
+    let head = ix.place_image(0x4104, 0x9104, 5, 2, 7).unwrap();
+    let next = ix.on_page(head, 0x4106, 0x9106, 8, 4).unwrap();
+    let physical = ByteSource { frame: 9, offset: 0x106, mapping: 0 };
+    assert_eq!(ix.page_source(next, 0x4106), Some(physical));
+    assert_eq!(ix.page_source(next, 0x5106), None);
+    assert_eq!(ix.page_source(next, 0x4104), None);
+    assert!(!ix.fetched(next, 8, &Memory::default()));
+    assert!(ix.on_page(head, 0x4fff, 0x9fff, 9, 2).is_none());
+    assert!(ix.on_page(head, 0x4106, 0x8106, 9, 1).is_none());
+    ix.invalidate(head);
+    assert!(ix.page_source(next, 0x4106).is_none());
+}

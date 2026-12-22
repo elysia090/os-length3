@@ -181,3 +181,21 @@ fn grouped_aliases_match_staged_and_alternating_loads_in_both_directions() {
         }
     }
 }
+
+#[test]
+fn identical_committed_reads_include_the_stopping_pair_in_both_directions() {
+    let frame: Vec<_> = (0..PAGE).map(|i| (i * 13) as u8).collect();
+    for backward in [false, true] {
+        let start = if backward { PAGE - 4 } else { 0 };
+        let request = Transfer::new(Some(start as u64), Some((start + PAGE) as u64), 4, backward, 500);
+        for equal in [false, true] {
+            let result = request.until(0, equal).read(&frame, Some(&frame));
+            let count = if equal { 1 } else { 500 };
+            assert_eq!(result.count, count);
+            let step = 4 * (count - 1) as usize;
+            let at = if backward { start - step } else { start + step };
+            let last = u32::from_le_bytes(frame[at..at+4].try_into().unwrap());
+            assert_eq!((result.last, result.extra[0]), (u64::from(last), u64::from(last)));
+        }
+    }
+}

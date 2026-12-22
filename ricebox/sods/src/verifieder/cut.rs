@@ -170,31 +170,8 @@ impl CheckedCut {
     pub(crate) fn end(&self) -> u64 { self.meaning.exit() }
     pub(crate) fn contains_start(&self, pc: u64) -> bool { self.position(pc).is_some() }
 
-    /// First exact start shared with an ordinary uniform-stride run.
-    /// Intersect each relevant encoded run, not its individual operations.
-    pub(crate) fn first_on(&self, first: u64, last: u64, stride: u64) -> Option<u64> {
-        debug_assert!(first <= last && stride > 0);
-        let runs = &self.meaning.plan.steps;
-        let from = runs.partition_point(|run| run.pc <= first).saturating_sub(1);
-        for run in &runs[from..] {
-            let begin = run.pc;
-            if begin > last { break; }
-            let length = u64::from(run.length);
-            let end = run.end();
-            let min = first.max(begin);
-            let max = last.min(end - length);
-            if min > max { continue; }
-            let offset = (min - first) % stride;
-            let Some(mut pc) = min.checked_add(if offset == 0 { 0 } else { stride - offset }) else { continue };
-            // The congruence repeats within one instruction length.
-            for _ in 0..length {
-                if pc > max { break; }
-                if (pc - begin) % length == 0 { return Some(pc); }
-                let Some(next) = pc.checked_add(stride) else { break; };
-                pc = next;
-            }
-        }
-        None
+    pub(crate) fn starts(&self) -> impl Iterator<Item = (u64, u64, u32)> + '_ {
+        self.meaning.plan.steps.iter().map(|s| (s.pc, u64::from(s.length), s.count))
     }
 
     fn position(&self, pc: u64) -> Option<u32> {

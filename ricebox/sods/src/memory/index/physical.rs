@@ -5,7 +5,7 @@ use super::{
     InvalidationWork,
     arena::{Arena, Id, NONE},
 };
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) struct Interval {
@@ -93,27 +93,29 @@ enum WatchedFrames {
     #[default]
     Empty,
     One(u32, Box<Frame>),
-    Many(HashMap<u32, Box<Frame>>),
+    // Keep scalar probes constant on average. The ordered keys change
+    // only on first subscription or final removal of a physical frame.
+    Many(HashMap<u32, Box<Frame>>, BTreeSet<u32>),
 }
 impl WatchedFrames {
     fn get(&self, key: u32) -> Option<&Frame> {
         match self {
             Self::One(k, frame) if *k == key => Some(frame),
-            Self::Many(map) => map.get(&key).map(Box::as_ref),
+            Self::Many(map, _) => map.get(&key).map(Box::as_ref),
             _ => None,
         }
     }
     fn get_mut(&mut self, key: u32) -> Option<&mut Frame> {
         match self {
             Self::One(k, frame) if *k == key => Some(frame),
-            Self::Many(map) => map.get_mut(&key).map(Box::as_mut),
+            Self::Many(map, _) => map.get_mut(&key).map(Box::as_mut),
             _ => None,
         }
     }
     fn remove(&mut self, key: u32) {
         match self {
             Self::One(k, _) if *k == key => *self = Self::Empty,
-            Self::Many(map) => { map.remove(&key); }
+            Self::Many(map, keys) => { map.remove(&key); keys.remove(&key); }
             _ => {}
         }
     }
@@ -133,17 +135,20 @@ impl WatchedFrames {
             let Self::One(previous, frame) = std::mem::take(self) else { unreachable!() };
             let mut map = HashMap::with_capacity(2);
             map.insert(previous, frame);
-            *self = Self::Many(map);
+            *self = Self::Many(map, BTreeSet::from([previous]));
         }
-        let Self::Many(map) = self else { unreachable!() };
-        map.entry(key).or_insert_with(|| Box::new(Frame::new()))
+        let Self::Many(map, keys) = self else { unreachable!() };
+        map.entry(key).or_insert_with(|| {
+            keys.insert(key);
+            Box::new(Frame::new())
+        })
     }
     #[cfg(test)]
     fn shape(&self) -> (usize, u32) {
         match self {
             Self::Empty => (0, 0),
             Self::One(_, f) => (1, f.occupied.count_ones()),
-            Self::Many(map) => (map.len(), map.values().map(|f| f.occupied.count_ones()).sum()),
+            Self::Many(map, _) => (map.len(), map.values().map(|f| f.occupied.count_ones()).sum()),
         }
     }
 }
@@ -220,6 +225,14 @@ impl PhysicalIndex {
             if frame.occupied == 0 {
                 self.frames.remove(key);
             }
+        }
+    }
+
+    pub(super) fn next_watched(&self, frame: u32) -> Option<u32> {
+        match &self.frames {
+            WatchedFrames::Empty => None,
+            WatchedFrames::One(key, _) => (*key >= frame).then_some(*key),
+            WatchedFrames::Many(_, keys) => keys.range(frame..).next().copied(),
         }
     }
 

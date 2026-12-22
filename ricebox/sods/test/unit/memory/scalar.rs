@@ -218,7 +218,7 @@ fn a_multi_page_store_visits_once_per_page_and_checks_before_committing() {
     let mut pieces = Vec::new();
     let at = (PAGE - 1) as u64;
     let n = 2 * PAGE + 2;
-    m.visit_pages(at, n, WRITE, |s, offset, count| pieces.push((s.offset, offset, count))).unwrap();
+    m.visit_runs(at, n, WRITE, |s, offset, count| pieces.push((s.offset, offset, count))).unwrap();
     assert_eq!(pieces, [(4095, 0, 1), (0, 1, PAGE), (0, PAGE + 1, PAGE), (0, 2 * PAGE + 1, 1)]);
     let live = index.insert(at, 1, &[m.fetch(at).unwrap().1]).unwrap();
     let last = (3 * PAGE) as u64;
@@ -238,17 +238,17 @@ fn a_multi_page_store_visits_once_per_page_and_checks_before_committing() {
 
 #[test]
 fn strided_pages_do_one_walk_per_committed_key_and_epoch() {
-    use pages::{Page, PageWalk, Paged, SLOTS};
+    use pages::{Pages, PageWalk, Paged, SLOTS};
     struct Walk(Cell<usize>);
     impl PageWalk for Walk {
         fn resolve(
-            &self, _: &mut [Page], _: &ExecutionClock, va: u64, access: u8, _: bool,
-        ) -> Result<usize, Fault> {
+            &self, _: &mut Pages, _: &ExecutionClock, va: u64, access: u8, _: bool,
+        ) -> Result<(usize, bool), Fault> {
             self.0.set(self.0.get() + 1);
             if access == WRITE {
                 return Err(Fault { address: va, access, present: true });
             }
-            Ok((va as usize / SLOTS / PAGE) * PAGE + va as usize % PAGE)
+            Ok(((va as usize / SLOTS / PAGE) * PAGE + va as usize % PAGE, false))
         }
     }
 
@@ -274,4 +274,70 @@ fn strided_pages_do_one_walk_per_committed_key_and_epoch() {
         assert_eq!(space.translate(0, EXECUTE, true), Ok(0));
         assert_eq!(space.control.0.get(), count * 2 + 4);
     }
+}
+
+#[test]
+fn alternating_streams_keep_independent_permissions_until_their_page_is_revoked() {
+    use pages::{Pages, PageWalk, Paged};
+    struct Walk(Cell<usize>);
+    impl PageWalk for Walk {
+        fn resolve(
+            &self, _: &mut Pages, _: &ExecutionClock, va: u64, _: u8, _: bool,
+        ) -> Result<(usize, bool), Fault> {
+            self.0.set(self.0.get() + 1);
+            Ok((va as usize, false))
+        }
+    }
+
+    // Two 1 MiB streams, with the destination separated by 2 MiB.
+    let mut space = Paged::new(768 * PAGE, Walk(Cell::new(0)));
+    let pass = |space: &mut Paged<Walk>| {
+        for i in 0..256 {
+            for (page, access) in [(i, READ), (i + 512, WRITE)] {
+                let at = page * PAGE + 7;
+                assert_eq!(space.translate(at as u64, access, true), Ok(at));
+            }
+        }
+    };
+    pass(&mut space);
+    pass(&mut space);
+    assert_eq!(space.control.0.get(), 512);
+    let va = (9 * PAGE) as u64;
+    assert_eq!(space.cached_page(va, READ), Some(9));
+    assert_eq!(space.cached_page(va, WRITE), None);
+    assert_eq!(space.cached_page(va, EXECUTE), None);
+    space.invalidate_page(va + 31);
+    assert_eq!(space.cached_page(va, READ), None);
+    pass(&mut space);
+    assert_eq!(space.control.0.get(), 513);
+    space.select_privilege(true);
+    pass(&mut space);
+    assert_eq!(space.control.0.get(), 1025);
+}
+
+#[test]
+fn banked_ram_respects_frame_aliases_holes_and_the_short_last_bank() {
+    use pages::{Pages, PageWalk, Paged};
+    struct Identity;
+    impl PageWalk for Identity {
+        fn resolve(
+            &self, _: &mut Pages, _: &ExecutionClock, va: u64, _: u8, _: bool,
+        ) -> Result<(usize, bool), Fault> { Ok((va as usize, false)) }
+    }
+    let mut m = Paged::new(33 * PAGE, Identity);
+    assert_eq!(m.byte((33 * PAGE) as u64), None);
+    assert_eq!(m.byte((33 * PAGE - 1) as u64), Some(0));
+    m.put(15 * PAGE, &[1, 2, 3, 4]);
+    m.put(16 * PAGE - 1, &[5, 6]);
+    assert_eq!(m.read_word((16 * PAGE - 1) as u64, 2), Ok(0x0605));
+    for (from, to) in [(15, 14), (14, 16), (16, 32), (32, 32), (32, 0)] {
+        let request = Transfer::new(Some(0), Some(0), 1, false, 4);
+        assert_eq!(m.pages.transfer(request, to, Some(from)).count, 4);
+        assert_eq!(&m.pages.data(to)[..4], &[1, 2, 3, 4]);
+    }
+    let overlapping = Transfer::new(Some(0), Some(1), 1, false, 3);
+    m.pages.transfer(overlapping, 0, Some(0));
+    assert_eq!(&m.pages.data(0)[..4], &[1; 4]);
+    assert_eq!(&m.pages.data(1)[..4], &[0; 4]);
+    assert_eq!(m.byte((33 * PAGE) as u64), None);
 }

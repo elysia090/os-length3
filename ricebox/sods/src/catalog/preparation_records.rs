@@ -154,7 +154,7 @@ tagged!(Segment { 0 => Flat, 1 => Fs, 2 => Gs });
 tagged!(StringOp { 0 => Move, 1 => Store, 2 => Load, 3 => Compare, 4 => Scan });
 tagged!(VectorOp { 0 => Xor, 1 => And, 2 => AndNot, 3 => Or, 4 => UnpackLow(a:u8),
     5 => UnpackHigh(a:u8), 6 => Equal(a:u8), 7 => Greater(a:u8), 8 => Sub(a:u8), 9 => Add(a:u8),
-    10 => MinU8, 11 => MaxU8 });
+    10 => MinU8, 11 => MaxU8, 12 => PackUnsignedBytes, 13 => PackSignedBytes, 14 => PackSignedWords, 15 => MulUnsignedDwords });
 tagged!(Operand { 0 => Register(a:Register), 1 => Memory(a:Address), 2 => Immediate(a:u64) });
 tagged!(ExitKind { 0 => Cold, 1 => Handoff, 2 => SideEffect, 3 => ReadGuard, 4 => Budget });
 tagged!(Target { 0 => Inside(a:u32), 1 => Outside(a:Exit) });
@@ -217,6 +217,10 @@ impl Wire for Instruction {
             Self::StoreMxcsr(a) => fields!(67, a),
             Self::CompareDoubles(o, r, s) => fields!(70, o, r, s),
             Self::MaxDouble(r, s) => fields!(73, r, s),
+            Self::ShuffleMemory(l, d, a, c) => fields!(77, l, d, a, c),
+            Self::InsertWord(d, o, c) => fields!(78, d, o, c),
+            Self::MinDouble(r, s) => fields!(75, r, s),
+            Self::ScalarFloat(op, w, r, s) => fields!(76, op, w, r, s),
             Self::TruncateDouble(w, d, s) => fields!(74, w, d, s),
             Self::NormalScalarMath(m, r, s) => fields!(68, m, r, s),
             Self::Nop => fields!(0),
@@ -280,6 +284,10 @@ impl Wire for Instruction {
             67 => Self::StoreMxcsr(get!(Address)),
             70 => Self::CompareDoubles(get!(bool), get!(u8), get!(Operand)),
             73 => Self::MaxDouble(get!(u8), get!(Operand)),
+            77 => Self::ShuffleMemory(get!(u8), get!(u8), get!(Address), get!(u8)),
+            78 => Self::InsertWord(get!(u8), get!(Operand), get!(u8)),
+            75 => Self::MinDouble(get!(u8), get!(Operand)),
+            76 => Self::ScalarFloat(get!(u8), get!(Width), get!(u8), get!(Operand)),
             74 => Self::TruncateDouble(get!(Width), get!(Register), get!(Operand)),
             68 => Self::NormalScalarMath(get!(u8), get!(u8), get!(Operand)),
             0 => Self::Nop,
@@ -352,7 +360,15 @@ impl Wire for Instruction {
                     && !matches!(o, Operand::Immediate(_))
             }
             Self::CompareDoubles(_, r, o) => r < 16 && !matches!(o, Operand::Immediate(_)),
-            Self::MaxDouble(r, o) => r < 16 && !matches!(o, Operand::Immediate(_)),
+            Self::ShuffleMemory(l, d, ..) => l <= 2 && d < 16,
+            Self::InsertWord(d, o, c) => d < 16 && !matches!(o, Operand::Immediate(_)) && c < 8,
+            Self::ScalarFloat(op, w, r, o) => r < 16 && !matches!(o, Operand::Immediate(_))
+                && match op {
+                    0x2a | 0x2c | 0x5a | 0x10 | 0x11 => matches!(w, Width::Dword | Width::Qword),
+                    0x2e | 0x2f | 0x58 | 0x59 | 0x5c..=0x5f => w == Width::Dword,
+                    _ => false,
+                },
+            Self::MaxDouble(r, o) | Self::MinDouble(r, o) => r < 16 && !matches!(o, Operand::Immediate(_)),
             Self::TruncateDouble(w, d, o) => {
                 matches!(w, Width::Dword | Width::Qword)
                     && !d.high

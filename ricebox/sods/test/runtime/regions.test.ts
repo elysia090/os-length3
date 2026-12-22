@@ -47,7 +47,8 @@ syscall`);
   const generated = new WebAssembly.Module(r.pendingModule());
   assert.deepEqual(
       WebAssembly.Module.imports(generated),
-      [{module: 'engine', name: 'memory', kind: 'memory'}]);
+      [{module: 'engine', name: 'memory', kind: 'memory'},
+       {module: 'engine', name: 'effect', kind: 'function'}]);
   assert.equal(await r.compilePending(), true);
   const stop = r.run(100000);
   assert.equal(stop.code, 1);
@@ -404,7 +405,7 @@ ${report16}`);
   cpu.discard();
 });
 
-test('only a long open prefix warrants a new dispatch, before the same byte swap', async () => {
+test('only a long open prefix warrants a new dispatch, before the same direction flag operation', async () => {
   for (const length of [2, 128]) {
     const input = await assemble(`mov $7,%eax
 mov $9,%ebx
@@ -413,7 +414,7 @@ again:
 .rept ${length}
 add %ebx,%eax
 .endr
-bswap %eax
+cld
 dec %ecx
 jnz again
 xor %eax,%ebx
@@ -672,7 +673,18 @@ data: .quad 0xfedcba9876543211`);
   resident.discard();
 }
 
-for (const op of ['adcq $1,(%rdi)', 'xchg %rdx,(%rdi)', 'lock cmpxchg %rdx,(%rdi)', 'lock xadd %rdx,(%rdi)']) {
+test('register copies and memory shifts stay in one region with exact prefix flags', async () => {
+  await checkedIntegerLoop([
+    'movq %rax,%xmm0', 'movq %r11,%xmm1', 'punpcklqdq %xmm1,%xmm0',
+    'movdqa %xmm0,%xmm10', '.byte 0x66,0x45,0x0f,0x7f,0xd3', // MOVDQA store form, XMM10 to XMM11
+    'pxor %xmm10,%xmm10', 'movdqu %xmm11,%xmm11', 'pmovmskb %xmm11,%edx',
+    'xchg %al,%ah', 'xchg %esi,%edx', 'xchg %r8,%r11',
+    'rorb %cl,(%rdi)', 'adc %rdx,%rax', 'sarw $1,1(%rdi)', 'shrq %cl,(%rdi)',
+    'mov %rcx,(%rdi)', 'xor %rsi,%rax', 'dec %ecx', 'jnz again',
+  ]);
+});
+
+for (const op of ['sarw $1,(%rdi)', 'adcq $1,(%rdi)', 'xchg %rdx,(%rdi)', 'lock cmpxchg %rdx,(%rdi)', 'lock xadd %rdx,(%rdi)']) {
   test('a denied update preserves the last completed flags for ' + op, async () => {
     const input = await assemble(`mov $4096,%ecx
 lea data(%rip),%rdi
@@ -812,9 +824,11 @@ ret`);
   resident.discard();
 });
 
-test('a rewritten stack target leaves the observed loop at the actual return address', async () => {
-  const input = await assemble(`mov $5000,%ecx
+for (const entry of ['loop', 'body']) {
+  test('a rewritten stack target leaves at the actual return address from ' + entry, async () => {
+    const input = await assemble(`mov $5000,%ecx
 xor %ebx,%ebx
+${entry === 'loop' ? 'jmp loop' : ''}
 loop:
 call body
 back:
@@ -834,32 +848,36 @@ add %ecx,%ebx
 .endr
 out:
 ret`);
-  assert.equal(input.native.status, 37);
-  const out: Buffer[] = [];
-  const a = instantiate(module, (_, b) => {out.push(Buffer.from(b)); return b.length;});
-  const b = instantiate(module, (_, v) => v.length);
-  for (const cpu of [a, b]) {
-    cpu.load(input.bytes);
-    const stop = cpu.run(200000);
-    assert.equal(stop.code, 6);
-    assert.equal(stop.pc, input.symbols.get('body'));
-  }
-  assert(await a.compilePending());
-  const remaining = Number(a.register(1));
-  const count = 18 * (remaining - 1) + 15;
-  const stop = a.run(count);
-  const end = b.work().units + BigInt(count);
-  let slow = b.run(count);
-  while (slow.code === 6) slow = b.run(Number(end - b.work().units));
-  assert.deepEqual(stop, slow);
-  assert.equal(stop.pc, input.symbols.get('finish'));
-  assert.deepEqual(a.context(), b.context());
-  assert.equal(a.work().tier1Entries, 1n);
-  assert.equal(a.work().tier1Retired, BigInt(count));
-  assert.equal(a.run(200).exit, 37);
-  assert.deepEqual(Buffer.concat(out), input.native.stdout);
-  for (const cpu of [a,b]) cpu.discard();
-});
+    assert.equal(input.native.status, 37);
+    const out: Buffer[] = [];
+    const a = instantiate(module, (_, b) => {out.push(Buffer.from(b)); return b.length;});
+    const b = instantiate(module, (_, v) => v.length);
+    for (const cpu of [a, b]) {
+      cpu.load(input.bytes);
+      const stop = cpu.run(200000);
+      assert.equal(stop.code, 6);
+      assert.equal(stop.pc, input.symbols.get(entry));
+    }
+    assert(await a.compilePending());
+    const remaining = Number(a.register(1));
+    // A fallthrough reaches CALL without an entry visit. The callee
+    // earns dispatch first in that case, after CALL has already retired.
+    // Either way the last return skips DEC and JNZ.
+    const count = 18 * remaining - 2 - Number(entry === 'body');
+    const stop = a.run(count);
+    const end = b.work().units + BigInt(count);
+    let slow = b.run(count);
+    while (slow.code === 6) slow = b.run(Number(end - b.work().units));
+    assert.deepEqual(stop, slow);
+    assert.equal(stop.pc, input.symbols.get('finish'));
+    assert.deepEqual(a.context(), b.context());
+    assert.equal(a.work().tier1Entries, 1n);
+    assert.equal(a.work().tier1Retired, BigInt(count));
+    assert.equal(a.run(200).exit, 37);
+    assert.deepEqual(Buffer.concat(out), input.native.stdout);
+    for (const cpu of [a,b]) cpu.discard();
+  });
+}
 
 test('a generated divide faults before either output or the flags change', async () => {
   for (const [value, destination, div] of [[0, 'esi', 'divq %rsi'], [1, 'edx', 'divq %rsi'],
@@ -1007,11 +1025,11 @@ body: ret`);
   for (const cpu of [a,b]) cpu.discard();
 });
 
-test('a short direct transfer can hand off after graph renewal without copying the callee', async () => {
-  // Bind a three-instruction target, then fill one graph with fresh
-  // instructions. The second loop has only two new instructions before
-  // its direct jump lands at the still-live target.
-  const input = await assemble(`
+for (const filler of [0, 65536]) {
+  test(`an open target is shared after ${filler} fresh starts`, async () => {
+    // With or without graph renewal, the second loop has only two starts before
+    // its direct jump lands at the still-live target.
+    const input = await assemble(`
 mov $7,%eax
 xor %ebx,%ebx
 mov $8192,%ecx
@@ -1024,11 +1042,11 @@ inner:
 mov %rdi,(%rsp)
 ret
 first:
-bswap %eax
+cld
 dec %ecx
 jnz target
 
-.rept 65536
+.rept ${filler}
 nop
 .endr
 mov $8192,%ecx
@@ -1038,32 +1056,37 @@ prefix:
 inc %ebx
 jmp target
 second:
-bswap %eax
+cld
 dec %ecx
 jnz prefix
 done:
 ${report16}`);
-  assert.equal(input.native.status, 37);
-  const out: Buffer[] = [];
-  const cpu = instantiate(module, (_, b) => {out.push(Buffer.from(b)); return b.length;});
-  cpu.load(input.bytes);
-  const entries = [];
-  for (;;) {
-    const end = cpu.run(500000);
-    if (end.code !== 6) {
-      assert.equal(end.exit, 37);
-      break;
+    assert.equal(input.native.status, 37);
+    const out: Buffer[] = [];
+    const cpu = instantiate(module, (_, b) => {out.push(Buffer.from(b)); return b.length;});
+    cpu.load(input.bytes);
+    const entries = [];
+    let first = 0n;
+    for (;;) {
+      const end = cpu.run(500000);
+      if (end.code !== 6) {
+        assert.equal(end.exit, 37);
+        break;
+      }
+      entries.push(end.pc);
+      if (entries.length === 1) first = cpu.work().emittedInstructions;
+      else assert.equal(cpu.work().emittedInstructions - first, 2n);
+      assert(await cpu.compilePending());
     }
-    entries.push(end.pc);
-    assert(await cpu.compilePending());
-  }
-  assert.deepEqual(Buffer.concat(out), input.native.stdout);
-  assert.deepEqual(entries, ['target', 'prefix'].map(k => input.symbols.get(k)));
-  cpu.discard();
-});
+    assert.deepEqual(Buffer.concat(out), input.native.stdout);
+    assert.deepEqual(entries, ['target', 'prefix'].map(k => input.symbols.get(k)));
+    assert.equal(cpu.work().handoffs, 1n);
+    cpu.discard();
+  });
+}
 
 test('a short open prefix pays for dispatch only when it carries enough checked work', async () => {
-  // Both regions end at the same unsupported BSWAP. Two cheap comparisons
+  // Both regions end at the same unsupported CLD. Two cheap comparisons
   // around two loads should not fragment a loop. The call, store and
   // rewritten return each require a checked access.
   const reads = `mov (%rsp),%edx
@@ -1086,7 +1109,7 @@ jmp again
 again:
 ${body}
 next:
-bswap %eax
+cld
 dec %ecx
 jnz again
 xor %ebx,%ebx
@@ -1115,11 +1138,20 @@ ${report16}`);
 
 test('generated integer lanes agree at every cut for masked CL counts and partial registers', async () => {
   const body = ['add %rcx,%r8'];
+  // The sign bit moves in opposite directions for byte and wider lanes.
+  // Exercise overflow, carry-in and the preserved high bytes at each cut.
+  for (const [lane, shift] of [['%ah', 8], ['%ax', 16], ['%eax', 32], ['%rax', 64]] as const) {
+    const sign = 1n << BigInt(shift - 1);
+    body.push('movabs $' + (lane === '%ah' ? 0x80a5n : sign) + ',%rax',
+      'neg ' + lane, 'stc', 'sbb $0,' + lane, 'stc', 'adc $0,' + lane);
+  }
   for (const op of ['rol', 'ror', 'shl', 'shr', 'sar']) {
     for (const lane of ['%ah', '%ax', '%eax', '%rax']) {
       body.push('mov %r8,%rax', op + ' %cl,' + lane);
     }
   }
+  body.push('mov %r8,%rdx', 'shld %cl,%r8,%rdx', 'shrd %cl,%rdx,%rax',
+    'shrd %cl,%eax,%edx', 'shld %cl,%ecx,%eax', 'shrd $16,%dx,%ax');
   // The following full overwrite may cover the shift chain only if it
   // is actually funded. ADC and SETP observe two different status lanes.
   body.push('add %r8,%rax', 'inc %ah', 'mov %eax,%ebx', 'adc %ebx,%eax',
@@ -1262,5 +1294,63 @@ test('branch flags survive short grants, mixed consumers and signed or unsigned 
     } finally {
       for (const cpu of machines) cpu.discard();
     }
+  }
+});
+
+// Two loads can share a translation even when an intervening store
+// aliases one of them. Each load still sees the current bytes.
+test('a stable address shares no stale values or arithmetic flags across cuts', async () => {
+  await checkedIntegerLoop([
+    'add $1,%rax', 'movzbl 1(%rdi),%ebx', 'lea 7(%rbx),%esi', 'movzbl (%rdi),%edx',
+    'mov %rax,(%rdi)', 'mov (%rdi),%r8', 'xor %r8,%rsi', 'add %rdx,%rax',
+    'mov %esi,4(%rdi)', 'mov 4(%rdi),%ebx', 'sub $1,%ecx', 'jnz again',
+  ]);
+});
+
+test('a failed second byte retains the intervening LEA, previous flags and exact prefix', async () => {
+  const input = await assemble(`lea bytes(%rip),%rdi
+lea last(%rip),%r9
+mov $8000,%ecx
+mov $-1,%rax
+again:
+add $1,%rax
+movzbl (%rdi),%ebx
+lea 7(%rbx),%esi
+bad: movzbl 1(%rdi),%edx
+cmp $6000,%ecx
+cmove %r9,%rdi
+sub $1,%ecx
+jnz again
+${report16}
+.data
+.p2align 12
+bytes: .byte 5,6
+.skip 4093
+last: .byte 99`, false, false);
+  const [compiled, scalar] = [0, 1].map(() => instantiate(module, () => assert.fail()));
+  try {
+    for (const cpu of [compiled, scalar]) {
+      cpu.load(input.bytes);
+      assert.equal(cpu.run(100000).code, 6);
+    }
+    assert(await compiled.compilePending());
+    function advance(cpu: typeof compiled, grant: number) {
+      const end = cpu.work().units + BigInt(grant);
+      let stop = cpu.run(grant);
+      while (stop.code === 6) stop = cpu.run(Number(end - cpu.work().units));
+      return stop;
+    }
+    const stop = advance(compiled, 100000);
+    assert.deepEqual(stop, advance(scalar, 100000));
+    assert.equal(stop.code, 2);
+    assert.equal(stop.pc, input.symbols.get('bad'));
+    assert.equal(stop.fault, input.symbols.get('last')! + 1n);
+    assert.equal(compiled.register(6), 106n);
+    assert.deepEqual(compiled.context(), scalar.context());
+    assert.equal(compiled.work().retired, scalar.work().retired);
+    assert(compiled.work().tier1Retired > 1000n);
+  } finally {
+    compiled.discard();
+    scalar.discard();
   }
 });

@@ -356,3 +356,12 @@ fn ordered_comparison_and_max_match_native() {
         }
     }
 }
+
+#[test]
+fn single_precision_reports_only_actual_rounding_loss() {
+    for (a,b,flags) in [(2f32, -1f32, 0), (1., -1., 0), (1., 1e-30, 32), (1e-30, 1., 32)] {
+        let (value, _, csr) = single(0x58, a.to_bits(), b.to_bits().into(), 4, 0x1f80).unwrap();
+        assert_eq!(value, (a + b).to_bits());
+        assert_eq!(csr, 0x1f80 | flags);
+    }
+}

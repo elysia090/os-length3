@@ -628,7 +628,7 @@ fn a_forward_suffix_redispatches_before_wrapping_into_an_earlier_refusal() {
     let refusal = ordinary.pc(1);
     let mut registry = RegisterSpans::default();
     // Isolate the boundary invariant from the reason an owner recorded it.
-    registry.refused.insert(refusal, CutRefusal::Generation);
+    registry.refuse(refusal, CutRefusal::Generation, &memory, &mut SpanIndex::new(1));
     let mut hot = HotLoops::new(head, PAGE as u32);
     let mut cpu = Cpu { pc: ordinary.pc(2), ..Cpu::default() };
     cpu.registers[1] = 3;
@@ -652,12 +652,12 @@ fn resident_funding_checks_real_prefix_starts_not_nearby_bytes() {
     memory.address_range(BASE, PAGE as u64);
     let (prefix, _, _) = resident::Prefix::discover(&memory, BASE, false).unwrap();
     let mut spans = RegisterSpans::default();
-    spans.refused.insert(BASE + 4, CutRefusal::Bytes); // not a start of this prefix
-    spans.refused.insert(BASE + 6, CutRefusal::Bytes); // exact next authority
-    let grant = prefix.budget_before(BASE, 9, |first, last, step| spans.first_protected_on(first, last, step));
-    assert_eq!(grant, 2);
+    spans.refuse(BASE + 4, CutRefusal::Bytes, &memory, &mut index); // not a start of this prefix
+    spans.refuse(BASE + 6, CutRefusal::Bytes, &memory, &mut index); // exact next authority
     let mut cpu = Cpu { pc: BASE, ..Cpu::default() };
-    assert_eq!(prefix.run(&mut cpu, &memory, grant), Some(2));
+    assert_eq!(prefix.run_until(&mut cpu, &memory, 9, |first, last, step| {
+        spans.first_protected_on(first, last, step)
+    }), Some(2));
     assert_eq!(cpu.pc, BASE + 6);
     assert!(spans.protects(cpu.pc));
     assert_eq!(cpu.registers[0], 2);
@@ -688,7 +688,7 @@ fn variable_byte_lengths_keep_paid_prefixes_and_every_true_start() {
             for low in head - 1..=end {
                 for high in low..=end + 1 {
                     for stride in 1..=15 {
-                        assert_eq!(cut.first_on(low, high, stride), starts.iter().copied()
+                        assert_eq!(reached.first_protected_on(low, high, stride), starts.iter().copied()
                             .find(|&pc| low <= pc && pc <= high && (pc - low) % stride == 0));
                     }
                 }
@@ -745,4 +745,96 @@ fn a_missing_or_forged_run_never_subscribes_to_the_owner() {
         assert_eq!(index.live(), 0);
         assert!(matches!(table.at(head), Some(Reached::Refused(CutRefusal::Meaning))));
     }
+}
+
+#[test]
+fn protected_gaps_survive_alternating_resumes_but_never_a_new_directory_or_refusal() {
+    let (memory, mut index, span, _, _) = fixture();
+    let mut table = RegisterSpans::default();
+    let overlap = Overlap::default();
+    let mut inspected = 0;
+    let mut query = |t: &RegisterSpans| overlap.check(t.revision, || {
+        (0..4096).any(|i| {
+            inspected += 1;
+            t.protects(0x8000 + i)
+        })
+    });
+    table.refuse(ENTRY + 8, CutRefusal::Overlap, &memory, &mut index);
+    // The end at ordinal three covers every intervening ordinal.
+    assert_eq!(span.first_protected_from(&table, 2), Some(3));
+    assert_eq!(span.first_protected_from(&table, 0), Some(3));
+    for i in 0..10000 {
+        let at = i % 5;
+        assert_eq!(span.first_protected_from(&table, at), (at <= 3).then_some(3));
+        assert!(!query(&table));
+    }
+    assert_eq!(span.gaps.borrow().from.len(), 2);
+    table.refuse(ENTRY + 3, CutRefusal::Overlap, &memory, &mut index);
+    assert_eq!(span.first_protected_from(&table, 0), Some(1));
+    assert_eq!(span.first_protected_from(&table, 2), Some(3));
+    table.refuse(0x8002, CutRefusal::Overlap, &memory, &mut index);
+    for _ in 0..10000 { assert!(query(&table)); }
+    let mut other = RegisterSpans::default();
+    other.refuse(ENTRY + 10, CutRefusal::Overlap, &memory, &mut index);
+    assert_eq!(span.first_protected_from(&other, 0), Some(4));
+    assert!(!query(&other));
+    assert_eq!(inspected, 4096 + 3 + 4096);
+}
+
+#[test]
+fn mixed_width_residues_and_isolated_writers_restore_every_flag_cut() {
+    let cases: &[&[&[u8]]] = &[
+        // The last truncation can follow a projection or precede another one.
+        &[&[0x83,0xc0,3], &[0x83,0xc0,3], &[0x48,0x83,0xe0,0x1f],
+          &[0x48,0x83,0xe8,0x71], &[0x83,0xc0,1], &[0x48,0x83,0xc0,0xfb],
+          &[0x83,0xe8,2], &[0x48,0x83,0xc0,0x7e], &[0x83,0xe0,0x1f]],
+        // Three kinds of bit assignment, with an intervening flag consumer at a cut.
+        &[&[0x83,0xf0,0xff], &[0x83,0xf0,0xff], &[0x83,0xc8,0xf0],
+          &[0x48,0xff,0xc3], &[0x83,0xe0,0x33], &[0x83,0xf0,0x7e], &[0x83,0xf0,0x7e]],
+        &[&[0x48,0x11,0xc0], &[0x48,0x11,0xc0], &[0x48,0xff,0xc3], &[0x48,0xff,0xcb]],
+        &[&[0x83,0xd8,0xff], &[0x83,0xd8,0xff], &[0xff,0xc3], &[0xff,0xc3]],
+        &[&[0x48,0xff,0xc3], &[0x48,0xff,0xc3], &[0x48,0x11,0xf0], &[0x48,0xff,0xcb]],
+    ];
+    for &body in cases {
+        let (memory, span, end) = closed_payload(body, Width::Qword, true);
+        for seed in [0, 1, 0x8000_0000, 0xffff_fffe, 1 << 63, u64::MAX] {
+            for flags in [0x202, 0x203, 0x8d7] {
+                let mut start = Cpu { pc: span.head, flags, ..Cpu::default() };
+                start.registers[0] = seed;
+                start.registers[1] = 7;
+                start.registers[3] = !seed;
+                start.registers[6] = seed.rotate_left(13);
+                let mut expected = start.clone();
+                for n in 1..=span.plan.length * 7 {
+                    let last = expected.pc;
+                    assert_eq!(scalar_budget(&memory, &mut expected, end, 1), 1);
+                    let mut cpu = start.clone();
+                    assert_eq!(span.plan.prefix(&mut cpu, n), Some((n, last)), "body={body:x?} seed={seed:x} flags={flags:x} n={n}");
+                    assert_eq!(cpu, expected, "body={body:x?} seed={seed:x} flags={flags:x} n={n}");
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn residue_index_skips_off_phase_starts_without_expanding_long_runs() {
+    let mut index = Starts::default();
+    for i in 0..4096 { index.insert(2 * i + 1, 1, 1); }
+    assert_eq!(index.first_on(0, 8192, 2), None);
+    let base = u64::MAX - u64::from(u32::MAX - 1) * 13;
+    index.insert(base, 13, u32::MAX);
+    assert!(index.runs.len() <= 120);
+    for stride in 1..=15 {
+        for first in u64::MAX - 250..=u64::MAX {
+            let expected = (first..=u64::MAX).step_by(stride as usize).find(|pc| (pc - base) % 13 == 0);
+            assert_eq!(index.first_on(first, u64::MAX, stride), expected);
+        }
+    }
+    // A refused PC in the middle of an instruction must win before the
+    // next checked start, without shadowing an earlier start of the run.
+    index.insert(base + 1, 1, 1);
+    assert_eq!(index.first_on(base, base + 42, 1), Some(base));
+    assert_eq!(index.first_on(base + 1, base + 42, 1), Some(base + 1));
+    assert_eq!(index.first_on(base + 2, base + 42, 1), Some(base + 13));
 }

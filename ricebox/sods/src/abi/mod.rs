@@ -19,7 +19,7 @@ thread_local! {static CONTEXT:RefCell<Context>=RefCell::new(Context::default());
 #[unsafe(no_mangle)]
 pub extern "C" fn sods_input(length: u32) -> u32 {
     CONTEXT.with_borrow_mut(|c| {
-        if length > 64 * 1024 * 1024 {
+        if length > 128 * 1024 * 1024 {
             return 0;
         }
         c.input = vec![0; length as usize];
@@ -87,14 +87,14 @@ fn run(
         if cooperative && budget != 0 && e.work.units == 0 {
             e.select_root();
         }
-        let stop = e.run(budget, &mut Transport::new(cooperative, snapshot));
+        let stop = e.enter_guest(budget, &mut Transport::new(cooperative, snapshot)).err().unwrap_or(Stop::Budget);
         let code = match stop {
             Stop::Budget => 0,
             Stop::Halt => 13,
             Stop::Syscall => 10,
             Stop::Exit(_) => 1,
             Stop::Fault(_) => 2,
-            Stop::Unsupported => 3,
+            Stop::Unsupported | Stop::InvalidOpcode => 3,
             Stop::CutRefused(_) => 12,
             Stop::TooLong => 4,
             Stop::Capacity => 5,

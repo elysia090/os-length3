@@ -2,6 +2,7 @@
 //! latched even when masked. Only a committed interrupt gate consumes one.
 use crate::runtime::Stop;
 
+#[derive(Clone)]
 pub(super) struct Pic {
     base: u8,
     mask: u8,

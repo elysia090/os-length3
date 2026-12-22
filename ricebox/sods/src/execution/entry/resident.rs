@@ -173,33 +173,16 @@ impl Prefix {
         u32::from(self.starts) + u32::from(self.terminal_width != 0)
     }
 
-    #[cfg(any(target_arch = "wasm32", test))]
-    pub(super) fn budget_before(
-        &self, pc: u64, budget: u32, mut starts: impl FnMut(u64, u64, u64) -> Option<u64>,
-    ) -> u32 {
-        if budget == 0 { return 0; }
-        let mut funded = 0;
-        for run in &self.runs {
-            if run.op.is_none() { break; }
-            let start = self.entry + u64::from(run.at);
-            let step = u64::from(run.width);
-            let last = start + step * u64::from(run.count - 1);
-            if pc > last { continue; }
-            let first = pc.max(start);
-            if (first - start) % step != 0 { return 0; }
-            let n = ((last - first) / step + 1).min(u64::from(budget - funded)) as u32;
-            let last = first + u64::from(n - 1) * step;
-            if let Some(cut) = starts(first, last, step) {
-                return funded + ((cut - first) / step) as u32;
-            }
-            funded += n;
-            if funded == budget { break; }
-        }
-        funded
+    #[cfg(test)]
+    pub(super) fn run(&self, cpu: &mut Cpu, memory: &Memory, budget: u32) -> Option<u32> {
+        self.run_until(cpu, memory, budget, |_, _, _| None)
     }
 
     #[inline(never)]
-    pub(super) fn run(&self, cpu: &mut Cpu, memory: &Memory, budget: u32) -> Option<u32> {
+    pub(super) fn run_until(
+        &self, cpu: &mut Cpu, memory: &Memory, budget: u32,
+        mut boundary: impl FnMut(u64, u64, u64) -> Option<u64>,
+    ) -> Option<u32> {
         if budget == 0 || cpu.pc >= self.end || cpu.flags & (1 << 8) != 0 {
             return None;
         }
@@ -222,13 +205,21 @@ impl Prefix {
         let mut left = budget;
         for run in &self.runs[index..] {
             let Some(op) = run.op else { break; };
-            let count = (u32::from(run.count) - first_skip).min(left);
+            let mut count = (u32::from(run.count) - first_skip).min(left);
             let width = u64::from(run.width);
+            // Clip the actual run before its effect. No separate walk to
+            // price the prefix, and no lookahead beyond the funded starts.
+            let last = pc + width * u64::from(count - 1);
+            let stop = boundary(pc, last, width);
+            if let Some(at) = stop {
+                count = ((at - pc) / width) as u32;
+                if count == 0 { break; }
+            }
             let next = pc + width * u64::from(count);
             op.apply_run(cpu, next, count);
             pc = next;
             left -= count;
-            if left == 0 { break; }
+            if left == 0 || stop.is_some() { break; }
             first_skip = 0;
         }
         if budget == left { return None; }

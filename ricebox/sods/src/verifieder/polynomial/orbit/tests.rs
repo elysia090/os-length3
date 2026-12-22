@@ -467,6 +467,20 @@ fn a_projected_cycle_terminates_despite_full_width_hidden_drift() {
         let out = advance(&orbit, &state, u64::from(n));
         assert_eq!(out[0], 3u64.wrapping_pow(n).wrapping_mul(state[0]));
         assert_eq!(out[1], u64::from(n));
+        // A larger budget must not rediscover a proved observation cycle.
+        // The hidden word can keep changing. Offers must use the same proof.
+        state[1] = 71;
+        VISITS.set(0);
+        for budget in [n + 1, n - 1, u32::MAX] {
+            let mut buf = [0; forms::CAPACITY];
+            let x = orbit.pack(&state, &mut buf);
+            let grant = Grant { length: 1, start: 0, budget: budget.into() };
+            assert!(matches!(orbit.search(x, grant, false), Ok(Search::Known(None))));
+            assert_eq!(orbit.first(x, grant).unwrap(), None);
+        }
+        assert_eq!(VISITS.get(), 0);
+        state[0] = 0;
+        assert_eq!(query(&orbit, &state, 1, 0, n), Some(Event { lap: 0, position: 0 }));
     }
 }
 

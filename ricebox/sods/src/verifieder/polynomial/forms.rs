@@ -134,7 +134,6 @@ impl Form {
     pub(super) fn is_variable(&self, r: usize) -> bool {
         self.0.as_slice() == [(variable(r), 1)]
     }
-    #[cfg(test)]
     pub(super) fn value(&self, state: &[u64; 16]) -> u64 {
         self.0.iter().fold(0u64, |acc, (key, c)| acc.wrapping_add(c.wrapping_mul(value(key, state))))
     }

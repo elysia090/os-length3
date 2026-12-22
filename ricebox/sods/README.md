@@ -11,7 +11,7 @@ Choose the [owner of OS effects](src/ownership.md) at launch.
 |---|---|---|
 | Supported static ELF64 or static PIE | The embedded process | `createElfRunner` or `runImage` |
 | Delegated userspace | TSLinux or another explicit OS | `sods/userspace` |
-| x86-64 bzImage and optional initramfs | The guest kernel | `startMachine` |
+| x86-64 bzImage or vmlinux | The guest kernel | `startMachine` |
 
 A grant pays for the work actually performed. Memory authority, fault
 handling and instruction retirement remain in the engine. A failure
@@ -59,12 +59,43 @@ installation, import from `sods` rather than `./src/index.mjs`.
 
 ## Run a kernel
 
-`startMachine` implements part of a single-CPU PC. It takes a relocatable
-Linux boot protocol 2.12+ image, optional initrd, command line and RAM size.
-It leaves the first instruction pending. The [Debian installer test](test/debian/README.md)
-checks the unmodified kernel and initramfs through two shell prompts,
-PID 1 and a child process over COM1. To inspect a shorter prefix, supply
-a finite grant as below.
+Use [the prepared Linux root](linux/ARCHITECTURE.md) for repeated commands.
+With `rootfs`, `startMachine` boots to PID 1's first request. Keep this
+object alive to reuse the checkpoint. Each later request restores only
+the physical frames changed by the preceding one. The browser and Node
+use the same API and require Web Crypto.
+
+```js
+import {startMachine} from 'sods';
+
+const vm = await startMachine(compiler, {image, rootfs: [metadata, base, app]});
+try {
+  for (const text of ['alpha', 'beta']) {
+    const input = new TextEncoder().encode(text);
+    const r = await vm.runBatch(['tr', 'a-z', 'A-Z'], input, 100_000_000n);
+    console.log(r.exit, new TextDecoder().decode(r.stdout), r.restoredPages);
+  }
+} finally {
+  vm.discard();
+}
+```
+
+Supply merged metadata and its immutable EROFS layers in manifest order.
+The default RAM size is 32 MiB. Each standard stream holds up to 4096
+bytes. Each machine accepts one request at a time. A work limit bounds
+guest units and includes repeated instruction elements.
+
+For manual control, omit `rootfs`. A raw boot accepts a Linux protocol
+2.12+ bzImage or a fixed x86-64 ELF vmlinux with a physical entry.
+It starts with zero work charged. The [Debian test](test/debian/README.md) checks two real prompts,
+PID 1 and a child process over COM1 using the original kernel and initrd.
+
+For [direct boot](test/debian/README.md#direct-boot), omit `initrd` and
+pass `memoryImage: {type: 'reserved', bytes: rootfs}`. It starts at
+`ramBytes` and must be a multiple of 4096 bytes. The guest chooses the
+driver and filesystem. Type `'pmem'` describes E820 type 12. Both images
+are private RAM snapshots with no writeback. The optional `rngSeed` is
+32 fresh bytes of bootloader entropy. Supply a separate seed per launch.
 
 ```js
 import {startMachine} from 'sods';

@@ -4,8 +4,34 @@
 use super::{Alu, Cpu, Register, RegisterEffect as Effect, RegisterValue as Value, Step, Width};
 use crate::cpu::CF;
 
+/// An isolated bitwise prefix and a whole lap use the same affine bit map.
+#[derive(Clone, Copy)]
+pub(super) struct Bits {
+    keep: u64,
+    flip: u64,
+}
+
+impl Bits {
+    pub(super) fn identity(w: Width) -> Self { Self { keep: w.mask(), flip: 0 } }
+
+    pub(super) fn append(&mut self, op: Alu, width: Width, value: u64, count: u32) {
+        let x = value & width.mask();
+        match op {
+            Alu::And => { self.keep &= x; self.flip &= x; }
+            Alu::Or => { self.keep &= !x; self.flip |= x; }
+            Alu::Xor => if count & 1 != 0 { self.flip ^= x; },
+            _ => unreachable!(),
+        }
+    }
+
+    pub(super) fn apply(self, x: u64, n: u32) -> u64 {
+        let change = if n & 1 == 0 { self.flip & !self.keep } else { self.flip };
+        (x & self.keep) ^ change
+    }
+}
+
 pub(super) enum Independent {
-    Bits { dst: Register, width: Width, keep: u64, flip: u64 },
+    Bits { dst: Register, width: Width, map: Bits },
     Carry { effect: Effect, count: u32 },
 }
 
@@ -38,24 +64,15 @@ impl Independent {
                 continue;
             }
             let Value::Immediate(x) = src else { return None };
-            let (mask, change) = match op {
-                Alu::And => (x, 0),
-                Alu::Or => (!x, x),
-                Alu::Xor => (u64::MAX, if step.count & 1 == 1 { x } else { 0 }),
-                _ => unreachable!(),
-            };
             let i = parts.iter().position(|p| matches!(p, Self::Bits {dst: r, ..} if *r == dst)).unwrap_or_else(
                 || {
-                    parts.push(Self::Bits { dst, width, keep: width.mask(), flip: 0 });
+                    parts.push(Self::Bits { dst, width, map: Bits::identity(width) });
                     parts.len() - 1
                 },
             );
-            let Self::Bits { width: w, keep, flip, .. } = &mut parts[i] else { unreachable!() };
-            if *w != width {
-                return None;
-            }
-            *keep &= mask;
-            *flip = (*flip & mask) ^ change;
+            let Self::Bits { width: w, map, .. } = &mut parts[i] else { unreachable!() };
+            if *w != width { return None; }
+            map.append(op, width, x, step.count);
         }
         if separate == 0 {
             return Some(parts);
@@ -82,9 +99,8 @@ impl Independent {
         match *self {
             // f(x) = (x & keep) ^ flip. Overwritten bits keep the final
             // assignment. Toggled bits cancel in pairs.
-            Self::Bits { dst, width, keep, flip } => {
-                let change = if laps & 1 == 0 { flip & !keep } else { flip };
-                cpu.write(dst, width, (cpu.read(dst, width) & keep) ^ change);
+            Self::Bits { dst, width, map } => {
+                cpu.write(dst, width, map.apply(cpu.read(dst, width), laps));
             }
             Self::Carry { effect, count } => {
                 // Covered operations are bounded by the paid u32 grant.

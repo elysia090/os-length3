@@ -21,6 +21,12 @@ pub use repeated::{Transfer, Progress};
 mod ticket;
 use page_table::PageTable;
 pub const PAGE: usize = 4096;
+// Use page differences so a valid span ending at 2^64 need not form
+// its exclusive byte address. Every run fits one backing allocation.
+fn run_bytes(at: u64, end_page: u64, limit: usize) -> usize {
+    (((end_page - (at >> 12)) * PAGE as u64 - (at & 4095)).min(limit as u64)) as usize
+}
+
 /// Load only the authorized bytes. Keep ordinary widths as a single
 /// unaligned little-endian load, including at the end of a page.
 #[inline]
@@ -95,7 +101,6 @@ struct Frame {
 #[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
 struct Mapping {
     frame: FrameHandle,
-    permissions: u8,
     id: u32,
     base: Rc<Backing>,
     offset: usize,
@@ -114,10 +119,10 @@ struct MappingView<'a> {
 }
 
 impl Mapping {
-    fn view(&self) -> MappingView<'_> {
+    fn view(&self, permissions: u8) -> MappingView<'_> {
         MappingView {
             frame: self.frame,
-            permissions: self.permissions,
+            permissions,
             id: self.id,
             base: &self.base,
             offset: self.offset,
@@ -175,7 +180,9 @@ impl AddressView {
         }
         let maps = self.maps.upgrade()?;
         let maps = maps.borrow();
-        let m = maps.view(address >> 12)?;
+        let first = address >> 12;
+        let final_page = (end - 1) >> 12;
+        let (m, through) = if first == final_page { (maps.view(first)?, first + 1) } else { maps.run(first, access)? };
         if m.permissions & access != access {
             return None;
         }
@@ -189,23 +196,22 @@ impl AddressView {
         let mut last = None;
         let offset = m.offset.checked_add((address & 4095) as usize)?;
         let pointer = m.base.address().checked_add(offset)?;
-        let mut page = (address & !4095).checked_add(PAGE as u64)?;
-        while page < end {
-            let next = maps.view(page >> 12)?;
+        let mut page = through;
+        while page <= final_page {
+            let (next, stop) = maps.run(page, access)?;
             if next.permissions & access != access
                 || next.allocation != m.allocation
                 || !next.ranges.iter().any(|r| r.id == range.id)
                 || next.base.address().checked_add(next.offset)?
-                    != pointer.checked_add(usize::try_from(page - address).ok()?)?
+                    != pointer.checked_add(usize::try_from((page << 12) - address).ok()?)?
             {
                 return None;
             }
-            last = Some(ByteSource {
-                frame: next.frame.slot,
-                offset: 0,
-                mapping: next.id,
-            });
-            page = page.checked_add(PAGE as u64)?;
+            page = stop;
+        }
+        if first != final_page {
+            let end = maps.view(final_page)?;
+            last = Some(ByteSource { frame: end.frame.slot, offset: 0, mapping: end.id });
         }
         // Resolve all authorities before exposing raw storage. The backing
         // stays materialized, so a retained address can never be zero-elided.
@@ -235,10 +241,16 @@ impl AddressView {
 pub struct ExecutionClock(Rc<Cell<u64>>);
 
 impl ExecutionClock {
-    pub(crate) fn new() -> Self { Self(Rc::new(Cell::new(1))) }
+    pub(crate) fn new() -> Self { Self(Rc::new(Cell::new(4))) }
     #[inline]
     pub(crate) fn get(&self) -> u64 { self.0.get() }
-    pub(crate) fn advance(&self) { self.0.set(self.get() + 1); }
+    // The low two bits identify privilege and one of two translation
+    // roots. A watched write expires all four combinations at once.
+    pub(crate) fn advance(&self) { self.0.set(self.get() + 4); }
+    pub(crate) fn switch_root(&self) { self.0.set(self.get() ^ 2); }
+    pub(crate) fn set_user(&self, user: bool) {
+        self.0.set((self.get() & !1) | u64::from(user));
+    }
 }
 
 /// An external address space owns data and execution grants. Callbacks transport
@@ -408,6 +420,10 @@ impl Memory {
     pub(crate) fn local_read_scope(&self) -> bool {
         self.external.is_none() && self.lookup_slot.is_none()
     }
+    #[cfg(any(test, target_arch = "wasm32"))]
+    pub(crate) fn word_pages(&self) -> Option<&WordPages> {
+        self.word_pages.as_ref()
+    }
     pub(crate) fn has_word_pages(&self) -> bool {
         self.word_pages.is_some()
     }
@@ -417,6 +433,13 @@ impl Memory {
     }
     pub fn is_external(&self) -> bool {
         self.external.is_some()
+    }
+    // Only the shared clock guarantees that the low bits are reversible.
+    // Keep an external owner's opaque epoch whole.
+    #[cfg(target_arch = "wasm32")]
+    #[inline]
+    pub(crate) fn execution_identity(&self, epoch: u64) -> (u64, u64) {
+        if self.execution_clock.is_some() { (epoch & !3, epoch & 3) } else { (epoch, 0) }
     }
     #[inline]
     pub fn code_epoch(&self) -> u64 {
@@ -466,24 +489,60 @@ impl Memory {
         if let Some(m) = &self.external {
             return m.check(address, length, access);
         }
-        self.visit_pages(address, length, access, |_, _, _| {})
+        self.check_local(address, length, access).map_err(|(_, fault)| fault)
     }
 
-    /// Each permission applies to a page. Stop on the first failing byte,
-    /// including overflow after an otherwise accessible final page.
-    fn visit_pages(
+    // Permission checks need no backing or logical range. Stop at the
+    // same first denied byte, including a request wrapping past u64::MAX.
+    fn check_local(&self, address: u64, length: usize, access: u8) -> Result<(), (usize, Fault)> {
+        if length == 0 { return Ok(()); }
+        if length <= PAGE - (address as usize & (PAGE - 1)) {
+            return self.source(address, access).map(|_| ()).map_err(|e| (0, e));
+        }
+        let maps = self.maps.borrow();
+        let page = address >> 12;
+        let limit = maps.permitted_end(page, access);
+        let done = if limit == page { 0 } else { run_bytes(address, limit, length) };
+        if done == length { return Ok(()); }
+        let at = address.checked_add(done as u64);
+        let present = at.is_some_and(|a| maps.contains_key(&(a >> 12)));
+        Err((done, Fault { address: at.unwrap_or(address), access, present }))
+    }
+
+    /// Resolve each unchanged run once. A caller needing actual pages
+    /// still observes every identity and every watch in guest order.
+    fn visit_runs(
         &self, address: u64, length: usize, access: u8,
         mut visit: impl FnMut(ByteSource, usize, usize),
-    ) -> Result<(), Fault> {
+    ) -> Result<(), (usize, Fault)> {
         let mut done = 0;
         while done < length {
-            let at = address.checked_add(done as u64).ok_or(Fault { address, access, present: false })?;
-            let source = self.source(at, access)?;
-            let n = (PAGE - usize::from(source.offset)).min(length - done);
+            let at = address.checked_add(done as u64)
+                .ok_or((done, Fault { address, access, present: false }))?;
+            let remaining = length - done;
+            let (source, n) = if remaining <= PAGE - (at as usize & (PAGE - 1)) {
+                (self.source(at, access).map_err(|e| (done, e))?, remaining)
+            } else {
+                let maps = self.maps.borrow();
+                let (m, through) = maps.run(at >> 12, access)
+                    .ok_or((done, Fault { address: at, access, present: false }))?;
+                if m.permissions & access != access {
+                    return Err((done, Fault { address: at, access, present: true }));
+                }
+                let source = ByteSource { frame: m.frame.slot, mapping: m.id, offset: (at & 4095) as u16 };
+                (source, run_bytes(at, through, remaining))
+            };
             visit(source, done, n);
             done += n;
         }
         Ok(())
+    }
+
+    fn run_slice(&self, source: ByteSource, n: usize) -> &[u8] {
+        let frame = &self.frames[source.frame as usize];
+        let start = frame.offset + usize::from(source.offset);
+        let end = start + n;
+        &self.allocations[frame.allocation].read(end.next_multiple_of(PAGE))[start..end]
     }
 
     fn frame_bytes(&self, slot: u32) -> &[u8] {
@@ -620,7 +679,7 @@ impl Memory {
         }
         let pristine = self.free.is_empty()
             && self.free_allocations.is_empty()
-            && !self.maps.borrow().overlaps(base >> 12, end >> 12);
+            && self.maps.borrow().can_install(base >> 12, end >> 12);
         let allocation = if pristine {
             self.fresh_allocation(length, false)
         } else {
@@ -693,29 +752,24 @@ impl Memory {
             return Err(());
         }
         let range = self.logical_range(base, base + length);
+        let pages = (length / PAGE as u64) as usize;
+        let lo = base >> 12;
+        let affine = pages > 1 && self.free.is_empty()
+            && self.maps.borrow().can_install(lo, lo + pages as u64);
         let single;
         let many;
-        let frames: &[FrameHandle] = if length == PAGE as u64 {
+        let frames: &[FrameHandle] = if pages == 1 {
             let allocation = self.allocation(PAGE);
             single = [self.frame(allocation, 0)];
             &single
         } else {
-            many = self.new_frame_run(&vec![&[][..]; (length / PAGE as u64) as usize]);
+            many = self.new_load_run(pages, false);
             &many
         };
         let allocation = self.frames[frames[0].slot as usize].allocation;
         self.allocations[allocation].reserved = growable;
-        for (i, &frame) in frames.iter().enumerate() {
-            let address = base + i as u64 * PAGE as u64;
-            self.map(address, frame, permissions, index)
-                .map_err(|_| ())?;
-            self.maps
-                .borrow_mut()
-                .get_mut(&(address >> 12))
-                .unwrap()
-                .ranges
-                .push(range.clone());
-        }
+        self.install_load_extent(lo, frames, permissions, std::slice::from_ref(&range), index, affine)
+            .map_err(|_| ())?;
         Ok(AnonymousRegion {
             range,
             allocation,
@@ -765,19 +819,11 @@ impl Memory {
             for offset in (region.length..length).step_by(PAGE) {
                 let frame = self.frame(region.allocation, offset as usize);
                 let address = base + offset;
-                self.map(address, frame, READ | WRITE, index)
+                self.map_ranges(address, frame, READ | WRITE, std::slice::from_ref(&region.range), index)
                     .map_err(|_| ())?;
-                self.maps
-                    .borrow_mut()
-                    .get_mut(&(address >> 12))
-                    .unwrap()
-                    .ranges
-                    .push(region.range.clone());
             }
         } else {
-            for address in (base + length..base + region.length).step_by(PAGE) {
-                self.unmap(address, index);
-            }
+            self.unmap_range(base + length, base + region.length, index);
         }
         region.length = length;
         region.range.end.set(base + length);
@@ -871,10 +917,10 @@ impl Memory {
         self.translations = Default::default();
         self.lookups.set(None);
         self.maps.borrow_mut().install_initial_extent(InitialExtent {
-            lo, hi, first, mapping, permissions, offset, allocation,
+            lo, hi, first, mapping, offset, allocation,
             base: self.allocations[allocation].base.clone(),
             ranges: ranges.to_vec(), retired: RetiredPages::new(lo, frames.len()),
-        });
+        }, permissions);
         Ok(())
     }
 
@@ -890,8 +936,7 @@ impl Memory {
     ) -> Result<(), &'static str> {
         for (delta, &frame) in frames.iter().enumerate() {
             let page = lo + delta as u64;
-            self.map(page << 12, frame, permissions, index)?;
-            self.maps.borrow_mut().get_mut(&page).unwrap().ranges.extend_from_slice(ranges);
+            self.map_ranges(page << 12, frame, permissions, ranges, index)?;
         }
         Ok(())
     }
@@ -915,6 +960,13 @@ impl Memory {
         frame: FrameHandle,
         permissions: u8,
         index: &mut SpanIndex,
+    ) -> Result<(), &'static str> {
+        self.map_ranges(address, frame, permissions, &[], index)
+    }
+
+    fn map_ranges(
+        &mut self, address: u64, frame: FrameHandle, permissions: u8,
+        ranges: &[Rc<LogicalRange>], index: &mut SpanIndex,
     ) -> Result<(), &'static str> {
         if address & 4095 != 0 || permissions & !7 != 0 {
             return Err("invalid mapping");
@@ -951,15 +1003,15 @@ impl Memory {
             page,
             Mapping {
                 frame,
-                permissions,
                 id,
                 base: self.allocations[self.frames[frame.slot as usize].allocation]
                     .base
                     .clone(),
                 offset: self.frames[frame.slot as usize].offset,
                 allocation: self.frames[frame.slot as usize].allocation,
-                ranges: Vec::new(),
+                ranges: ranges.to_vec(),
             },
+            permissions,
         );
         Ok(())
     }
@@ -972,6 +1024,29 @@ impl Memory {
             self.release(frame);
         }
     }
+    pub(crate) fn overlaps(&self, start: u64, end: u64) -> bool {
+        self.maps.borrow().overlaps(start >> 12, end >> 12)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn covers(&self, start: u64, end: u64) -> bool {
+        self.maps.borrow().covers(start >> 12, end >> 12)
+    }
+
+    pub(crate) fn vacant(&self, start: u64, length: u64, limit: u64) -> Option<u64> {
+        self.maps.borrow().vacant(start >> 12, length >> 12, limit >> 12).map(|p| p << 12)
+    }
+
+    pub(crate) fn unmap_range(&mut self, start: u64, end: u64, index: &mut SpanIndex) {
+        let mut page = start >> 12;
+        while page < end >> 12 {
+            let Some((lo, hi)) = self.maps.borrow().next_mapped(page) else { break };
+            if lo >= end >> 12 { break; }
+            for p in lo..hi.min(end >> 12) { self.unmap(p << 12, index); }
+            page = hi;
+        }
+    }
+
     pub fn mapped(&self, address: u64) -> bool {
         self.maps.borrow().contains_key(&(address >> 12))
     }
@@ -984,14 +1059,31 @@ impl Memory {
         if address & 4095 != 0 || permissions & !7 != 0 {
             return Err("invalid mapping");
         }
+        self.protect_pages(address >> 12, (address >> 12) + 1, permissions, index)
+    }
+
+    /// Change the rights of an entire covered interval atomically. A
+    /// successful call revokes leases even when the mask is unchanged.
+    pub(crate) fn protect_pages(
+        &mut self, lo: u64, hi: u64, permissions: u8, index: &mut SpanIndex,
+    ) -> Result<(), &'static str> {
+        if lo >= hi || permissions & !7 != 0 { return Err("invalid mapping"); }
+        let mut maps = self.maps.borrow_mut();
+        if !maps.covers(lo, hi) { return Err("unmapped page"); }
         self.lookups.set(None);
         self.translations = Default::default();
-        let mut maps = self.maps.borrow_mut();
-        let m = maps.get_mut(&(address >> 12)).ok_or("unmapped page")?;
-        index.remap(m.id);
-        m.permissions = permissions;
+        let mut page = lo;
+        while page < hi && index.has_mapping_watches() {
+            let (id, end) = maps.mapping_run(page);
+            let next = end.min(hi);
+            index.remap_run(id, (next - page) as u32);
+            page = next;
+        }
+        index.advance_unobserved_writes(hi - page);
+        maps.set_rights(lo, hi, permissions);
         Ok(())
     }
+
     pub(crate) fn frame_work(&self) -> FrameWork {
         self.frame_work
     }
@@ -1385,7 +1477,7 @@ impl Memory {
         }
         if length != 0 && length <= PAGE - (address as usize & (PAGE - 1)) {
             let source = self.source(address, WRITE)?;
-            store_word(self.page_destination(source, length, index), value);
+            store_word(self.run_destination(source, length, index), value);
             return Ok(());
         }
         self.write_bytes(address, &value.to_le_bytes()[..length], index)
@@ -1424,10 +1516,9 @@ impl Memory {
         if let Some(m) = &self.external {
             return m.read(address, out);
         }
-        self.visit_pages(address, out.len(), READ, |source, done, n| {
-            let start = usize::from(source.offset);
-            out[done..done + n].copy_from_slice(&self.frame_bytes(source.frame)[start..start + n]);
-        })
+        self.visit_runs(address, out.len(), READ, |source, done, n| {
+            out[done..done + n].copy_from_slice(self.run_slice(source, n));
+        }).map_err(|(_, fault)| fault)
     }
 
     pub fn block<const N: usize>(&self, address: u64) -> Result<[u8; N], Fault> {
@@ -1444,16 +1535,17 @@ impl Memory {
     // A single interval walk visits classes in first-overlap order.
     // No callback can observe an intermediate byte of this resident store.
     #[inline]
-    fn page_destination(&mut self, source: ByteSource, length: usize, index: &mut SpanIndex) -> &mut [u8] {
-        if !index.advance_if_unwatched_frame(source.frame, length as u16) {
-            index.write(source.frame, source.offset, length);
-        }
-        let offset = usize::from(source.offset);
-        &mut self.frame_bytes_mut(source.frame)[offset..offset + length]
+    fn run_destination(&mut self, source: ByteSource, length: usize, index: &mut SpanIndex) -> &mut [u8] {
+        index.write_run(source, length);
+        let frame = &self.frames[source.frame as usize];
+        let start = frame.offset + usize::from(source.offset);
+        // A write through an alias still materializes its complete final page.
+        let end = start + length;
+        &mut self.allocations[frame.allocation].write(end.next_multiple_of(PAGE))[start..end]
     }
 
-    fn write_page_bytes(&mut self, source: ByteSource, bytes: &[u8], index: &mut SpanIndex) {
-        self.page_destination(source, bytes.len(), index).copy_from_slice(bytes);
+    fn write_run_bytes(&mut self, source: ByteSource, bytes: &[u8], index: &mut SpanIndex) {
+        self.run_destination(source, bytes.len(), index).copy_from_slice(bytes);
     }
 
     /// uname is a Linux copy-out, not an atomic CPU store. A later fault
@@ -1487,7 +1579,7 @@ impl Memory {
             }
             let source = self.source(at, WRITE)?;
             let n = (PAGE - source.offset as usize).min(record.len() - done);
-            self.write_page_bytes(source, &record[done..done + n], index);
+            self.write_run_bytes(source, &record[done..done + n], index);
             done += n;
         }
         Ok(())
@@ -1513,7 +1605,7 @@ impl Memory {
             let Ok(src) = self.source(at, WRITE) else { break };
             let off = usize::from(src.offset);
             let n = (PAGE - off).min(bytes.len() - done);
-            self.write_page_bytes(src, &bytes[done..done + n], index);
+            self.write_run_bytes(src, &bytes[done..done + n], index);
             done += n;
         }
         done
@@ -1532,15 +1624,15 @@ impl Memory {
         // Authorize before committing any byte. Scalar and vector stores
         // need at most two runs and do not allocate a temporary vector.
         let mut chunks = crate::inline::InlineBuf::<_, 2>::default();
-        self.visit_pages(address, bytes.len(), WRITE, |source, start, n| {
+        self.visit_runs(address, bytes.len(), WRITE, |source, start, n| {
             chunks.push((source, start, n));
-        })?;
+        }).map_err(|(_, fault)| fault)?;
         for &(source, start, n) in chunks.iter() {
-            self.write_page_bytes(source, &bytes[start..start + n], index);
+            self.write_run_bytes(source, &bytes[start..start + n], index);
         }
         Ok(())
     }
-    /// Length of the immediately accessible prefix, checked one page at a time.
+    /// Length of the accessible prefix, clipped at the first failed permission.
     pub fn prefix(&self, address: u64, length: usize, access: u8) -> usize {
         if let Some(m) = &self.external {
             if length == 0 {
@@ -1558,17 +1650,10 @@ impl Memory {
             }
             return lo;
         }
-        let mut done = 0;
-        while done < length {
-            let Some(at) = address.checked_add(done as u64) else {
-                break;
-            };
-            let Ok(source) = self.source(at, access) else {
-                break;
-            };
-            done += (PAGE - source.offset as usize).min(length - done);
+        match self.check_local(address, length, access) {
+            Ok(()) => length,
+            Err((done, _)) => done,
         }
-        done
     }
     /// Borrow only for an immediate, synchronous snapshot. Zero-length,
     /// external and hooked offers keep the original owned read.
@@ -1605,10 +1690,9 @@ impl Memory {
             return Ok(bytes);
         }
         let mut result = Vec::with_capacity(length);
-        self.visit_pages(address, length, READ, |source, _, n| {
-            let offset = usize::from(source.offset);
-            result.extend_from_slice(&self.frame_bytes(source.frame)[offset..offset + n]);
-        })?;
+        self.visit_runs(address, length, READ, |source, _, n| {
+            result.extend_from_slice(self.run_slice(source, n));
+        }).map_err(|(_, fault)| fault)?;
         Ok(result)
     }
 }

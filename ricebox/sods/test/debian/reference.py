@@ -1,4 +1,4 @@
-"""Observe the genuine pinned kernel/initramfs through one serial protocol on Sods or QEMU TCG."""
+"""Observe the pinned installer or the prepared direct-boot image over COM1."""
 
 import argparse
 import hashlib
@@ -12,21 +12,7 @@ import tempfile
 import time
 from pathlib import Path
 
-from verify import PIN, need, verify
-
-
-def pinned_bytes(folder, name):
-    # Bind the image actually handed to the vCPU to the signed source. The
-    # verification step and the RAM builder must not trust a mutable pathname
-    # to mean the same bytes on a second open.
-    size, digest = PIN["sources"][name]
-    with (folder / name).open("rb") as source:
-        data = source.read(size + 1)
-    need(
-        len(data) == size and hashlib.sha256(data).hexdigest() == digest,
-        f"source changed before handoff: {name}",
-    )
-    return data
+from verify import PIN, direct_profile, need, pinned_bytes, verify
 
 
 def printed(message):
@@ -35,7 +21,7 @@ def printed(message):
     return rb"(?m)^" + re.escape(message.encode()) + rb"\r*\n"
 
 
-def result_lines(nonce):
+def result_lines(nonce, version=None):
     n, e = re.escape(nonce.encode()), PIN["expect"]
     argv = re.escape((" ".join(e["pid1Argv"]) + " ").encode())
     return (
@@ -44,7 +30,7 @@ def result_lines(nonce):
         + rb"\]:"
         + argv
         + rb"\|(\d+)\|"
-        + re.escape(PIN["kernelVersion"].encode())
+        + re.escape((version or PIN["kernelVersion"]).encode())
         + rb"\r*\n",
         printed("VAL[" + nonce + "]:" + str(e["childValue"])),
         printed("RC[" + nonce + "]:" + str(e["childStatus"])),
@@ -89,16 +75,27 @@ def launch(root, vm):
     ]
 
 
-def observe(folder, vm, output, seconds):
+def observe(folder, vm, output, seconds, direct=False, exercise=False):
     engine = "Sods Wasm" if vm is None else "QEMU TCG PC"
-    proof = verify(folder)
+    if direct:
+        need(vm is None, "direct boot requires the Sods board")
+        proof = json.loads((folder / "boot.json").read_bytes())
+        need(proof == direct_profile(proof["kernel"], proof["ramBytes"] >> 20), "unexpected boot profile")
+        need(not exercise or proof["ramBytes"] >= (128 << 20), "--exercise needs --ram 128")
+    else:
+        proof = verify(folder)
+    version = proof["kernelVersion"] if direct else PIN["kernelVersion"]
     nonce = secrets.token_hex(9)
     wire = bytearray()
-    with tempfile.TemporaryDirectory() as scratch, output.open("xb") as capture:
+    with tempfile.TemporaryDirectory() as scratch, output.open("xb", buffering=0) as capture:
         root = Path(scratch)
-        for name in ("linux", "initrd.gz"):
-            (root / name).write_bytes(pinned_bytes(folder, name))
-        cmd = launch(root, vm)
+        if direct:
+            # Pass the same manifest bytes used for the report to the observer.
+            cmd = launch(folder, vm) + ["--direct", json.dumps(proof)]
+        else:
+            for name in ("linux", "initrd.gz"):
+                (root / name).write_bytes(pinned_bytes(folder, name))
+            cmd = launch(root, vm)
         start = time.monotonic()
         end = start + seconds
         process = subprocess.Popen(
@@ -137,7 +134,8 @@ def observe(folder, vm, output, seconds):
                     capture.write(block)
 
             try:
-                expect(rb"Linux version " + re.escape(PIN["kernelVersion"].encode()) + rb" ", "kernel")
+                if not direct:
+                    expect(rb"Linux version " + re.escape(version.encode()) + rb" ", "kernel")
                 expect(printed(PIN["expect"]["firstShell"]), "realInitFirstChild")
                 # A command typed into the raw console before sh enables its tty
                 # can be lost. Wait for the actual shell prompts, not just echo.
@@ -155,10 +153,19 @@ def observe(folder, vm, output, seconds):
                     's=$?; printf \'RC[%s]:%s\\n\' "$tag" "$s"\r'
                 ).encode()
                 tx(cmd)
-                identity, value, status = result_lines(nonce)
+                identity, value, status = result_lines(nonce, version)
                 shell_pid = child_pid(expect(identity, "pid1AndShell"))
                 expect(value, "childResult")
                 expect(status, "childExit37")
+                if direct:
+                    tx(b"cat /proc/mounts\r")
+                    expect(rb"(?m)^/dev/(?:root|mtdblock0) / erofs ro[, ]", "rootMount")
+                checks = {}
+                if exercise:
+                    from exercise import measure
+                    checks = measure(tx, expect, nonce, wire, times, root_device="/dev/mtdblock0" if direct else None)
+                need(not re.search(rb"Kernel panic|BUG:|soft lockup|rcu: .*stall|clocksource: .*unstable", wire),
+                     "kernel diagnostic on UART")
             finally:
                 if process.poll() is None:
                     process.kill()
@@ -175,7 +182,9 @@ def observe(folder, vm, output, seconds):
         "childExit": PIN["expect"]["childStatus"],
         "stages": times,
         "wireSHA256": hashlib.sha256(wire).hexdigest(),
-        "scope": "Installer initramfs, PID 1 and child shells over COM1.",
+        "checks": checks,
+        "scope": ("Custom Linux and installer root image, PID 1 and child shells over COM1." if direct
+                  else "Installer initramfs, PID 1 and child shells over COM1."),
     }
 
 
@@ -185,11 +194,14 @@ if __name__ == "__main__":
     target = cli.add_mutually_exclusive_group()
     target.add_argument("--qemu", default="qemu-system-x86_64")
     target.add_argument("--sods", action="store_true", help="run the SDK probe over its UART")
+    target.add_argument("--direct", action="store_true", help="boot a prepared vmlinux and root image on Sods")
+    cli.add_argument("--exercise", action="store_true", help="measure guest operations after the second shell")
     cli.add_argument("serial", type=Path)
     cli.add_argument("--timeout", type=int)
     a = cli.parse_args()
+    a.sods = a.sods or a.direct
     seconds = a.timeout if a.timeout is not None else (7200 if a.sods else 90)
     need(1 <= seconds <= (86400 if a.sods else 90), "invalid serial timeout")
     need(not a.serial.exists(), "use a new serial output path")
-    result = observe(a.folder.resolve(), None if a.sods else a.qemu, a.serial, seconds)
+    result = observe(a.folder.resolve(), None if a.sods else a.qemu, a.serial, seconds, a.direct, a.exercise)
     print(json.dumps(result, sort_keys=True))

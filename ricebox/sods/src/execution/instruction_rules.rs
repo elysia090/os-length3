@@ -41,37 +41,22 @@ pub struct Work {
     pub tier1_entries: u64,
     pub tier1_retired: u64,
 }
-const NODE_NONE: u32 = u32::MAX;
-const EDGE_EMPTY: u8 = 0;
-const EDGE_ONE: u8 = 1;
-const EDGE_MANY: u8 = 2;
-
-/// A zero-based rule slot is distinct from a one-based child or a zero-based
-/// branch arena slot. A root byte of zero means no node, not instruction #0.
+/// Edges borrow bytes from immutable rules. A node represents the
+/// entire prefix through end. Only a real fork needs a byte-indexed row.
+/// Rows and nodes start at one. Zero denotes the root row or an empty arm.
 #[derive(Clone, Copy)]
 struct Node {
     rule: u32,
-    child_or_many: u32,
-    byte: u8,
-    kind: u8,
+    row: u32,
+    end: u8,
 }
 const _: () = assert!(core::mem::size_of::<Node>() == 12);
-#[derive(Default)]
-struct BranchEdges {
-    present: [u64; 4],
-    children: Vec<u32>,
+
+enum Search {
+    Hit(u32),
+    Miss { row: u32, byte: u8, common: usize },
 }
-impl BranchEdges {
-    fn rank(&self, byte: u8) -> usize {
-        let word = usize::from(byte / 64);
-        self.present[..word].iter().map(|w| w.count_ones() as usize).sum::<usize>()
-            + (self.present[word] & ((1u64 << (byte % 64)) - 1)).count_ones() as usize
-    }
-    fn insert(&mut self, byte: u8, child: u32) {
-        self.children.insert(self.rank(byte), child);
-        self.present[usize::from(byte / 64)] |= 1u64 << (byte % 64);
-    }
-}
+
 /// One linear instruction read with a 15-byte architectural bound. Memory
 /// permission faults retain the exact byte address, including second pages.
 pub struct Fetch<'a> {
@@ -79,7 +64,8 @@ pub struct Fetch<'a> {
     pub(crate) mode: x86::Mode,
     // Bytes available from the owner vs. bytes consumed by the decoder.
     available: usize,
-    first_window: usize,
+    // A bit marks the start of each owner-supplied contiguous prefix.
+    starts: u16,
     pc: u64,
     bytes: [u8; 15],
     sources: [ByteSource; 15],
@@ -93,7 +79,7 @@ impl<'a> Fetch<'a> {
             memory,
             mode: x86::Mode::User,
             available: 0,
-            first_window: 0,
+            starts: 0,
             pc,
             bytes: [0; 15],
             sources: [ByteSource {
@@ -114,9 +100,6 @@ impl<'a> Fetch<'a> {
         if self.cursor == self.length {
             if self.length == self.available {
                 self.refill()?;
-            } else {
-                let src = self.sources[self.length - 1];
-                self.sources[self.length] = ByteSource { offset: src.offset + 1, ..src };
             }
             self.length += 1;
             self.work.fetched += 1;
@@ -135,9 +118,7 @@ impl<'a> Fetch<'a> {
         {
             return Err(DecodeError::Unsupported);
         }
-        if self.length == 0 {
-            self.first_window = n;
-        }
+        self.starts |= 1 << self.length;
         self.sources[self.length] = src;
         self.available += n;
         Ok(())
@@ -189,24 +170,44 @@ pub struct Resolved {
     pub id: u32,
     pub sources: [ByteSource; 15],
     pub length: u8,
+    // Placement needs only sources[0] and length on a single prefix.
+    // The public resolve method expands every consumed byte.
     pub(crate) contiguous: bool,
 }
 impl Fetch<'_> {
     #[inline]
     fn resolved(self, id: u32, length: u8) -> Resolved {
-        Resolved {
-            id,
-            sources: self.sources,
-            length,
-            contiguous: usize::from(length) <= self.first_window,
+        let starts = self.starts & ((1 << length) - 1);
+        let mut record = Resolved { id, sources: self.sources, length, contiguous: starts == 1 };
+        if !record.contiguous { record.expand(starts); }
+        record
+    }
+}
+impl Resolved {
+    // A prefix ends exactly at the next owner grant. No expansion reads
+    // memory or extends the instruction past the consumed length.
+    fn expand(&mut self, starts: u16) {
+        for i in 1..usize::from(self.length) {
+            if starts & (1 << i) == 0 {
+                let previous = self.sources[i - 1];
+                self.sources[i] = ByteSource { offset: previous.offset + 1, ..previous };
+            }
         }
     }
 }
+
 pub struct RuleStore {
     pub(crate) mode: x86::Mode,
+    // Immutable image offsets survive address-space changes. Rule IDs
+    // live exactly as long as this decoder mode and this physical image.
+    pub(crate) image: crate::cache::IdImage,
+    #[cfg(target_arch = "wasm32")]
+    pub(crate) image_entries: crate::cache::IdImage,
+    // Scalar work paid at an immutable start survives its virtual placement.
+    pub(crate) image_work: crate::cache::IdImage,
     root: [u32; 256],
     nodes: InlineBuf<Node, 64>,
-    many_edges: Vec<BranchEdges>,
+    forks: Vec<[u32; 256]>,
     rules: InlineBuf<RuleRecord, 16>,
     #[cfg(any(target_arch = "wasm32", test))]
     locally_decoded: InlineBuf<u64, 1>,
@@ -215,7 +216,11 @@ impl Default for RuleStore {
     fn default() -> Self {
         Self {
             mode: x86::Mode::User,
-            root: [0; 256], nodes: Default::default(), many_edges: Vec::new(), rules: Default::default(),
+            image: crate::cache::IdImage::new(1 << 30),
+            #[cfg(target_arch = "wasm32")]
+            image_entries: crate::cache::IdImage::new(1 << 30),
+            image_work: crate::cache::IdImage::new(1 << 30),
+            root: [0; 256], nodes: Default::default(), forks: Vec::new(), rules: Default::default(),
             #[cfg(any(target_arch = "wasm32", test))]
             locally_decoded: Default::default(),
         }
@@ -248,106 +253,109 @@ impl RuleStore {
     }
 
     #[inline]
-    fn child(&self, node: Node, byte: u8) -> u32 {
-        match node.kind {
-            EDGE_ONE if node.byte == byte => node.child_or_many,
-            EDGE_MANY => self.lookup_many_cold(node.child_or_many, byte),
-            _ => 0,
-        }
+    fn arm(&self, row: u32, byte: u8) -> u32 {
+        let table = if row == 0 { &self.root } else { &self.forks[row as usize - 1] };
+        table[usize::from(byte)]
     }
-    #[cold]
-    #[inline(never)]
-    fn lookup_many_cold(&self, many: u32, byte: u8) -> u32 {
-        let edges = &self.many_edges[many as usize];
-        if edges.present[usize::from(byte / 64)] & (1u64 << (byte % 64)) == 0 {
-            0
-        } else {
-            edges.children[edges.rank(byte)]
-        }
-    }
-    // Only an actual collision enters the rank/arena path. Every absent
-    // suffix uses exactly one previous parent write and no repeated lookup.
-    #[cold]
-    #[inline(never)]
-    fn attach_edge_cold(&mut self, parent: u32, byte: u8, child: u32) {
-        let n = &mut self.nodes[(parent - 1) as usize];
-        match n.kind {
-            EDGE_EMPTY => {
-                n.byte = byte;
-                n.child_or_many = child;
-                n.kind = EDGE_ONE;
+
+    // Both imports and execution traverse the same compressed path. The
+    // reader decides how much is available. Stop at the very first mismatch.
+    #[inline(always)]
+    fn search<E>(&self, mut next: impl FnMut(usize) -> Result<u8, E>) -> Result<Search, E> {
+        let mut row = 0;
+        let mut at = 0;
+        loop {
+            let byte = next(at)?;
+            let child = self.arm(row, byte);
+            if child == 0 {
+                return Ok(Search::Miss { row, byte, common: at });
             }
-            EDGE_ONE => {
-                let mut edges = BranchEdges::default();
-                edges.insert(n.byte, n.child_or_many);
-                edges.insert(byte, child);
-                n.child_or_many = self.many_edges.len() as u32;
-                n.kind = EDGE_MANY;
-                self.many_edges.push(edges);
+            let node = self.nodes[child as usize - 1];
+            at += 1;
+            let end = usize::from(node.end);
+            if at < end {
+                let key = self.rules[node.rule as usize].bytes.as_slice();
+                for &expected in &key[at..end] {
+                    if next(at)? != expected {
+                        return Ok(Search::Miss { row, byte, common: at });
+                    }
+                    at += 1;
+                }
             }
-            _ => self.many_edges[n.child_or_many as usize].insert(byte, child),
+            if node.row == 0 { return Ok(Search::Hit(node.rule)); }
+            row = node.row;
         }
     }
-    #[inline]
-    fn append_chain(&mut self, parent: u32, suffix: &[u8], rule: u32) {
-        let (&first, rest) = suffix.split_first().expect("nonempty missing suffix");
-        let first_id = self.nodes.len() as u32 + 1;
-        if parent == 0 {
-            self.root[usize::from(first)] = first_id;
-        } else {
-            self.attach_edge_cold(parent, first, first_id);
+
+    #[cold]
+    fn insert(&mut self, rule: u32, row: u32, byte: u8, common: usize) {
+        let record = &self.rules[rule as usize];
+        let bytes = record.bytes.as_slice();
+        let leaf = Node { rule, row: 0, end: record.rule.length };
+        if bytes.len() <= common {
+            // A real decode may end inside a longer imported hint. Replace
+            // the first edge covering that endpoint. No stale suffix survives.
+            let mut row = 0;
+            let mut at = 0;
+            loop {
+                let child = self.arm(row, bytes[at]);
+                let node = &mut self.nodes[child as usize - 1];
+                at = usize::from(node.end);
+                if at >= bytes.len() {
+                    *node = leaf;
+                    return;
+                }
+                row = node.row;
+            }
         }
-        for &byte in rest {
-            let child_or_many = self.nodes.len() as u32 + 2;
-            self.nodes.push(Node { rule: NODE_NONE, byte, child_or_many, kind: EDGE_ONE });
+        let slot = if row == 0 { &mut self.root } else { &mut self.forks[row as usize - 1] };
+        let edge = &mut slot[usize::from(byte)];
+        let id = self.nodes.push(leaf) as u32 + 1;
+        if *edge == 0 {
+            *edge = id;
+            return;
         }
-        self.nodes.push(Node { rule, byte: 0, child_or_many: 0, kind: EDGE_EMPTY });
+        let prev = self.nodes[*edge as usize - 1];
+        let old = self.rules[prev.rule as usize].bytes.as_slice()[common];
+        let mut fork = [0; 256];
+        fork[usize::from(old)] = *edge;
+        fork[usize::from(bytes[common])] = id;
+        self.forks.push(fork);
+        let fork = Node { rule, row: self.forks.len() as u32, end: common as u8 };
+        let id = self.nodes.push(fork) as u32 + 1;
+        // Growing the fork arena can move the original row.
+        let slot = if row == 0 { &mut self.root } else { &mut self.forks[row as usize - 1] };
+        slot[usize::from(byte)] = id;
     }
+
     #[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
     pub(crate) fn learn(&mut self, record: RuleRecord) -> bool {
         self.learn_id(record).is_some()
     }
     pub(crate) fn learn_id(&mut self, record: RuleRecord) -> Option<u32> {
         let bytes = record.bytes.as_slice();
-        let (&first, rest) = bytes.split_first()?;
-        let mut id = self.root[usize::from(first)];
-        let mut parent = 0;
-        let mut missing = 0;
-        if id != 0 {
-            for (i, &byte) in rest.iter().enumerate() {
-                let n = self.nodes[(id - 1) as usize];
-                if n.rule != NODE_NONE {
-                    return None; // A known terminal cannot be extended by import.
-                }
-                parent = id;
-                id = self.child(n, byte);
-                if id == 0 {
-                    missing = i + 1;
-                    break;
-                }
-            }
-            if id != 0 {
-                let n = self.nodes[(id - 1) as usize];
-                if n.rule != NODE_NONE {
-                    return (self.rules[n.rule as usize] == record).then_some(n.rule);
-                }
-                if n.kind != EDGE_EMPTY || self.rules.len() >= crate::learning::MAX_RULES {
-                    return None; // Import cannot shadow a longer rule.
-                }
-                let rule = self.rules.push(record) as u32;
-                self.nodes[(id - 1) as usize].rule = rule;
-                return Some(rule);
+        if bytes.len() != usize::from(record.rule.length) { return None; }
+        // Exhausting a shorter incoming key cannot hide an existing rule.
+        match self.search(|i| bytes.get(i).copied().ok_or(())).ok()? {
+            Search::Hit(id) => (self.rules[id as usize] == record).then_some(id),
+            Search::Miss { row, byte, common } => {
+                if self.rules.len() >= crate::learning::MAX_RULES { return None; }
+                let id = self.rules.push(record) as u32;
+                self.insert(id, row, byte, common);
+                Some(id)
             }
         }
-        if self.rules.len() >= crate::learning::MAX_RULES {
-            return None;
-        }
-        let rule = self.rules.push(record) as u32;
-        self.append_chain(parent, &bytes[missing..], rule);
-        Some(rule)
     }
-    #[inline(never)]
     pub fn resolve(
+        &mut self, memory: &Memory, pc: u64, work: &mut Work,
+    ) -> Result<Resolved, DecodeError> {
+        let mut record = self.resolve_for_placement(memory, pc, work)?;
+        if record.contiguous { record.expand(1); }
+        Ok(record)
+    }
+
+    #[inline(never)]
+    pub(crate) fn resolve_for_placement(
         &mut self,
         memory: &Memory,
         pc: u64,
@@ -355,20 +363,14 @@ impl RuleStore {
     ) -> Result<Resolved, DecodeError> {
         let mut read = Fetch::new(memory, pc, work);
         read.mode = self.mode;
-        let first = read.byte()?;
-        let mut parent = 0;
-        let mut id = self.root[usize::from(first)];
-        while id != 0 {
-            let n = self.nodes[(id - 1) as usize];
-            if n.rule != NODE_NONE {
+        let (row, byte, common) = match self.search(|_| read.byte())? {
+            Search::Hit(rule) => {
                 read.work.rule_hits += 1;
                 let length = read.consumed();
-                return Ok(read.resolved(n.rule, length));
+                return Ok(read.resolved(rule, length));
             }
-            parent = id;
-            id = self.child(n, read.byte()?);
-        }
-        let missing = read.cursor - 1;
+            Search::Miss { row, byte, common } => (row, byte, common),
+        };
         // Replay the prefix without repeating physical fetches. No record or
         // trie node is published on Unsupported/TooLong/a precise byte fault.
         read.cursor = 0;
@@ -382,24 +384,8 @@ impl RuleStore {
         }) as u32;
         #[cfg(any(target_arch = "wasm32", test))]
         self.mark_decoded(id);
-        if missing < bytes.len() {
-            self.append_chain(parent, &bytes[missing..], id);
-        } else {
-            self.rewalk_and_set_cold(bytes, id);
-        }
+        self.insert(id, row, byte, common);
         Ok(read.resolved(id, length))
-    }
-    /// A trusted imported hint may be longer than the real decode. Only the
-    /// bytes actually consumed become the rule/placement (including when
-    /// missing == length); those nodes necessarily existed before this miss.
-    #[cold]
-    #[inline(never)]
-    fn rewalk_and_set_cold(&mut self, bytes: &[u8], rule: u32) {
-        let mut id = self.root[usize::from(bytes[0])];
-        for &byte in &bytes[1..] {
-            id = self.child(self.nodes[(id - 1) as usize], byte);
-        }
-        self.nodes[(id - 1) as usize].rule = rule;
     }
 }
 

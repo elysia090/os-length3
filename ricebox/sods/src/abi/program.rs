@@ -586,7 +586,7 @@ fn drive(mut left: u32, connected_address: bool) -> i32 {
             } else {
                 None
             });
-            let stop = e.run(left, &mut Transport::default());
+            let stop = e.enter_guest(left, &mut Transport::default()).err().unwrap_or(Stop::Budget);
             e.memory.address_hook(None);
             let used = u32::try_from(e.work.units.checked_sub(before)?).ok()?;
             left = left.checked_sub(used)?;

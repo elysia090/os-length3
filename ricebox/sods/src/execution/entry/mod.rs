@@ -513,12 +513,26 @@ enum Continuation {
     Pending(u64),
     Ready(resident::Prefix),
 }
+/// One immutable list of starts against one protected directory. This
+/// caches only the intersection, never permission to execute code bytes.
+#[derive(Default)]
+pub(crate) struct Overlap(std::cell::Cell<Option<(u64, bool)>>);
+impl Overlap {
+    pub(crate) fn check(&self, revision: u64, inspect: impl FnOnce() -> bool) -> bool {
+        if let Some((r, hit)) = self.0.get() && r == revision { return hit; }
+        let hit = inspect();
+        self.0.set(Some((revision, hit)));
+        hit
+    }
+}
+
 /// The uninstalled peer belongs to exactly this owner and start address.
 #[derive(Default)]
 pub(crate) struct Binding {
     first: u32,
     #[cfg(target_arch = "wasm32")]
     spans: Option<RegisterSpans>,
+    overlap: Overlap,
     resident: Option<resident::Prefix>,
     continuation: Option<Continuation>,
     entries: Vec<(u64, RuleRecord)>,
@@ -773,10 +787,7 @@ impl Binding {
         }
         match self.continuation.as_ref()? {
             Continuation::FirstHost | Continuation::Pending(_) => None,
-            Continuation::Ready(prefix) => {
-                let funded = self.resident_budget(prefix, cpu.pc, left);
-                prefix.run(cpu, memory, funded)
-            },
+            Continuation::Ready(prefix) => self.apply_prefix(prefix, cpu, memory, left),
         }
     }
 
@@ -820,6 +831,13 @@ impl Binding {
         { let _ = pc; false }
     }
 
+    pub(crate) fn protection_revision(&self) -> u64 {
+        #[cfg(target_arch = "wasm32")]
+        { self.spans.as_ref().map_or(0, |s| s.revision) }
+        #[cfg(not(target_arch = "wasm32"))]
+        { 0 }
+    }
+
     pub(crate) fn has_protected_starts(&self) -> bool {
         #[cfg(target_arch = "wasm32")]
         { self.enabled && self.spans.as_ref().is_some_and(RegisterSpans::has_protected) }
@@ -847,19 +865,20 @@ impl Binding {
         }
     }
 
-    fn resident_budget(&self, prefix: &resident::Prefix, pc: u64, left: u32) -> u32 {
+    fn apply_prefix(&self, prefix: &resident::Prefix, cpu: &mut Cpu, memory: &Memory, left: u32) -> Option<u32> {
         #[cfg(target_arch = "wasm32")]
-        if let Some(spans) = self.spans.as_ref().filter(|spans| spans.has_protected()) {
-            return prefix.budget_before(pc, left, |first, last, step| spans.first_protected_on(first, last, step));
-        }
-        let _ = (prefix, pc);
-        left
+        let directory = self.spans.as_ref().filter(|s| s.has_protected());
+        prefix.run_until(cpu, memory, left, |first, last, step| {
+            #[cfg(target_arch = "wasm32")]
+            { directory?.first_protected_on(first, last, step) }
+            #[cfg(not(target_arch = "wasm32"))]
+            { let _ = (first, last, step); None }
+        })
     }
 
     fn run_resident(&mut self, cpu: &mut Cpu, memory: &Memory, left: u32) -> Option<u32> {
         let prefix = self.resident.as_ref()?;
-        let funded = self.resident_budget(prefix, cpu.pc, left);
-        let retired = prefix.run(cpu, memory, funded)?;
+        let retired = self.apply_prefix(prefix, cpu, memory, left)?;
         self.calls += 1;
         self.retired += u64::from(retired);
         Some(left - retired)
@@ -934,7 +953,9 @@ impl Binding {
         // A generated entry routes among these known operation starts.
         // Until it can report a funded boundary internally, do not invoke
         // a table containing a protected operation from another entry.
-        if self.has_protected_starts() && self.entries.iter().any(|&(pc, _)| self.has_checked_cut(pc)) {
+        if self.has_protected_starts() && self.overlap.check(self.protection_revision(), || {
+            self.entries.iter().any(|&(pc, _)| self.has_checked_cut(pc))
+        }) {
             return Ok(None);
         }
         // Only register writes and checked RAM reads occur until the next

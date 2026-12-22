@@ -63,19 +63,35 @@ end: ret`);
     let copied=0,calls=0,detached=false;
     const slice=Uint8Array.prototype.slice,compile=WebAssembly.compile;
     const copyHook=t.mock.method(Uint8Array.prototype,'slice',function(this: Uint8Array,start?: number,end?: number){if(this.buffer===e.memory.buffer&&this.byteOffset===pointer&&this.byteLength===length)copied++;return Reflect.apply(slice,this,[start,end]);});
-    const compileHook=t.mock.method(WebAssembly,'compile',function(bytes: BufferSource){
+    const submit = <T>(bytes: BufferSource, native: () => T) => {
       assert(bytes instanceof Uint8Array);
       assert.equal(bytes.buffer,e.memory.buffer);assert.equal(bytes.byteOffset,pointer);assert.equal(bytes.byteLength,length);
       assert.deepEqual(Buffer.from(bytes),Buffer.from(stable));calls++;
-      const result=Reflect.apply(compile,WebAssembly,[bytes]);
-      // Native compile already owns its stable bytes. A normal memory growth
-      // and transport-input reuse occur before asynchronous completion.
+      const result=native();
+      // Detach after the native snapshot, before either reply can bind.
       e.memory.grow(1);detached=bytes.byteLength===0;
       const p=e.sods_input(4096)>>>0;assert.ok(p);new Uint8Array(e.memory.buffer,p,4096).fill(0xa5);
       return result;
+    };
+    const Module = WebAssembly.Module;
+    const compileHook=t.mock.method(WebAssembly,'compile',function(bytes: BufferSource){
+      assert.ok(learning, 'the shared request uses native async compilation');
+      return submit(bytes, () => Reflect.apply(compile,WebAssembly,[bytes]));
     });
-    assert.equal(await engine.compilePending(),true);
-    copyHook.mock.restore();compileHook.mock.restore();
+    WebAssembly.Module = new Proxy(Module, {
+      construct(target, args) {
+        // The optional directory is constructed from its own custom section.
+        if (args[0] instanceof ArrayBuffer) return Reflect.construct(target, args);
+        assert.equal(learning, undefined, 'the private region uses the constructor');
+        return submit(args[0], () => Reflect.construct(target,args));
+      },
+    });
+    try {
+      assert.equal(await engine.compilePending(),true);
+    } finally {
+      WebAssembly.Module = Module;
+      copyHook.mock.restore();compileHook.mock.restore();
+    }
     assert.equal(copied,0);assert.equal(calls,1);assert.equal(detached,true);
     assert.equal(engine.run(4).code,0);assert.equal(engine.register(7),37n);
     assert.equal(engine.context().pc,f.symbols.get('end'));assert.equal(engine.work().tier1Retired,4n);
@@ -91,6 +107,7 @@ end: ret`);
   assert.deepEqual(warm.context(),completePrefix);assert.equal(warm.work().retired,6n);
   assert.equal(warm.run(100).exit,37);compile.mock.restore();
   for(const k of ['decoded','emittedInstructions','regionBuilds'] as const)assert.equal(warm.work()[k],0n,k);
+  assert.equal(warm.resources().compilations,0);
   assert.equal(warm.work().regionBindings,1n);
 });
 

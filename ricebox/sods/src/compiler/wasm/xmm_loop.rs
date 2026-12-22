@@ -1,5 +1,4 @@
-//! Owner-private XMM operations: dword arithmetic, Boolean operations,
-//! shuffles, and exact i32-to-binary64 conversion.
+//! SIMD instructions for observed regions and closed register tapes.
 use super::*;
 use crate::{region::Operation, x86::VectorOp};
 
@@ -36,6 +35,99 @@ pub(crate) fn decode(insn: Instruction) -> Option<OperationKind> {
         }
         _ => None,
     }
+}
+
+/// Open regions can use the same SIMD emitter without requiring a
+/// closed tape. Extra lane operations never enter the tape evaluator.
+pub(super) fn binary(insn: Instruction) -> Option<OperationKind> {
+    let Instruction::VectorBinary(op, dst, Operand::Register(src)) = insn else { return None };
+    if dst >= 16 || src.index >= 16 || src.high { return None; }
+    let opcode = match op {
+        VectorOp::Equal(1) => 0x23,
+        VectorOp::Equal(2) => 0x2d,
+        VectorOp::Equal(4) => 0x37,
+        VectorOp::Add(1) => 0x6e,
+        VectorOp::Sub(1) => 0x71,
+        VectorOp::MinU8 => 0x77,
+        VectorOp::MaxU8 => 0x79,
+        VectorOp::PackSignedBytes => 0x65,
+        VectorOp::PackUnsignedBytes => 0x66,
+        VectorOp::PackSignedWords => 0x85,
+        _ => return decode(insn),
+    };
+    Some(OperationKind::Packed { dst, src: src.index, opcode, swap: false })
+}
+
+pub(super) fn low_word(b: &mut Bytes, v: u8, w: Width) {
+    b.load(offset(v) as u32);
+    b.mask(w);
+}
+
+pub(super) fn scalar(b: &mut Bytes, instruction: Instruction) {
+    use Instruction::{VectorLow, VectorScalar};
+    use Operand::Register as Reg;
+    if let VectorScalar(false, w, v, Reg(r)) = instruction {
+        low_word(b, v, w);
+        b.write(r, w);
+        return;
+    }
+    // MOVD/MOVQ into XMM zero all higher bits, including the upper lane.
+    // Load before either store when both operands name the same vector.
+    b.local(CPU);
+    let dst = match instruction {
+        VectorLow(into, v, Reg(r)) => {
+            let (src, dst) = if into { (r.index, v) } else { (v, r.index) };
+            low_word(b, src, Width::Qword);
+            dst
+        }
+        VectorLow(true, dst, Operand::Memory(_)) => { b.local(LOADED); dst }
+        VectorScalar(true, w, dst, op) => { b.value(op, w); dst }
+        _ => unreachable!("memory destinations use the checked store"),
+    };
+    b.memarg(0x37, 3, offset(dst) as u32);
+    b.local(CPU);
+    b.i64(0);
+    b.memarg(0x37, 3, offset(dst) as u32 + 8);
+}
+
+pub(super) fn unpack(b: &mut Bytes, op: VectorOp, dst: u8, src: u8) {
+    let (width, start) = match op {
+        VectorOp::UnpackLow(n) => (n, 0),
+        VectorOp::UnpackHigh(n) => (n, 8),
+        _ => unreachable!(),
+    };
+    b.local(CPU);
+    load_vector(b, dst);
+    load_vector(b, src);
+    simd(b, 13); // interleave the selected halves using i8x16.shuffle
+    for pair in 0..8 / width {
+        for base in [start, start + 16] {
+            let first = base + pair * width;
+            b.0.extend(first..first + width);
+        }
+    }
+    store_vector(b, dst);
+}
+
+pub(super) fn mask(b: &mut Bytes, dst: Register, src: u8) {
+    load_vector(b, src);
+    simd(b, 0x64); // i8x16.bitmask
+    b.op(0xad); // i64.extend_i32_u
+    b.write(dst, Width::Dword);
+}
+
+pub(super) fn byte_swap(b: &mut Bytes, w: Width, r: Register) {
+    b.local(REGS + u32::from(r.index));
+    simd(b, 0x12); // i64x2.splat
+    b.i64(0);
+    simd(b, 0x12);
+    simd(b, 13); // reverse bytes within the low lane
+    let bytes = w.bits() as u8 / 8;
+    b.0.extend((0..bytes).rev());
+    b.0.extend((bytes..16).map(|_| 16));
+    simd(b, 0x1d); // i64x2.extract_lane
+    b.byte(0);
+    b.write(r, w);
 }
 
 pub(crate) fn closed(ops: &[Operation]) -> bool {
@@ -76,6 +168,14 @@ fn store_vector(b: &mut Bytes, reg: u8) {
     simd(b, 11); // v128.store
     b.u(0);
     b.u(offset(reg));
+}
+
+pub(super) fn copy(b: &mut Bytes, dst: u8, src: u8) {
+    if dst != src {
+        b.local(CPU);
+        load_vector(b, src);
+        store_vector(b, dst);
+    }
 }
 
 pub(super) fn shuffle(b: &mut Bytes, control: u8) {

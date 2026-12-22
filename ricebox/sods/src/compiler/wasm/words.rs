@@ -1,81 +1,375 @@
-//! A successful committed translation can authorize a page until control
-//! reaches the owner. Values are always loaded from the live bytes.
+//! The paged owner lends one live translation per page residue and
+//! access class. A caller retains no bytes or authority of its own.
 use super::*;
 use crate::code::frame_offset::WORDS;
 use crate::memory::{
     PAGE, READ, WRITE,
-    pages::{SALT, SLOTS},
+    pages::{FILLED, LARGE_PAGE, LARGE_SLOTS, LINE, SALT, SLOTS, STRIDE, STREAMS, WORD_BIAS, WORD_PAGES},
 };
 
 const PTR: u32 = super::scoped_read::VALID; // mutually exclusive guard locals
 
-// Each access class owns one call-local page. A zero bias is empty,
-// including the harmless case of an identity-mapped backing.
-const READ_BIAS: u32 = PTR + 1;
-const WRITE_BIAS: u32 = PTR + 2;
-const READ_BASE: u32 = PTR + 3;
-const WRITE_BASE: u32 = PTR + 4;
+const GRANT: u32 = PTR + 1;
+const GRANTS: u32 = GRANT + 1;
+pub(super) const ANCHOR: u32 = GRANTS + 1;
+const PERIOD: u32 = ANCHOR + 1;
+
+pub(super) fn enter(header: &mut Bytes) {
+    header.local(0);
+    header.memarg(0x28, 2, WORDS + 12);
+    header.set(GRANTS);
+}
+
+fn updates(ins: Instruction) -> bool {
+    matches!(ins, Instruction::Alu(..) | Instruction::BitTest(..) | Instruction::Shift(..))
+}
+
+/// The first lap, last full lap and incomplete suffix always use the
+/// original instructions. The middle may discard one isolated RAM effect
+/// when the remaining operations already have an exact register solution.
+pub(super) struct Projection {
+    ops: Vec<crate::region::Operation>,
+    orbit: Option<u32>,
+}
+
+impl Projection {
+    pub(super) fn new(plan: &Plan) -> Option<Self> {
+        use Instruction::*;
+        use Operand::{Memory, Register};
+        let mut site = None;
+        let mut read = 0u16;
+        let mut written = 0u16;
+        for (i, op) in plan.operations.iter().enumerate() {
+            let (address, dst) = match op.rule.instruction {
+                Mov(_, Register(dst), Memory(a)) | Extend(_, _, _, dst, Memory(a)) => (a, Some(dst)),
+                Mov(_, Memory(a), Register(_) | Operand::Immediate(_)) => (a, None),
+                Alu(_, _, Register(dst), src) => {
+                    written |= 1u16 << dst.index;
+                    if let Register(r) = src { read |= 1u16 << r.index; }
+                    continue;
+                }
+                Nop | Jump(_) | Branch(..) => continue,
+                _ => return None,
+            };
+            if site.replace((i, address, dst)).is_some() { return None; }
+        }
+        let (i, a, dst) = site?;
+        let address = [a.base, a.index].into_iter().flatten().fold(0u16, |m, r| m | (1 << r));
+        if address & written != 0 { return None; }
+        let mut orbit = None;
+        if let Some(dst) = dst {
+            let bit = 1 << dst.index;
+            if written & bit != 0 { return None; }
+            if address & bit != 0 {
+                // Only the next read may depend on this recurrence.
+                if read & bit != 0 { return None; }
+                orbit = Some(REGS + u32::from(dst.index));
+            }
+        }
+        let mut ops = plan.operations.clone();
+        ops[i].rule.instruction = Nop; // preserve the exact ordinal and cost
+        register_block::DecLatch::for_entry(&ops)?;
+        Some(Self { ops, orbit })
+    }
+
+    pub(super) fn cyclic(&self) -> bool { self.orbit.is_some() }
+
+    pub(super) fn emit(&self, b: &mut Bytes) {
+        let latch = register_block::DecLatch::for_entry(&self.ops).unwrap();
+        if let Some(r) = self.orbit {
+            // The only varying input to the next RAM read is r. Equal
+            // full register values on the same live page prove a cycle.
+            b.local(PERIOD);
+            b.op(0x45);
+            b.0.extend([0x04, 0x40]);
+            b.local(r);
+            b.set(ANCHOR);
+            b.op(0x05);
+            b.local(r);
+            b.local(ANCHOR);
+            b.op(0x51);
+            b.0.extend([0x04, 0x40]);
+            latch.middle(b, GRANT, Some(PERIOD));
+            b.0.extend([0x0b, 0x0b]);
+            b.local(PERIOD);
+            b.i32(1);
+            b.op(0x6a);
+            b.set(PERIOD);
+        } else {
+            latch.middle(b, GRANT, None);
+        }
+    }
+}
 
 impl Bytes {
     pub(super) fn forget_words(&mut self) {
-        for bias in [READ_BIAS, WRITE_BIAS] {
-            self.i32(0);
-            self.set(bias);
+        let mut clear = (GRANT..GRANT + u32::from(self.1.projected)).chain(self.1.windows.pointers());
+        let Some(last) = clear.next() else { return };
+        self.i32(0);
+        for slot in clear {
+            self.op(0x22); // local.tee leaves zero for the next slot
+            self.u(slot.into());
         }
+        self.set(last);
     }
 
-    fn memarg(&mut self, op: u8, align: u64, offset: u32) {
+    pub(super) fn memarg(&mut self, op: u8, align: u64, offset: u32) {
         self.op(op);
         self.u(align);
         self.u(offset.into());
     }
 
-    fn reject(&mut self) {
+    pub(super) fn reject(&mut self) {
         self.op(0x0d);
         self.u(0);
     }
 
-    fn pointer(&mut self, lookup: u64, width: Width, access: u8) {
-        let (base, bias) = if access == READ { (READ_BASE, READ_BIAS) } else { (WRITE_BASE, WRITE_BIAS) };
-        let bytes = (width.bits() / 8) as i32;
-        // One unsigned subtraction checks the full virtual page and both
-        // ends of the word, even near the top of the address space.
-        self.local(bias);
-        self.op(0x45);
+    // Leave the unsigned distance from the authorized virtual base.
+    fn grant(&mut self, access: u8) -> u32 {
+        let bank = if access == WRITE { STREAMS as u32 * STRIDE } else { 0 };
         self.local(LOADED);
-        self.local(base);
+        self.local(GRANTS);
+        self.local(LOADED);
+        self.op(0xa7);
+        self.i32((PAGE.ilog2() - STRIDE.ilog2()) as i32);
+        self.op(0x76);
+        self.i32(((STREAMS as u32 - 1) * STRIDE) as i32);
+        self.op(0x71);
+        self.op(0x6a);
+        self.op(0x22);
+        self.u(GRANT.into());
+        self.memarg(0x29, 3, bank + WORD_PAGES);
         self.op(0x7d);
+        bank
+    }
+
+    // Cap the prepaid lap count by an unsigned i32 on the stack.
+    fn cap_laps(&mut self, temp: u32) {
+        self.set(temp);
+        self.local(INDEX);
+        self.local(temp);
+        self.local(INDEX);
+        self.local(temp);
+        self.0.extend([0x49, 0x1b]);
+        self.set(INDEX);
+    }
+
+    /// Lower the existing ordered transfer directly over the current
+    /// grants. INDEX counts the extra laps. The last lap still executes
+    /// its original induction updates and branch, but all its memory
+    /// operations are already covered by the same authorized ranges.
+    pub(super) fn copy_laps(
+        &mut self, batch: Batch, offer: &crate::runtime::stream::Offer,
+        span: &crate::runtime::stream::SpanCopy, temp: u32, plan: &Plan, block: &[usize],
+    ) -> u32 {
+        let crate::runtime::stream::Bound::Counter(w, hi, lo, step) = offer.distance else {
+            unreachable!()
+        };
+        let (len, done, take) = (temp, temp + 1, temp + 2);
+        let width = span.bytes as i32;
+        self.i32(0);
+        self.set(done); // all refusals precede the first copy
+        self.0.extend([0x02, 0x40]);
+        self.value(hi, w);
+        self.value(lo, w);
+        self.op(0x58); // hi <= lo
+        self.reject();
+        self.value(hi, w);
+        self.value(lo, w);
+        self.op(0x7d);
+        self.i64(1);
+        self.op(0x7d);
+        if step != 1 { self.i64(step); self.op(0x80); }
+        // More than a page of laps is indistinguishable here.
+        self.set(LOADED);
+        self.local(batch.turns);
+        self.i32(1);
+        self.op(0x6b);
+        self.set(INDEX);
+        self.local(LOADED);
+        self.op(0xa7);
+        self.i32(PAGE as i32);
+        self.local(LOADED);
+        self.i64(PAGE as u64);
+        self.0.extend([0x54, 0x1b]);
+        self.cap_laps(len);
+        self.local(INDEX);
+        self.op(0x45);
+        self.reject();
+
+        for (a, access, ptr) in [(span.source, READ, PTR), (span.destination, WRITE, GRANT)] {
+            self.address(a, &plan.operations[block[0]], plan.entry);
+            self.set(LOADED);
+            let bank = self.grant(access);
+            self.i64(PAGE as u64 - span.bytes as u64);
+            self.op(0x56);
+            self.reject();
+            if !span.backward { self.i32(PAGE as i32 - width); }
+            self.local(LOADED);
+            self.op(0xa7);
+            self.i32(PAGE as i32 - 1);
+            self.op(0x71);
+            if !span.backward { self.op(0x6b); }
+            self.i32(width);
+            self.op(0x6e);
+            self.cap_laps(len);
+            self.local(LOADED);
+            self.op(0xa7);
+            self.local(GRANT);
+            self.memarg(0x28, 2, bank + WORD_BIAS);
+            self.op(0x6a);
+            if span.backward { self.i32(width); self.op(0x6a); }
+            self.set(ptr);
+        }
+        self.local(INDEX);
+        self.i32(1);
+        self.op(0x6a);
+        self.i32(width);
+        self.op(0x6c);
+        self.set(len);
+
+        // The directed physical distance is the available seed. A
+        // destructive overlap grows by the completed prefix, exactly
+        // as in Transfer::write. A sub-word distance needs real steps.
+        self.0.extend([0x02, 0x40]);
+        self.local(if span.backward { PTR } else { GRANT });
+        self.local(if span.backward { GRANT } else { PTR });
+        self.op(0x6b);
+        self.set(take);
+        self.local(take);
+        self.op(0x45);
+        self.reject(); // identical backing, no change to bytes
+        if span.unit > 1 {
+            self.local(take);
+            self.i32(span.unit as i32);
+            self.0.extend([0x49, 0x0d, 1]);
+        }
+        self.0.extend([0x03, 0x40]);
+        self.local(take);
+        self.local(len);
+        self.local(take);
+        self.local(len);
+        self.0.extend([0x49, 0x1b]);
+        self.set(take);
+        self.local(GRANT);
+        self.local(done);
+        self.op(if span.backward { 0x6b } else { 0x6a });
+        if span.backward { self.local(take); self.op(0x6b); }
+        self.local(PTR);
+        if span.backward { self.local(take); self.op(0x6b); }
+        self.local(take);
+        self.0.extend([0xfc, 10, 0, 0]); // memory.copy
+        self.local(done);
+        self.local(take);
+        self.op(0x6a);
+        self.set(done);
+        self.local(len);
+        self.local(take);
+        self.op(0x6b);
+        self.set(len);
+        self.local(take);
+        self.i32(1);
+        self.op(0x74);
+        self.set(take);
+        self.local(len);
+        self.0.extend([0x0d, 0, 0x0b, 0x0b]);
+
+        // The last stored group contains every final load, even for a
+        // destructive overlap. Recover values from the committed bytes
+        // in program order, applying the original lane and extension.
+        self.local(GRANT);
+        self.local(INDEX);
+        self.i32(width);
+        self.op(0x6c);
+        self.op(if span.backward { 0x6b } else { 0x6a });
+        if span.backward { self.i32(width); self.op(0x6b); }
+        self.set(done);
+        let mut offset = if span.backward { span.bytes } else { 0 };
+        for &i in block {
+            let op = &plan.operations[i];
+            let Some((_, w)) = memory_operand(op.rule.instruction) else { continue };
+            let bytes = w.bits() as usize / 8;
+            if span.backward { offset -= bytes; }
+            self.local(done);
+            self.load_at(w, offset as u32);
+            emit_value(self, op, plan.entry, 0);
+            if !span.backward { offset += bytes; }
+        }
+        debug_assert_eq!(offset, if span.backward { 0 } else { span.bytes });
+        for &(reg, width, step) in &span.steps {
+            self.local(REGS + u32::from(reg.index));
+            self.local(INDEX);
+            self.op(0xad);
+            self.i64(step as u64);
+            self.0.extend([0x7e, 0x7c]);
+            self.write(reg, width);
+        }
+        self.local(batch.turns);
+        self.local(INDEX);
+        self.op(0x6b);
+        self.set(batch.turns);
+        if batch.stride != span.cost as usize {
+            self.local(LEFT);
+            self.local(INDEX);
+            self.i32(batch.stride as i32 - span.cost as i32);
+            self.0.extend([0x6c, 0x6a]);
+            self.set(LEFT);
+        }
+        self.op(0x0b);
+        done
+    }
+
+    // A scalar and an invariant window use the same grant. Select its
+    // slot by page number, then check the entire unsigned byte range.
+    // A hit has no second validity check, even for zero pointer bias.
+    fn pointer(&mut self, lookup: u64, bytes: i32, access: u8, reject: Option<u8>) {
+        let bank = self.grant(access);
         self.i64(PAGE as u64 - bytes as u64);
-        self.op(0x56); // i64.gt_u
-        self.op(0x72);
-        self.op(0x04);
-        self.byte(0x7f);
+        self.op(0x56);
+        self.0.extend([0x04, 0x7f]);
+        if self.1.cyclic {
+            self.i32(0);
+            self.set(PERIOD);
+        }
         self.local(0);
         self.local(LOADED);
         self.i32(bytes);
         self.i32(access.into());
+        self.local(GRANT);
+        if bank != 0 { self.i32(bank as i32); self.op(0x6a); }
         self.op(0x10);
         self.u(lookup);
-        self.set(bias);
-        self.set(base);
+        if self.1.projected {
+            self.i32(0);
+            self.set(GRANT);
+        }
+        if let Some(depth) = reject {
+            // Only the lookup can return a null pointer. A page hit
+            // needs no second test before the actual memory operation.
+            self.op(0x22);
+            self.u(PTR.into());
+            self.0.extend([0x45, 0x0d, depth]);
+            self.local(PTR);
+        }
         self.op(0x05);
         self.local(LOADED);
         self.op(0xa7);
-        self.local(bias);
+        self.local(GRANT);
+        self.memarg(0x28, 2, bank + WORD_BIAS);
         self.op(0x6a);
         self.op(0x0b);
     }
 
     fn probe(&mut self, lookup: u64, w: Width, access: u8, update: bool) {
-        self.pointer(lookup, w, access);
+        self.pointer(lookup, (w.bits() / 8) as i32, access, None);
         self.op(0x22);
         self.u(PTR.into());
         if update {
-            // Same live backing for both permissions, before any effect.
-            // Both probes are local and cannot refill or invalidate a slot.
+            // Both permissions must resolve to the same live backing
+            // before the first byte is touched. Neither probe walks RAM.
             self.op(0x45);
             self.op(0x45);
-            self.pointer(lookup, w, READ);
+            self.pointer(lookup, (w.bits() / 8) as i32, READ, None);
             self.local(PTR);
             self.op(0x46);
             self.op(0x71);
@@ -83,30 +377,40 @@ impl Bytes {
         self.op(0x04);
     }
 
-    pub(super) fn read_hit(&mut self, lookup: u64, w: Width) {
-        self.probe(lookup, w, READ, false);
-        self.byte(0x40);
-        self.load_word(w);
-        self.op(0x05); // else: ask the owner
+    // Both read forms leave two blocks open. The success arm may
+    // consume one or more fields before read_miss opens the owner arm.
+    pub(super) fn read_if(&mut self, lookup: u64, w: Width) {
+        self.0.extend([0x02, 0x40, 0x02, 0x40]); // done, owner
+        self.pointer(lookup, (w.bits() / 8) as i32, READ, Some(1));
+        self.load_at(w, 0);
+    }
+
+    pub(super) fn read_miss(&mut self) {
+        self.0.extend([0x0c, 1, 0x0b]);
+        self.forget_words();
     }
 
     fn load_word(&mut self, w: Width) {
         self.local(PTR);
+        self.load_at(w, 0);
+    }
+
+    fn load_at(&mut self, w: Width, offset: u32) {
         let load = match w {
             Width::Byte => 0x31,
             Width::Word => 0x33,
             Width::Dword => 0x35,
             Width::Qword => 0x29,
         };
-        self.memarg(load, 0, 0);
+        self.memarg(load, 0, offset);
         self.set(LOADED);
     }
 
     /// Single-word transfers use the same committed lookup as PUSH and
-    /// POP. A hit returns the exact same scratch, target and disposition
-    /// as the owner. Only a predicted internal destination may continue.
+    /// POP. Both arms commit the stack pointer and actual target to
+    /// locals. Only the owner arm needs to transport them in the frame.
     pub(super) fn stack_hit(&mut self, lookup: u64, plan: &Plan, i: usize) {
-        use crate::code::frame_offset::{NEXT, STACK_TRANSFER};
+        use crate::code::frame_offset::STACK_TRANSFER;
         let op = &plan.operations[i];
         let next = op.pc.wrapping_add(u64::from(op.rule.length));
         let sp = REGS + 4;
@@ -118,38 +422,34 @@ impl Bytes {
         }
         self.set(LOADED);
         self.probe(lookup, Width::Qword, if pop { READ } else { WRITE }, false);
-        self.byte(0x7f);
+        self.byte(0x40);
         self.local(0);
         self.i32(1);
         self.memarg(0x3a, 0, STACK_TRANSFER);
-        self.local(SCRATCH);
+
+        // Evaluate the target with the original SP, including CALL RSP.
+        if pop {
+            self.local(PTR);
+            self.memarg(0x29, 0, 0);
+        } else {
+            self.local(PTR);
+            self.location(next, plan.entry);
+            self.memarg(0x37, 0, 0);
+            match op.rule.instruction {
+                Instruction::Call(d) => self.location(next.wrapping_add(d as u64), plan.entry),
+                Instruction::Indirect(true, src) => self.value(src, Width::Qword),
+                _ => unreachable!(),
+            }
+        }
+        self.set(PC);
         self.local(LOADED);
         if let Instruction::Return(extra) = op.rule.instruction {
             self.i64(8 + u64::from(extra));
             self.op(0x7c);
         }
-        self.memarg(0x37, 3, 0);
-
-        if !pop {
-            self.local(PTR);
-            self.location(next, plan.entry);
-            self.memarg(0x37, 0, 0);
-        }
-        self.local(0);
-        match op.rule.instruction {
-            Instruction::Return(_) => {
-                self.local(PTR);
-                self.memarg(0x29, 0, 0);
-            }
-            Instruction::Call(d) => self.location(next.wrapping_add(d as u64), plan.entry),
-            Instruction::Indirect(true, src) => self.value(src, Width::Qword),
-            _ => unreachable!(),
-        }
-        self.op(0x22);
-        self.u(A.into());
-        self.memarg(0x37, 3, NEXT);
+        self.set(sp);
         if let Target::Inside(j) = op.taken {
-            self.local(A);
+            self.local(PC);
             self.location(plan.operations[j as usize].pc, plan.entry);
             self.op(0x52);
             self.i32(1);
@@ -157,6 +457,7 @@ impl Bytes {
         } else {
             self.i32(2);
         }
+        self.set(INDEX);
         self.op(0x05);
     }
 
@@ -166,6 +467,7 @@ impl Bytes {
                 condition(self, cc);
                 self.op(0xad);
             }
+            Instruction::VectorScalar(false, _, v, _) | Instruction::VectorLow(false, v, _) => xmm_loop::low_word(self, v, w),
             Instruction::PushFlags(_) => {
                 self.local(FLAGS);
                 self.i64(crate::cpu::PUSHF_MASK);
@@ -175,17 +477,34 @@ impl Bytes {
         }
     }
 
-    pub(super) fn store_hit(&mut self, lookup: u64, w: Width, src: Operand, ins: Instruction) {
-        let update = matches!(ins, Instruction::Alu(..) | Instruction::BitTest(..));
-        self.probe(lookup, w, WRITE, update);
-        self.byte(0x7f);
-        self.local(PTR);
+    pub(super) fn store_hit(&mut self, lookup: u64, window: Option<(Window, u32)>, w: Width, src: Operand, ins: Instruction) {
+        let update = updates(ins);
+        let offset = if let Some((win, disp)) = window {
+            win.pointer(self, WRITE, lookup);
+            self.0.extend([0x04, 0x7f]);
+            self.local(win.ptr);
+            disp
+        } else {
+            if !update && let Some((_, a, _)) = word_store(ins)
+                && self.1.windows.row(a, WRITE).is_some() {
+                self.run_pointer(lookup, a, (w.bits() / 8) as i32, WRITE);
+                self.op(0x22);
+                self.u(PTR.into());
+                self.op(0x04);
+            } else {
+                self.probe(lookup, w, WRITE, update);
+            }
+            self.byte(0x7f);
+            self.local(PTR);
+            0
+        };
         if update {
             self.load_word(w);
             match ins {
                 Instruction::Alu(op, _, dst, _) =>
                     arithmetic(self, op, w, dst, src, crate::cpu::effect::arithmetic_flags_written(op)),
                 Instruction::BitTest(op, _, dst, _) => bits::test(self, op, w, dst, src),
+                Instruction::Shift(op, _, dst, _) => bits::shift(self, op, w, dst, src, None, ARITHMETIC),
                 _ => unreachable!(),
             }
             self.local(CPU);
@@ -201,28 +520,30 @@ impl Bytes {
             Width::Dword => 0x3e,
             Width::Qword => 0x37,
         };
-        self.memarg(store, 0, 0);
+        self.memarg(store, 0, offset);
         self.i32(1); // committed, no watch
         self.op(0x05);
     }
 }
 
-// (frame, address, width, access) -> (pointer, page, bias). Zero pointer
-// rejects this word. Zero bias with a pointer admits just this word.
+// (frame, address, width, access, grant slot) -> pointer or zero.
+// Publish only whole-page permissions after the complete check.
 // The layout assertions live beside the fields in memory/pages.rs.
 pub(super) fn lookup() -> Bytes {
     const FRAME: u32 = 0;
     const VA: u32 = 1;
     const WIDTH: u32 = 2;
     const ACCESS: u32 = 3;
-    const CACHE: u32 = 4;
-    const SLOT: u32 = 5;
-    const OFFSET: u32 = 6;
-    const PAGE_DESC: u32 = 7;
-    const DATA: u32 = 8;
-    const TABLE: u32 = 9;
+    const KEY: u32 = 4;
+    const CACHE: u32 = 5;
+    const SLOT: u32 = 6;
+    const OFFSET: u32 = 7;
+    const PAGE_DESC: u32 = 8;
+    const DATA: u32 = 9;
+    const TABLE: u32 = 10;
+    const PHYSICAL: u32 = 11;
     let mut b = Bytes::default();
-    b.0.extend([1, 6, 0x7f, 0x02, 0x40]); // six i32 locals, miss block
+    b.0.extend([1, 7, 0x7f, 0x02, 0x40]); // seven i32 locals, miss block
     b.local(FRAME);
     b.memarg(0x28, 2, WORDS);
     b.op(0x22);
@@ -242,44 +563,58 @@ pub(super) fn lookup() -> Bytes {
     b.op(0x4b); // offset + width > PAGE
     b.reject();
 
-    b.local(CACHE);
-    b.local(VA);
-    b.op(0xa7);
-    b.i32(12);
-    b.op(0x76);
-    b.local(ACCESS);
-    b.i32(SALT as i32);
-    b.op(0x6c);
-    b.op(0x73);
-    b.i32(SLOTS as i32 - 1);
-    b.op(0x71);
-    b.i32(24);
-    b.op(0x6c);
-    b.op(0x6a);
-    b.set(SLOT); // slot relative to the epoch, 8 bytes before its fields
-    b.local(SLOT);
-    b.memarg(0x29, 3, 8);
-    b.local(CACHE);
-    b.memarg(0x29, 3, 0);
-    b.op(0x52); // stale translation
-    b.reject();
-
-    b.local(SLOT);
-    b.memarg(0x29, 3, 16);
-    b.local(VA);
-    b.i64(!(PAGE as u64 - 1));
-    b.op(0x83);
-    b.local(ACCESS);
-    b.op(0xad);
-    b.op(0x84);
-    b.op(0x52); // wrong virtual page or access class
-    b.reject();
-
+    // Read a committed 4 KiB or 2 MiB translation. Both yield the
+    // physical 4 KiB slice, never a host pointer to the entire leaf.
+    // On a large leaf the low bits of the VA select the slice directly.
+    b.0.extend([0x02, 0x40, 0x02, 0x40]); // translated, try small
+    for (size, slots, first) in [(PAGE, SLOTS, 0), (LARGE_PAGE, LARGE_SLOTS, 2 * SLOTS)] {
+        b.local(CACHE);
+        b.local(VA);
+        b.op(0xa7);
+        b.i32(size.ilog2() as i32);
+        b.op(0x76);
+        b.local(ACCESS);
+        b.i32(SALT as i32);
+        b.op(0x6c);
+        b.op(0x73);
+        b.i32(slots as i32 - 1);
+        b.op(0x71);
+        b.i32(24);
+        b.op(0x6c);
+        b.op(0x6a);
+        b.set(SLOT);
+        let offset = 8 + (first * 24) as u32;
+        let miss = if size == PAGE { 0 } else { 1 };
+        b.local(SLOT);
+        b.memarg(0x29, 3, offset);
+        b.local(CACHE);
+        b.memarg(0x29, 3, 0);
+        b.0.extend([0x52, 0x0d, miss]); // generation or privilege changed
+        b.local(SLOT);
+        b.memarg(0x29, 3, offset + 8);
+        b.local(VA);
+        b.i64(!(size as u64 - 1));
+        b.op(0x83);
+        b.local(ACCESS);
+        b.op(0xad);
+        b.op(0x84);
+        b.0.extend([0x52, 0x0d, miss]); // wrong VA or access class
+        b.local(SLOT);
+        b.memarg(0x28, 2, offset + 16);
+        if size > PAGE {
+            b.local(VA);
+            b.op(0xa7);
+            b.i32((size - PAGE) as i32);
+            b.0.extend([0x71, 0x72]); // aligned base | (va & 0x1ff000)
+        }
+        b.set(PHYSICAL);
+        if size == PAGE { b.0.extend([0x0c, 1]); }
+        b.op(0x0b);
+    }
     b.local(FRAME);
     b.memarg(0x28, 2, WORDS + 4);
-    b.local(SLOT);
-    b.memarg(0x28, 2, 24);
-    b.i32(12 - 4); // physical byte base -> 16-byte page descriptor
+    b.local(PHYSICAL);
+    b.i32(12 - 5); // physical byte base -> 32-byte page descriptor
     b.op(0x76);
     b.op(0x6a);
     b.set(PAGE_DESC);
@@ -298,18 +633,21 @@ pub(super) fn lookup() -> Bytes {
     b.op(0x04);
     b.byte(0x40);
     b.local(PAGE_DESC);
-    b.memarg(0x2d, 0, 8); // observed code bytes
+    b.memarg(0x2f, 1, 8); // observed code or first write since checkpoint
     b.op(0x0d);
     b.u(1);
-    // The scalar store consumes the masks for exactly the entries it
-    // overlaps. A word spans at most two. An allocated table alone
-    // does not mean either entry is still under observation.
+    // Endpoint checks suffice for at most eight bytes. A wider window
+    // on an observed page must defer to individual operations.
     b.local(PAGE_DESC);
-    b.memarg(0x28, 2, 4);
-    b.op(0x22);
-    b.u(TABLE.into());
+    b.memarg(0x2f, 1, 10); // number of live masks
     b.op(0x04);
     b.byte(0x40);
+    b.local(WIDTH);
+    b.i32(8);
+    b.0.extend([0x4b, 0x0d, 2]);
+    b.local(PAGE_DESC);
+    b.memarg(0x28, 2, 4);
+    b.set(TABLE);
     for last in [false, true] {
         b.local(TABLE);
         b.local(OFFSET);
@@ -336,28 +674,364 @@ pub(super) fn lookup() -> Bytes {
     b.u(DATA.into());
     b.op(0x45);
     b.reject(); // demand-zero backing remains the owner's responsibility
-    b.local(DATA);
-    b.local(OFFSET);
-    b.op(0x6a);
+    // A permission limited to this exact interval cannot evict a live grant.
+    b.local(TABLE);
+    b.op(0x45);
+    b.0.extend([0x04, 0x40]);
+    b.local(KEY);
     b.local(VA);
     b.i64(!(PAGE as u64 - 1));
     b.op(0x83);
-    // A table check covered only the entries touched by this store.
-    // Retain no write authority for the rest of a partially watched page.
-    b.i32(0);
+    b.memarg(0x37, 3, WORD_PAGES);
+    b.local(KEY);
     b.local(DATA);
     b.local(VA);
     b.op(0xa7);
     b.i32(-(PAGE as i32));
     b.op(0x71);
     b.op(0x6b);
-    b.local(TABLE);
-    b.op(0x1b);
+    b.memarg(0x36, 2, WORD_BIAS);
+    // Publish the physical owner only on a successful write refill.
+    // Keep the hit sequence unchanged, including across virtual aliases.
+    b.local(ACCESS);
+    b.i32(WRITE.into());
+    b.0.extend([0x46, 0x04, 0x40]);
+    b.local(KEY);
+    b.local(PHYSICAL);
+    b.i32(12);
+    b.op(0x76);
+    b.memarg(0x36, 2, 12);
+    b.local(PAGE_DESC);
+    b.local(PAGE_DESC);
+    b.memarg(0x29, 3, 24);
+    b.i64(1);
+    b.local(VA);
+    b.i64(u64::from(PAGE.ilog2() + LINE.ilog2()));
+    b.0.extend([0x88, 0x86, 0x84]);
+    b.memarg(0x37, 3, 24);
+    b.op(0x0b);
+    // A successful whole-page refill dirties exactly one line. Mark
+    // it here so a grant hit still needs only the original range test.
+    // The shift masks its count modulo 64, selecting the page residue.
+    b.local(FRAME);
+    b.memarg(0x28, 2, WORDS + 12);
+    b.local(ACCESS); // READ = 1, WRITE = 2
+    b.i32(3);
+    b.op(0x74); // i32.shl
+    b.op(0x6a);
+    b.set(SLOT);
+    b.local(SLOT);
+    b.local(SLOT);
+    b.memarg(0x29, 3, FILLED - 8);
+    b.i64(1);
+    b.local(VA);
+    b.i64(u64::from(PAGE.ilog2() + LINE.ilog2()));
+    b.op(0x88); // i64.shr_u
+    b.op(0x86); // i64.shl
+    b.op(0x84); // i64.or
+    b.memarg(0x37, 3, FILLED - 8);
+    b.op(0x0b);
+    b.local(DATA);
+    b.local(OFFSET);
+    b.op(0x6a);
     b.op(0x0f);
     b.op(0x0b);
     b.i32(0);
-    b.i64(0);
-    b.i32(0);
     b.op(0x0b);
     b
+}
+
+/// The union of scalar fields must cover one checked word. A later
+/// read may close an earlier gap. Stop at a changed address register. An intervening
+/// LEA is replayed in order and cannot overwrite the address. The slower
+/// case still commits each original operation in guest order.
+fn fields(plan: &Plan, ops: &[usize]) -> Option<(Address, Width, usize)> {
+    let (mut start, _) = memory_operand(plan.operations[ops[0]].rule.instruction)?;
+    if start.narrow || start.rip { return None; }
+    let mut end = i64::from(start.displacement);
+    let mut covered = 0u16;
+    let mut best = None;
+    for (i, &ordinal) in ops.iter().take(8).enumerate() {
+        let (dst, a, width) = match plan.operations[ordinal].rule.instruction {
+            Instruction::Extend(_, w, _, dst, Operand::Memory(a))
+            | Instruction::Mov(w, Operand::Register(dst), Operand::Memory(a)) => (dst, a, w),
+            Instruction::Lea(Width::Dword | Width::Qword, r, _)
+                if start.base != Some(r.index) && start.index != Some(r.index) => continue,
+            _ => break,
+        };
+        if (Address { displacement: start.displacement, ..a }) != start { break; }
+        let at = i64::from(a.displacement);
+        let next = at + i64::from(width.bits() / 8);
+        let old = i64::from(start.displacement);
+        let low = old.min(at);
+        end = end.max(next);
+        let bytes = end - low;
+        if bytes > 8 { break; }
+        if at < old { start = a; }
+        covered = (covered << (old - low)) | (((1u16 << (next - at)) - 1) << (at - low));
+        if i > 0 && covered == (1 << bytes) - 1 {
+            let w = match bytes { 2 => Some(Width::Word), 4 => Some(Width::Dword), 8 => Some(Width::Qword), _ => None };
+            if let Some(w) = w { best = Some((start, w, i + 1)); }
+        }
+        if covered == 255 || a.base == Some(dst.index) || a.index == Some(dst.index) { break; }
+    }
+    best
+}
+
+impl Bytes {
+    // The local addend belongs to one run of authorized pages. Extend
+    // only after the next page has independently passed the ordinary
+    // lookup and has the same linear-memory bias. Length zero is empty,
+    // so even an addend of zero works. Owner calls clear every length.
+    fn run_pointer(&mut self, lookup: u64, a: Address, width: i32, access: u8) {
+        let Some((bias, len, base)) = self.1.windows.row(a, access) else {
+            self.pointer(lookup, width, access, None);
+            return;
+        };
+        self.local(LOADED);
+        self.local(base);
+        self.op(0x7d);
+        self.local(len);
+        self.i32(width);
+        self.0.extend([0x6b, 0xad, 0x56]); // unsigned offset > len - width
+        self.local(len);
+        self.0.extend([0x45, 0x72, 0x04, 0x7f]);
+        self.pointer(lookup, width, access, None);
+        self.op(0x22);
+        self.u(PTR.into());
+        if access == WRITE {
+            // A watched page can authorize one word without publishing a
+            // full grant. That pointer is never borrowed for another word.
+            self.0.extend([0x45, 0x45]);
+            self.local(GRANT);
+            self.memarg(0x29, 3, STREAMS as u32 * STRIDE + WORD_PAGES);
+            self.local(LOADED);
+            self.i64(!(PAGE as u64 - 1));
+            self.0.extend([0x83, 0x51, 0x71]);
+        }
+        self.0.extend([0x04, 0x40]);
+        self.local(LOADED);
+        self.i64(!(PAGE as u64 - 1));
+        self.op(0x83);
+        self.local(base);
+        self.op(0x7d);
+        self.local(len);
+        self.0.extend([0xad, 0x51]);
+        self.local(bias);
+        self.local(PTR);
+        self.local(LOADED);
+        self.0.extend([0xa7, 0x6b, 0x46, 0x71]);
+        self.0.extend([0x04, 0x40]);
+        self.local(len);
+        self.i32(PAGE as i32);
+        self.op(0x6a);
+        self.set(len);
+        self.op(0x05);
+        self.local(LOADED);
+        self.i64(!(PAGE as u64 - 1));
+        self.op(0x83);
+        self.set(base);
+        self.i32(PAGE as i32);
+        self.set(len);
+        self.local(PTR);
+        self.local(LOADED);
+        self.0.extend([0xa7, 0x6b]);
+        self.set(bias);
+        self.0.extend([0x0b, 0x0b]);
+        self.local(PTR);
+        self.op(0x05);
+        self.local(LOADED);
+        self.op(0xa7);
+        self.local(bias);
+        self.0.extend([0x6a, 0x0b]);
+    }
+
+    pub(super) fn read_window(&mut self, lookup: u64, start: Address, word: Width) {
+        if self.1.windows.row(start, READ).is_none() {
+            self.read_if(lookup, word);
+            return;
+        }
+        self.0.extend([0x02, 0x40, 0x02, 0x40]);
+        self.run_pointer(lookup, start, (word.bits() / 8) as i32, READ);
+        self.op(0x22);
+        self.u(PTR.into());
+        self.0.extend([0x45, 0x0d, 0]); // miss enters the owner arm
+        self.local(PTR);
+        self.load_at(word, 0);
+    }
+
+    /// A funded prefix may have a single checked read on a page hit.
+    /// A miss replays the original reads, retaining the exact fault PC.
+    pub(super) fn read_fields(
+        &mut self, prefix: Prefix<'_>, block: &[usize], depth: u32, lookup: u64,
+    ) -> Option<usize> {
+        let (plan, k) = (prefix.plan, prefix.done.len());
+        let (start, word, count) = fields(plan, &block[k..])?;
+        self.address(start, &plan.operations[block[k]], plan.entry);
+        self.set(LOADED);
+        self.read_window(lookup, start, word);
+        self.local(LOADED);
+        self.set(CARRY); // keep A, B and RESULT for an outstanding status recipe
+        for &j in &block[k..k + count] {
+            let op = &plan.operations[j];
+            let Some((a, w)) = memory_operand(op.rule.instruction) else {
+                emit_value(self, op, plan.entry, 0);
+                continue;
+            };
+            self.local(CARRY);
+            let shift = (a.displacement - start.displacement) * 8;
+            if shift != 0 { self.i64(shift as u64); self.op(0x88); }
+            self.mask(w);
+            self.set(LOADED);
+            emit_value(self, op, plan.entry, 0);
+        }
+        self.read_miss();
+        for (offset, &j) in block[k..k + count].iter().enumerate() {
+            let op = &plan.operations[j];
+            let Some((a, w)) = memory_operand(op.rule.instruction) else {
+                emit_value(self, op, plan.entry, 0);
+                continue;
+            };
+            let prefix = Prefix { done: &block[..k + offset], ..prefix };
+            guarded_operand(self, a, w, op, plan.entry, ReadGuard::Ordinary,
+                |b, _| prefix.require(b, op.pc, depth + 1));
+            emit_value(self, op, plan.entry, 0);
+        }
+        self.op(0x0b);
+        Some(k + count)
+    }
+}
+
+/// A range is a translation, never a cached value. Read and write
+/// permissions have independent bounds and can refer to different pages.
+#[derive(Default, Clone, Copy)]
+pub(super) struct Windows {
+    pub(super) read: Option<Window>,
+    write: Option<Window>,
+    pub(super) dynamic: u32,
+    pub(super) tag_base: u32,
+}
+
+#[derive(Clone, Copy)]
+pub(super) struct Window {
+    base: u8,
+    low: i32,
+    high: i64,
+    ptr: u32,
+}
+
+impl Windows {
+    fn fixed(self) -> u8 {
+        u8::from(self.read.is_some()) + u8::from(self.write.is_some())
+    }
+
+    pub(super) fn locals(self) -> u8 {
+        self.fixed() + 2 * self.dynamic.count_ones() as u8
+    }
+
+    fn row(self, a: Address, access: u8) -> Option<(u32, u32, u32)> {
+        let bit = 1u32 << (Window::base(a)? + if access == WRITE { 16 } else { 0 });
+        if self.dynamic & bit == 0 { return None; }
+        let i = (self.dynamic & (bit - 1)).count_ones();
+        let bias = ANCHOR + 2 + u32::from(self.fixed()) + 2 * i;
+        Some((bias, bias + 1, self.tag_base + i))
+    }
+
+    pub(super) fn store(self, a: Address, w: Width, ins: Instruction) -> Option<(Window, u32)> {
+        if updates(ins) { return None; }
+        self.write?.offset(a, w)
+    }
+
+    fn pointers(self) -> core::ops::Range<u32> {
+        let start = ANCHOR + 2;
+        start..start + u32::from(self.locals())
+    }
+
+    /// Select the most reused invariant base per permission in a single
+    /// pass. Even a partial register definition changes the base.
+    pub(super) fn plan(plan: &Plan, first: u32) -> Self {
+        let mut written = 0u16;
+        let mut ranges = [[(0usize, i32::MAX, i64::MIN); 16]; 2];
+        for op in &plan.operations {
+            use Instruction::*;
+            let ins = op.rule.instruction;
+            match ins {
+                Alu(crate::x86::Alu::Compare | crate::x86::Alu::Test, ..)
+                | Jump(_) | Branch(..) | Nop | Mov(_, Operand::Memory(_), _)
+                | Alu(_, _, Operand::Memory(_), _) | Set(_, Operand::Memory(_))
+                | Shift(_, _, Operand::Memory(_), _) => {}
+                Push(..) | PushFlags(_) => written |= 1 << 4,
+                Pop(_, Operand::Register(r)) => written |= (1 << 4) | (1 << r.index),
+                Exchange(_, Operand::Register(a), Operand::Register(b)) =>
+                    written |= (1 << a.index) | (1 << b.index),
+                Mov(_, Operand::Register(r), _) | Extend(_, _, _, r, _) | Lea(_, r, _)
+                | Set(_, Operand::Register(r)) | Conditional(_, _, r, _)
+                | Alu(_, _, Operand::Register(r), _) | Shift(_, _, Operand::Register(r), _) =>
+                    written |= 1 << r.index,
+                _ => return Self::default(),
+            }
+            let access = match memory_operand(ins) {
+                Some((a, w)) => Some((0, a, w)),
+                None => word_store(ins).filter(|_| !updates(ins)).map(|(w, a, _)| (1, a, w)),
+            };
+            if let Some((kind, a, w)) = access && let Some(base) = Window::base(a) {
+                let (n, low, high) = &mut ranges[kind][base as usize];
+                *n += 1;
+                *low = (*low).min(a.displacement);
+                *high = (*high).max(i64::from(a.displacement) + i64::from(w.bits() / 8));
+            }
+        }
+        let cyclic = plan.has_backedge();
+        let select = |kind: usize, ptr| ranges[kind].iter().copied().enumerate()
+            .filter(|&(r, (n, lo, hi))|
+                (n > 1 || cyclic && n == 1) && written & (1 << r) == 0 && hi - i64::from(lo) <= PAGE as i64)
+            .max_by_key(|&(_, (n, ..))| n)
+            .map(|(r, (_, low, high))| Window { base: r as u8, low, high, ptr });
+        let read = select(0, first);
+        let write = select(1, first + u32::from(read.is_some()));
+        let mut dynamic = 0;
+        for (i, &(n, _, _)) in ranges.iter().flatten().enumerate() {
+            if written & (1 << (i % 16)) != 0 && n >= 2 && cyclic {
+                dynamic |= 1 << i;
+            }
+        }
+        Self { read, write, dynamic, tag_base: 0 }
+    }
+}
+
+impl Window {
+    fn base(a: Address) -> Option<u8> {
+        if a.rip || a.narrow || a.segment != crate::x86::Segment::Flat || a.index.is_some() {
+            return None;
+        }
+        a.base
+    }
+
+    pub(super) fn offset(self, a: Address, w: Width) -> Option<(Self, u32)> {
+        let end = i64::from(a.displacement) + i64::from(w.bits() / 8);
+        (Some(self.base) == Self::base(a) && a.displacement >= self.low && end <= self.high)
+            .then(|| (self, (a.displacement - self.low) as u32))
+    }
+
+    pub(super) fn begin(self, b: &mut Bytes, offset: u32, w: Width, lookup: u64) {
+        b.0.extend([0x02, 0x40, 0x02, 0x40]);
+        self.pointer(b, READ, lookup);
+        b.local(self.ptr);
+        b.load_at(w, offset);
+    }
+
+    fn pointer(self, b: &mut Bytes, access: u8, lookup: u64) {
+        b.local(self.ptr);
+        b.0.extend([0x45, 0x04, 0x40]);
+        b.local(REGS + u32::from(self.base));
+        if self.low != 0 {
+            b.i64(self.low as i64 as u64);
+            b.op(0x7c);
+        }
+        b.set(LOADED);
+        b.pointer(lookup, (self.high - i64::from(self.low)) as i32, access, (access == READ).then_some(2));
+        b.set(self.ptr);
+        b.op(0x0b);
+        if access == WRITE { b.local(self.ptr); }
+    }
 }

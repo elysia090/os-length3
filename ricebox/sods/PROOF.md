@@ -179,13 +179,45 @@ and toggled bits cancel in pairs. A carry chain can advance independently
 only when no other operation writes CF and its source is invariant or the
 destination itself. Admission checks disjointness against all other operands.
 
-An interior start executes the remaining suffix with the incoming flags.
-Only complete affordable silent laps can be skipped. If the funded final
-prefix overwrites every affected flag before a branch or flag consumer,
-the incoming flag values are dead. Otherwise one preceding lap is executed
-to reconstruct them. A flag left untouched by the entire tape keeps its
-incoming value. An incomplete grouped run still publishes its own last flags.
-The final branch and any memory operation always respect the paid boundary.
+For budget B select the greatest q with C(q) ≤ B, where C is the
+strictly increasing price. Then r = B − C(q) is smaller than the
+actual next lap. A verified join has only the terminal observation
+left. If that observation fires on lap j, its price including the
+branch is C(j+1), even when this last arm is short. For a prefix
+that passes the fork on a short arm, add the omitted length to its
+ordinal. At the fork itself the real branch determines the successor.
+The [Lean checks](test/proof.lean) prove the rank and ordinal arithmetic
+in `paid_residue` and `arm_ordinal`.
+
+The contiguous paths store register definitions in ordinal order.
+At a cut, predecessor search selects the input of each final writer.
+A polynomial definition stores its expression and output width. For
+an isolated bitwise coordinate, compose the mask and XOR constant as
+each producer is admitted. For a projected sum, the last AND discards
+all but q bits. Every preceding addition or subtraction has width
+greater than q, so all biases before this AND combine modulo 2^q.
+Afterwards the last Dword write, if any, reduces the next sum modulo
+2^32, including all previous truncations since that AND. The final
+Qword additions form a single bias. These three stages reconstruct
+even an intermediate unmasked value at every cut.
+
+CF, OF and ZF identify all distinct status producers in this vocabulary.
+Evaluate their last preceding writers in ordinal order, restoring each
+writer's operands from the same lap input. A product writes CF and OF.
+INC and DEC preserve CF. All other arithmetic status bits follow the
+last ZF writer. For an isolated ADC or SBB, admission excludes any
+other CF writer and any other user of its destination. If the cut passes
+it, this operation necessarily occurs among the selected writers.
+It consumes the original CF and leaves its result live through later
+restorations. At its own cut, apply only its funded repetitions.
+
+Finally apply the selected run up to the paid position. An entire final
+lap or a prefix needs at most four run evaluations, including at the end
+of an omitted arm. For S runs at fixed symbolic size the index uses
+O(S) space and O(log(S+1)) work per reconstructed endpoint. A
+noncontiguous alternative may still require the ordinary suffix. An
+interior start uses incoming flags until the first verified head.
+An actual early departure or an unfunded instruction ends the interval.
 
 The scheduler may query the same interval on a private state before a grant.
 It may probe the first unproved boundary of each disjoint interval.
@@ -261,40 +293,213 @@ selectors. A suffix call uses an indexed lookup and the original binding.
 No plan is built for that suffix. This bound excludes overlapping plans
 with different entry requirements and re-emission after invalidation.
 
-Within a device grant, induct on the number of successful generated
-calls. Every call rechecks the next actual PC and its binding and
-debits precisely the retired prefix. A refusal leaves the last paid
-edge intact. Only that edge can supply the predecessor of an ordinary
-instruction. A fault, explicit handoff, change of execution conditions,
-window exit or exhausted grant ends the induction. Across \(r\) calls
-in \(b\) such chains the graph processes at most \(b\) final transfers.
-There are still \(r\) binding lookups and individual work receipts.
+The [observed walk](src/compiler/region.rs) stops at an already callable
+successor, including a block inside another plan. It records a handoff.
+If \(q\) fresh prefixes of lengths \(p_i\) reach one live, callable
+suffix of length \(s\), they need \(\sum_i p_i\) new operations and
+\(q\) outgoing edges. Copying that suffix into each prefix would add
+\(qs\) operations. This saving lasts only while the suffix is usable.
+The planning check grants no permission to execute it later.
 
-Let \(g\) be the grant on block entry. Reaching offset \(k\) implies that
-the first \(k\) instructions completed and \(g\geq k\). Equality stops
-before this instruction. If the guard fails, the same prefix is visible
-to the owner. A committed store that ends execution includes the store
-in the prefix. In each case the emitter knows the length and last PC,
-so it can settle the prefix once. A faulting attempt is charged by the
-owner separately. The actual PC decides the next block.
+An open walk may encounter an observed branch whose target belongs to
+an old mapping. When discovering a start on another grant, a failed
+permission probe leaves an external edge with that same PC. If the CPU
+takes this arm, dispatch fetches the destination in the current mapping.
+The remaining plan still passes the full permission check before emission,
+at publication and on renewal. With at most two outgoing edges per start
+and at most 15 source bytes per instruction, the walk still takes linear
+work in the reached subgraph plus the cost of permission probes.
 
-For a flag producer, let \(j\) be a subsequent complete overwrite in
-the same block with no intervening consumer, possible fault or external
-effect. If \(g>j\), the old value cannot be observed on any exit. For
-\(g\le j\) the emitter produces the flags as usual. A backward scan
-finds these overwrite positions and treats carry consumers as barriers.
-Partial flag writes cannot replace the full set. At each observable cut
-the kept bits therefore agree with ordinary execution.
+Within a device grant, induct on successful
+[transfers](src/compiler/wasm/frame.rs). Before each transfer, the CPU
+holds the committed registers, flags and actual destination. The caller
+has paid exactly the prefix removed from the remaining grant. The next
+binding receives that remainder and the predecessor's last paid PC. If
+it completes zero instructions, the predecessor still supplies the last
+paid edge. A fault, a failed read guard or an exhausted grant cannot
+initiate a transfer. Linked execution and protected starts keep their
+owner checks.
 
-Reusing a [page permission](src/ownership.md#committed-word-translations)
-preserves the translation, access class and backing until a memory owner
-can change them. A hit on a write with per-entry watches authorizes a
-single word. Each subsequent word still checks its full range and reads
-the actual bytes. No cached pointer or loaded value survives a return
-from the generated function. Scheduling and the flag scan use \(O(V+E)\) work and space.
-Budget and range checks take constant work per attempted operation.
-This argument concerns the implementation and does not extend the Lean
-theorems to the Wasm backend.
+The [owner](src/execution/compiled_code/mod.rs) lends its active and
+parked windows for the duration of the call. A cached transfer requires
+the full PC and a ticket covering code publication and both executable
+epochs. A miss resolves the actual binding and checks its permissions.
+Only absence can be cached as a missing destination. A mapping change
+requires a fresh ticket. An entry in a parked window cannot supply a
+cursor in the active window.
+
+If the grant began with IF set, its end already respects the device
+deadline or the end of an interrupt shadow. Clearing IF can only remove
+an interrupt opportunity. Restoring IF in that same grant keeps the
+original bound. A grant begun with IF clear must return on enabling
+interrupts so the owner can establish the first deadline. A change to
+tracing, resume or alignment policy always ends the grant.
+
+A selector check reads its operand at the current privilege before the
+owner reads the descriptor. Both executors use the same descriptor and
+flag rules. A syscall return validates the privilege, mode and canonical
+target before committing the selectors or flags. Success publishes the
+new PC and ends the grant even if the interrupt flags are unchanged.
+
+Across \(r\) transfers in \(b\) generated chains, the graph sees at
+most \(b\) final edges. There are still \(O(r)\) slot probes. Each hit
+costs constant work. Collisions, publication and invalidation can force
+up to \(r\) slow lookups, with dependency validation charged separately.
+
+Let \(L(v)\) be the number of operations in block \(v\). For independently
+callable labels, define the forward cost by
+\[
+H(v)=L(v)+\max(\{0\}\cup\{H(w)\mid v\to w,\ \mathrm{rank}(w)>\mathrm{rank}(v)\}).
+\]
+Reverse layout order computes these bounds in one pass. By induction,
+every path from \(v\) to an exit or a non-forward edge uses at most
+\(H(v)\) operations. Comparing a fresh grant with \(\max_v H(v)\) covers
+all possible external entries. Write \(H=\max_v H(v)\). With \(g\) units
+available, one reservation pays for \(t=\lfloor g/H\rfloor\) consecutive
+forward paths. Their lengths may all differ. The first return may even
+be to a different head from the starting one. Each path costs at most
+\(H\), so the sum of their costs is bounded by \(tH\le g\). A nested
+return ends a path and can start the next one within that reservation.
+When the reservation runs out, compare the exact balance with the
+length bound at the actual destination. If that bound fits while
+\(g<H\), reserve just that one path. This exception depends on the
+destination alone. The next return always renews the reservation.
+
+Choose a reference length \(d\) from the first closing span in layout.
+The choice affects emitted code size and has no semantic precondition.
+For balance \(g\) at layout offset \(p\), the generated local is
+\(R=g+p-td\pmod {2^{32}}\). Consecutive instructions leave it unchanged.
+A forward skip from \(p\) to \(q\) adds \(q-p\). On a return use
+\[
+ R'=R+d+q-p,\qquad t'=t-1,\qquad
+ R'+t'd-q=R+td-p\pmod {2^{32}}.
+\]
+When the return span equals \(d\), only the count changes. A generated
+exit removes the layout position and adds back the unused spans at one
+shared exit. A successful transfer with remaining credit \(g'\)
+keeps \(k=\min(t,1+\lfloor g'/H\rfloor)\) paths including the current
+one. Since \((k-1)H\le g'\), the actual successor can spend its own
+path even if the last transfer took the forward branch. This count is
+maximal under both bounds by `reserve_keep`. On exhaustion publish
+the exact cut and zero the count. A refusal leaves both locals intact.
+Without batching, take \(t=0\). The [Lean checks](test/proof.lean)
+`reserve_paths`, `reserve_return` and `reserve_reset` verify the sum
+bound and both wrapped identities. They do not formalize Wasm emission.
+
+Constructing these bounds and finding the reference span takes
+\(O(V+E)\) work and \(O(V)\) space for \(V\) blocks and \(E\) edges.
+One reservation uses one extra i32 local. A sequence of full reservations
+with sizes \(t_i\) uses one division per reservation, one per
+successful continuing transfer and at most \(\sum_i t_i\) return updates. Only a separately proved value or memory
+summary can eliminate work inside the traversals. In particular the
+worst case for a data-dependent loop is still linear in the input read.
+
+The ordinary generated edge uses the same weighted prefix as a checked
+register entry for a contiguous closed tape. Write $L$ for
+the long arm length and $d$ for the saving on the short arm. If $S(k)$
+counts the short choices among the first $k$ laps, then
+$C(k)=Lk-dS(k)$ has increments in $\{L-d,L\}$ with $L>d$.
+For the recovered budget $g$, search for the largest $k$ with $C(k)\le g$
+between $\lfloor g/L\rfloor$ and $\lfloor g/(L-d)\rfloor$.
+This costs $O(\log(1+g))$ price queries. Counting choices and advancing
+the register orbit have their own costs. An earlier observable exit
+limits this prefix before any state is committed.
+
+Materialize the last full lap from rank $k-1$ when $k>0$. Apply the
+funded remainder at rank $k$ using that rank's actual arm. The last
+writer supplies each status bit and the final funded instruction
+supplies its own PC and its successor. Without a complete output map
+the generated edge declines the summary. Grouping observed transfers
+alone removes inter-module dispatch inside the graph and gives no
+sublinear bound on guest memory effects. These are implementation
+conditions checked by the execution tests, outside the Lean model.
+
+Every unsigned budget test uses this recovered value. A timestamp sees
+the value after its own debit. A fault at offset \(k\) exposes exactly
+\(k\) completed instructions of this block. A revoking store includes the
+store itself. A first-operation fault needs the incoming last PC, which
+the predecessor retains on such edges. For a nonempty prefix the last PC
+is known statically. The owner separately charges a failed attempt.
+
+Suppose the return goes to an earlier label containing one
+nonfaulting operation that preserves status and falls directly into
+the current loop body. After funding that label, emitting its operation
+on the returning edge reaches exactly the same state as going through
+the selector. Both locations use the original operation and instruction
+address. The paid position advances by one with no change to the local.
+If the first operation of the body can expose its predecessor, it now
+sees the header PC. A short renewal exits before the copied operation.
+An independent arrival at either original label retains its own state.
+The code growth is bounded by one operation per such edge.
+
+At an unfunded entry the selector identifies the first unpaid operation,
+also when credit is zero. The owner follows actual branches on the same
+validated operations until the first exit, changed authority, boundary
+or exhaustion. No earlier operation runs again. A standalone export
+retains individual cuts. Unlabelled bindings keep block-local funding.
+
+Flag demand propagates backwards through paid forward edges by union.
+An observable exit, possible fault or owner effect requires all relevant
+bits. An unconditional write kills only its own bits. Induction on the
+remaining forward path proves a dropped bit is overwritten before any
+observation. A non-forward edge can use the same reasoning only after
+checking that the next traversal is funded. Otherwise it publishes the
+flags needed by the short continuation.
+
+For a bound region, a [deferred status](src/compiler/wasm/deferred.rs)
+consists of an operation class, width, both inputs and the result.
+An empty tag means that the ordinary live flag bits already suffice.
+Otherwise interpreting the tag with the existing arithmetic emitter
+reconstructs the most recent full definition. Only addition, subtraction
+and logical results are needed, at four widths each. NEG is subtraction
+from zero. The recipe for TEST also covers AND, OR and XOR.
+
+Each outgoing edge must lead to a full overwrite before any use of
+the old flags or reuse of their saved inputs, or to the common exit.
+An adjacent condition may consume the saved ALU inputs or result
+directly. The compiler checks both successors. An unresolved cycle
+of transparent blocks keeps ordinary status evaluation. A failed
+operand leaves the incoming tag intact. A successful full definition
+clears or replaces it. Moves through memory preserve the tag, even
+on a committed store that stops the grant. A short grant, fault or
+transfer materializes the tag before writing the CPU state. Thus
+induction over the completed prefix includes exits before an overwrite.
+The recipe list contains at most twelve elements for the whole region.
+
+A self-edge within a scheduled block branches to its own Wasm loop
+header. Other entries retain the original selector. The self-edge
+checks the next grant before taking the branch. The local branch removes
+the shared dispatch without changing the number of paid visits.
+
+A [page permission](src/ownership.md#committed-word-translations)
+belongs to the memory owner. Index a bank by the low eight bits of
+the virtual page number and verify the whole unsigned byte range.
+A zero pointer bias is valid. The empty tag names a page which would
+select a different slot. Physical banks never move. Mapping and privilege
+changes revoke grants. A store to a watched page can receive a scalar
+permission only. Local range pointers end at a callback that can change
+the authority. A read consumes live bytes.
+
+Project the reusable accesses, including ranges, onto each page slot
+and permission. Split at revocations. Inside a live interval each run
+of equal keys needs at most one acquisition. An individually checked
+access can add a lookup. For R runs and F such checks the total is at
+most R+F. The two banks take 8 KiB plus two 64-bit masks. Every
+nonempty slot belongs to a marked group of four. A refill sets its bit,
+a page invalidation can only remove slots, and a bank flush clears all
+marked groups and their bits. Thus a flush is equivalent to replacing
+the bank by its empty value. Each visited group can be charged to a
+distinct refill since the previous flush. Total flush work for H bank
+flushes and A refills is O(H+A). Alternating pages
+mapping to the same slot can still require one lookup per word.
+
+[Independent Lean checks](test/proof.lean) prove the run and cut bounds,
+a compulsory-miss lower bound (`PageGrant.lower`), equality from an
+empty conflict-free bank (`PageGrant.from_empty`) and rejection of the
+empty sentinel (`empty_slot_misses`). The list model assumes that the
+permissions stay live in the interval. The tests check this correspondence
+in the implementation. Scheduling and the flag scan use O(V+E) work and
+space. Data-dependent instructions still pay for their actual effects.
 
 ### Composing preparation evidence
 
@@ -315,8 +520,8 @@ same key appearing twice creates one obligation. Order-sensitive owners
 retain their ordered visits. A probe cannot establish a committed fetch.
 
 Let bit i describe the observed edge from i to i+1. Initially every
-bit is zero. The only insertion follows an admitted fallthrough with
-that exact static edge. The destination is chainable and has priority
+bit is zero. A bit is inserted after observing that exact fallthrough
+or arm of a forward direct branch. The destination is chainable and has priority
 to run under scalar dispatch. Replacing either endpoint deletes the
 bit. Publishing a higher-priority entry or scheduling a stream at i+1
 also deletes it. These operations commute for disjoint pairs.
@@ -328,9 +533,10 @@ successful check. Epoch changes revoke the mapping proof and slot
 retirements change the revision. A word has only one stamp for checked
 links. Installing a different stamp first empties its checked mask.
 It follows by induction that the consecutive set bits from any authorized
-start give a valid fallthrough while both owners stay unchanged. Direct
-arms use the PC fixed at connection. Indirect edges still compare the
-computed PC. Neither kind of control edge is a fallthrough bit.
+start give a valid path while both owners stay unchanged and every
+interior branch selects the linked PC. Taking another arm ends the
+slice on that branch. Indirect edges compare the computed PC outside
+the slice.
 
 The operational counterpart [`Prefix.join`](proof/DyadicRoots.lean)
 combines a paid prefix starting at `x` with one that starts in its final
@@ -347,6 +553,20 @@ A single page with one shared generation therefore costs O(1) at
 publication regardless of d. Setting or clearing a link costs O(1).
 Guest effects and first-time decoding have their own costs.
 
+### Preserving a device deadline
+
+The [dispatcher](src/execution/runtime/mod.rs) starts with caller credit
+`b` and an allowed interval `g`. Its floor `f = b - g` is the credit
+reserved beyond the deadline. After `k` paid operations the same interval
+has `(b - k) - f = g - k` units left. A new instruction fetch, call or
+return inside a stable window does not move the device deadline.
+Continuation requires positive credit above the floor, ordinary execution
+policy, the same address window and no pending stream or protected entry.
+A non-chainable instruction gets a single attempt. Exceptions, system
+operations in a scalar slice, an uncovered interrupt deadline and
+exhaustion return control to the owner. Code eligibility is independent of this clock argument.
+The dispatch hint grants no access to any operation or memory.
+
 ### One scalar slice per paid prefix
 
 Let `i` be the first authorized start, `g > 0` the remaining grant and
@@ -362,8 +582,8 @@ same wrapping arithmetic as the individual step.
 Classifying a row once is valid for the lifetime of the node's
 dependency. Its decoded operands determine the handler. Registers, flags
 and effective addresses are evaluated at execution. A relative branch
-stores its own PC, length and target. It terminates the slice, so the
-next PC depends only on that row and the current condition. A forward
+stores its own PC, length and target. Its next PC depends only on that
+row and the current condition. A forward
 branch with no active observation and no entry proof cannot start a
 back edge or end a streak. Omitting that observation is the identity on
 the scheduler. All other branches keep the original observation point.
@@ -379,19 +599,29 @@ the epoch. Colliding pages can still require a walk per probe.
 
 After fetching a row the iterator has `r` rows left. Its current ID is
 `b - r`. Inductively, exactly `b - r - i` earlier instructions completed.
-Every earlier step fell through, and each step that could change execution
+Each earlier step reached the next row. Each step that could change execution
 rights checked the owner epoch and placement revision before continuing.
 A failed check returns the completed step to ordinary settlement. An
 operand fault returns the failing PC before charging any successor.
-Only the endpoint can be a control transfer or an unretired REP element.
+Only the endpoint can leave the linked path or be an unretired REP element.
 The caller debits one attempt before the grant. Each continuation is
 one additional paid start and one placement hit, whether it eventually
 retires or faults. At a settlement point the earlier remaining budget
 minus the current one counts these extra attempts exactly. After a
 refused stream the next settlement starts from this new budget. A
 successful stream accounts for its own work and ends the scalar grant.
-The retirement count is updated at each endpoint before a branch can
-observe it. The [cut tests](test/unit/machine.rs) compare the full CPU,
+Interior branches see the previous retirement count plus their exact
+prefix length. On ordinary completion the initial eligible root receives
+the extra promotion credit once, using the original and remaining scalar
+budgets. The difference excludes streamed instructions. A stream enters
+before scalar admission. Its own root receives the arrival and the same
+bounded credit for the completed prefix, once per successful transfer.
+At a due review the actual incoming edge passes to ordinary admission
+before another transfer can consume it. A waiting root can reach its
+doubled threshold on this same accounting. A root with
+an outstanding or declined offer cannot earn another offer this way.
+This scheduling
+decision cannot change the grant or authorize a fetch. The [cut tests](test/unit/machine.rs) compare the full CPU,
 a data word and both counters to single-step execution.
 
 Binding one row takes constant work with amortized O(1) vector insertion.
@@ -426,8 +656,26 @@ and one word at a time for alternating operations. In either case the
 last stored group contains the last observed load values, even when the
 original source was overwritten. Total byte work can be \(\Theta(nw)\).
 
-For REP, each element costs one unit. Only the last element retires
-the instruction. For an ordinary [loop](src/execution/runtime/stream.rs)
+Both executors use the [same REP transfer](src/execution/interpreter.rs).
+A zero count costs one unit, accesses no operand and retires once.
+Otherwise each completed element costs one unit, including a single
+element between two page boundaries. A refused first element changes
+no state. A later refusal preserves the paid prefix and its updated
+indices. A fault in a repeated comparison restores the original flags.
+
+Let `n` be the paid units and `r` be one on completion and zero on
+a partial transfer. The generated prefix already charges `r` for this
+operation. The [frame](src/compiler/wasm/frame.rs) subtracts `n - r`
+from the credit and accumulates the same amount as unretired work.
+Thus the dispatcher charges the actual units and retires exactly the
+completed instructions across all transfers. A partial REP keeps its
+PC and the preceding retired edge. Only completion supplies a fallthrough.
+A prepaid suffix can run only if its full bound still fits the reduced
+credit and the executable epochs still match. The number of owner
+probes scales with the number of fragments, plus a possible refusal.
+The actual copy or comparison still costs up to the bytes touched.
+
+For an ordinary [loop](src/execution/runtime/stream.rs)
 of \(L\) instructions, at most \(\lfloor G/L\rfloor\) laps fit before
 the next device or budget boundary. Each induction register changes
 once per lap by a constant. For effective address \(B+2^s I+c\) the
@@ -437,10 +685,65 @@ The ordered accesses must exactly cover the group.
 
 A final comparison clips the grant at the first possible change in
 order, including the threshold lap. A decreasing counter can instead
-supply the only arithmetic flag update. A no-borrow return stops the
-grant before the subtract that borrows. Replaying the final flag producer
-on its exact operands gives the successor after \(Ln\) units. All
-partial laps execute in program order.
+supply the only arithmetic flag update. A no-borrow return includes the
+first subtract that borrows. The final arithmetic operands determine
+the actual successor.
+
+Inside a bound region a taken edge can use the same proof, from the
+current inputs, without entering the instruction dispatcher. Follow
+the taken ordinals in the immutable graph. On the first request the
+bound version indexes the possible transfer shapes by ordinal. The
+body limit is fixed, so this takes linear work and space in the plan,
+then constant time to select an entry. The version owns the derived
+expressions, never a prior translation or a value read from RAM.
+
+For an access at ordinal i, subtract its signed byte position within the
+group from its effective address. Add the deltas of the base and scaled
+index updated before i. All such normalized expressions must agree with
+the first access on their respective side. Identical register expressions
+and displacements agree on every entry. Distinct expressions still need
+a live equality check. Check the low and high byte for wrap. Apply the
+same rule to repeated fill operands, checking distinct live values.
+
+The prefix table starts at the latch with zero reads and zero bytes
+written. Appending an operation records its ordinal and increments the
+appropriate count. Induction along taken edges gives exactly the last
+operation and transfer sizes for each remainder, including a memory
+comparison. This uses O(L) construction work and space with two direct
+register lookups per address. Across K offers the structural work is
+O(L+K) per cached shape, plus residual live comparisons, materialization
+of changed registers, translation and actual byte traffic. Ordinary
+discovery builds the same shape from current placements. The current
+limit of twelve body instructions bounds L independently of guest work.
+A distance test admits candidates from two remaining laps onward.
+The test confers no memory authority. Only
+a committed translation of ordinary RAM can participate. A write to
+code, a watched page or an absent translation leaves the next operation
+live. Scans stop at the first matching or mismatching word.
+
+For a [generated copy](src/compiler/wasm/words.rs) let `k` be the
+number of extra laps covered by the counter, the reserved turns and
+the remaining room on both pages. Both first groups must already fit.
+The copy includes `k + 1` groups. The final stored group contains the
+last source values in guest order, including when the two ranges alias.
+Reloading these bytes is internal to the write, so it needs no further
+guest read. Reapply the original sign extension and register lane in
+load order. No scratch register is an induction register or an address
+input. Advance each induction register by `k` steps and execute the
+original updates, comparison and branch once. That last lap already
+has a reservation. Debit only the `k` extra laps. On any refusal before
+the first write the ordinary memory operations are still live.
+
+When a grant ends with r instructions left after the funded laps, take
+only those r operations if the preceding branch returned. Authorize
+all reached loads and stores of that prefix before changing memory.
+A staged copy samples remaining loads before the paired stores. In an
+alternating copy an unpaired load observes the preceding stores. The
+bounded updates and their flags are reconstructed in order. An exact
+cut publishes the actual last and next PC. A refused suffix preserves
+the already committed laps. The Lean check `grant_split` gives the
+decomposition. This is constant control per admitted group at the
+fixed body limit and linear worst-case work for the observed bytes.
 
 ### Proving and reusing quiet prefixes
 
@@ -519,7 +822,10 @@ least one so that an interior entry can never omit a position in the
 repeated block. For a guard that starts later, earlier positions in the
 block have already been proved quiet. For a guard that ends earlier,
 later positions no longer matter. Equality repeats the observed block,
-even when the rest of the state continues changing. For transient
+even when the rest of the state continues changing. A guard covering
+the complete return can extend its quiet interval to every later
+funded rank by `quiet_cycle`. A guard clipped earlier keeps only the
+prefix actually checked. For transient
 \(\mu\) and period \(P\) of the joint observations, the sampled sequence
 has period \(P/\gcd(P,s)\). At most
 \(O(\min(N,1+\mu+sP/\gcd(P,s)))\) laps are walked in a window of length

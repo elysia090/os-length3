@@ -408,6 +408,51 @@ impl<'a> DecLatch<'a> {
         b.set(LEFT);
     }
 
+    /// A reusable page bias proves ordinary RAM, with no outstanding
+    /// watch on a store. Reserve a real final lap on both the counter
+    /// and the grant. A short suffix can then observe its exact prefix.
+    pub(in crate::tier) fn middle(&self, b: &mut Bytes, bias: u32, period: Option<u32>) {
+        if !self.independent { return; }
+        let n = self.cost();
+        b.0.extend([0x02, 0x40]);
+        b.local(bias);
+        b.op(0x45);
+        b.reject();
+        self.eligible(b, LEFT);
+        b.op(0x45);
+        b.reject();
+        let trips = countdown_trips(b, self.counter, self.width, n);
+        b.local(trips);
+        b.op(0xa7);
+        b.i32(1);
+        b.op(0x6b);
+        if let Some(p) = period {
+            b.local(p);
+            b.op(0x6e);
+            b.local(p);
+            b.op(0x6c);
+        }
+        b.i32(n);
+        b.op(0x6c);
+        b.op(0x22);
+        b.u(INDEX.into());
+        b.op(0x45);
+        b.reject();
+        // Keep the original scratch pointer and unpaid suffix on the
+        // operand stack while the existing register solver uses its locals.
+        b.local(SCRATCH);
+        b.local(LEFT);
+        b.local(INDEX);
+        b.op(0x6b);
+        b.local(INDEX);
+        b.set(LEFT);
+        self.emit_laps(b, true);
+        self.publish(b);
+        b.set(LEFT);
+        b.set(SCRATCH);
+        b.op(0x0b);
+    }
+
     pub(in crate::tier) fn laps(&self, b: &mut Bytes) {
         self.emit_laps(b, false);
     }

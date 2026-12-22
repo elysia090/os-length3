@@ -8,7 +8,7 @@ WASM_TARGET = $(subst $(space),\$(space),$(BUILD))/sods.wasm
 NATIVE_TESTS = $(filter-out test/browser-worker.test.mjs,$(sort $(wildcard test/*.test.mjs test/*.test.ts))) ../tslinux/test/file-process.test.mjs ../tslinux/test/launch-input.test.mjs ../tslinux/test/mapped-task-stop.test.mjs test/runtime/verified-cut.test.ts
 
 .DEFAULT_GOAL := compiler
-.PHONY: check-proof diagnose-debian check-debian
+.PHONY: check-proof diagnose-debian check-debian check-debian-direct
 check-proof:
 	cd proof && lake --no-cache --wfail build
 	cd proof && lake env lean -DwarningAsError=true --run ../test/proof.lean
@@ -24,6 +24,10 @@ DEBIAN_SERIAL ?= $(DEBIAN_INPUTS)/sods.serial
 check-debian: compiler
 	@test -n "$(DEBIAN_INPUTS)" || { echo 'Set DEBIAN_INPUTS to the verified installer directory' >&2; exit 2; }
 	SODS_WASM="$(CURDIR)/compiler.wasm" python3 test/debian/reference.py "$(DEBIAN_INPUTS)" "$(DEBIAN_SERIAL)" --sods
+
+check-debian-direct: compiler
+	@test -n "$(DEBIAN_INPUTS)" || { echo 'Set DEBIAN_INPUTS to the prepared boot directory' >&2; exit 2; }
+	SODS_WASM="$(CURDIR)/compiler.wasm" python3 test/debian/reference.py "$(DEBIAN_INPUTS)" "$(DEBIAN_SERIAL)" --direct
 
 .PHONY: compiler check check-files-package clean package package-check
 # The public package names compiler.wasm. Materialize the same completed Rust

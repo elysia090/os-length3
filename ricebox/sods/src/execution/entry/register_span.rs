@@ -27,10 +27,66 @@ pub(super) enum Reached<'a> {
 pub(super) struct RegisterSpans {
     // Half-open intervals are disjoint. Keep refused exact PCs separate;
     // a refusal in the middle of an instruction must not spoil a floor lookup.
-    checked: Vec<CheckedCut>,
+    checked: BTreeMap<u64, Box<CheckedCut>>,
+    starts: Starts,
+    pub(super) revision: u64,
     refused: BTreeMap<u64, CutRefusal>,
     refused_owner: Option<(CodeOwner, CodeIndexOwner)>,
-    other: Vec<Span>,
+    other: BTreeMap<u64, Box<Span>>,
+}
+
+/// Exact instruction starts, indexed by the width and phase of a caller's
+/// run. Refused starts may be inside the bytes of a checked instruction,
+/// so isolated points must not hide a long progression when seeking by end.
+#[derive(Default)]
+struct Starts {
+    points: BTreeSet<(u8, u64)>,
+    runs: BTreeMap<(u8, u64), (u64, u8)>,
+}
+
+impl Starts {
+    const MAX_WIDTH: u64 = 15;
+
+    fn phase(pc: u64, stride: u64) -> u8 {
+        debug_assert!((1..=Self::MAX_WIDTH).contains(&stride));
+        (stride * (stride - 1) / 2 + pc % stride) as u8
+    }
+
+    fn insert(&mut self, pc: u64, width: u64, count: u32) {
+        // The first period visits each attainable phase once. Even a
+        // billion starts occupy at most 1+...+15 records per encoded run.
+        let n = u64::from(count);
+        for stride in 1..=Self::MAX_WIDTH {
+            let mut period = 1;
+            while period < n && period * width % stride != 0 { period += 1; }
+            for i in 0..period {
+                let begin = pc + i * width;
+                let phase = Self::phase(begin, stride);
+                let cycles = (n - 1 - i) / period;
+                if cycles == 0 {
+                    self.points.insert((phase, begin));
+                } else {
+                    let delta = period * width;
+                    self.runs.insert((phase, begin + cycles * delta), (begin, delta as u8));
+                }
+            }
+        }
+    }
+
+    fn first_on(&self, first: u64, last: u64, stride: u64) -> Option<u64> {
+        if first > last { return None; }
+        let phase = Self::phase(first, stride);
+        let lo = (phase, first);
+        let point = self.points.range(lo..=(phase, last)).next().map(|&(_, pc)| pc);
+        // Within one phase the runs are disjoint and sorted by both
+        // endpoints. The ceiling is bounded by the selected end.
+        let Some((_, &(begin, delta))) = self.runs.range(lo..=(phase, u64::MAX)).next() else {
+            return point;
+        };
+        let delta = u64::from(delta);
+        let pc = begin + first.saturating_sub(begin).div_ceil(delta) * delta;
+        if pc <= last { Some(point.map_or(pc, |p| pc.min(p))) } else { point }
+    }
 }
 
 pub(super) enum Draft {
@@ -44,11 +100,31 @@ pub(super) struct Span {
     head: u64,
     bytes: Vec<u8>,
     plan: Polynomial,
+    gaps: std::cell::RefCell<Gaps>,
+}
+
+// A single interval covers every resume through the next protected
+// ordinal. The plan length is the sentinel for an unprotected suffix.
+#[derive(Default)]
+struct Gaps {
+    revision: u64,
+    from: BTreeMap<u32, u32>,
 }
 
 impl RegisterSpans {
+    // A replacement directory must never reuse a revision held by a live
+    // plan. Only an insertion changing the set of protected PCs advances it.
+    fn changed(&mut self) {
+        thread_local! { static LAST: std::cell::Cell<u64> = const { std::cell::Cell::new(0) }; }
+        self.revision = LAST.with(|last| {
+            let next = last.get().checked_add(1).expect("exhausted protection revisions");
+            last.set(next);
+            next
+        });
+    }
+
     pub(super) fn owns_authority(&self, memory: &Memory, index: &SpanIndex) -> bool {
-        if let Some(cut) = self.checked.first() {
+        if let Some((_, cut)) = self.checked.first_key_value() {
             cut.belongs_to(memory, index)
         } else {
             self.refused_owner.as_ref().is_none_or(|(owner, receipt)| owner.matches(memory) && receipt.matches(index))
@@ -93,14 +169,7 @@ impl RegisterSpans {
         if let Some(&reason) = self.refused.get(&pc) {
             return Err(reason);
         }
-        let at = self.other.partition_point(|prior| prior.head < pc);
-        if self.other.get(at).is_some_and(|prior| prior.head == pc) {
-            self.other[at] = span;
-        } else if self.other.is_empty() {
-            self.other = vec![span];
-        } else {
-            self.other.insert(at, span);
-        }
+        self.other.insert(pc, Box::new(span));
         Ok(true)
     }
 
@@ -120,19 +189,18 @@ impl RegisterSpans {
         }
         // Neighboring intervals are sufficient because published cuts are
         // disjoint. Failed placement does not acquire an owner lease.
-        let at = self.checked.partition_point(|cut| cut.head() < pc);
-        if at.checked_sub(1).is_some_and(|prior| self.checked[prior].end() > pc)
-            || self.checked.get(at).is_some_and(|next| next.head() < end)
-            || !self.refused.is_empty() && self.refused.range(pc..end).next().is_some()
+        if self.checked.range(..pc).next_back().is_some_and(|(_, prior)| prior.end() > pc)
+            || self.checked.range(pc..end).next().is_some()
+            || self.refused.range(pc..end).next().is_some()
         {
             return Err(self.refuse(pc, CutRefusal::Overlap, memory, index));
         }
         let cut = bind(index).map_err(|reason| self.refuse(pc, reason, memory, index))?;
-        if self.checked.is_empty() {
-            self.checked = vec![cut];
-        } else {
-            self.checked.insert(at, cut);
+        for (base, width, count) in cut.starts() {
+            self.starts.insert(base, width, count);
         }
+        self.checked.insert(pc, Box::new(cut));
+        self.changed();
         Ok(())
     }
 
@@ -142,7 +210,10 @@ impl RegisterSpans {
             if self.checked.is_empty() && self.refused_owner.is_none() {
                 self.refused_owner = Some((memory.code_owner(), index.code_owner()));
             }
-            self.refused.insert(pc, reason);
+            if self.refused.insert(pc, reason).is_none() {
+                self.starts.insert(pc, 1, 1);
+                self.changed();
+            }
         }
         reason
     }
@@ -152,16 +223,7 @@ impl RegisterSpans {
     }
 
     pub(super) fn first_protected_on(&self, first: u64, last: u64, step: u64) -> Option<u64> {
-        if first > last {
-            return None;
-        }
-        let i = self.checked.partition_point(|cut| cut.end() <= first);
-        let checked = self.checked[i..]
-            .iter()
-            .take_while(|cut| cut.head() <= last)
-            .find_map(|cut| cut.first_on(first, last, step));
-        let refused = self.refused.range(first..=last).map(|(&pc, _)| pc).find(|pc| (pc - first) % step == 0);
-        checked.into_iter().chain(refused).min()
+        self.starts.first_on(first, last, step)
     }
 
     pub(super) fn run_other(
@@ -196,8 +258,7 @@ impl RegisterSpans {
     }
 
     fn checked_at(&self, pc: u64) -> Option<&CheckedCut> {
-        let i = self.checked.partition_point(|cut| cut.head() <= pc).checked_sub(1)?;
-        let cut = &self.checked[i];
+        let (_, cut) = self.checked.range(..=pc).next_back()?;
         cut.contains_start(pc).then_some(cut)
     }
 
@@ -212,8 +273,7 @@ impl RegisterSpans {
         if let Some(&reason) = self.refused.get(&pc) {
             return Some(Reached::Refused(reason));
         }
-        let i = self.other.partition_point(|span| span.head <= pc).checked_sub(1)?;
-        let span = &self.other[i];
+        let (_, span) = self.other.range(..=pc).next_back()?;
         span.end().is_some_and(|end| pc < end).then_some(Reached::Other(span))
     }
 }
@@ -343,7 +403,7 @@ impl Draft {
 impl Span {
     fn new(trace: Trace, cyclic: bool) -> Option<Self> {
         let (head, steps) = trace.decode().ok()??;
-        Some(Self { head, bytes: trace.bytes, plan: Polynomial::ordinary(steps, cyclic) })
+        Some(Self { head, bytes: trace.bytes, gaps: Default::default(), plan: Polynomial::ordinary(steps, cyclic) })
     }
 
     fn end(&self) -> Option<u64> {
@@ -355,18 +415,33 @@ impl Span {
     }
 
     fn first_protected_from(&self, directory: &RegisterSpans, begin: u32) -> Option<u32> {
-        for step in &self.plan.steps {
+        let mut gaps = self.gaps.borrow_mut();
+        if gaps.revision != directory.revision {
+            gaps.from.clear();
+            gaps.revision = directory.revision;
+        }
+        let next = gaps.from.range(begin..).next().map(|(&stop, &from)| (stop, from));
+        if let Some((stop, from)) = next && from <= begin {
+            return (stop < self.plan.length).then_some(stop);
+        }
+        // Extend only the unknown prefix. A hit farther along this
+        // same run has already been checked against this revision.
+        let (mut stop, limit) = next.unwrap_or((self.plan.length, self.plan.length));
+        let i = self.plan.steps.partition_point(|s| s.ordinal + s.count <= begin);
+        for step in &self.plan.steps[i..] {
             let at = begin.max(step.ordinal);
-            if at >= step.ordinal + step.count {
-                continue;
-            }
+            if at >= limit { break; }
+            let end = (step.ordinal + step.count).min(limit);
             let width = u64::from(step.length);
             let first = step.pc + u64::from(at - step.ordinal) * width;
-            if let Some(pc) = directory.first_protected_on(first, step.end() - width, width) {
-                return Some(at + ((pc - first) / width) as u32);
+            let last = first + u64::from(end - at - 1) * width;
+            if let Some(pc) = directory.first_protected_on(first, last, width) {
+                stop = at + ((pc - first) / width) as u32;
+                break;
             }
         }
-        None
+        gaps.from.insert(stop, begin);
+        (stop < self.plan.length).then_some(stop)
     }
 
     fn run(&self, cpu: &mut Cpu, memory: &Memory, budget: u32, hot: &mut HotLoops) -> Option<u32> {

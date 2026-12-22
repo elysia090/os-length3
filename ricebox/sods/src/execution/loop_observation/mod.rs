@@ -1,5 +1,5 @@
 //! Promotion is a scheduling policy, not a timing lower bound. Many short
-//! invocations do not imply a profitable run. Only active loops need resetting.
+//! invocations do not imply a profitable run. Exit checks use the destinations since each entry.
 use crate::cache::IdImage;
 mod exits;
 #[cfg(target_arch = "wasm32")]
@@ -18,7 +18,7 @@ struct Profile {
     entries: u64,
     streak: u64,
     last_retired: u64,
-    active: Option<usize>,
+    since: u64,
     requested: bool,
     #[cfg(target_arch = "wasm32")]
     deferred: Option<usize>,
@@ -27,6 +27,8 @@ struct Profile {
 }
 
 pub(crate) struct LoopReturn {
+    // One chance to bind a short, frequently re-entered loop.
+    pub(crate) recurring: bool,
     pub(crate) ordinary: bool,
     #[cfg(target_arch = "wasm32")]
     pub(crate) first: bool,
@@ -54,19 +56,12 @@ impl HotLoops {
             base,
             index: IdImage::new(length),
             profiles: Vec::new(),
-            active: ActiveLoops::new(),
+            active: ActiveLoops::default(),
             cold_work: COLD_WORK,
             #[cfg(target_arch = "wasm32")]
             reached: reached::PendingLaps::default(),
         }
     }
-    // Retain storage, never credit or pending work from another window.
-    pub(crate) fn restart(&mut self, base: u64, length: u32) {
-        let mut profiles = std::mem::take(&mut self.profiles);
-        profiles.clear();
-        *self = Self { profiles, ..Self::new(base, length) };
-    }
-
     /// A forecast can advance an existing promotion opportunity, never
     /// supply credit to the measured counter or a future owner.
     pub(crate) fn initial_demand(&self, estimate: u64) -> bool {
@@ -84,10 +79,7 @@ impl HotLoops {
     pub(crate) fn observe_branch(
         &mut self, pc: u64, target: u64, taken: bool, retired: u64,
     ) -> Option<LoopReturn> {
-        self.active.transfer(
-            &mut self.profiles,
-            if taken { target } else { pc.saturating_add(1) },
-        );
+        self.active.transfer(if taken { target } else { pc.saturating_add(1) });
         if target > pc {
             return None;
         }
@@ -115,7 +107,7 @@ impl HotLoops {
                 entries: 0,
                 streak: 0,
                 last_retired: retired,
-                active: None,
+                since: 0,
                 requested: false,
                 #[cfg(target_arch = "wasm32")]
                 deferred: None,
@@ -124,23 +116,25 @@ impl HotLoops {
             });
             id
         };
+        let p = &mut self.profiles[id as usize];
         if !taken {
-            self.active.deactivate(&mut self.profiles, id);
+            // Also end a backedge at u64::MAX, where pc+1 saturates.
+            p.since = 0;
             return None;
         }
-        let p = &mut self.profiles[id as usize];
         // A call or side exit ends a streak, not the cost of reviewing
         // the same body. Allow one discovery per retired-work window.
         // A completed transfer can still request its next page directly.
         let review = p.entries == 0 || retired / MIN_STREAK != p.last_retired / MIN_STREAK;
-        if p.active.is_none() {
+        if !self.active.contains(p) {
+            self.active.activate(p);
             p.entries = p.entries.saturating_add(1);
             p.last_retired = retired;
             p.streak = 0;
             #[cfg(target_arch = "wasm32")]
             let evaluate_reached = first || p.reconsider || p.deferred.is_some();
-            self.active.activate(&mut self.profiles, id);
             return Some(LoopReturn {
+                recurring: false,
                 ordinary: false,
                 #[cfg(target_arch = "wasm32")]
                 first,
@@ -155,6 +149,7 @@ impl HotLoops {
         }
         let work = retired.saturating_sub(p.last_retired);
         p.last_retired = retired;
+        let prior = p.total;
         p.total = p.total.saturating_add(work);
         p.streak = p.streak.saturating_add(work);
         let sustained = p.total / p.entries.max(1) > 32 || p.streak >= 4 * MIN_STREAK;
@@ -166,6 +161,7 @@ impl HotLoops {
         let evaluate_reached = p.deferred.is_some_and(|slot|
             self.reached.charge_return(slot, work) >= self.cold_work);
         Some(LoopReturn {
+            recurring: prior < self.cold_work && p.total >= self.cold_work && !ordinary,
             ordinary,
             #[cfg(target_arch = "wasm32")]
             first,
@@ -178,15 +174,14 @@ impl HotLoops {
             profile: id as usize,
         })
     }
-    #[inline]
-    pub fn leave(&mut self) {
-        if !self.active.is_empty() {
-            self.clear_active();
-        }
+    pub(crate) fn recycle(mut self, base: u64) -> Self {
+        self.index.recycle();
+        self.profiles.clear();
+        Self { index: self.index, profiles: self.profiles, ..Self::new(base, u32::MAX) }
     }
 
-    #[inline(never)]
-    fn clear_active(&mut self) {
-        self.active.clear(&mut self.profiles);
+    #[inline]
+    pub fn leave(&mut self) {
+        self.active.clear();
     }
 }

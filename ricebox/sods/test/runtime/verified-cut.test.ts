@@ -750,7 +750,9 @@ test('opposite returning arms use one weighted paid prefix and exact flags', asy
       owner.linkedEntries();
       const e=watch.owner();
       assert.equal(owner.run(start.length).code,0);
+      // Admission is lazy. A zero budget has no checked binding yet.
       assert.equal(owner.run(q).code,0);
+      if (!changesInput && q > 0 && q < terminal) assert.equal(owner.nextGrant(), terminal - q);
       const live=owner.context();
       assert.equal(live.pc,image.symbols.get(q===terminal?'done':'h'+path[q]));
       for(const [i,r] of [8,9,13,14,1].entries()) {
@@ -801,7 +803,9 @@ test('a million alternating weighted laps do not redispatch at each join', async
     owner.linkedEntries();
     const e=watch.owner();
     assert.equal(owner.run(start.length).code,0);
+    assert.equal(owner.nextGrant(), 0); // first instruction is still unfunded
     assert.equal(owner.run(first).code,0);
+    if (first > 0 && first < paid) assert.equal(owner.nextGrant(), paid - first);
     assert.equal(owner.context().pc,image.symbols.get(landing));
     assert.equal(owner.work().retired,BigInt(start.length+first));
     assert.equal(wasmWord(e,'sods_work',48),BigInt(first));
@@ -1047,4 +1051,39 @@ test('a checked prefix survives hidden drift but never a changed guard input', a
   assert.equal(wasmWord(watch.owner(), 'sods_work', 48), BigInt(2*units+4));
   assert.equal(owner.run(40).exit, 37);
   assert.deepEqual(Buffer.concat(output), f.native.stdout);
+});
+
+test('the observed graph and checked entry agree through the final short and long arms', async () => {
+  const laps = 1 << 20;
+  const {start, text} = weightProgram(laps);
+  const fixture = await assemble(text, false, false);
+  const checked = bootDirect(module, fixture.bytes, () => assert.fail('unexpected I/O'));
+  const graph = bootDirect(module, fixture.bytes, () => assert.fail('unexpected I/O'));
+  try {
+    checked.enableEntry();
+    checked.linkedEntries();
+    for (const cpu of [checked, graph]) assert.equal(cpu.run(start.length).code, 0);
+    const total = 7 * laps;
+    for (const paid of [1, 7, 12, ...Array.from({length: 16}, (_, i) => total - 15 + i)]) {
+      for (const cpu of [checked, graph]) {
+        const target = BigInt(start.length + paid);
+        while (cpu.work().units < target) {
+          const result = cpu.run(Number(target - cpu.work().units));
+          if (result.code === 6) assert(await cpu.compilePending());
+          else assert.equal(result.code, 0);
+        }
+        assert.equal(cpu.work().units, target);
+        assert.equal(cpu.work().retired, target);
+      }
+      const a = graph.context(), b = checked.context();
+      assert.equal(a.pc, b.pc);
+      assert.equal(a.rflags & 0x8d5n, b.rflags & 0x8d5n);
+      assert.deepEqual(a.gpr, b.gpr);
+    }
+    assert.equal(graph.context().pc, fixture.symbols.get('done'));
+    assert(graph.work().tier1Retired > BigInt(total - 8192));
+  } finally {
+    checked.discard();
+    graph.discard();
+  }
 });

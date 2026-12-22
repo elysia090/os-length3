@@ -207,6 +207,7 @@ impl Dag {
             }
             Target::Inside(w) => self.rank[w as usize] - k - 1 + inside,
             Target::Outside(e) => {
+                b.transfer();
                 b.location(e.pc, p.entry);
                 b.set(PC);
                 labels + 2 + usize::from(whole)

@@ -17,7 +17,7 @@ const STACK: u64 = 0x40000;
 fn protected(code: &[u8]) -> (Engine, Ram) {
     let ram = Ram::new(4 * MIB);
     ram.0.borrow_mut().put(START, code);
-    (Engine::protected(ram.clone(), START as u64, PARAMS as u64), ram)
+    (Engine::boot_entry(ram.clone(), START as u64, false), ram)
 }
 
 fn paged(code: &[u8]) -> (Engine, Ram) {
@@ -48,6 +48,16 @@ fn install_gate(cpu: &mut Engine, ram: &Ram, vector: usize) -> u64 {
     let gate = (handler & 65535) | 16 << 16 | 0x8e << 40 | (handler & 0xffff0000) << 32;
     ram.0.borrow_mut().put(0x5000 + vector * 16, &gate.to_le_bytes());
     handler
+}
+
+#[test]
+fn ud2_vectors_to_the_guest_without_retiring_or_skipping_the_fault() {
+    let (mut cpu, ram) = paged(&[0x0f, 0x0b]);
+    let handler = install_gate(&mut cpu, &ram, 6);
+    assert_eq!(cpu.run(1, &mut NoProcessIo), Stop::Budget);
+    assert_eq!(cpu.cpu.pc, handler);
+    assert_eq!(cpu.read_memory(cpu.cpu.registers[4], 8), Ok(START as u64));
+    assert_eq!((cpu.work.units, cpu.work.retired), (1, 0));
 }
 
 #[test]
@@ -363,7 +373,15 @@ fn transfers_stop_at_executable_walks_and_expire_only_touched_entries() {
     assert_eq!(clear(0x4001, false).unwrap().count, 2);
     assert_eq!(clear(0x4000, false).unwrap().count, 3);
     assert_eq!(clear(0x4018, false), None);
-    assert_eq!(clear(0x4020, true), None);
+    // The one writable element immediately before the watch must
+    // invalidate its data translation without touching the code mapping.
+    let target = ram.read_word(0x4018, 8).unwrap();
+    assert!(ram.read_word(0x204000, 1).is_ok());
+    assert_eq!(clear(0x4020, true).unwrap().count, 1);
+    assert_eq!(ram.read_word(0x4018, 8).unwrap(), target);
+    assert_eq!(clear(0x4018, true), None);
+    assert!(ram.read_word(0x204000, 1).is_err());
+    assert!(ram.authorized(0x203000, code));
     assert_eq!(clear(0x403b, true).unwrap().count, 4);
     assert_eq!(clear(0x4038, true).unwrap().count, 4);
     assert!(ram.read_word(0x204000, 1).is_err());
@@ -545,6 +563,38 @@ fn streams_match_single_steps_at_every_split() {
             for _ in 0..total {
                 assert_eq!(reference.run(1, &mut NoProcessIo), Stop::Budget);
                 states.push(snapshot(&reference));
+            }
+            if guest && !matches!(code[0], 0xf2 | 0xf3) {
+                use crate::region::{Operation, Plan, Target::Inside};
+                use crate::runtime::stream::Repeat;
+                use crate::rule::{Work, decode_for_entry};
+                // Build the actual edge and pay its first lap. Confirm
+                // every subsequent cut uses the aggregate, including a
+                // prefix with no new whole lap and the terminating edge.
+                let mut pc = START as u64;
+                let mut operations = Vec::new();
+                while pc < START as u64 + code.len() as u64 {
+                    let rule = decode_for_entry(&reference.memory, pc, &mut Work::default()).unwrap().rule;
+                    let next = pc + u64::from(rule.length);
+                    let j = if next == START as u64 + code.len() as u64 { 0 } else { operations.len() as u32 + 1 };
+                    operations.push(Operation { pc, rule, taken: Inside(j), fallthrough: Inside(j) });
+                    pc = next;
+                }
+                let plan = Plan { entry: START as u64, operations, dependencies: vec![], handoffs: 0 };
+                let cost = plan.operations.len() as u32;
+                for limit in 1..=total - cost {
+                    let mut actual = setup();
+                    for _ in 0..cost { assert_eq!(actual.run(1, &mut NoProcessIo), Stop::Budget); }
+                    assert_eq!(actual.cpu.pc, plan.entry);
+                    let run = Repeat::at(&plan, cost as usize - 1).unwrap();
+                    let closed = run.run(&mut actual.cpu, &mut actual.memory, limit, 0x88);
+                    assert_eq!(closed, Some((limit, (limit % cost) as usize)), "{code:x?} limit={limit}");
+                    let (cpu, _, _, bytes) = snapshot(&actual);
+                    let expected = &states[(cost + limit) as usize];
+                    assert_eq!(cpu.registers, expected.0.registers, "{code:x?} limit={limit}");
+                    assert_eq!(cpu.flags, expected.0.flags, "{code:x?} limit={limit}");
+                    assert_eq!(bytes, expected.3, "{code:x?} limit={limit}");
+                }
             }
             for split in 0..=total {
                 let mut actual = setup();
@@ -1588,4 +1638,305 @@ fn an_alias_write_rebinds_a_previously_local_action() {
         assert_eq!(e.cpu.registers[0], expected);
     }
     assert_eq!((e.work.units, e.work.retired), (22, 22));
+}
+
+#[test]
+fn execution_grants_follow_the_root_and_privilege_until_a_watched_write() {
+    let (_, ram) = paged(&[0x90]);
+    let pc = START as u64;
+    let (_, source) = ram.fetch(pc).unwrap();
+    let initial = ram.epoch();
+    ram.0.borrow_mut().invalidate_address(0x90000);
+    assert_eq!(ram.epoch(), initial);
+    ram.0.borrow_mut().set_user(true);
+    assert!(!ram.authorized(pc, source));
+    ram.0.borrow_mut().set_user(false);
+    assert_eq!(ram.epoch(), initial);
+
+    ram.0.borrow_mut().reload_root(0x4000);
+    assert!(!ram.authorized(pc, source));
+    ram.0.borrow_mut().reload_root(0x1000);
+    assert_eq!(ram.epoch(), initial);
+    assert!(ram.authorized(pc, source));
+    ram.0.borrow_mut().reload_root(0x4000);
+    ram.0.borrow_mut().put(0x3000, &0x200083u64.to_le_bytes());
+    ram.0.borrow_mut().reload_root(0x1000);
+    assert_ne!(ram.epoch(), initial);
+    assert!(!ram.authorized(pc, source));
+    let newer = ram.epoch();
+    ram.0.borrow_mut().reload_root(0x5000);
+    assert_ne!(ram.epoch(), newer);
+    assert!(!ram.authorized(pc, source));
+}
+
+#[test]
+fn joined_branches_recheck_direction_and_stop_at_every_budget() {
+    // test eax,eax / jz second / mov ebx,1 / jmp end / mov ebx,2 / jmp start
+    let code = [0x85,0xc0, 0x74,7, 0xbb,1,0,0,0, 0xeb,5, 0xbb,2,0,0,0, 0xeb,0xee];
+    for first in [0, 1] {
+        let (mut fast, ram) = paged(&code);
+        let (mut one, reference) = paged(&code);
+        for i in 0..60 {
+            if i == 35 {
+                for memory in [&ram, &reference] {
+                    memory.0.borrow_mut().put(START + 12, &[9]);
+                }
+            }
+            let value = if i < 10 { first } else { i & 1 };
+            fast.cpu.registers[0] = value;
+            one.cpu.registers[0] = value;
+            let budget = (i % 13 + 1) as u32;
+            assert_eq!(fast.run(budget, &mut NoProcessIo), Stop::Budget);
+            for _ in 0..budget {
+                assert_eq!(one.run(1, &mut NoProcessIo), Stop::Budget);
+            }
+            assert_eq!(fast.cpu.pc, one.cpu.pc);
+            assert_eq!(fast.cpu.registers, one.cpu.registers);
+            assert_eq!(fast.cpu.flags, one.cpu.flags);
+            assert_eq!(fast.work.retired, one.work.retired);
+            assert_eq!(fast.work.units, one.work.units);
+        }
+    }
+}
+
+#[test]
+fn one_return_pays_the_long_and_short_arms_in_guest_order() {
+    for branch in [0x72, 0x74, 0x75] {
+        check_paid_arms(branch);
+    }
+}
+
+fn check_paid_arms(branch: u8) {
+    use crate::region::{Exit, ExitKind, Operation, Plan, Target::{Inside, Outside}};
+    use crate::rule::{Work, decode_for_entry};
+    use crate::runtime::stream::Lap;
+    // ADD, ADD, CMP, JB join, ADD, ADD, DEC, JNZ head.
+    let mut bytes = [
+        0x4d,0x01,0xd0, 0x49,0x83,0xc6,1, 0x4d,0x39,0xf0, 0x72,8,
+        0x49,0x83,0xc1,7, 0x49,0x83,0xc5,11, 0x48,0xff,0xc9, 0x75,0xe7,
+    ];
+    if branch != 0x72 {
+        bytes[7..12].copy_from_slice(&[0x4d, 0x85, 0xc0, branch, 8]); // TEST r8,r8 and JE/JNE
+    }
+    let (mut engine, _) = paged(&bytes);
+    let entry = START as u64;
+    let end = entry + bytes.len() as u64;
+    let exit = Outside(Exit { pc: end, kind: ExitKind::Cold });
+    // Breadth-first order puts the latch before one of its producers.
+    let operations = [(0,1), (3,2), (7,3), (10,4), (20,6), (12,7), (23,0), (16,4)]
+        .into_iter().map(|(at, to)| {
+            let pc = entry + at;
+            let rule = decode_for_entry(&engine.memory, pc, &mut Work::default()).unwrap().rule;
+            Operation { pc, rule, taken: Inside(to), fallthrough: if at == 10 { Inside(5) } else { exit } }
+        }).collect();
+    let mut plan = Plan { entry, operations, dependencies: vec![], handoffs: 0 };
+    let lap = Lap::at(&plan, 6).unwrap();
+    engine.cpu.pc = entry;
+    engine.cpu.registers = [0; 16];
+    engine.cpu.registers[10] = 1 << 63;
+    engine.cpu.registers[14] = 1;
+    engine.cpu.registers[1] = 6;
+    let start = engine.cpu.clone();
+    for paid in 1..=42 {
+        let last = engine.cpu.pc;
+        assert_eq!(engine.run(1, &mut NoProcessIo), Stop::Budget);
+        let mut cpu = start.clone();
+        let cut = lap.apply(&plan, 6, &mut cpu, &mut engine.memory, paid, 0);
+        assert_eq!(cut, Some((paid, last, engine.cpu.pc)));
+        assert_eq!(cpu.registers, engine.cpu.registers);
+        assert_eq!(cpu.flags, engine.cpu.flags);
+    }
+    let mut cpu = start;
+    let n = 1 << 24;
+    cpu.registers[1] = n;
+    assert_eq!(lap.apply(&plan, 6, &mut cpu, &mut engine.memory, u32::MAX, 0),
+        Some(((7 * n) as u32, entry + 23, end)));
+    assert_eq!((cpu.registers[1], cpu.registers[9], cpu.registers[13]), (0, 7*n/2, 11*n/2));
+    plan.operations[3].fallthrough = exit;
+    assert!(Lap::at(&plan, 6).is_none());
+}
+
+
+#[test]
+fn projected_and_disjoint_words_recover_the_last_lap_and_every_partial_grant() {
+    use crate::region::{Exit, ExitKind, Operation, Plan, Target::{Inside, Outside}};
+    use crate::rule::{Work, decode_for_entry};
+    use crate::runtime::stream::Lap;
+    for op in [0xf0, 0xe0, 0xd0] { // XOR, AND, ADC
+        // XOR/ADC with an independent register, or ADD followed by AND
+        // to project the same coordinate before each return.
+        let bytes = [
+            0x49, 0x83, 0xc1, 3, 0x49, 0x83, op, 7,
+            0x48, 0xff, 0xc9, 0x75, 0xf3,
+        ];
+        let mut bytes = bytes;
+        if op == 0xe0 { bytes[2] = 0xc0; }
+        if op == 0xd0 { bytes[0..4].copy_from_slice(&[0x4d, 0x8d, 0x49, 3]); }
+        let (mut e, _) = paged(&bytes);
+        let entry = START as u64;
+        let end = entry + bytes.len() as u64;
+        let exit = Outside(Exit { pc: end, kind: ExitKind::Cold });
+        let operations = [0, 4, 8, 11].into_iter().enumerate().map(|(i, offset)| {
+            let pc = entry + offset;
+            let rule = decode_for_entry(&e.memory, pc, &mut Work::default()).unwrap().rule;
+            Operation {pc, rule, taken: Inside(((i + 1) % 4) as u32), fallthrough: exit}
+        }).collect();
+        let plan = Plan {entry, operations, dependencies: vec![], handoffs: 0};
+        let lap = Lap::at(&plan, 3).unwrap();
+        e.cpu.pc = entry;
+        e.cpu.registers = [0;16];
+        e.cpu.registers[0] = u64::MAX - 2;
+        e.cpu.flags |= crate::cpu::CF;
+        e.cpu.registers[1] = 13;
+        let start = e.cpu.clone();
+        for budget in 1..=52 {
+            let last = e.cpu.pc;
+            assert_eq!(e.run(1,&mut NoProcessIo), Stop::Budget);
+            let mut cpu = start.clone();
+            let got = lap.apply(&plan,3,&mut cpu,&mut e.memory,budget,0);
+            assert_eq!(got, Some((budget, last, e.cpu.pc)), "op {op:x} budget {budget}");
+            assert_eq!(cpu.registers, e.cpu.registers, "op {op:x} budget {budget}");
+            assert_eq!(cpu.flags, e.cpu.flags, "op {op:x} budget {budget}");
+        }
+        let mut cpu = start;
+        cpu.registers[1] = 1 << 28;
+        assert_eq!(lap.apply(&plan,3,&mut cpu,&mut e.memory,u32::MAX,0),
+            Some((1 << 30, entry+11, end)));
+    }
+}
+
+#[test]
+fn a_frozen_stream_rechecks_live_origins_and_fill_words_before_any_effect() {
+    use crate::region::{Operation, Plan, Target::Inside};
+    use crate::rule::{Work, decode_for_entry};
+    use crate::runtime::stream::Lap;
+    let check = |bytes: &[u8], fill: bool| {
+        let (mut e, _) = paged(bytes);
+        let entry = START as u64;
+        let end = entry + bytes.len() as u64;
+        let mut pc = entry;
+        let mut ops = Vec::new();
+        while pc < end {
+            let rule = decode_for_entry(&e.memory, pc, &mut Work::default()).unwrap().rule;
+            let next = pc + u64::from(rule.length);
+            let taken = Inside(if next == end { 0 } else { ops.len() as u32 + 1 });
+            ops.push(Operation { pc, rule, taken, fallthrough: taken });
+            pc = next;
+        }
+        // Arrange the plan in reverse order to exercise the cut ordinals.
+        ops.reverse();
+        let cost = ops.len() as u32;
+        for op in &mut ops {
+            let Inside(i) = op.taken else { unreachable!() };
+            op.taken = Inside(cost - 1 - i);
+        }
+        let plan = Plan { entry, operations: ops, dependencies: vec![], handoffs: 0 };
+        let frozen = Lap::at(&plan, 0).unwrap();
+        for (round, valid) in [true, false, true].into_iter().enumerate() {
+            let source = 0x12000 + 32 * round as u64;
+            let dest = 0x13000 + 64 * round as u64;
+            let seed = 0x1234_5678_aabb_ccdd + round as u64;
+            // A generated stream borrows only translations already
+            // committed by the first ordinary lap.
+            e.write_memory(source, 8, seed).unwrap();
+            e.write_memory(dest, 8, 0).unwrap();
+            assert_eq!(e.read_memory(source, 8).unwrap(), seed);
+            e.cpu.pc = entry;
+            e.cpu.registers[0] = seed;
+            e.cpu.registers[1] = 2;
+            e.cpu.registers[2] = dest;
+            e.cpu.registers[3] = seed + u64::from(!valid);
+            e.cpu.registers[6] = source;
+            e.cpu.registers[7] = if fill { dest } else { source + 1 + u64::from(!valid) };
+            let before = e.cpu.clone();
+            let result = frozen.apply(&plan, 0, &mut e.cpu, &mut e.memory, 2 * cost, 0);
+            if valid {
+                assert_eq!(result, Some((2 * cost, plan.operations[0].pc, end)));
+                assert_eq!(e.read_memory(dest, 8).unwrap(), if fill { seed } else { seed & 0xffff_ffff });
+                if fill { assert_eq!(e.read_memory(dest + 24, 8).unwrap(), seed); }
+            } else {
+                assert!(result.is_none());
+                assert_eq!(e.cpu.registers, before.registers);
+                assert_eq!(e.cpu.flags, before.flags);
+                assert_eq!(e.read_memory(dest, 8).unwrap(), 0);
+            }
+        }
+    };
+    // Two independent source bases must be adjacent on every invocation.
+    check(&[0x8a,0x06, 0x8a,0x1f, 0x88,0x02, 0x88,0x5a,1, 0x48,0x8d,0x76,2,
+        0x48,0x8d,0x7f,2, 0x48,0x8d,0x52,2, 0xff,0xc9, 0x75,0xe7], false);
+    // Two independent fill registers must still agree over the full word.
+    check(&[0x48,0x89,0x07, 0x48,0x89,0x5f,8, 0x48,0x8d,0x7f,16, 0xff,0xc9, 0x75,0xf1], true);
+}
+
+#[test]
+fn batch_translation_excludes_rom_writes_and_never_aliases_the_holes() {
+    use crate::memory::{PAGE, READ};
+    let bytes = 4 * MIB;
+    let ram = Ram::new(bytes + 5 * PAGE);
+    let mut s = ram.0.borrow_mut();
+    s.batch = Some((bytes, PAGE));
+    s.put(bytes, &[0x90]);
+    assert_eq!(s.translate(ROOT as u64, EXECUTE, true).unwrap(), bytes);
+    assert_eq!(s.translate(ROOT as u64, READ, true).unwrap(), bytes);
+    assert!(s.translate(ROOT as u64, WRITE, true).is_err());
+    for addr in [bytes, ROOT - 1, ROOT + PAGE, IO - 1, IO + 4 * PAGE] {
+        assert!(s.translate(addr as u64, READ, true).is_err());
+    }
+    assert_eq!(s.translate(IO as u64, WRITE, true).unwrap(), bytes + PAGE);
+}
+
+#[test]
+fn rollback_restores_guest_page_walk_accessed_and_dirty_bits() {
+    let (_, ram) = paged(&[0x90]);
+    let mut s = ram.0.borrow_mut();
+    s.pages.checkpoint();
+    assert_eq!(s.translate(START as u64, WRITE, true).unwrap(), START);
+    assert_eq!(s.byte(0x1000), Some(0x23));
+    assert_eq!(s.byte(0x3000), Some(0xe3));
+    assert_eq!(s.pages.rollback(), 3);
+    s.invalidate();
+    assert_eq!(s.byte(0x1000), Some(3));
+    assert_eq!(s.byte(0x3000), Some(0x83));
+    assert_eq!(s.cached_page(START as u64, WRITE), None);
+}
+
+#[test]
+fn floating_stack_survives_a_task_switch_and_reports_the_remainder() {
+    let (mut cpu, _) = paged(&[
+        0xdd,0x07,            // fld [rdi]
+        0xdd,0x47,8,          // fld [rdi+8]
+        0x0f,0xae,0x06,       // fxsave [rsi]
+        0xdb,0xe3,            // fninit
+        0x0f,0xae,0x0e,       // fxrstor [rsi]
+        0xd9,0xf8,0xdf,0xe0,  // fprem, fnstsw ax
+        0xdd,0xd9,            // fstp st(1)
+        0xdd,0x5f,16,         // fstp [rdi+16]
+    ]);
+    cpu.cpu.registers[7] = 0x12000;
+    cpu.cpu.registers[6] = 0x13000;
+    cpu.write_memory(0x12000, 8, 5.0f64.to_bits()).unwrap();
+    cpu.write_memory(0x12008, 8, 17.5f64.to_bits()).unwrap();
+    assert_eq!(cpu.run(9, &mut NoProcessIo), Stop::Budget);
+    assert_eq!(cpu.read_memory(0x12010, 8), Ok(2.5f64.to_bits()));
+    assert_eq!(cpu.cpu.registers[0] & 0x4700, 0x4200);
+    assert_eq!(cpu.cpu.fp_tags, 0);
+}
+
+#[test]
+fn large_leaf_reuse_obeys_ad_user_and_page_table_changes() {
+    let (_, ram) = paged(&[0x90]);
+    let mut s = ram.0.borrow_mut();
+    s.translate(0x10000, crate::memory::READ, true).unwrap();
+    assert_eq!(s.byte(0x3000), Some(0xa3));
+    s.translate(0x14000, WRITE, true).unwrap();
+    assert_eq!(s.byte(0x3000), Some(0xe3));
+    s.set_user(true);
+    assert!(s.translate(0x15000, crate::memory::READ, true).is_err());
+    s.set_user(false);
+    // Redirect an entire PMD. The next address was never in the small TLB.
+    s.put(0x3000, &0x200081u64.to_le_bytes());
+    assert_eq!(s.translate(0x16000, crate::memory::READ, true), Ok(0x216000));
+    assert!(s.translate(0x17000, WRITE, true).is_err());
+    assert_eq!(s.translate(0x10000, crate::memory::READ, true), Ok(0x210000));
 }

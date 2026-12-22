@@ -115,11 +115,38 @@ function readerFor(index: CatalogIndex,chunk: (id: number) => Bytes | undefined,
   release(){closed=true;cursors.clear();staged.clear();}
  });
 }
+const directoryModules=new WeakMap<WebAssembly.Module, WebAssembly.Module>();
+export function directoryFactory(module: WebAssembly.Module): DirectoryFactory;
+export function directoryFactory(module: WebAssembly.Module, optional: true): CatalogIndex;
+export function directoryFactory(module: WebAssembly.Module, optional=false) {
+  // A reader disappears with its owner. The only Image-wide mutable Rust
+  // instance is an import-free metadata map, not a spare guest CPU or RAM.
+  let directoryModule: WebAssembly.Module | undefined;
+  function makeDirectory(){
+    if(!directoryModule){
+      directoryModule=directoryModules.get(module);
+      if(!directoryModule){
+        const sections=WebAssembly.Module.customSections(module,'sods.directory');
+        if (optional && !sections.length) return;
+        if(sections.length!==1)throw Error('compiler needs one directory index');
+        directoryModule=new WebAssembly.Module(sections[0]);
+        directoryModules.set(module,directoryModule);
+      }
+    }
+    return new WebAssembly.Instance(directoryModule).exports as DirectoryExports;
+  }
+  return makeDirectory;
+}
+
 /** The native VM owns Module handles; exact byte equality and bounded
  * reservations are private to this Image's Rust directory. A Module is not
  * an owner binding. No byte view from an owner survives a synchronous call. */
-function nativeModules(directory: CatalogIndex) {
+function nativeModules(directory: CatalogIndex, privateOwner=false) {
   const jobs = new Map<number, Promise<WebAssembly.Module>>();
+  // Shared ids must stay valid for all their receipts. Private ids never
+  // leave this index, so one bounded FIFO can recycle them in O(1).
+  const recent = privateOwner ? new Int32Array(512) : undefined;
+  let cursor = 0;
   function stage(bytes: Bytes) {
     const d=directory();
     if(typeof d?.module_input!=='function')return;
@@ -137,6 +164,15 @@ function nativeModules(directory: CatalogIndex) {
       if(found)return found;
       // Publish the promise before invoking a producer. Cancellation of any
       // one owner is independent of this immutable image-level computation.
+      if (recent && id > 0) {
+        const old = recent[cursor]!;
+        if (old) {
+          jobs.delete(old);
+          directory()!.module_release(old);
+        }
+        recent[cursor] = id;
+        cursor = (cursor + 1) % recent.length;
+      }
       const job=Promise.withResolvers<WebAssembly.Module>();
       jobs.set(id,job.promise);
       const remove=()=>{jobs.delete(id);directory()!.module_release(id);};
@@ -150,6 +186,15 @@ function nativeModules(directory: CatalogIndex) {
       return job.promise;
     }
   };
+}
+
+// A sole caller waits here. Keep completed immutable code in this
+// owner's directory, with no retained guest permissions or slot numbers.
+export function localModules(module: WebAssembly.Module) {
+  const index = directoryFactory(module, true)();
+  const cache = nativeModules(() => index, true);
+  return (bytes: Bytes, produce: ModuleProducer) =>
+    cache.compile(cache.reserve(bytes, true), bytes, produce);
 }
 
 // New receipt kinds require explicit agreement by the Image, adapter and

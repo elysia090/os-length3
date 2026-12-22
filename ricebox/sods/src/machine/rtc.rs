@@ -2,6 +2,7 @@
 //! 00:00:00 UTC. No wall clock reads, BCD and binary formats share a clock.
 use crate::runtime::Stop;
 
+#[derive(Clone)]
 pub(super) struct Rtc {
     index: u8,
     ram: [u8; 128],

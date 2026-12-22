@@ -10,6 +10,10 @@ failed boot. See [execution ownership](../sods/src/ownership.md).
 | Standalone Sods ELF | The same Sods CPU | The embedded process model handles its limited local calls. |
 | Sods with a guest kernel | The same Sods CPU plus physical RAM, translation and device effects | The guest kernel owns tasks, page tables, the filesystem, system calls and terminal drivers. |
 
+In the [Sods Linux batch API](../sods/linux/ARCHITECTURE.md), the guest
+kernel owns the system calls and muk's small init runs as PID 1. The
+checkpoint and dirty pages belong to that Sods instance.
+
 Ricebox distribution authenticates and supplies inputs. Muk handles
 container setup. Neither is a CPU tier. The existing Ricebox launch keeps
 its explicit TSLinux selection, inline or with Workers. No failed machine

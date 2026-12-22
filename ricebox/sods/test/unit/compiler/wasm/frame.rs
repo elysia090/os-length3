@@ -73,22 +73,44 @@ fn layout_groups_linear_arms_and_preserves_resume_ordinals() {
             op(16, Instruction::Jump(-17), 0, 0),
         ],
     };
-    let layout = Labels::new(&plan, false, None);
-    assert_eq!(layout.order, [0, 2, 4, 1, 3, 5]);
+    let layout = Labels::new(&plan, false, None, false);
+    // Reverse postorder keeps both arms ahead of their shared join.
+    assert_eq!(layout.order, [0, 1, 3, 2, 4, 5]);
     assert_eq!(layout.starts, [0, 1, 3, 5, 6]);
-    assert_eq!(layout.rank, [0, 2, 1, 2, 1, 3]);
+    assert_eq!(layout.rank, [0, 1, 2, 1, 2, 3]);
     assert_eq!(layout.table_len, 0);
     let mut heads = Vec::new();
-    let shared = Labels::new(&plan, false, Some(&mut heads));
+    let shared = Labels::new(&plan, false, Some(&mut heads), false);
     assert_eq!(shared.order, layout.order);
     assert_eq!(shared.starts, layout.starts);
-    assert_eq!(heads, [0, 1, 2, 5]);
+    assert_eq!(heads.iter().map(|h| h.ordinal).collect::<Vec<_>>(), [0, 1, 2, 5]);
+    assert_eq!(heads.iter().map(|h| h.offset).collect::<Vec<_>>(), [0, 1, 3, 5]);
+    assert_eq!(shared.stride, 6);
+    assert_eq!(shared.reserve, 4); // branch + one arm + the join
+    assert_eq!(layout.reserve, 0);
     assert_eq!(shared.selectors, [0, 1, 2, u32::MAX, u32::MAX, 3]);
-    let cursor = Labels::new(&plan, true, None);
+    let cursor = Labels::new(&plan, true, None, false);
     for (id, &rank) in cursor.rank.iter().enumerate() {
         assert_eq!(cursor.order[rank as usize], id);
         assert_eq!(cursor.selectors[id], id as u32);
     }
+}
+
+#[test]
+fn a_single_return_prepays_complete_laps() {
+    use super::{Instruction, Labels, Plan, Target};
+    use crate::{region::Operation, rule::Rule};
+    let operations = [Instruction::Nop, Instruction::Jump(-2)].into_iter().enumerate()
+        .map(|(i, ins)| Operation {
+            pc: i as u64, rule: Rule::new(ins, 1),
+            taken: Target::Inside(1 - i as u32), fallthrough: Target::Inside(0),
+        }).collect();
+    let plan = Plan { entry: 0, operations, dependencies: vec![], handoffs: 0 };
+    let layout = Labels::new(&plan, false, Some(&mut vec![]), false);
+    assert_eq!(layout.starts, [0, 2]);
+    assert_eq!((layout.reserve, layout.stride), (2, 2));
+    assert_eq!(layout.longest, [2]);
+    assert_eq!(Labels::new(&plan, false, Some(&mut vec![]), true).reserve, 0);
 }
 
 #[test]
@@ -106,7 +128,7 @@ fn a_long_fallthrough_only_encodes_one_budget_test() {
             fallthrough: exit,
         }).collect();
         let plan = Plan { entry: 0, operations, dependencies: vec![], handoffs: 0 };
-        assert_eq!(Labels::new(&plan, false, None).starts, [0, n]);
+        assert_eq!(Labels::new(&plan, false, None, false).starts, [0, n]);
         plan.compile_for(false, false, true, Some(&mut vec![])).unwrap().len()
     };
     let small = bytes(2);
@@ -127,4 +149,34 @@ fn demand_crosses_only_unobserved_writes() {
     assert_eq!(flags_before(Instruction::Set(4, dst), OF), OF | ZF);
     assert_eq!(flags_before(Instruction::Multiply(Width::Qword, r, dst, dst), ZF | CF | OF), ZF);
     assert_eq!(flags_before(Instruction::Pop(Width::Qword, dst), 0), ARITHMETIC);
+}
+
+#[test]
+fn result_only_alu_and_lane_moves_skip_unused_temporaries() {
+    use super::{A, B, Alu, Instruction, Operand, Register, Target, Width, arithmetic, emit_value};
+    use crate::{region::Operation, rule::Rule};
+    let reg = |index| Operand::Register(Register { index, high: false });
+    let emit = |instruction| {
+        let mut b = Bytes::default();
+        let op = Operation {
+            pc: 0, rule: Rule::new(instruction, 1),
+            taken: Target::Inside(0), fallthrough: Target::Inside(0),
+        };
+        emit_value(&mut b, &op, 0, 0);
+        b.0
+    };
+    // A single dword mask. A dead flag result stays on the operand stack.
+    assert_eq!(emit(Instruction::Mov(Width::Dword, reg(0), reg(1))),
+        [0x20, 3, 0xa7, 0xad, 0x21, 2]);
+    assert_eq!(emit(Instruction::Alu(Alu::Add, Width::Qword, reg(0), reg(1))),
+        [0x20, 2, 0x20, 3, 0x7c, 0x21, 2]);
+    // Delayed publication also uses live=0. A comparison still needs
+    // both original inputs, whereas a logical test only needs its result.
+    for (op, needs_inputs) in [(Alu::Compare, true), (Alu::Test, false)] {
+        let mut b = Bytes::default();
+        arithmetic(&mut b, op, Width::Qword, reg(0), reg(1), 0);
+        for slot in [A, B] {
+            assert_eq!(b.0.windows(2).any(|w| w == [0x22, slot as u8]), needs_inputs);
+        }
+    }
 }

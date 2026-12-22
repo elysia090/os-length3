@@ -97,15 +97,20 @@ test('cancelling a parked compiler turn keeps the backing until the actual reply
   const cancelled = new AbortController(), reason = new Error('the task owner cancelled');
   const {vfs, stdin, stdout, input} = fileTask(t, writer.elf, {signal: cancelled.signal});
   const cpu = await openMapped(compiler), entered = Promise.withResolvers(), release = Promise.withResolvers();
-  const compile = WebAssembly.compile;
-  t.mock.method(WebAssembly, 'compile', source => {
-    // Take the real engine's native snapshot before deferring its reply.
-    const result = compile.call(WebAssembly, source);
-    entered.resolve();
-    return Promise.all([result, release.promise]).then(([module]) => module);
-  });
+  // Small modules may be compiled synchronously. Delay delivery of the
+  // actual reply at the task boundary, independent of the host compiler.
+  function hold(stop) {
+    if (stop.kind === 'timeslice') return {...stop, resume: () => hold(stop.resume())};
+    if (stop.kind !== 'need-code') return stop;
+    return {...stop, async prepare() {
+      const reply = stop.prepare();
+      entered.resolve();
+      try { return await reply; }
+      finally { await release.promise; }
+    }};
+  }
   let settled = false;
-  const running = waitStaticMappedFiles(cpu, input);
+  const running = waitStaticMappedFiles((space, initial) => hold(cpu(space, initial)), input);
   const stopped = running.then(status => {settled = true; return {status};}, error => {settled = true; return {error};});
   try {
     await Promise.race([entered.promise, stopped.then(outcome => {

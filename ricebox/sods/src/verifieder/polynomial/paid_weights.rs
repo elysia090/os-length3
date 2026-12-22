@@ -1,12 +1,153 @@
 //! The cost of n laps is length*n minus the work omitted at proved joins.
 //! Without a join the saving is zero. Admission and restoration are shared.
 use super::{
-    Cpu, Form, ONE, ObservedForm, RegisterEffect, Step, Symbols,
+    Alu, Cpu, Form, ONE, ObservedForm, RegisterEffect, RegisterValue, Step, Symbols, Width,
+    independent::Bits,
     orbit::{Guard, Orbit},
     order_clock,
 };
 
+// The low mask divides every operand modulus allowed by Symbols::project.
+// All additions before the last AND therefore collapse into one bias.
+// After it, only the last 32-bit truncation and the final 64-bit sum matter.
+#[derive(Clone, Copy)]
+struct Sum {
+    reduced: u64,
+    mask: u64,
+    narrow: Option<u32>,
+    add: u64,
+}
+
+impl Sum {
+    const INPUT: Self = Self { reduced: 0, mask: u64::MAX, narrow: None, add: 0 };
+
+    fn append(&mut self, op: Alu, width: Width, value: u64, count: u32) {
+        if op == Alu::And {
+            self.reduced = self.reduced.wrapping_add(u64::from(self.narrow.unwrap_or(0))).wrapping_add(self.add);
+            self.mask = value & width.mask();
+            self.narrow = None;
+            self.add = 0;
+        } else {
+            let delta = value.wrapping_mul(u64::from(count));
+            self.add = match op {
+                Alu::Add | Alu::Inc => self.add.wrapping_add(delta),
+                Alu::Sub | Alu::Dec => self.add.wrapping_sub(delta),
+                _ => unreachable!(),
+            };
+            if width == Width::Dword {
+                self.narrow = Some(self.narrow.unwrap_or(0).wrapping_add(self.add as u32));
+                self.add = 0;
+            }
+        }
+    }
+
+    fn value(self, x: u64) -> u64 {
+        let word = x.wrapping_add(self.reduced) & self.mask;
+        let base = self.narrow.map_or(word, |n| u64::from((word as u32).wrapping_add(n)));
+        base.wrapping_add(self.add)
+    }
+}
+
+enum Word {
+    Polynomial(u64, Form),
+    Projected(Sum),
+    Isolated(Bits),
+}
+
+// A prefix is determined by the last write of each register and
+// each class of flags. Store one formula per actual destination, in
+// ordinal order. No register file per cut and no expansion of runs.
+#[derive(Default)]
+pub(super) struct Outputs {
+    words: [Vec<(u32, Word)>; 16],
+    flags: [Vec<usize>; 3],
+}
+
+impl Outputs {
+    pub(super) fn record(&mut self, i: usize, step: &Step, symbols: &Symbols, state: &[u64; 16]) {
+        use crate::cpu::{CF, OF, ZF};
+        use RegisterEffect::*;
+        let mask = step.effect.written_arithmetic_flags();
+        // A product changes CF/OF. INC/DEC leave CF. All remaining
+        // status bits have the same producer as ZF in this vocabulary.
+        for (writers, bit) in self.flags.iter_mut().zip([CF, OF, ZF]) {
+            if mask & bit != 0 { writers.push(i); }
+        }
+        let (w, r) = match step.effect {
+            Address(w,r,_) | Move(w,r,_) | Product(w,r,..) => (w, r),
+            Arithmetic(op,w,r,_) if super::writes_destination(op) => (w, r),
+            _ => return,
+        };
+        let j = r.index as usize;
+        let prior = self.words[j].last().map(|(_, word)| word);
+        let word = match step.effect {
+            // The only carry writer is itself a selected flag producer.
+            // It publishes its isolated destination once, in ordinal order.
+            Arithmetic(Alu::Adc | Alu::Sbb, ..) => return,
+            Arithmetic(op, _, _, src) if symbols.projected & (1 << j) != 0 => {
+                let mut sum = match prior { Some(Word::Projected(s)) => *s, _ => Sum::INPUT };
+                let value = match src {
+                    RegisterValue::Immediate(x) => x,
+                    RegisterValue::Register(r) => state[r.index as usize],
+                };
+                sum.append(op, w, value, step.count);
+                Word::Projected(sum)
+            }
+            Arithmetic(op @ (Alu::And | Alu::Or | Alu::Xor), _, _, RegisterValue::Immediate(x)) => {
+                let mut map = match prior { Some(Word::Isolated(m)) => *m, _ => Bits::identity(w) };
+                map.append(op, w, x, step.count);
+                Word::Isolated(map)
+            }
+            _ => Word::Polynomial(w.mask(), symbols.forms[j].clone()),
+        };
+        self.words[j].push((step.ordinal, word));
+    }
+
+    fn before(&self, cpu: &mut Cpu, input: &[u64; 16], at: u32) {
+        for (i, writes) in self.words.iter().enumerate() {
+            let end = writes.partition_point(|&(pos, ..)| pos < at);
+            // Calls advance monotonically. An unrecorded word retains its
+            // input or the result of the unique carry writer just restored.
+            if let Some((_, word)) = writes[..end].last() {
+                cpu.registers[i] = match word {
+                    Word::Polynomial(mask, form) => form.value(input) & mask,
+                    Word::Projected(sum) => sum.value(input[i]),
+                    Word::Isolated(map) => map.apply(input[i], 1),
+                };
+            }
+        }
+    }
+
+    // Only the last writer of each flag and the selected operation
+    // need actual x86 arithmetic. The final run can itself be split.
+    pub(super) fn finish(&self, steps: &[Step], cpu: &mut Cpu, end: u32) -> u64 {
+        let input = cpu.registers;
+        let last = steps.partition_point(|s| s.ordinal < end) - 1;
+        let mut order = self.flags.each_ref().map(|v| {
+            let n = v.partition_point(|&i| i < last);
+            v[..n].last().copied()
+        });
+        order.sort_unstable();
+        let mut prior = None;
+        for i in order.into_iter().flatten() {
+            if prior == Some(i) { continue; }
+            prior = Some(i);
+            let s = &steps[i];
+            self.before(cpu, &input, s.ordinal);
+            s.effect.apply_run(cpu, s.end(), s.count);
+        }
+        let step = &steps[last];
+        self.before(cpu, &input, step.ordinal);
+        let n = end - step.ordinal;
+        debug_assert!(n > 0 && n <= step.count);
+        let next = step.pc + u64::from(n) * u64::from(step.length);
+        cpu.pc = step.effect.apply_run(cpu, next, n).unwrap_or(next);
+        next - u64::from(step.length)
+    }
+}
+
 pub(super) struct Discount {
+    pub(super) outputs: Box<Outputs>,
     pub(super) fork: u32,
     pub(super) join: u32,
     pub(super) join_pc: u64,
@@ -45,9 +186,11 @@ impl Discount {
 
         let mut short = Symbols::new(steps, state);
         let mut assumptions = Vec::new();
-        for step in steps {
+        let mut outputs = Box::<Outputs>::default();
+        for (i, step) in steps.iter().enumerate() {
             if step.ordinal <= *fork || step.ordinal >= join {
                 short.apply(step, &mut assumptions)?;
+                outputs.record(i, step, &short, state);
             }
         }
         let RegisterEffect::Branch { cc: Some(cc), .. } = latch.effect else {
@@ -83,7 +226,7 @@ impl Discount {
                 return None;
             }
         }
-        Some(Self { fork: *fork, join, join_pc, delta, choice: orbit.guards.remove(slot) })
+        Some(Self { outputs, fork: *fork, join, join_pc, delta, choice: orbit.guards.remove(slot) })
     }
 }
 
@@ -104,9 +247,22 @@ pub(super) struct Price {
 impl Price {
     pub(super) fn new(length: u32, budget: u32, arm: Option<&Discount>, orbit: &Orbit, x: &[u64]) -> Self {
         let gap = arm.map_or(0, |a| a.join - a.fork - 1);
-        let bound = budget / (length - gap);
-        let counts = arm.map_or_else(Counts::default, |a| a.choice.counts(orbit, x, bound.into()));
+        // Include the next choice only when the prefix can pass its fork.
+        let min = length - gap;
+        let counts = arm.map_or_else(Counts::default, |a| {
+            let bound = u64::from(budget / min) + u64::from(budget % min > a.fork);
+            a.choice.counts(orbit, x, bound)
+        });
         Self { length: length.into(), gap: gap.into(), counts }
+    }
+
+    // Same affine words as the aggregate price, evaluated at a single
+    // rank. This avoids subtracting two floor sums for a partial arm.
+    pub(super) fn takes_join(&self, rank: u64) -> bool {
+        let c = &self.counts;
+        if rank == 0 { return c.first; }
+        let word = |[a, b]: [u64; 2]| a.wrapping_add((rank - 1).wrapping_mul(b));
+        (word(c.lhs) < word(c.rhs)) == c.want_less
     }
 
     pub(super) fn short(&self, n: u64) -> u64 {

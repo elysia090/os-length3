@@ -72,36 +72,12 @@ impl Oracle {
     }
 }
 
-fn check_side<const S: usize>(ix: &ActiveLoops, p: &[Profile]) {
-    let side = &ix.sides[S];
-    let mut found = vec![false; ix.nodes.len()];
-    let mut prev = NONE;
-    let mut id = side.front;
-    while id != NONE {
-        let i = p[id as usize].active.unwrap();
-        assert!(!std::mem::replace(&mut found[i], true));
-        assert_eq!(ix.nodes[i].id, id);
-        let Location::List { prev: back, next } = ix.nodes[i].at[S] else {
-            panic!("list/heap mismatch")
-        };
-        assert_eq!(back, prev);
-        if prev != NONE {
-            assert!(rank::<S>(p, prev) <= rank::<S>(p, id));
-        }
-        prev = id;
-        id = next;
+fn check_side(side: &Side) {
+    assert!(side.levels.len() <= side.endpoints.len());
+    for pair in side.levels.windows(2) {
+        assert!(pair[0].bound < pair[1].bound && pair[0].since < pair[1].since);
     }
-    assert_eq!(prev, side.back);
-    for (pos, &id) in side.exceptions.iter().enumerate() {
-        let i = p[id as usize].active.unwrap();
-        assert!(!std::mem::replace(&mut found[i], true));
-        assert_eq!(ix.nodes[i].id, id);
-        assert!(matches!(ix.nodes[i].at[S], Location::Heap(n) if n == pos));
-        if pos != 0 {
-            assert!(rank::<S>(p, side.exceptions[(pos - 1) / 4]) <= rank::<S>(p, id));
-        }
-    }
-    assert!(found.into_iter().all(|v| v));
+    assert!(side.levels.iter().all(|l| side.endpoints.contains(&l.bound)));
 }
 
 struct Pair {
@@ -144,38 +120,19 @@ impl Pair {
                     header: o.header,
                     total: o.total,
                     entries: o.entries,
-                    streak: o.streak,
+                    streak: if ix.contains(o) { o.streak } else { 0 },
                     last: o.last_retired,
-                    live: o.active.is_some(),
+                    live: ix.contains(o),
                     requested: o.requested,
                 },
                 "archive at {e:?}"
             );
         }
-        let live = self.oracle.saved.iter().filter(|(_, s)| s.live);
-        if ix.inline_count == INDEXED {
-            assert_eq!(ix.nodes.len(), live.clone().count());
-            assert!(!ix.nodes.is_empty());
-        } else {
-            let n = usize::from(ix.inline_count);
-            assert!(n <= INLINE);
-            assert_eq!(n, live.clone().count());
-            assert!(ix.nodes.is_empty());
-            for (pos, &id) in ix.inline[..n].iter().enumerate() {
-                assert_eq!(p[id as usize].active, Some(pos));
-                assert!(self.oracle.saved[&p[id as usize].backedge].live);
-            }
-        }
-        assert_eq!(
-            ix.max_header,
-            live.clone().map(|(_, s)| s.header).max().unwrap_or(0)
-        );
-        assert_eq!(
-            ix.min_end,
-            live.map(|(end, _)| *end).min().unwrap_or(u64::MAX)
-        );
-        check_side::<HEADER>(ix, p);
-        check_side::<END>(ix, p);
+        let live = self.oracle.saved.values().filter(|s| s.live).count();
+        assert!(!ix.is_empty() || live == 0);
+        assert_eq!(ix.header.levels.is_empty(), ix.end.levels.is_empty());
+        check_side(&ix.header);
+        check_side(&ix.end);
         actual
     }
     fn go(&mut self, p: u64, t: u64, now: u64) -> bool {
@@ -209,18 +166,17 @@ fn historical_headers_and_crossing_ends_use_independent_views() {
     let mut p = Pair::new(0, 256);
     p.go(100, 10, 0);
     p.step(None);
-    for i in 0..=INLINE as u64 {
+    for i in 0..=8 {
         p.go(170 + i, 0, 0);
     }
     p.go(120, 50, 1);
     p.go(100, 80, 2);
-    assert_eq!(p.actual.active.sides[HEADER].exceptions.len(), 1);
     p.go(0, 30, 3);
     assert!(p.oracle.saved[&100].live && !p.oracle.saved[&120].live);
     // Save an endpoint between two others, remove it by the opposite side,
-    // immediately reuse the dense position, then pass the retired upper end.
+    // then pass the retired upper end.
     p.step(None);
-    for i in 0..=INLINE as u64 {
+    for i in 0..=8 {
         p.go(170 + i, 0, 3);
     }
     p.go(50, 0, 4);
@@ -230,7 +186,6 @@ fn historical_headers_and_crossing_ends_use_independent_views() {
     // insert another end between 90 and 120 with all headers still live.
     p.go(120, 50, 7);
     p.go(110, 60, 8);
-    assert!(!p.actual.active.sides[END].exceptions.is_empty());
     p.go(0, 55, 9);
     p.go(130, 50, 10);
     p.go(0, 115, 11);
@@ -299,7 +254,6 @@ fn many_exceptions_removed_from_both_sides_and_reentered() {
     for i in 0..128 {
         p.go(200 + (i * 53) % 131, 20, 2 + i);
     }
-    assert!(p.actual.active.sides[END].exceptions.len() >= 125);
     // Give the records distinct saved headers and reactivate in reverse order;
     // a changed target, not a changed saved interval, enables this case.
     p.step(None);
@@ -310,57 +264,51 @@ fn many_exceptions_removed_from_both_sides_and_reentered() {
     for i in (0..64).rev() {
         p.go(400 + i, 100, 400 + i);
     }
-    assert_eq!(p.actual.active.sides[HEADER].exceptions.len(), 63);
     for x in (30..100).rev() {
         p.go(1, x, 600 + x);
     }
     p.step(None);
-    assert!(p.actual.active.nodes.is_empty());
-    for side in &p.actual.active.sides {
-        assert!(side.exceptions.is_empty());
-    }
+    assert!(p.actual.active.is_empty());
 }
 
 #[test]
-fn threshold_crossings_do_not_rebuild_until_empty() {
+fn repeated_exits_at_the_same_boundary_reuse_the_prefix() {
     let mut pair = Pair::new(0, 2048);
     for round in 0..4 {
-        for i in 0..INLINE as u64 {
+        for i in 0..8 {
             pair.go(1000 - i, i + 1, round * 1000 + i);
-            assert_eq!(usize::from(pair.actual.active.inline_count), i as usize + 1);
+            assert_eq!(pair.actual.active.header.levels.len(), i as usize + 1);
         }
-        // The innermost is the capacity+1 member. Each exit destination equals
-        // its parent's closed upper endpoint; the indexed representation stays.
-        let end = 1000 - INLINE as u64;
+        // Each exit destination equals its parent’s inclusive upper endpoint.
+        let end = 1000 - 8;
         for i in 0..50 {
-            pair.go(end, INLINE as u64 + 1, round * 1000 + 100 + i);
-            assert_eq!(pair.actual.active.inline_count, INDEXED);
+            pair.go(end, 9, round * 1000 + 100 + i);
+            assert_eq!(pair.actual.active.end.levels.len(), 9);
             pair.go(0, end + 1, round * 1000 + 200 + i);
-            assert_eq!(pair.actual.active.inline_count, INDEXED);
-            assert_eq!(pair.actual.active.nodes.len(), INLINE);
+            assert_eq!(pair.actual.active.end.levels.len(), 8);
         }
         if round % 2 == 0 {
             pair.go(0, 2000, round * 1000 + 600);
         } else {
             pair.step(None);
         }
-        assert_eq!(pair.actual.active.inline_count, 0);
+        assert!(pair.actual.active.is_empty());
     }
 }
 
 #[test]
-fn inline_saved_header_and_interior_removal_are_not_predictions() {
+fn saved_header_and_interior_removal_are_not_predictions() {
     let mut pair = Pair::new(0, 256);
     pair.go(100, 10, 0);
     pair.step(None);
     pair.go(120, 50, 1);
     pair.go(100, 80, 2);
-    assert_eq!(pair.actual.active.inline_count, 2);
+    assert_eq!(pair.actual.profiles.iter().filter(|p| pair.actual.active.contains(p)).count(), 2);
     pair.go(0, 30, 3);
     assert!(pair.oracle.saved[&100].live && !pair.oracle.saved[&120].live);
     pair.go(160, 12, 4);
     pair.go(140, 10, 5);
-    assert_eq!(pair.actual.active.inline_count, 2);
+    assert_eq!(pair.actual.profiles.iter().filter(|p| pair.actual.active.contains(p)).count(), 2);
     pair.go(0, 100, 6);
     assert!(pair.oracle.saved[&100].live);
     pair.go(0, 101, 7);
@@ -382,7 +330,7 @@ fn leaving_a_loop_does_not_earn_another_review_in_the_same_window() {
 }
 
 #[test]
-fn forward_branches_only_observe_exits_and_restarts_clear_all_credit() {
+fn parking_a_window_keeps_its_history_but_ends_the_active_streak() {
     let mut hot = HotLoops::new(0, 32);
     assert!(!hot.observes(1, 4));
     assert!(hot.observes(8, 4));
@@ -392,12 +340,84 @@ fn forward_branches_only_observe_exits_and_restarts_clear_all_credit() {
     hot.branch(5, 12, true, 21);
     assert!(!hot.observes(5, 12));
     hot.branch(8, 4, true, 23);
-    hot.restart(1 << 32, 32);
+    hot.branch(8, 4, true, 29);
+    assert_eq!(hot.profiles[0].streak, 6);
+    hot.leave();
     assert!(!hot.observes(5, 12));
-    assert!(hot.profiles.is_empty());
-    assert!(hot.index.get(8).is_none());
-    hot.restart(0, 32);
-    hot.branch(8, 4, true, 24);
+    assert!(!hot.active.contains(&hot.profiles[0]));
+
+    let base = 1 << 32;
+    let mut other = HotLoops::new(base, 32);
+    assert!(other.profiles.is_empty());
+    assert!(other.index.get(8).is_none());
+    other.branch(base + 8, base + 4, true, 34);
+    assert_eq!(other.profiles[0].entries, 1);
+
+    hot.branch(8, 4, true, 9000);
     assert_eq!(hot.profiles.len(), 1);
-    assert_eq!(hot.profiles[0].entries, 1);
+    assert_eq!(hot.profiles[0].entries, 3);
+    assert_eq!(hot.profiles[0].total, 6);
+    assert_eq!(hot.profiles[0].streak, 0);
+}
+
+#[test]
+fn clipping_before_a_new_endpoint_is_known_cannot_revive_a_streak() {
+    let mut p = Pair::new(0, 256);
+    p.go(200, 1, 1);
+    p.go(170, 90, 2);
+    p.go(170, 90, 7);
+    p.go(0, 50, 8);
+    p.go(180, 45, 9);
+    p.go(160, 70, 10);
+    p.go(170, 90, 11);
+    assert_eq!(p.oracle.saved[&170].entries, 2);
+    assert_eq!(p.oracle.saved[&170].streak, 0);
+    p.go(0, 175, 12);
+    p.go(175, 92, 13);
+    p.go(170, 90, 14);
+    assert_eq!(p.oracle.saved[&170].entries, 3);
+}
+
+#[test]
+fn one_transfer_discards_thousands_of_nested_intervals_without_touching_profiles() {
+    let n = 4096;
+    let mut h = HotLoops::new(0, 4 * n as u32);
+    for i in 0..n {
+        h.branch(3 * n - i, i + 1, true, 2 * i);
+        h.branch(3 * n - i, i + 1, true, 2 * i + 1);
+    }
+    assert_eq!(h.active.header.levels.len(), n as usize);
+    assert_eq!(h.active.end.levels.len(), n as usize);
+    h.branch(0, 3 * n, true, 2 * n);
+    assert_eq!(h.active.end.levels.len(), 1);
+    for (i, p) in h.profiles.iter().enumerate() {
+        assert_eq!(h.active.contains(p), i == 0);
+        assert_eq!(p.streak, 1);
+        assert_eq!(p.since, i as u64 + 1);
+    }
+    h.leave();
+    h.branch(2 * n + 1, n, true, 3 * n);
+    assert_eq!(h.profiles.last().unwrap().streak, 0);
+    assert_eq!(h.profiles.last().unwrap().entries, 2);
+    assert!(!h.active.contains(&h.profiles[0]));
+}
+
+#[test]
+fn short_calls_earn_one_review_without_changing_the_ordinary_threshold() {
+    let mut loops = HotLoops::new(0, 4096);
+    let mut count = 0;
+    for i in 0..512 {
+        let t = i * 256;
+        let first = loops.observe_branch(40, 0, true, t).unwrap();
+        assert!(!first.recurring && !first.ordinary);
+        let lap = loops.observe_branch(40, 0, true, t + 16).unwrap();
+        assert!(!lap.ordinary);
+        if lap.recurring {
+            count += 1;
+            assert_eq!((i + 1) * 16, super::super::COLD_WORK);
+        }
+        loops.observe_branch(40, 0, false, t + 30);
+        loops.leave();
+    }
+    assert_eq!(count, 1);
 }

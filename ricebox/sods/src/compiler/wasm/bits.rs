@@ -63,11 +63,25 @@ pub(super) fn multiply(b: &mut Bytes, w: Width, r: Register, lhs: Operand, rhs: 
 /// Keep the low-width result in RESULT. Count and value are i64. A shift
 /// by zero still performs the ordinary destination write (including the
 /// dword zero extension), but leaves all status bits untouched.
-pub(super) fn shift(b: &mut Bytes, op: Shift, w: Width, r: Register, count: Operand, live: u64) {
+pub(super) fn shift(
+    b: &mut Bytes, op: Shift, w: Width, dst: Operand, count: Operand, fill: Option<Register>, live: u64,
+) {
     use Shift::*;
     let mask = if w == Width::Qword { 63 } else { 31 };
     let top = u64::from(w.bits() - 1);
-    b.value(Operand::Register(r), w);
+    // Without a flag consumer the host shift already handles count zero.
+    if fill.is_none() && live == 0 && matches!(op, Left | Right | Arithmetic)
+        && let Operand::Register(r) = dst
+    {
+        b.value(Operand::Register(r), w);
+        if op == Arithmetic { b.sign_extend(w); }
+        b.value(count, Width::Byte);
+        if w != Width::Qword { b.i64(mask); b.op(0x83); }
+        b.op(match op { Left => 0x86, Right => 0x88, _ => 0x87 });
+        b.write(r, w);
+        return;
+    }
+    b.value(dst, w);
     b.set(A);
     b.value(count, Width::Byte);
     b.i64(mask);
@@ -103,6 +117,16 @@ pub(super) fn shift(b: &mut Bytes, op: Shift, w: Width, r: Register, count: Oper
             let opcode = match op { Left => 0x86, Right => 0x88, _ => 0x87 };
             b.local(B);
             b.op(opcode);
+            // SHLD/SHRD fill the vacated bits from the other register.
+            // The zero-count arm above also avoids a full-width shift.
+            if let Some(src) = fill {
+                b.value(Operand::Register(src), w);
+                b.i64(u64::from(w.bits()));
+                b.local(B);
+                b.op(0x7d);
+                b.op(if op == Left { 0x88 } else { 0x86 });
+                b.op(0x84);
+            }
             b.mask(w);
             b.set(RESULT);
         }
@@ -145,6 +169,10 @@ pub(super) fn shift(b: &mut Bytes, op: Shift, w: Width, r: Register, count: Oper
         b.op(0x83);
         if op != Arithmetic {
             b.local(if op == Right { A } else { RESULT });
+            if op == Right && fill.is_some() {
+                b.local(RESULT);
+                b.op(0x85); // SHRD observes a change of sign.
+            }
             b.i64(top);
             b.op(0x88);
             if op == RotateRight {
@@ -166,8 +194,10 @@ pub(super) fn shift(b: &mut Bytes, op: Shift, w: Width, r: Register, count: Oper
         b.op(0x0b);
     }
     b.op(0x0b);
-    b.local(RESULT);
-    b.write(r, w);
+    if let Operand::Register(r) = dst {
+        b.local(RESULT);
+        b.write(r, w);
+    }
 }
 
 fn set_flag(b: &mut Bytes, mask: u64, value: u32) {

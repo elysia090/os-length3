@@ -34,7 +34,7 @@ fn error(store: &mut RuleStore, m: &Memory, pc: u64, w: &mut Work) -> DecodeErro
     store.resolve(m, pc, w).err().unwrap()
 }
 #[test]
-fn first_five_build_24_inline_nodes_and_imported_and_decoded_ids_match() {
+fn first_five_use_five_terminals_and_imported_and_decoded_ids_match() {
     fn copy_type<T: Copy>() {}
     copy_type::<Node>(); copy_type::<RuleRecord>();
     assert_eq!(core::mem::size_of::<Node>(),12);
@@ -69,14 +69,14 @@ fn first_five_build_24_inline_nodes_and_imported_and_decoded_ids_match() {
         assert_eq!(witness.record(), &record);
         assert!(b.local_decode(pc, rr.id).is_none(), "an imported rule is not a decoder witness");
     }
-    assert_eq!(a.nodes.len(),24);assert_eq!(a.rules.len(),5);assert!(a.many_edges.is_empty());
+    assert_eq!(a.nodes.len(),5);assert_eq!(a.rules.len(),5);assert!(a.forks.is_empty());
     assert_eq!(a.root,b.root);assert_eq!(a.root.iter().filter(|&&i|i!=0).count(),5);
-    assert_eq!(a.root[0xb8],1);assert_eq!(a.root[0x0f],23);
+    assert_eq!(a.root[0xb8],1);assert_eq!(a.root[0x0f],5);
     assert_eq!((wa.fetched,wa.decoded,wa.rule_hits),(24,5,0));
     assert_eq!((wb.fetched,wb.decoded,wb.rule_hits),(24,0,5));
 }
 #[test]
-fn all_256_branches_cross_four_bitmap_words_and_both_inline_limits() {
+fn all_256_branches_share_one_fork_and_cross_both_inline_limits() {
     let mut raw = Vec::new();
     // Starts are visited in deliberately scrambled byte order (permutation).
     for i in 0..=255u8 { raw.extend([0xb8,i,0,0,0]); }
@@ -89,11 +89,11 @@ fn all_256_branches_cross_four_bitmap_words_and_both_inline_limits() {
         assert_eq!(store.rule(r.id),Rule::new(mov(v.into(),0),5));
         ids[usize::from(v)]=r.id;
     }
-    assert_eq!(store.nodes.len(),1+4*256);
-    assert_eq!(store.rules.len(),256);assert_eq!(store.many_edges.len(),1);
-    assert_eq!(store.many_edges[0].present,[u64::MAX;4]);
+    assert_eq!(store.nodes.len(),1+256);
+    assert_eq!(store.rules.len(),256);assert_eq!(store.forks.len(),1);
+    assert!(store.forks[0].iter().all(|&id| id != 0));
     let n=store.nodes[(store.root[0xb8]-1) as usize];
-    assert_eq!(n.kind,EDGE_MANY);assert_eq!(n.child_or_many,0);
+    assert_eq!((n.row,n.end),(1,1));
     for v in 0..=255u8 {
         let r=resolve(&mut store,&m,u64::from(v)*5,&mut w);
         assert_eq!(r.id,ids[usize::from(v)]);
@@ -114,7 +114,7 @@ fn import_is_prefix_free_but_fresh_shorter_actual_decode_interns_only_consumed_b
         assert_eq!(store.learn_id(record(hint,Instruction::Syscall)),None);
         let mut longer=hint.to_vec();longer.push(0x80);
         assert_eq!(store.learn_id(record(&longer,Instruction::Nop)),None);
-        assert_eq!((store.rules.len(),store.nodes.len()),(1,hint.len()));
+        assert_eq!((store.rules.len(),store.nodes.len()),(1,1));
         let mut w=Work::default();
         let m=mapped(actual);
         let r=resolve(&mut store,&m,0,&mut w);
@@ -300,5 +300,91 @@ fn static_forbidden_keeps_the_original_observation_and_error_order() {
         assert_eq!(u32::from_le_bytes(events[9..13].try_into().unwrap()),1);
         assert_eq!(e.run(1,&mut io),Stop::Unsupported);
         assert_eq!(e.work.placement_hits,1);assert!(e.catalog_export().is_empty());
+    }
+}
+
+#[test]
+fn compressed_prefixes_split_on_the_first_new_byte_in_any_order() {
+    // A single mov prefix, then splits both before and below earlier forks.
+    let values = [0x12345678u32, 0x22345678, 0x12341178, 0x12335678, 0x12345677, 0x12341177];
+    let mut raw = Vec::new();
+    for v in values { raw.push(0xb8); raw.extend_from_slice(&v.to_le_bytes()); }
+    let memory = mapped(&raw);
+    for first in 0..values.len() {
+        let mut s = RuleStore::default();
+        let mut w = Work::default();
+        let mut ids = [0; 6];
+        for step in 0..values.len() {
+            let i = (step + first) % values.len();
+            ids[i] = resolve(&mut s, &memory, (5*i) as u64, &mut w).id;
+            for prior in 0..=step {
+                let j = (prior + first) % values.len();
+                let r = resolve(&mut s, &memory, (5*j) as u64, &mut w);
+                assert_eq!((r.id, r.length, s.rule(r.id).instruction), (ids[j], 5, mov(values[j], 0)));
+                assert_eq!(s.learn_id(record(&raw[j*5..j*5+5], mov(values[j], 0))), Some(ids[j]));
+            }
+            assert!(s.forks.len() <= step);
+            assert_eq!(s.nodes.len(), s.rules.len() + s.forks.len());
+        }
+        assert_eq!(w.decoded, values.len() as u64);
+    }
+}
+
+#[test]
+fn a_shorter_local_decode_replaces_an_entire_imported_fork() {
+    let mut s = RuleStore::default();
+    for k in 1..=3 {
+        assert!(s.learn(record(&[0x90, 7, k], Instruction::Nop)));
+    }
+    let mut w = Work::default();
+    let m = mapped(&[0x90, 7, 0]);
+    let actual = resolve(&mut s, &m, 0, &mut w);
+    assert_eq!((actual.length, w.fetched), (1, 3));
+    let other = mapped(&[0x90, 7, 2]);
+    assert_eq!(resolve(&mut s, &other, 0, &mut w).id, actual.id);
+    assert_eq!((w.fetched, w.decoded, w.rule_hits), (4, 1, 1));
+    assert!(!s.learn(record(&[0x90, 7, 2], Instruction::Nop)));
+}
+
+#[test]
+fn placement_preserves_every_owner_prefix_across_replay_and_rule_hits() {
+    struct Prefixes(u16);
+    impl ExternalMemory for Prefixes {
+        fn fetch_prefix(&self, at: u64, dst: &mut [u8]) -> Result<(ByteSource, usize), Fault> {
+            let raw = [0xb8, 1, 2, 3, 4];
+            let i = at as usize;
+            assert_ne!(self.0 & (1 << i), 0);
+            let end = (i + 1..raw.len()).find(|j| self.0 & (1 << j) != 0).unwrap_or(raw.len());
+            dst[..end - i].copy_from_slice(&raw[i..end]);
+            Ok((ByteSource { frame: i as u32, mapping: 30 + (i as u32 % 2), offset: 17 }, end - i))
+        }
+        fn fetch(&self, _: u64) -> Result<(u8, ByteSource), Fault> { unreachable!() }
+        fn read(&self, _: u64, _: &mut [u8]) -> Result<(), Fault> { unreachable!() }
+        fn write(&self, _: u64, _: &[u8]) -> Result<(), Fault> { unreachable!() }
+        fn permits(&self, _: u64, _: usize, _: u8) -> bool { false }
+        fn epoch(&self) -> u64 { 0 }
+        fn authorized(&self, _: u64, _: ByteSource) -> bool { false }
+    }
+    for mask in (1..32u16).step_by(2) {
+        let mem = Memory::external(Box::new(Prefixes(mask)));
+        let mut rules = RuleStore::default();
+        let mut w = Work::default();
+        let packed = rules.resolve_for_placement(&mem, 0, &mut w).unwrap();
+        assert_eq!(packed.contiguous, mask == 1);
+        let dense = rules.resolve(&mem, 0, &mut w).unwrap();
+        let mut index = SpanIndex::new(4);
+        let h = index.insert_fast(0, &packed).unwrap();
+        let mut n = 0;
+        assert!(index.authorize(h, |pc, source| {
+            let i = pc as usize;
+            let start = (0..=i).rev().find(|j| mask & (1 << j) != 0).unwrap();
+            assert_eq!(source, ByteSource {
+                frame: start as u32, mapping: 30 + (start as u32 % 2), offset: 17 + (i - start) as u16,
+            });
+            assert_eq!(dense.sources[i], source);
+            n += 1;
+            true
+        }));
+        assert_eq!((n, w.fetched, w.decoded, w.rule_hits), (5, 10, 1, 1));
     }
 }

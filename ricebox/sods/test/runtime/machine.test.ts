@@ -27,6 +27,132 @@ function kernel(code: number[]) {
   return image;
 }
 
+function vmlinux() {
+  const elf = Buffer.alloc(0x200);
+  elf.set([0x7f, 69, 76, 70, 2, 1, 1]);
+  elf.writeUInt16LE(2, 16);
+  elf.writeUInt16LE(62, 18);
+  elf.writeUInt32LE(1, 20);
+  elf.writeBigUInt64LE(BigInt(entry), 24);
+  elf.writeBigUInt64LE(64n, 32);
+  elf.writeUInt16LE(64, 52);
+  elf.writeUInt16LE(56, 54);
+  elf.writeUInt16LE(1, 56);
+  elf.writeUInt32LE(1, 64); // PT_LOAD
+  elf.writeUInt32LE(5, 68);
+  elf.writeBigUInt64LE(0x100n, 72);
+  elf.writeBigUInt64LE(0xffffffff81000000n, 80);
+  elf.writeBigUInt64LE(BigInt(entry), 88);
+  elf.writeBigUInt64LE(9n, 96);
+  elf.writeBigUInt64LE(8192n, 104);
+  elf.writeBigUInt64LE(256n, 112);
+  elf.set([0x48,0x8b,0x04,0x25,0,0,0x40,0,0xf4,0xff], 0x100); // mov 4MiB,%rax; hlt; outside p_filesz
+  return elf;
+}
+
+test('ELF64 starts at the physical entry and reads E820 memory through the ordinary page walk', async () => {
+  for (const type of ['reserved', 'pmem'] as const) {
+    const image = vmlinux(), bytes = Buffer.alloc(4096);
+    bytes.writeBigUInt64LE(0x0123456789abcdefn);
+    bytes[4095] = 77;
+    const boot = startMachine(module, {image, ramBytes, memoryImage: {bytes, type}, commandLine: 'nokaslr'});
+    image.fill(0);
+    bytes.fill(0);
+    const cpu = await boot;
+    try {
+      const read = (at: number, n: number) => Buffer.from(Array.from({length: n}, (_, i) => cpu.physical8(BigInt(at+i))));
+      assert.equal(cpu.mode(), 64);
+      assert.equal(cpu.context().pc, BigInt(entry));
+      assert.equal(cpu.context().gpr[6], 0x9000n);
+      assert.equal(read(0x9218, 8).readBigUInt64LE(), 0n);
+      assert.equal(read(0x91e8, 1)[0], 4);
+      const region = read(0x92d0 + 3*20, 20);
+      assert.equal(region.readBigUInt64LE(), BigInt(ramBytes));
+      assert.equal(region.readBigUInt64LE(8), 4096n);
+      assert.equal(region.readUInt32LE(16), type === 'pmem' ? 12 : 2);
+      assert.equal(read(entry+9, 1)[0], 0);
+      assert.equal(read(entry+8191, 1)[0], 0);
+      assert.equal(read(ramBytes+4095, 1)[0], 77);
+      assert.throws(() => cpu.physical8(BigInt(ramBytes + 4096)), RangeError);
+      assert.equal(cpu.run(0).code, STOP.budget);
+      assert.equal(cpu.work().units, 0n);
+      assert.equal(cpu.run(1).code, STOP.budget);
+      assert.equal(cpu.context().gpr[0], 0x0123456789abcdefn);
+      assert.equal(cpu.run(1).code, STOP.halt);
+    } finally { cpu.discard(); }
+  }
+});
+
+test('reject invalid ELF segments, entry, initrd and memory image before starting a CPU', async () => {
+  for (const [offset, value] of [[16,3], [24,entry+9], [32,500], [64,3], [68,4], [72,511],
+                                 [88,0x9000], [96,0], [104,8], [104,ramBytes], [112,7]]) {
+    const image = vmlinux();
+    image.writeUInt32LE(value, offset);
+    await assert.rejects(startMachine(module, {image, ramBytes}), RangeError);
+  }
+  const overlap = vmlinux();
+  overlap.writeUInt16LE(2, 56);
+  overlap.copy(overlap, 120, 64, 120);
+  await assert.rejects(startMachine(module, {image: overlap, ramBytes}), RangeError);
+  const image = vmlinux();
+  await assert.rejects(startMachine(module, {image, ramBytes, initrd: new Uint8Array(ramBytes-entry)}), RangeError);
+  await assert.rejects(startMachine(module, {image, ramBytes, commandLine: 'a'.repeat(2048)}), RangeError);
+  for (const size of [1,4095,4097]) {
+    const memoryImage = {type: 'reserved' as const, bytes: new Uint8Array(size)};
+    await assert.rejects(startMachine(module, {image, ramBytes, memoryImage}), RangeError);
+  }
+});
+
+test('clock leaves report the PIT-derived TSC rate without advertising random or performance instructions', async () => {
+  for (const leaf of [0, 1, 0xa, 0x15, 0x16]) {
+    const cpu = await startMachine(module, {image: kernel([0xb8,leaf,0,0,0,0x0f,0xa2,0xf4]), ramBytes});
+    try {
+      assert.equal(cpu.run(4).code, STOP.halt);
+      const [eax, ecx, edx, ebx] = cpu.context().gpr;
+      if (leaf === 0) assert.equal(eax, 0x16n);
+      if (leaf === 1) {
+        assert.equal(ecx & (1n << 30n), 0n);
+        assert.equal(edx & ((1n << 7n) | (1n << 12n)), 0n);
+      }
+      if (leaf === 0xa) assert.deepEqual([eax, ebx, ecx, edx], [0n,0n,0n,0n]);
+      if (leaf === 0x15) assert.equal(ecx * ebx / eax, 1193182n * 256n);
+      if (leaf === 0x16) assert.deepEqual([eax,ebx], [305n,305n]);
+    } finally { cpu.discard(); }
+  }
+});
+
+test('fast strings enabled without an enhanced byte-move hint', async () => {
+  const image = kernel([0xb8,7,0,0,0, 0x0f,0xa2, 0xb9,0xa0,1,0,0, 0x0f,0x32, 0xf4]);
+  const cpu = await startMachine(module, {image, ramBytes});
+  try {
+    assert.equal(cpu.run(2).code, STOP.budget);
+    const [, , edx, ebx] = cpu.context().gpr;
+    assert.equal(ebx & (1n << 9n), 0n);
+    assert.equal(edx & (1n << 4n), 0n);
+    assert.equal(cpu.run(4).code, STOP.halt);
+    assert.equal(cpu.context().gpr[0], 1n);
+  } finally { cpu.discard(); }
+});
+
+test('one optional Linux setup_data seed snapshots caller bytes before compilation', async () => {
+  const image = vmlinux();
+  const rngSeed = Uint8Array.from({length:32}, (_,i) => i+1);
+  const launch = startMachine(module, {image, ramBytes, rngSeed});
+  rngSeed.fill(0);
+  const cpu = await launch;
+  try {
+    const read = (at: number, n: number) => Buffer.from(Array.from({length:n}, (_,i) => cpu.physical8(BigInt(at+i))));
+    const addr = Number(read(0x9250,8).readBigUInt64LE());
+    const data = read(addr,48);
+    assert.equal(data.readBigUInt64LE(), 0n);
+    assert.equal(data.readUInt32LE(8), 9);
+    assert.equal(data.readUInt32LE(12), 32);
+    assert.deepEqual([...data.subarray(16)], Array.from({length:32}, (_,i) => i+1));
+    assert.equal(cpu.work().units, 0n);
+  } finally { cpu.discard(); }
+  await assert.rejects(startMachine(module, {image, ramBytes, rngSeed: new Uint8Array(31)}), RangeError);
+});
+
 test('machine handoff snapshots inputs and a split grant preserves state and precise halt', async () => {
   const code = [0x40, 0x50, 0x5b, 0x0f, 0x18, 0x0d, 0xff, 0xff, 0xff, 0xff, 0xf4, 0x40];
   const image = kernel(code), initrd = Uint8Array.of(9,8,7);
@@ -217,7 +343,7 @@ test('the public boot entry reaches a user syscall and delivers a protected OUT 
 
 // Use the same board under single-instruction and full grants. The warm
 // loop must enter generated code. Every inspected byte is physical RAM.
-async function runWords(body: string, addresses: number[], cut?: number) {
+async function runWords(body: string, addresses: number[], ...cuts: number[]) {
   const image = longMode(`
     mov $0x90000,%esp
     mov $16000,%ecx
@@ -249,7 +375,7 @@ async function runWords(body: string, addresses: number[], cut?: number) {
   const result = await run(1000000);
   assert.deepEqual(result, await run(1));
   assert.deepEqual(result, await run(257, false));
-  if (cut) assert.deepEqual(result, await run(cut));
+  for (const cut of cuts) assert.deepEqual(result, await run(cut));
   return result;
 }
 
@@ -277,6 +403,76 @@ test('paged words preserve width, stack values, lazy backing and split accesses'
   assert.deepEqual(result.words,[0x5566778877888800n,0x1122334455667788n]);
   const r = result.context.gpr;
   assert.deepEqual([r[3],r[2],r[8],r[9]],[0x7788n,0x55667788n,result.words[1],result.words[1]]);
+});
+
+test('a funded diamond charges only the selected arm before a clock read', async () => {
+  // Adding the skipped arm to a full u32 grant can wrap the biased local.
+  const result = await runWords(`
+    mov $0x70000,%edi
+    mov $0x71000,%esi
+    movq $3,(%rdi)
+    movq $5,8(%rdi)
+    xor %ebx,%ebx
+  again:
+    test $1,%ecx
+    jz even
+    mov (%rdi),%rdx
+    add %rdx,%rbx
+    mov %rbx,(%rsi)
+    jmp join
+  even:
+    mov 8(%rdi),%rdx
+    add %rdx,%rbx
+  join:
+    mov %rbx,8(%rsi)
+    rdtsc
+    add %rax,%r9
+    dec %ecx
+    jnz again
+  `, [0x71000,0x71008], 17, 0xffffffff);
+  assert.deepEqual(result.words, [64000n,64000n]);
+  assert.equal(result.context.gpr[0], result.units - 4n);
+});
+
+test('permission for an invariant range cannot span a watched middle entry', async () => {
+  const result = await runWords(`
+    movl $11,0x70000
+    movl $31,0x270000
+    movq $0x200087,0x3018
+    mov $0x670000,%edi
+    mov (%rdi),%eax
+    mov $0x3000,%esi
+    mov $0x87,%edx
+    xor %ebx,%ebx
+  again:
+    mov %rdx,16(%rsi)
+    mov %rdx,24(%rsi)
+    mov %rdx,32(%rsi)
+    mov (%rdi),%eax
+    add %rax,%rbx
+    xor $0x200000,%edx
+    dec %ecx
+    jnz again
+  `, [0x3010,0x3018,0x3020], 23);
+  assert.equal(result.context.gpr[3], 8000n * 42n);
+  assert.deepEqual(result.words, [0x200087n,0x2000a7n,0x200087n]);
+});
+
+test('a range crossing a page keeps individual stores and live alias reads in order', async () => {
+  const result = await runWords(`
+    mov $0x70ffc,%edi
+    mov %edi,%esi
+  again:
+    mov %ecx,(%rdi)
+    mov (%rsi),%eax
+    inc %eax
+    mov %eax,4(%rdi)
+    add 4(%rsi),%r8d
+    dec %ecx
+    jnz again
+  `, [0x70ffc], 13);
+  assert.deepEqual(result.words, [0x200000001n]);
+  assert.equal(result.context.gpr[8], 16000n * 16003n / 2n);
 });
 
 test('an observed page-table store revokes both word translations before the next use', async () => {
@@ -582,6 +778,59 @@ test('an unwatched word in a page table never authorizes another entry', async (
   assert.deepEqual(result.words,[0x2000a7n,0x200087n]);
 });
 
+test('word streams recheck every read and write base after a mapping change', async () => {
+  const result = await runWords(`
+    mov $0x270000,%edi
+    mov $0x271000,%esi
+    mov $0x272000,%r8d
+    mov $0x273000,%r9d
+    mov $0x274000,%r10d
+    movq $3,0x72000
+    movq $5,0x273000
+    movq $7,0x74000
+    mov $0x87,%edx
+    xor %ebx,%ebx
+  remap:
+    mov %rdx,0x3008
+    addq $1,(%rdi)
+    addq $2,(%rsi)
+    add (%r8),%rbx
+    add (%r9),%rbx
+    add (%r10),%rbx
+    xor $0x200000,%edx
+    dec %ecx
+    jnz remap
+  `, [0x70000,0x71000,0x270000,0x271000], 13);
+  assert.equal(result.context.gpr[3], 8000n * (3n + 5n + 7n));
+  assert.deepEqual(result.words, [8000n,16000n,8000n,16000n]);
+});
+
+test('a large mapping can disagree with both the image mask and the direct map', async () => {
+  // The image and the direct map initially alias the same physical
+  // page. Change only the image PMD without changing either VA.
+  const r = await runWords(`
+    movq $0x2003,0x1888
+    movq $0x2003,0x1ff8
+    movq $0x4003,0x2ff0
+    movq $0x83,0x4000
+    movabs $0xffff888000070000,%rdi
+    movabs $0xffffffff80070000,%rsi
+    xor %ebx,%ebx
+  repeat:
+    addq $1,(%rdi)
+    addq $2,4096(%rsi)
+    add (%rsi),%rbx
+    cmp $8001,%ecx
+    jne keep
+    movq $0x200083,0x4000
+  keep:
+    dec %ecx
+    jnz repeat
+  `, [0x70000,0x71000,0x270000,0x271000], 17);
+  assert.equal(r.context.gpr[3], 8000n * 8001n / 2n);
+  assert.deepEqual(r.words, [16000n,16000n,0n,16000n]);
+});
+
 test('page reuse checks high virtual bits and the full width of the next word', async () => {
   for (const [target, fault] of [[0x1003ffff8n,0x1003ffff8n],[0x3ffff9n,0x400000n]]) {
     const result = await runWords(`
@@ -610,5 +859,914 @@ test('page reuse checks high virtual bits and the full width of the next word', 
     assert.equal(result.context.gpr[13] & 0x8d5n,0x55n);
     assert.equal(result.context.gpr[3],15999n*11n);
     assert.deepEqual(result.words,[11n]);
+  }
+});
+
+test('a generated region reads live selectors and restores flags after checked stack operations', async () => {
+  const result = await runWords(`
+    mov $0x70000,%edi
+    xor %ebx,%ebx
+  again:
+    stc
+    pushfq
+    cli
+    mov %cs,%eax
+    mov %ss,%edx
+    clc
+    popfq
+    adc %eax,%ebx
+    mov %rbx,(%rdi)
+    mov %rdx,8(%rdi)
+    dec %ecx
+    jnz again
+  `, [0x70000,0x70008], 19);
+  assert.equal(result.words[0], 16000n * 17n);
+  assert.equal(result.context.gpr[4], 0x90000n);
+});
+
+test('a generated vector scan uses live addresses and commits split accesses exactly once', async () => {
+  const result = await runWords(`
+    mov $0x70ffc,%edi
+    movabs $0x1200340056007800,%rax
+    mov %rax,(%rdi)
+    movq $0,8(%rdi)
+  again:
+    pxor %xmm0,%xmm0
+    movdqu (%rdi),%xmm1
+    pcmpeqb %xmm0,%xmm1
+    pmovmskb %xmm1,%ebx
+    movdqu %xmm1,32(%rdi)
+    movhps (%rdi),%xmm0
+    movhps %xmm0,48(%rdi)
+    bswap %rax
+    bswap %ebx
+    mov %rax,56(%rdi)
+    dec %ecx
+    jnz again
+  `, [0x7101c,0x71024,0x7102c,0x71034], 17);
+  assert.equal(result.context.gpr[3], 0x55ff0000n);
+  assert.deepEqual(result.words, [0x00ff00ff00ff00ffn, 0xffffffffffffffffn,
+    0x1200340056007800n, 0x1200340056007800n]);
+});
+
+test('adjacent field reads preserve guest order, signs and the exact faulting address', async () => {
+  const result = await runWords(`
+    ${pageFaultGate}
+    mov $0x70000,%edi
+    movl $0x1234ff80,(%rdi)
+    mov $0x3ffffe,%esi
+    movw $0x8877,(%rsi)
+    lea last(%rip),%r12
+    xor %ebx,%ebx
+  again:
+    cmp $1,%ecx
+    cmove %rsi,%rdi
+    movsbl 1(%rdi),%eax
+    movzbl (%rdi),%edx
+  last:
+    movzwl 2(%rdi),%r8d
+    add %rax,%rbx
+    add %rdx,%rbx
+    dec %ecx
+    jnz again
+    hlt
+  fault:
+    mov 8(%rsp),%r13
+    mov %cr2,%r14
+  `, [0x70000], 23);
+  const r = result.context.gpr;
+  assert.deepEqual([r[0],r[2],r[8],r[13],r[14]], [0xffffff88n,0x77n,0x1234n,r[12],0x400000n]);
+  assert.equal(r[3], 15999n * (0xffffffffn + 0x80n));
+});
+
+test('a field read that replaces its address register ends the shared access', async () => {
+  const result = await runWords(`
+    mov $0x70000,%edi
+    movl $0x71000,(%rdi)
+    movl $11,4(%rdi)
+    movl $33,0x71004
+    xor %ebx,%ebx
+  again:
+    mov %rdi,%rax
+    mov (%rax),%eax
+    mov 4(%rax),%edx
+    add %rdx,%rbx
+    dec %ecx
+    jnz again
+  `, [], 13);
+  assert.equal(result.context.gpr[3], 16000n * 33n);
+});
+
+test('recurring return PCs stay in one grant across blocks and between bindings', async () => {
+  for (const [sites, prime] of [[2, false], [3, false], [3, true]] as const) {
+    const laps = 100000;
+    // Compile the callee from a different loop before reaching the measured sites.
+    const prelude = prime ? `
+      mov $9000,%esi
+    warm:
+      call step
+      dec %esi
+      jnz warm
+    ` : '';
+    const image = longMode(`
+      mov $0x90000,%esp
+      ${prelude}
+      mov $${laps},%ecx
+      xor %ebx,%ebx
+    again:
+      ${'call step\n'.repeat(sites)}
+      dec %ecx
+      jnz again
+      hlt
+    step:
+      inc %ebx
+      ret
+    `);
+    async function run(grant: number) {
+      const cpu = await startMachine(module, {image, ramBytes});
+      try {
+        let before = cpu.work();
+        for (;;) {
+          const stop = cpu.run(grant);
+          if (stop.code === STOP.halt) break;
+          if (stop.code === STOP.compile) {
+            assert(await cpu.compilePending());
+            before = cpu.work();
+          } else assert.equal(stop.code, STOP.budget);
+          assert(cpu.work().units < 2000000n);
+        }
+        const w = cpu.work();
+        if (grant === 2000000) {
+          // Count the crossing after the last binding, independently
+          // of how many scalar observations were needed to acquire it.
+          assert(w.tier1Retired - before.tier1Retired > 700000n);
+          assert.equal(w.tier1Entries - before.tier1Entries, 1n);
+          if (prime) assert(w.regionBuilds > 1n);
+          else assert.equal(w.regionBuilds, 1n);
+        }
+        const ctx = cpu.context();
+        assert.equal(ctx.gpr[3], BigInt(sites * laps));
+        assert.equal(ctx.gpr[4], 0x90000n);
+        return [ctx, w.units, w.retired];
+      } finally { cpu.discard(); }
+    }
+    assert.deepEqual(await run(2000000), await run(257));
+  }
+});
+
+test('a memory PUSH and POP continue only after both live stack accesses succeed', async () => {
+  const result = await runWords(`
+    mov $0x70000,%edi
+    movq $1,(%rdi)
+  again:
+    pushq (%rdi)
+    popq 8(%rdi)
+    incq (%rdi)
+    dec %ecx
+    jnz again
+  `, [0x70000, 0x70008], 11);
+  assert.deepEqual(result.words, [16001n, 16000n]);
+  assert.equal(result.context.gpr[4], 0x90000n);
+});
+
+test('a missing target in a different PC window rebases before its first fetch', async () => {
+  const result = await runWords(`
+    movl $0x3007,0x2020
+    lea again(%rip),%rax
+    movabs $0x100000000,%rdx
+    lea done(%rip),%rsi
+    add %rdx,%rsi
+  again:
+    dec %ecx
+    cmovz %rsi,%rax
+    jmp *%rax
+  done:
+    mov $37,%ebx
+  `, []);
+  assert.equal(result.context.gpr[3], 37n);
+  assert(result.context.pc > 0xffffffffn);
+});
+
+test('interior laps retain the first read, last store and every partial observation', async () => {
+  for (const word of ['movzbl (%rdi),%esi', 'mov %rax,(%rdi)', 'movzbl (%rdi,%rsi),%esi']) {
+    const result = await runWords(`
+      mov $0x70000,%edi
+      movq $1,(%rdi)
+      xor %esi,%esi
+      mov $1,%eax
+      mov $2,%ebx
+      mov $3,%edx
+      mov $4,%r8d
+    again:
+      ${word}
+      add %rbx,%rax
+      add %rdx,%rbx
+      add %r8,%rdx
+      add %rax,%r8
+      dec %ecx
+      jnz again
+    `, [0x70000], 10007);
+    assert.equal(result.context.gpr[6], word === 'movzbl (%rdi),%esi' ? 1n : 0n);
+  }
+});
+
+test('a three-step read cycle keeps the remainder and any per-lap consumer', async () => {
+  for (const consumed of [false, true]) {
+    const result = await runWords(`
+      mov $0x70000,%edi
+      movq $0x201,(%rdi)
+      xor %esi,%esi
+      xor %eax,%eax
+    again:
+      movzbl (%rdi,%rsi),%esi
+      add ${consumed ? '%rsi' : '$1'},%rax
+      dec %ecx
+      jnz again
+    `, [0x70000], 10007);
+    assert.equal(result.context.gpr[6], 1n);
+    assert.equal(result.context.gpr[0], 16000n);
+  }
+});
+
+test('timed and privileged operands keep their ordinal across partial blocks', async () => {
+  const result = await runWords(`
+    mov $0x70000,%edi
+    movq $37,(%rdi)
+    mov $0x8fff8,%ebp
+    mov %rbp,(%rbp)
+  again:
+    leave
+    mov %cr3,%rbx
+    mov %rbx,%cr3
+    invlpg (%rdi)
+    add (%rdi),%r8
+    rdtsc
+    add %rax,%r9
+    dec %ecx
+    jnz again
+  `, [0x70000, 0x8fff8], 113);
+  assert.equal(result.context.gpr[3], 0x1000n);
+  assert.equal(result.context.gpr[4], 0x90000n);
+  assert.equal(result.context.gpr[8], 37n * 16000n);
+  assert.equal(result.context.gpr[0], result.units - 4n);
+});
+
+test('a completed register lap or diamond hands its remaining grant to an earlier binding', async () => {
+  for (const arm of ['', 'test $1,%edi\n jz tail']) {
+    const image = longMode(`
+      xor %ebx,%ebx
+      xor %esi,%esi
+      mov $10000,%ecx
+      jmp target
+    again:
+      ${arm}
+      inc %esi
+    tail:
+      dec %edi
+      jnz again
+    target:
+      inc %ebx
+      dec %ecx
+      jnz target
+      cmp $20000,%ebx
+      je done
+      mov $10000,%ecx
+      mov $50000,%edi
+      jmp again
+    done:
+      hlt
+    `);
+    async function run(grant: number) {
+      const cpu = await startMachine(module, {image, ramBytes});
+      try {
+        let before = cpu.work();
+        for (;;) {
+          const stop = cpu.run(grant);
+          if (stop.code === STOP.halt) break;
+          if (stop.code === STOP.compile) {
+            assert(await cpu.compilePending());
+            before = cpu.work();
+          } else assert.equal(stop.code, STOP.budget);
+          assert(cpu.work().units < 400000n);
+        }
+        const w = cpu.work();
+        if (grant === 400000) {
+          assert.equal(w.regionBuilds, 2n);
+          assert(w.tier1Retired - before.tier1Retired > 100000n);
+          assert.equal(w.tier1Entries - before.tier1Entries, 1n);
+        }
+        const ctx = cpu.context();
+        assert.equal(ctx.gpr[3], 20000n);
+        assert.equal(ctx.gpr[6], arm ? 25000n : 50000n);
+        return [ctx, w.units, w.retired];
+      } finally { cpu.discard(); }
+    }
+    assert.deepEqual(await run(400000), await run(97));
+  }
+});
+
+test('a live transfer across PC windows needs no fresh budget or re-entry', async () => {
+  const image = longMode(`
+    mov $0x90000,%esp
+    movl $0x3007,0x2020
+    movabs $0x100000000,%rdx
+    lea high(%rip),%rsi
+    add %rdx,%rsi
+    lea low(%rip),%rdi
+    mov $50000,%ecx
+  low:
+    add $1,%ebx
+    jmp *%rsi
+  high:
+    add $2,%ebx
+    dec %ecx
+    jz done
+    jmp *%rdi
+  done:
+    hlt
+  `);
+  async function run(grant: number) {
+    const cpu = await startMachine(module, {image, ramBytes});
+    try {
+      let before = cpu.work();
+      for (;;) {
+        const stop = cpu.run(grant);
+        if (stop.code === STOP.halt) break;
+        if (stop.code === STOP.compile) {
+          assert(await cpu.compilePending());
+          before = cpu.work();
+        } else assert.equal(stop.code, STOP.budget);
+        assert(cpu.work().units < 400000n);
+      }
+      const w = cpu.work();
+      if (grant === 400000) {
+        assert(w.regionBuilds >= 2n);
+        assert(w.tier1Retired - before.tier1Retired > 100000n);
+        assert.equal(w.tier1Entries - before.tier1Entries, 1n);
+      }
+      const ctx = cpu.context();
+      assert.equal(ctx.gpr[3], 150000n);
+      assert(ctx.pc > 0xffffffffn);
+      return [ctx, w.units, w.retired];
+    } finally { cpu.discard(); }
+  }
+  assert.deepEqual(await run(400000), await run(97));
+});
+
+test('interrupt return checks the live frame and preserves the STI shadow at cuts', async () => {
+  const result = await runWords(`
+    mov %rsp,%rbx
+    lea resumed(%rip),%rdi
+    xor %esi,%esi
+  again:
+    sti
+    cli
+    swapgs
+    swapgs
+    pushq $24
+    push %rbx
+    pushfq
+    pushq $16
+    push %rdi
+    iretq
+  resumed:
+    inc %esi
+    dec %ecx
+    jnz again
+  `, [0x8ffe0, 0x8fff0], 113);
+  assert.equal(result.context.gpr[4], 0x90000n);
+  assert.equal(result.context.gpr[6], 16000n);
+  assert.equal(result.context.rflags & 512n, 0n);
+});
+
+test('scalar vector transfers, lane shuffles and the signed high word agree at cuts', async () => {
+  const result = await runWords(`
+    mov $0x70000,%edi
+    movabs $0xffeeddccbbaa9988,%rax
+    mov %rax,(%rdi)
+    mov $0x12345678,%ebx
+  again:
+    movq (%rdi),%xmm0
+    movd %ebx,%xmm1
+    punpcklbw %xmm1,%xmm0
+    punpcklwd %xmm0,%xmm1
+    pshufd $0x4e,%xmm1,%xmm2
+    punpckhqdq %xmm2,%xmm1
+    movq %xmm0,8(%rdi)
+    movd %xmm1,%esi
+    add %rsi,%r9
+    cqto
+    dec %ecx
+    jnz again
+  `, [0x70000, 0x70008], 137);
+  assert.equal(result.context.gpr[2], 0xffffffffffffffffn);
+  assert.equal(result.words[1], 0x12bb34aa56997888n);
+});
+
+test('checked selector and memory shifts use the live flags and the current page', async () => {
+  const result = await runWords(`
+    mov $0x70000,%edi
+    movq $24,(%rdi)
+    mov $16,%esi
+    xor %ebx,%ebx
+  again:
+    verw (%rdi)
+    jnz failed
+    verr %si
+    jnz failed
+    verw %si
+    jz failed
+    movw $-3,8(%rdi)
+    sarw $1,8(%rdi)
+    adc $0,%ebx
+    dec %ecx
+    jnz again
+    jmp passed
+  failed:
+    ud2
+  passed:
+  `, [0x70008], 71);
+  assert.equal(result.words[0], 0xfffen);
+  assert.equal(result.context.gpr[3], 16000n);
+});
+
+test('CPUID and the MSR pair use the live register lanes across generated blocks', async () => {
+  const result = await runWords(`
+    mov %ecx,%r12d
+  loop:
+    xor %eax,%eax
+    cpuid
+    mov %eax,%r8d
+    mov %ebx,%r9d
+    mov %ecx,%r10d
+    mov %edx,%r11d
+    mov $0xc0000100,%ecx
+    mov $0x87654321,%eax
+    mov $0x1234,%edx
+    wrmsr
+    xor %eax,%eax
+    xor %edx,%edx
+    rdmsr
+    dec %r12d
+    jnz loop
+  `, [], 19);
+  const r = result.context.gpr;
+  assert.deepEqual(r.slice(8, 12), [0x16n, 0x756e6547n, 0x6c65746en, 0x49656e69n]);
+  assert.equal(r[0], 0x87654321n);
+  assert.equal(r[2], 0x1234n);
+});
+
+test('nested calls and INT3 return through the live stack, including redirected returns', async () => {
+  const result = await runWords(`
+    mov $handler,%eax
+    mov %ax,0x6030
+    movw $16,0x6032
+    movw $0x8e00,0x6034
+    shr $16,%eax
+    mov %ax,0x6036
+    lidt idtr(%rip)
+    lea called(%rip),%r12
+    xor %esi,%esi
+    xor %edi,%edi
+    xor %ebx,%ebx
+    jmp loop
+  handler:
+    inc %esi
+    cmp $2,%ecx
+    jne leave_gate
+    lea redirected(%rip),%rax
+    mov %rax,(%rsp)
+  leave_gate:
+    iretq
+  called:
+    int3
+    inc %edi
+  redirected:
+    cmp $1,%ecx
+    jne normal
+    lea changed(%rip),%rax
+    mov %rax,(%rsp)
+  normal:
+    ret
+  wrapper:
+    call *%r12
+    inc %ebx
+  changed:
+    ret
+  loop:
+    call wrapper
+    dec %ecx
+    jnz loop
+  `, [0x8fff0, 0x8fff8], 17, 113);
+  assert.equal(result.context.gpr[4], 0x90000n);
+  assert.equal(result.context.gpr[6], 16000n);
+  assert.equal(result.context.gpr[7], 15999n); // IRETQ skipped one INC
+  assert.equal(result.context.gpr[3], 15999n); // RET skipped another
+});
+
+test('a generated syscall return checks RCX and resumes at user privilege', async () => {
+  const image = longMode(`
+    mov $0xc0000081,%ecx
+    mov $0x00230010,%edx
+    xor %eax,%eax
+    wrmsr
+    inc %ecx
+    xor %edx,%edx
+    mov $service,%eax
+    wrmsr
+    mov $fault,%eax
+    mov %ax,0x60d0
+    movw $16,0x60d2
+    movw $0x8e00,0x60d4
+    shr $16,%eax
+    mov %ax,0x60d6
+    lidt idtr(%rip)
+    lea resume(%rip),%r12
+    movabs $0x800000000000,%rdx
+    mov $user,%esi
+    mov $0x200000,%edi
+    mov $(end_user-user),%ecx
+    rep movsb
+    mov $14000,%ebx
+    pushq $0x2b
+    pushq $0x300000
+    pushq $2
+    pushq $0x33
+    pushq $0x200000
+    iretq
+  user:
+    stc
+    syscall
+    jnc failed
+    dec %ebx
+    jmp user
+  end_user:
+  service:
+    cmp $0x200003,%rcx
+    jne failed
+    test $1,%r11
+    jz failed
+    test %ebx,%ebx
+    cmovz %rdx,%rcx
+    mov $0x2b,%edi
+    verw %di
+    jnz failed
+  resume:
+    sysretq
+  failed:
+    ud2
+  fault:
+    mov 8(%rsp),%r13
+    mov 16(%rsp),%r14
+    hlt
+  `);
+  async function run(bind: boolean, grant: number) {
+    const cpu = await startMachine(module, {image, ramBytes});
+    try {
+      for (;;) {
+        const stop = cpu.run(grant);
+        if (stop.code === STOP.compile) {
+          if (bind) assert(await cpu.compilePending());
+        } else if (stop.code !== STOP.budget) {
+          assert.equal(stop.code, STOP.halt);
+          break;
+        }
+        assert(cpu.work().units < 200000n + 6n * 14001n); // Six continuation checks per call.
+      }
+      const r = cpu.context().gpr;
+      assert.equal(r[3], 0n);
+      assert.equal(r[13], r[12]); // noncanonical RCX faults at SYSRET
+      assert.equal(r[14], 16n);   // before changing CS to the user selector
+      if (bind) assert(cpu.work().tier1Retired > 20000n);
+      else assert.equal(cpu.work().tier1Retired, 0n);
+      return [cpu.context(), cpu.work().units, cpu.work().retired];
+    } finally { cpu.discard(); }
+  }
+  const scalar = await run(false, 1);
+  assert.deepEqual(await run(true, 200000), scalar);
+  assert.deepEqual(await run(true, 53), scalar);
+});
+
+test('distinct page streams keep live bytes through aliasing, short cuts and remapping', async () => {
+  const result = await runWords(`
+    mov $0x70000,%edi
+    mov $0x71000,%esi
+    mov $0x72000,%r10d
+    mov $0x73000,%r11d
+    mov $0x270000,%r12d
+    mov $0x87,%edx
+    movq $11,(%rdi)
+    movq $2,(%rsi)
+    movq $3,(%r10)
+    movq $4,(%r11)
+    movq $31,(%r12)
+    xor %ebx,%ebx
+  again:
+    mov %rdx,0x3008
+    mov (%rdi),%rax
+    add (%rsi),%rax
+    add (%r10),%rax
+    add (%r11),%rax
+    add (%r12),%rax
+    mov %rax,8(%r12)
+    mov %rcx,8(%rsi)
+    mov %rcx,8(%r10)
+    add 8(%r12),%rbx
+    xor $0x200000,%edx
+    dec %ecx
+    jnz again
+  `, [0x70008,0x270008,0x71008,0x72008], 17, 101);
+  assert.equal(result.context.gpr[3], 8000n * (31n + 51n));
+  assert.deepEqual(result.words, [31n,51n,1n,1n]);
+});
+
+test('page grants distinguish colliding pages and exact windows through owner calls', async () => {
+  const r = await runWords(`
+    mov $0x70000,%edi
+    mov $0x170000,%esi
+    movq $3,(%rdi)
+    movq $7,(%rsi)
+    xor %ebx,%ebx
+  next:
+    mov (%rdi),%rax
+    add (%rsi),%rax
+    mov %rax,8(%rdi)
+    mov %rcx,8(%rsi)
+    add 8(%rdi),%rbx
+    add 8(%rsi),%rbx
+    dec %ecx
+    jnz next
+  `, [0x70008,0x170008], 23, 101);
+  assert.equal(r.context.gpr[3],16000n * 10n + 8000n * 16001n);
+  assert.deepEqual(r.words,[10n,1n]);
+});
+
+test('taken edges keep the final transfer, status and grant cuts in instruction order', async () => {
+  // The output of the first load becomes the input of the next lap.
+  // A change of page must be resolved at the actual operand.
+  const r = await runWords(`
+    mov $512,%ecx
+    xor %ebx,%ebx
+  outer:
+    mov $0x70f04,%esi
+    lea 4(%rsi),%rdi
+    mov %ecx,(%rsi)
+    mov $2,%edx
+    mov $135,%r9d
+    cmp $129,%ecx
+    cmovb %r9d,%edx
+    stc
+  copy:
+    mov (%rsi),%r8d
+    mov %r8d,(%rdi)
+    lea 4(%rsi),%rsi
+    lea 4(%rdi),%rdi
+    dec %edx
+    jnz copy
+    adc %r8d,%ebx
+    dec %ecx
+    jnz outer
+  `, [0x70ff8,0x71000,0x71118], 43, 641);
+  assert.equal(r.context.gpr[3],512n * 513n / 2n + 512n);
+  assert.deepEqual(r.words,[0x100000001n,0x100000001n,0x100000001n]);
+});
+
+test('variable paths keep exact credit through nested returns and a short outer lap', async () => {
+  // Both inner lengths and the number of visits depend on live input.
+  // The last outer lap also reads the value stored on its predecessor.
+  const r = await runWords(`
+    mov $0x70000,%edi
+    movq $0,(%rdi)
+  outer:
+    mov (%rdi),%rax
+    mov %ecx,%edx
+    and $3,%edx
+    inc %edx
+  inner:
+    test $1,%dl
+    jz short
+    add %rdx,%rax
+    add %rcx,%rax
+  short:
+    inc %rax
+    dec %edx
+    jnz inner
+    mov %rax,(%rdi)
+    dec %ecx
+    jnz outer
+  `, [0x70000], 31, 67, 127, 1021);
+  let sum = 0;
+  for (let i = 16000; i > 0; --i)
+    for (let j = 1 + (i & 3); j > 0; --j)
+      sum += 1 + ((j & 1) ? i + j : 0);
+  assert.deepEqual(r.words, [BigInt(sum)]);
+});
+
+test('alternate entries preserve a transparent loop header and exact short grants', async () => {
+  const result = await runWords(`
+    mov $0x70000,%edi
+    mov $1500,%ecx
+    movq $0,(%rdi)
+    mov $-13,%r8d
+  head:
+    movslq %r8d,%rax
+  body:
+    mov (%rdi),%rbx
+    add %rax,%rbx
+    mov %rbx,(%rdi)
+    add $1,%r8d
+    jnz head
+    mov $-13,%r8d
+    mov $5,%eax
+    dec %ecx
+    jnz body
+  `, [0x70000], 19, 43, 157, 521);
+  // Initial visit includes -13. Later visits replace -13 with +5.
+  assert.deepEqual(result.words, [BigInt.asUintN(64, -91n - 1499n * 73n)]);
+});
+
+test('a grant for one unwatched word cannot cover later stores in a copy', async () => {
+  // Reading the alias watches 0x3018. The first pair can write 0x3010.
+  // The next pair changes the translation used immediately after the loop.
+  const result = await runWords(`
+    movl $11,0x70000
+    movl $31,0x270000
+    movq $0x87,0x3018
+    mov $0x200087,%edx
+    xor %ebx,%ebx
+    mov $4096,%ecx
+  outer:
+    mov 0x670000,%eax
+    mov %rdx,0x71008
+    mov $0x71000,%esi
+    mov $0x3010,%edi
+    mov $8,%r10d
+  copy:
+    mov (%rsi),%rax
+    mov %rax,(%rdi)
+    lea 8(%rsi),%rsi
+    lea 8(%rdi),%rdi
+    dec %r10d
+    jnz copy
+    mov 0x670000,%eax
+    add %rax,%rbx
+    xor $0x200000,%edx
+    dec %ecx
+    jnz outer
+  `, [0x3010,0x3018,0x3020], 41, 1019);
+  assert.equal(result.context.gpr[3], 2048n * 42n);
+  assert.deepEqual(result.words, [0n,0xa7n,0n]);
+});
+
+test('a first copy funds the same lap on fresh, dirty and partially written pages', async () => {
+  const r = await runWords(`
+    mov $0x180000,%r11d
+    mov $4096,%ecx
+    movabs $0x8123456789abcdef,%rax
+    mov %rax,0x72008
+    mov %rax,0x72ff0
+    movq $-1,0x1a0000
+  outer:
+    mov $0x72008,%esi
+    mov $0x17f000,%edi
+    mov $2,%edx
+    mov $255,%r10d
+    cmp $64,%ecx
+    cmovbe %r10d,%edx
+    cmovbe %r11d,%edi
+  copy:
+    mov (%rsi),%r8
+    mov 8(%rsi),%r9
+    lea 16(%rsi),%rsi
+    mov %r8,(%rdi)
+    mov %r9,8(%rdi)
+    lea 16(%rdi),%rdi
+    dec %edx
+    jnz copy
+    lea 16(%rdi),%r10
+    cmp $64,%ecx
+    cmovbe %r10d,%r11d
+    dec %ecx
+    jnz outer
+  `, [0x180000,0x1a0000,0x1bf000,0x1bffe0,0x1bffe8,0x1bfff0], 19, 263, 4093);
+  const v = 0x8123456789abcdefn;
+  assert.deepEqual(r.words, [v,v,v,0n,v,0n]);
+  assert.deepEqual(r.context.gpr.slice(8,10), [0n,v]);
+});
+
+test('a descending group restores signed and partial lanes across a page cut', async () => {
+  const result = await runWords(`
+    mov $384,%ecx
+    movabs $0x50acdaefcafe4567,%r9
+  outer:
+    mov $0x71100,%esi
+    lea -4(%rsi),%rdi
+    movl $0xff008127,-2(%rsi)
+    mov $137,%edx
+    stc
+  next:
+    movswq (%rsi),%r8
+    mov %r8w,(%rdi)
+    lea -4(%rsi),%rsi
+    mov 2(%rsi),%r9w
+    mov %r9w,-2(%rdi)
+    lea -4(%rdi),%rdi
+    dec %edx
+    jnz next
+    adc $0,%ebx
+    dec %ecx
+    jnz outer
+  `, [0x70f00,0x70ffc,0x71000], 43, 641);
+  assert.equal(result.context.gpr[8], 0xffffffffffffff00n);
+  assert.equal(result.context.gpr[9], 0x50acdaefcafe8127n);
+  assert.equal(result.context.gpr[3], 384n);
+  assert.deepEqual(result.words, Array(3).fill(0x8127ff008127ff00n));
+});
+
+test('rootfs automatically restores RAM and request pages after success or a work cut', async () => {
+  const image = vmlinux();
+  const code = [
+    0xc7,0x04,0x25,8,0x30,0,0,0x83,0,0,0x80, // map VA 2 MiB to the I/O reservation
+    0xbf,0,0,0x20,0,                         // edi = control
+    0xba,2,5,0,0, 0xb0,1, 0xee,               // ready
+    0xfe,0x04,0x25,0,0,0x11,0,               // increment an ordinary RAM byte
+    0x8a,0x87,0,0x10,0,0,                    // al = stdin[0]
+    0x88,0x87,0,0x20,0,0,                    // stdout[0] = al
+    0x8a,0x04,0x25,0,0,0x11,0,               // al = RAM byte
+    0x88,0x87,1,0x20,0,0,                    // stdout[1] = al
+    0xc6,0x47,48,2, 0xc6,0x47,16,1,           // length and status
+    0xba,1,5,0,0, 0xb0,1, 0xee, 0xf4,         // done
+  ];
+  image.writeBigUInt64LE(BigInt(code.length), 96);
+  image.set(code, 0x100);
+  const layers = [new Uint8Array(4096), new Uint8Array(4096)];
+  layers[1]![3] = 71;
+  const options = {image, ramBytes, rootfs: layers};
+  await assert.rejects(startMachine(module, {...options, bootUnits: 1n}), /work limit/);
+  const vm = await startMachine(module, options);
+  try {
+    assert.equal(vm.physical8(0x40001003n), 71);
+    await assert.rejects(vm.runBatch(['cat'], new Uint8Array(4097)), RangeError);
+    for (const [i, input] of [33, 42, 0].entries()) {
+      if (i === 2) await assert.rejects(vm.runBatch(['cat'], Uint8Array.of(55), 2n), /work limit/);
+      const running = vm.runBatch(['cat'], input ? Uint8Array.of(input) : undefined);
+      await assert.rejects(vm.runBatch(['cat']), /already running/);
+      const r = await running;
+      assert.deepEqual([...r.stdout], [input, 1]);
+      assert.equal(r.exit, 0);
+      assert.equal(r.restoredPages === 0, i === 0);
+    }
+  } finally { vm.discard(); }
+});
+
+test('a hot call across a 2 MiB boundary survives remap, callee rewrite and caller rewrite', async () => {
+  for (const [change, expected] of [
+    ['movq $0x83,0x3008; invlpg (0x270000)', 0n],
+    ['movb $0xcb,0x270001', 0n],
+    ['movl $2,again+1', 1800000n],
+  ] as const) {
+    // Prewarm a separate callee. Its two placements count in opposite
+    // directions. The last case changes the root's iteration count.
+    const image = longMode(`
+      mov $0x90000,%esp
+      movabs $0xc3fa75caffc3ff,%rax
+      mov %rax,0x270000
+      movabs $0xc3fa75caffcbff,%rax
+      mov %rax,0x70000
+      mov $24000,%edx
+      call 0x270000
+      xor %ebx,%ebx
+      mov $2,%esi
+    phase:
+      mov $600000,%ecx
+    again:
+      mov $1,%edx
+      call 0x270000
+      dec %ecx
+      jnz again
+      dec %esi
+      jz done
+      mov %ebx,0x80000
+      ${change}
+      jmp phase
+    done:
+      hlt
+    `);
+    const cpu = await startMachine(module, {image, ramBytes});
+    try {
+      for (;;) {
+        const stop = cpu.run(150000);
+        if (stop.code === STOP.compile) assert(await cpu.compilePending());
+        else if (stop.code !== STOP.budget) {
+          assert.equal(stop.code, STOP.halt);
+          break;
+        }
+        assert(cpu.work().units < 16000000n);
+      }
+      const first = Buffer.from(Array.from({length: 4}, (_, i) => cpu.physical8(0x80000n + BigInt(i))));
+      assert.equal(first.readUInt32LE(), 600000);
+      assert.equal(cpu.context().gpr[3], expected, change);
+      assert(cpu.work().tier1Retired > 8000000n);
+    } finally { cpu.discard(); }
   }
 });

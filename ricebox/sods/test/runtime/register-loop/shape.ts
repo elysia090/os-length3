@@ -86,8 +86,11 @@ export function checkCutShape(wasm: Uint8Array, payload: number) {
   // The payload ADDs appear once for whole laps and once for exact
   // cuts. The latter share a flag publisher, not a prefix per grant size.
   const adds = operations.filter(({op},i) => op === 0x7c &&
-    operations[i-1]?.op === 0x20 && operations[i-2]?.op === 0x20 &&
-    operations[i+1]?.op === 0x21);
+    operations[i-4]?.op === 0x20 && operations[i-4]?.immediate === 2 && // RAX
+    operations[i-3]?.op === 0x22 && operations[i-3]?.immediate === 20 && // tee A
+    operations[i-2]?.op === 0x42 && operations[i-2]?.operand === 1 &&
+    operations[i-1]?.op === 0x22 && operations[i-1]?.immediate === 21 && // tee B
+    operations[i+1]?.op === 0x21 && operations[i+1]?.immediate === 22);
   assert.equal(adds.length,2*payload);
   assert.equal(operations.filter(i => i.op === 0x03).length,2);
 }

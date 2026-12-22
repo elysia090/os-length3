@@ -7,6 +7,8 @@ host but Linux.
 
 ```
 src/muk.c        the Linux operations, in the order they are safe in
+src/exec.h       PATH search and child status shared with the guest init
+src/vm-init.c    PID 1 built separately for the Sods Linux root
 src/bundle.h     config.json read where it lies, and the floor every box has whatever it asks
 src/filter.h     the filter over every call a box makes
 src/linux-abi.h  the numbers of the x86-64 Linux ABI it uses

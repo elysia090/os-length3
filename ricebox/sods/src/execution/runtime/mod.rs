@@ -1,9 +1,9 @@
-//! Resident Tier-0 runs first-hit instructions in Wasm without compiling a new
-//! module. Observable state is committed per instruction and retained at Stop.
+//! The same device grant covers reached instructions and bound code.
+//! Every exit records the exact prefix, including a partial first visit.
 mod template;
 mod scalar;
 use scalar::{Endpoint, Flow};
-mod stream;
+pub(crate) mod stream;
 mod initial_stack;
 #[cfg(any(target_arch = "wasm32", test))]
 pub(crate) mod checked_cut;
@@ -36,6 +36,7 @@ pub enum Stop {
     TooLong,
     GeneralProtection,
     DivideError,
+    InvalidOpcode,
     Capacity,
     Catalog,
     PreparationRequested { header: u64, backedge: u64 },
@@ -46,6 +47,7 @@ struct PaidWork {
     paid: u32,
     retired: u32,
 }
+
 impl PaidWork {
     #[inline]
     fn completed(n: u32) -> Self {
@@ -170,15 +172,23 @@ impl Environment {
 
 /// Relative instruction observations live together. Executable authority
 /// is always in the engine's single, generation-checked span index.
-struct Window {
+pub(crate) struct Window {
     base: u64,
     placements: RelImage<SpanHandle>,
     graph: Graph,
-    // Only parked windows hold code here. The active one uses Engine.code.
-    cached: Option<Box<Code>>,
+    // Keep loop observations with the code they paid for. Only the
+    // active window can accumulate work or keep a running streak.
+    cached: Option<(Box<Code>, HotLoops)>,
 }
 
 impl Window {
+    const PARKED: usize = 7;
+
+    #[cfg(target_arch = "wasm32")]
+    pub(crate) fn code_at(&self, pc: u64) -> Option<&Code> {
+        if pc & !0xffff_ffff == self.base { self.cached.as_ref().map(|(code, _)| code.as_ref()) } else { None }
+    }
+
     fn new(base: u64, length: u32) -> Box<Self> {
         Box::new(Self {
             base, placements: RelImage::new_adaptive(length),
@@ -231,38 +241,54 @@ pub struct Engine {
     pub(crate) acknowledged: Option<acknowledged::Output>,
 }
 impl Engine {
+    pub(crate) fn resume_batch(&mut self) {
+        self.terminal = None;
+        self.repeat_flags = None;
+        self.stream = None;
+        self.cold_entry = None;
+        self.resident_once = None;
+        self.hot.leave();
+        self.window.graph.leave();
+    }
+
     // One full control-flow graph fits in the lazy placement budget.
     // All windows and page leases share it. Eviction revokes the handle.
     pub(crate) const SPAN_CAPACITY: usize = crate::limits::START_LIMIT;
 
-    /// One dispatch loop for every owner. Only actual progress spends the
-    /// grant. A checked start cannot fall through to an unrelated evaluator.
+    // Keep the host API for native users. Wasm enters from its ABI.
+    #[cfg(not(target_arch = "wasm32"))]
     pub fn run(&mut self, budget: u32, io: &mut impl Io) -> Stop {
+        self.enter_guest(budget, io).err().unwrap_or(Stop::Budget)
+    }
+
+    /// The grant belongs to the guest. Linked code keeps control until it
+    /// needs an event, a new binding or an instruction without a live link.
+    pub(crate) fn enter_guest(&mut self, mut budget: u32, io: &mut impl Io) -> Result<(), Stop> {
         if self.call_pending || self.acknowledged_waiting() {
-            return Stop::Syscall;
+            return Err(Stop::Syscall);
         }
         if let Some(stop) = &self.terminal {
-            return stop.clone();
+            return Err(stop.clone());
         }
         #[cfg(target_arch = "wasm32")]
         if budget != 0 && self.handoff_lap.is_some()
             && !self.entry_code.as_ref().is_some_and(|e| e.has_checked_cut(self.cpu.pc))
             && let Some(stop) = self.resume_handoff()
         {
-            return stop;
+            return Err(stop);
         }
-        let mut left = budget;
-        // A refusal grants no authority. Reconsider after a page/index/budget
-        // boundary, a different PC, an observed code invalidation, or leaving
-        // this synchronous run. Scalar memory checks still run every time.
-        let mut declined: Option<(u64, u32, u64)> = None;
-        while left > 0 {
-            if matches!(self.environment, Environment::Guest(_)) {
+        let left = &mut budget;
+        let mut deadline: Option<u32> = None;
+        let mut handoff = None;
+        let mut declined = None;
+        while *left != 0 {
+            let mut floor = deadline.take();
+            if floor.is_none() && matches!(self.environment, Environment::Guest(_)) {
                 use crate::machine::Boundary;
-                match self.boundary(left) {
-                    Err(stop) => return stop,
+                match self.boundary(*left) {
+                    Err(stop) => return Err(stop),
                     Ok(Boundary::Elapsed(paid)) => {
-                        PaidWork { paid, retired: 0 }.record(&mut left, &mut self.work);
+                        PaidWork { paid, retired: 0 }.record(left, &mut self.work);
                         continue;
                     }
                     Ok(Boundary::Ready(mode)) => {
@@ -272,24 +298,21 @@ impl Engine {
                     }
                 }
             }
+            #[cfg(target_arch = "wasm32")]
             let previous_starts = self.work.unique_starts;
             let pc = self.cpu.pc;
             let checked = self.entry_code.as_ref().is_some_and(|e| e.has_checked_cut(pc));
             if checked && !self.checked_cut_mode() {
-                return Stop::CutRefused(CutRefusal::Mode);
+                return Err(Stop::CutRefused(CutRefusal::Mode));
             }
 
             let offset = self.relative_pc(pc);
             if self.catalog.consumes() && let Some(at) = offset && self.catalog.next(at) {
-                return Stop::Catalog;
+                return Err(Stop::Catalog);
             }
-            match self.run_entry(&mut left, checked) {
-                Ok(true) => continue,
-                Ok(false) => {}
-                Err(stop) => return stop,
-            }
+            if self.entry_code.is_some() && self.run_entry(left, checked)? { continue; }
 
-            if self.stream.is_some() && self.run_stream(&mut left).is_some() {
+            if self.stream.is_some() && self.run_stream(left).is_some() {
                 declined = None;
                 continue;
             }
@@ -300,59 +323,165 @@ impl Engine {
                 let resident_once = self.resident_once == Some(self.cpu.pc);
                 if let Some(entry) = self.cold_entry.take().filter(|&at| at == self.cpu.pc && !resident_once) {
                     if self.acquire_cold_entry(entry) {
-                        return Stop::PreparationRequested { header: entry, backedge: entry };
+                        return Err(Stop::PreparationRequested { header: entry, backedge: entry });
                     }
                     if self.catalog.request().is_some() {
                         self.cold_entry = Some(entry);
-                        return Stop::Catalog;
+                        return Err(Stop::Catalog);
                     }
                 }
                 let linked = self.linked.as_ref().is_some_and(|h| h.at == Some(self.cpu.pc));
-                match self.run_compiled(&mut left, linked, resident_once) {
-                    Ok(true) => {
-                        declined = None;
-                        continue;
+                let mut restore = true;
+                if let Some(start) = self.code.dispatch(pc) {
+                    let limit = floor.map_or_else(|| self.execution_limit(*left), |end| *left - end);
+                    let group = !linked && self.entry_code.is_none() && self.can_continue()
+                        && !self.code.has_preparations();
+                    // Review completed observations only on a live grant. A cut at
+                    // precisely zero remaining work must not discard or starve them.
+                    #[cfg(target_arch = "wasm32")]
+                    if group
+                        && let Some(plan) = self.code.close_returns(&mut self.window.graph, &self.index, &self.memory, &self.recent)
+                    {
+                        let header = plan.entry;
+                        let prepared = if self.memory.has_word_pages() && self.code.entry(header).is_some() {
+                            self.code.prepare_trace(plan, &self.index, &self.memory)
+                        } else { self.offer_observed(plan) };
+                        if prepared {
+                            self.work.promoted += 1;
+                            return Err(Stop::PreparationRequested { header, backedge: header });
+                        }
                     }
-                    Ok(false) => {}
-                    Err(stop) => return stop,
+                    let flags = self.cpu.flags;
+                    let entry = self.entry_code.as_deref().filter(|e| e.has_protected_starts());
+                    if let Some(execution) = self.code.run(
+                        start,
+                        crate::execute::Core {
+                            cpu: &mut self.cpu, memory: &mut self.memory, index: &mut self.index,
+                            hot: &mut self.hot, environment: &mut self.environment, static_process: self.static_process,
+                        }, limit,
+                        linked || self.entry_proof == EntryProofState::Bound,
+                        self.linked.as_deref_mut().filter(|_| linked),
+                        entry, group, &self.recent, &mut self.window.graph, &self.work, &mut self.repeat_flags,
+                    ) {
+                        if execution.retired != 0 {
+                            self.window.graph.compiled_exit(execution.last_pc, self.cpu.pc);
+                        }
+                        restore = self.account_compiled(&execution, left, linked)?;
+                        #[cfg(target_arch = "wasm32")]
+                        if let Some((cc, lap)) = execution.review {
+                            if let Some(stop) = self.review_return(execution.last_pc, self.cpu.pc, cc, lap) {
+                                return Err(stop);
+                            }
+                            continue;
+                        }
+                        if restore {
+                            handoff = Some(self.cpu.pc);
+                            #[cfg(target_arch = "wasm32")]
+                            if let Some((entry, generation)) = execution.closing_handoff {
+                                if *left == 0 {
+                                    self.retain_handoff(entry, generation, execution.last_pc);
+                                } else if let Some(stop) =
+                                    self.prepare_joined_lap_at_exit(entry, generation, execution.last_pc)
+                                { return Err(stop); }
+                                continue;
+                            }
+                            if execution.fault.is_some() || !group || execution.paid >= limit
+                                || !self.can_group() || (flags ^ self.cpu.flags) & 512 != 0
+                                || self.relative_pc(self.cpu.pc).is_none()
+                            { continue; }
+                            // A generated miss already checked the actual PC.
+                            // Keep the deadline, including across a cold fetch.
+                            floor = Some(*left - (limit - execution.paid));
+                            if !execution.missing {
+                                deadline = floor;
+                                continue;
+                            }
+                        }
+                    } else {
+                        handoff = Some(pc);
+                    }
+                }
+                if restore && !resident_once
+                    && (self.code.has_preparations() || cfg!(not(target_arch = "wasm32")) && self.code.has_entries())
+                    && self.restore_observed(self.cpu.pc)
+                {
+                    self.entry_proof = match self.entry_proof {
+                        EntryProofState::Watch | EntryProofState::Confirm { .. } => EntryProofState::Bound,
+                        _ => EntryProofState::Off,
+                    };
+                    return Err(Stop::PreparationRequested { header: self.cpu.pc, backedge: self.cpu.pc });
                 }
                 if self.catalog.request().is_some() {
-                    return Stop::Catalog;
+                    return Err(Stop::Catalog);
                 }
 
                 // A changed PC needs its own checked offset.
                 let at = if self.cpu.pc == pc { offset } else { self.relative_pc(self.cpu.pc) };
-                let (rule, node) = match self.prepare(at) {
-                    Ok(pair) => pair,
-                    // A faulting fetch has no scalar attempt to pay for entry.
-                    Err(stop) if self.deliver_exception(&stop) => {
-                        let _ = PaidAttempt::start(&mut left, &mut self.work);
-                        continue;
-                    }
-                    Err(stop) => return stop,
-                };
+                let offset = at.ok_or(Stop::Unsupported)?;
                 let pc = self.cpu.pc;
+                let found = self.window.graph.locate(pc, offset);
+                let fresh = found.is_none();
+                let stamp = Stamp::current(&self.memory, &self.index);
+                // A valid, already admitted start needs no placement search
+                // or re-admission. Stale handles go through the normal fetch.
+                let (rule, node) = if let Some(id) = found
+                    && let Some(rule) = self.window.graph.resume(id, stamp, &self.index)
+                    && !(self.static_process && rule.flags & crate::x86::RULE_STATIC_FORBIDDEN != 0)
+                {
+                    self.work.placement_hits += 1;
+                    (rule, id)
+                } else {
+                    let (rule, handle) = match self.resolve_at(pc, offset, stamp.epoch, found) {
+                        Ok(pair) => pair,
+                        Err(stop) if self.deliver_exception(&stop) => {
+                            let _ = PaidAttempt::start(left, &mut self.work);
+                            continue;
+                        }
+                        Err(stop) => return Err(stop),
+                    };
+                    let now = Stamp::current(&self.memory, &self.index);
+                    let graph = &mut self.window.graph;
+                    let id = graph.admit_located(pc, offset, found, rule, handle, now).or_else(|| {
+                        graph.renew();
+                        graph.admit_at(pc, offset, rule, handle, now)
+                    }).ok_or(Stop::Capacity)?;
+                    (rule, id)
+                };
+                let (_retry, exiting) = if handoff.take() == Some(pc) && restore && !linked
+                    && !resident_once && self.memory.has_word_pages()
+                {
+                    self.window.graph.observe_exit(node)
+                } else { (false, false) };
+                #[cfg(target_arch = "wasm32")]
+                if (fresh || _retry) && !resident_once && restore && self.bind_image(pc) {
+                    continue;
+                }
+                let terminal = fresh && !linked && !resident_once
+                    && matches!(&self.environment, Environment::Guest(board) if board.batch_enabled())
+                    && (matches!(rule.instruction, Instruction::Syscall)
+                        || rule.can_chain() && rule.flags & crate::x86::RULE_SEQ != 0)
+                    && self.extend_image(node, rule);
                 if !resident_once
-                    && self.window.graph.bridge_due(node)
+                    && (terminal || exiting || self.window.graph.bridge_due(node))
                     && !self.code.ready(pc, &self.index, &self.memory)
                 {
                     self.window.graph.requested(node);
-                    if self.prepare_region(pc, None) {
+                    if self.prepare_region(pc, None, false) {
                         self.work.promoted += 1;
-                        return Stop::PreparationRequested {
-                            header: pc,
-                            backedge: pc,
-                        };
+                        return Err(Stop::PreparationRequested { header: pc, backedge: pc });
                     }
                 }
                 self.resident_once = None;
-                if let Some(stop) = self.prepare_reached_word_fold(previous_starts, rule.instruction) {
-                    return stop;
-                }
-                match self.admit_reached_span(previous_starts, rule.instruction, node) {
-                    Err(reason) => return Stop::CutRefused(reason),
-                    Ok(true) => continue,
-                    Ok(false) => {}
+                #[cfg(target_arch = "wasm32")]
+                if self.can_prepare_reached(previous_starts) {
+                    if let Some(stop) = self.prepare_reached_word_fold(rule.instruction) {
+                        return Err(stop);
+                    }
+                    match self.admit_reached_span(rule.instruction, node) {
+                        Err(reason) => return Err(Stop::CutRefused(reason)),
+                        Ok(true) => continue,
+                        Ok(false) => {}
+                    }
                 }
                 (rule, Some(node), linked)
             };
@@ -367,19 +496,19 @@ impl Engine {
             if let Some(node) = node {
                 if self.acknowledged_enabled() && matches!(rule.instruction, Instruction::Syscall) {
                     if let Some(stop) = self.acknowledged_checkpoint(rule.instruction, next, node) {
-                        return stop;
+                        return Err(stop);
                     }
                 }
                 if matches!(rule.instruction, Instruction::String { repeat: 1.., .. }) {
                     let prior = previous_decline.filter(|&(at, until, rev)| {
-                        at == pc && until < left && rev == self.index.work().invalidated
+                        at == pc && until < *left && rev == self.index.work().invalidated
                     });
                     if prior.is_some() {
                         declined = prior;
                     } else {
-                        match self.try_repeated(rule.instruction, self.execution_limit(left), next) {
+                        match self.try_repeated(rule.instruction, floor.map_or_else(|| self.execution_limit(*left), |end| *left - end), next) {
                             Ok(n) => {
-                                let attempt = PaidAttempt::elements(n, &mut left, &mut self.work);
+                                let attempt = PaidAttempt::elements(n, left, &mut self.work);
                                 if self.cpu.pc != pc {
                                     if linked {
                                         self.after_scalar_linked(rule.instruction, next);
@@ -390,57 +519,40 @@ impl Engine {
                                 continue;
                             }
                             Err(n) if n > 1 => {
-                                debug_assert!(n <= left);
-                                declined = Some((pc, left - n, self.index.work().invalidated));
+                                debug_assert!(n <= *left);
+                                declined = Some((pc, *left - n, self.index.work().invalidated));
                             }
                             Err(_) => {}
                         }
                     }
                 }
             }
-            if let Some(stop) = self.run_scalar(&mut left, rule, node, linked, io) {
-                if !self.deliver_exception(&stop) {
-                    return stop;
-                }
-            }
+            let grant = if node.is_some() && !linked && rule.can_chain()
+                && self.can_continue() && !self.code.has_preparations()
+            {
+                floor.map_or_else(|| self.execution_limit(*left), |end| *left - end)
+            } else {
+                1
+            };
+            deadline = self.execute_grant(io, left, node, rule, linked, grant)?;
         }
-        Stop::Budget
+        Ok(())
     }
 
-    // The initial attempt is paid before any I/O. Each additional
-    // attempted start is a placement hit. Settle those together at
-    // dispatch or before asking the memory owner to consume time.
-    #[inline]
-    fn settle_continuations(&mut self, left: &mut u32, paid: u32) {
-        PaidWork { paid, retired: 0 }.record(left, &mut self.work);
-        self.work.placement_hits += u64::from(paid);
-        #[cfg(test)]
-        { self.window.graph.work.followed += u64::from(paid); }
-    }
-
-    #[inline(never)]
-    fn run_scalar(
-        &mut self, left: &mut u32, rule: crate::rule::Rule, mut node: Option<NodeId>,
-        linked: bool, io: &mut impl Io,
-    ) -> Option<Stop> {
-        // A chain uses the same step and settlement as a single start.
-        // Ordinary steps cannot change the owner or extend the deadline.
-        let mut remaining = if node.is_some() && !linked && rule.can_chain()
-            && self.can_continue() && !self.code.has_preparations()
-        {
-            self.execution_limit(*left)
-        } else {
-            1
-        };
-        let mut root = node;
-        let mut grant = remaining;
-        let mut active = node.map_or_else(Stamp::default, |id| self.window.graph.stamp(id));
-        let mut extend = remaining > 1 && self.entry_code.is_none()
-            && self.cpu.flags & (1 << 16) == 0 && active == Stamp::current(&self.memory, &self.index);
+    // The deadline is fixed. Only remaining changes on forward edges.
+    // Keep the selected row and its stamp live until the next real cut.
+    fn execute_grant(&mut self, io: &mut impl Io, left: &mut u32,
+        root: Option<NodeId>, rule: crate::rule::Rule, linked: bool, grant: u32,
+    ) -> Result<Option<u32>, Stop> {
+        let entry = self.cpu.pc;
+        let floor = *left - grant;
         let _ = PaidAttempt::start(left, &mut self.work);
-        let mut checkpoint = remaining;
-        let outcome = loop {
-            let start = node.unwrap_or(NodeId::MAX);
+        let mut remaining = grant;
+        let mut start = root.unwrap_or(NodeId::MAX);
+        let mut active = root.map_or_else(Stamp::default, |id| self.window.graph.stamp(id));
+        let outcome = 'slice: loop {
+            let extend = remaining > 1 && self.entry_code.is_none()
+                && self.cpu.flags & (1 << 16) == 0 && active == Stamp::current(&self.memory, &self.index);
             let end = if extend {
                 self.window.graph.end(start, active, remaining)
             } else {
@@ -449,20 +561,12 @@ impl Engine {
             let Endpoint { flow, at, pc, next, flags, step } =
                 self.execute_prefix(&rule, start, end, active, io);
             let completed = at - start;
-            // Attribute a long paid run to its own starting point.
-            if completed >= crate::region::WORK_CHUNK && root != node {
-                if let Some(root) = root {
-                    self.window.graph.completed_grant(root, grant - remaining);
-                }
-                root = node;
-                grant = remaining;
-            }
-            remaining -= completed;
+            remaining -= completed + 1;
             let stop = match step {
                 Ok(stop) => stop,
                 Err(fault) => {
                     self.work.retired += u64::from(completed);
-                    break Some(fault);
+                    break 'slice Some(fault);
                 }
             };
             if flags & crate::x86::RULE_SYSCALL != 0 && matches!(stop, None | Some(Stop::Budget))
@@ -477,7 +581,7 @@ impl Engine {
                 self.after_scalar_linked(rule.instruction, next);
             }
             if flags & crate::x86::RULE_STRING != 0 && self.cpu.pc == pc && stop.is_none() {
-                break None;
+                break 'slice None;
             }
             self.work.retired += u64::from(completed) + 1;
             if self.cpu.flags & (1 << 16) != 0 && matches!(self.environment, Environment::Guest(_))
@@ -491,9 +595,9 @@ impl Engine {
                     Stop::Exit(_) | Stop::Halt => self.terminal = Some(stop.clone()),
                     _ => {}
                 }
-                break Some(stop);
+                break 'slice Some(stop);
             }
-            if at == NodeId::MAX { break None; }
+            if at == NodeId::MAX { break 'slice None; }
             let dest = self.cpu.pc;
             let edge = if matches!(flow, Flow::Boundary) {
                 self.window.graph.reach(at, dest, &mut self.stream)
@@ -508,7 +612,7 @@ impl Engine {
                     || self.hot.observes(pc, target) => {
                     if let Some(stop) = self.after_branch(pc, target, cc) {
                         self.window.graph.defer(edge);
-                        break Some(stop);
+                        break 'slice Some(stop);
                     }
                 }
                 Flow::Indirect if self.compile_entries
@@ -519,18 +623,17 @@ impl Engine {
                 _ => {}
             }
             let pc = self.cpu.pc;
-            if remaining <= 1 || self.cold_entry.is_some()
+            if remaining == 0 || self.cold_entry.is_some()
                 || self.entry_code.as_ref().is_some_and(|entry| entry.claims(pc))
             {
                 self.window.graph.defer(edge);
-                break None;
+                break 'slice None;
             }
             // A refused batch spent nothing. Keep the same edge and grant.
             // A successful batch records its own actual successor.
             if self.stream.is_some() {
-                self.settle_continuations(left, checkpoint - remaining);
-                checkpoint = remaining;
-                if self.run_stream(left).is_some() { break None; }
+                self.settle_to(left, floor + remaining);
+                if self.run_stream(left).is_some() { break 'slice None; }
             }
             let now = Stamp::current(&self.memory, &self.index);
             let Some(id) = self.window.graph.arrive(
@@ -539,24 +642,55 @@ impl Engine {
                 || self.code.covers(pc, 0, pc),
             ) else {
                 self.window.graph.defer(edge);
-                break None;
+                break 'slice None;
             };
-            remaining -= 1;
+            start = id;
             active = now;
-            extend = self.entry_code.is_none() && remaining > 1;
-            node = Some(id);
         };
-        self.settle_continuations(left, checkpoint - remaining);
-        // remaining includes the last step. A stream may also have spent
-        // caller budget, so count only this chain's completed instructions.
+        self.settle_to(left, floor + remaining);
         if outcome.is_none() && let Some(root) = root {
-            self.window.graph.completed_grant(root, grant - remaining + 1);
+            let paid = grant - remaining;
+            self.window.graph.completed_grant(root, paid);
+            if paid >= 96 && let Environment::Guest(board) = &self.environment
+                && let Some(handle) = self.window.graph.dependency_at(root, entry)
+                && let Some(key) = board.image_start(entry, handle, &self.index)
+            {
+                let cost = self.rules.image_work.get(key).unwrap_or(0)
+                    + paid.min(crate::region::OBSERVED_LIMIT as u32);
+                if cost >= crate::hot::COLD_WORK as u32 {
+                    self.rules.image_work.set(key, 0);
+                    self.window.graph.promote(root);
+                } else {
+                    self.rules.image_work.set(key, cost);
+                }
+            }
         }
-        outcome
+        if let Some(stop) = outcome {
+            if !self.deliver_exception(&stop) { return Err(stop); }
+        } else if *left > floor && self.stream.is_none()
+            && self.entry_code.is_none() && self.can_continue()
+            && self.relative_pc(self.cpu.pc).is_some()
+        {
+            return Ok(Some(floor));
+        }
+        Ok(None)
+    }
+
+    // The initial attempt is paid before any I/O. Each additional
+    // attempted start is a placement hit. Settle those together at
+    // dispatch or before asking the memory owner to consume time.
+    #[inline]
+    fn settle_to(&mut self, left: &mut u32, target: u32) {
+        // A stream may have spent its own units after the last settlement.
+        let paid = left.saturating_sub(target);
+        PaidWork { paid, retired: 0 }.record(left, &mut self.work);
+        self.work.placement_hits += u64::from(paid);
+        #[cfg(test)]
+        { self.window.graph.work.followed += u64::from(paid); }
     }
 
     #[inline]
-    fn can_continue(&self) -> bool {
+    pub(crate) fn can_continue(&self) -> bool {
         self.can_group() && self.entry_proof == EntryProofState::Off
             && self.cold_entry.is_none() && self.resident_once.is_none()
             && !self.catalog.consumes() && !self.catalog.publishes_rules()
@@ -597,24 +731,48 @@ impl Engine {
             self.rules = RuleStore::default();
             self.rules.mode = mode;
             for old in self.recent.drain(..) {
-                if let Some(code) = old.cached { self.code.retire(code); }
+                if let Some((code, _)) = old.cached { self.code.retire(code); }
             }
             let old = self.code.switch(base, None);
             self.code.retire(old);
             self.window = Window::new(base, u32::MAX);
+            self.hot = HotLoops::new(base, u32::MAX);
         } else {
-            let mut next = self.recent.iter().position(|w| w.base == base)
-                .map(|i| self.recent.remove(i))
-                .unwrap_or_else(|| Window::new(base, u32::MAX));
-            if self.recent.len() == 3 && let Some(old) = self.recent.remove(0).cached {
-                self.code.retire(old);
-            }
+            let mut next = if let Some(i) = self.recent.iter().position(|w| w.base == base) {
+                self.recent.remove(i)
+            } else if self.recent.len() == Window::PARKED {
+                // Each position toward the oldest halves the weight of
+                // cached work. Empty windows still keep recent observations.
+                let victim = self.recent.iter().enumerate().min_by_key(|(i, w)| {
+                    let active = w.cached.as_ref().map_or(0, |(code, _)| code.live_entries());
+                    (active + 1) << i
+                }).unwrap().0;
+                let mut reuse = self.recent.remove(victim);
+                let next = reuse.cached.take().map(|(old, hot)| {
+                    (self.code.recycle_window(old, base), hot.recycle(base))
+                });
+                if reuse.placements.extent() == u32::MAX {
+                    reuse.cached = next;
+                    reuse.base = base;
+                    reuse.placements.recycle();
+                    reuse.graph.recycle(base);
+                    reuse
+                } else {
+                    Window::new(base, u32::MAX)
+                }
+            } else {
+                Window::new(base, u32::MAX)
+            };
             self.window.graph.leave();
-            self.window.cached = Some(self.code.switch(base, next.cached.take()));
+            self.hot.leave();
+            let (code, hot) = match next.cached.take() {
+                Some((code, hot)) => (Some(code), hot),
+                None => (None, HotLoops::new(base, u32::MAX)),
+            };
+            self.window.cached = Some((self.code.switch(base, code), std::mem::replace(&mut self.hot, hot)));
             self.recent.push(std::mem::replace(&mut self.window, next));
         }
         self.window.graph.work = work;
-        self.hot.restart(base, u32::MAX);
     }
 
     pub fn mapped(entry: u64, stack: u64, memory: Box<dyn crate::memory::ExternalMemory>) -> Self {
@@ -898,7 +1056,7 @@ impl Engine {
     }
     fn resolve(&mut self, pc: u64) -> Result<(crate::rule::Rule, SpanHandle), Stop> {
         let offset = self.relative_pc(pc).ok_or(Stop::Unsupported)?;
-        self.resolve_at(pc, offset, self.memory.code_epoch())
+        self.resolve_at(pc, offset, self.memory.code_epoch(), None)
     }
     #[inline]
     fn relative_pc(&self, pc: u64) -> Option<u32> {
@@ -906,8 +1064,14 @@ impl Engine {
     }
     #[inline(never)]
     fn resolve_at(
-        &mut self, pc: u64, offset: u32, epoch: u64,
+        &mut self, pc: u64, offset: u32, epoch: u64, found: Option<NodeId>,
     ) -> Result<(crate::rule::Rule, SpanHandle), Stop> {
+        if let Some(handle) = found.and_then(|id| self.window.graph.dependency_at(id, pc))
+            && let Some(id) = self.index.refresh(handle, epoch, &mut self.memory)
+        {
+            self.work.placement_hits += 1;
+            return self.check_rule(self.rules.rule(id), handle);
+        }
         let placement = self.window.placements.get(offset);
         if let Some(handle) = placement
             && let Some(id) = self.index.refresh(handle, epoch, &mut self.memory)
@@ -915,12 +1079,29 @@ impl Engine {
             self.work.placement_hits += 1;
             return self.check_rule(self.rules.rule(id), handle);
         }
-        let resolved = self.rules.resolve(&self.memory, pc, &mut self.work).map_err(|e| match e {
-            DecodeError::Fault(f) => Stop::Fault(f),
-            DecodeError::TooLong => Stop::TooLong,
-            DecodeError::Unsupported => Stop::Unsupported,
-        })?;
-        let handle = self.index.place(pc, &resolved, epoch, &self.memory).ok_or(Stop::Capacity)?;
+        let image = match &self.environment {
+            Environment::Guest(board) => board.image_pc(pc),
+            _ => None,
+        };
+        let (id, handle) = if let Some(at) = image && let Some(id) = self.rules.image.get(at) {
+            let n = self.rules.rule(id).length;
+            let handle = self.index.place_image(pc, at, id, n, epoch).ok_or(Stop::Capacity)?;
+            self.work.rule_hits += 1;
+            (id, handle)
+        } else {
+            let resolved = self.rules.resolve_for_placement(&self.memory, pc, &mut self.work).map_err(|e| match e {
+                DecodeError::Fault(f) => Stop::Fault(f),
+                DecodeError::TooLong => Stop::TooLong,
+                DecodeError::Unsupported => Stop::Unsupported,
+            })?;
+            let handle = self.index.place(pc, &resolved, epoch, &self.memory).ok_or(Stop::Capacity)?;
+            if resolved.contiguous && let Environment::Guest(board) = &self.environment
+                && let Some(at) = image.or_else(|| board.image_pc(pc))
+            {
+                self.rules.image.set(at, resolved.id);
+            }
+            (resolved.id, handle)
+        };
         if !self.window.placements.set(offset, handle) {
             self.discard_unplaceable(handle);
             return Err(Stop::Unsupported);
@@ -931,9 +1112,9 @@ impl Engine {
         // Observe-only owners still export discoveries; "consumes" is not
         // an observation permission. Disabled owners need no record copy.
         if self.catalog.publishes_rules() {
-            self.catalog.observe(offset, resolved.id, self.rules.record_copy(resolved.id));
+            self.catalog.observe(offset, id, self.rules.record_copy(id));
         }
-        self.check_rule(self.rules.rule(resolved.id), handle)
+        self.check_rule(self.rules.rule(id), handle)
     }
     #[inline]
     fn check_rule(
@@ -950,28 +1131,75 @@ impl Engine {
         self.index.invalidate(handle);
     }
 
-    fn prepare(&mut self, offset: Option<u32>) -> Result<(crate::rule::Rule, NodeId), Stop> {
-        let pc = self.cpu.pc;
-        let offset = offset.ok_or(Stop::Unsupported)?;
-        let epoch = self.memory.code_epoch();
-        let found = self.window.graph.locate(pc, offset);
-        // A live observation names the same decode as its placement. A
-        // generation change or a failed refetch takes the normal resolver.
-        let (rule, handle) = if let Some((rule, handle)) = found.map(|id| self.window.graph.observed(id))
-            && self.index.refresh(handle, epoch, &mut self.memory).is_some()
-        {
-            self.work.placement_hits += 1;
-            self.check_rule(rule, handle)?
-        } else {
-            self.resolve_at(pc, offset, epoch)?
-        };
-        let stamp = Stamp { epoch, revision: self.index.revision() };
-        let node = self.window.graph.admit_located(pc, offset, found, rule, handle, stamp).or_else(|| {
-            self.window.graph.renew();
-            self.window.graph.admit_at(pc, offset, rule, handle, stamp)
-        }).ok_or(Stop::Capacity)?;
-        Ok((rule, node))
+    #[cfg(target_arch = "wasm32")]
+    fn bind_image(&mut self, pc: u64) -> bool {
+        let Environment::Guest(board) = &self.environment else { return false };
+        let Some(plan) = self.code.image_plan(pc, board, &self.rules, &mut self.index,
+                                              self.memory.code_epoch()) else { return false };
+        let Ok((ticket, slot, cursor)) = self.code.reuse_observed(plan, &self.index, &self.memory)
+            else { return false };
+        self.bind(ticket, slot, cursor)
     }
+
+    /// A second placement of immutable code can acquire its whole known
+    /// prefix at once. At a page boundary require a committed execute
+    /// translation for the next immutable frame. Never walk ahead or
+    /// acquire a start for an instruction split between two pages.
+    fn extend_image(&mut self, mut node: NodeId, first: crate::rule::Rule) -> bool {
+        let Environment::Guest(board) = &self.environment else { return false };
+        let mut pc = self.cpu.pc;
+        let Some(mut at) = board.image_pc(pc) else { return false };
+        let Some(mut handle) = self.window.graph.dependency_at(node, pc) else { return false };
+        let stamp = self.window.graph.stamp(node);
+        let mut length = first.length;
+        let mut terminal = matches!(first.instruction, Instruction::Syscall);
+        for _ in 1..64 {
+            let next = pc.wrapping_add(u64::from(length));
+            let crossing = pc >> 12 != next >> 12;
+            if crossing {
+                let Some(target) = board.image_pc(next) else { break };
+                at = target;
+            } else {
+                at += u32::from(length);
+            }
+            #[cfg(target_arch = "wasm32")]
+            if self.rules.image_entries.get(at).is_some() { break; }
+            let id = if let Some(id) = self.rules.image.get(at) {
+                id
+            } else if terminal && !crossing && at & 4095 <= 4096 - 15 {
+                // A return to an immutable instruction may become a selector
+                // on first publication. Never inspect a second page here.
+                let Ok(rec) = self.rules.resolve_for_placement(&self.memory, next, &mut self.work)
+                    else { break };
+                if !rec.contiguous { break; }
+                self.rules.image.set(at, rec.id);
+                rec.id
+            } else {
+                break;
+            };
+            let rule = self.rules.rule(id);
+            if (!rule.can_chain() && !matches!(rule.instruction, Instruction::Syscall))
+                || self.code.covers(next, 0, next)
+            { break; }
+            let Some(offset) = self.relative_pc(next) else { break };
+            let Some(h) = (if crossing {
+                self.index.place_image(next, at, id, rule.length, stamp.epoch)
+            } else {
+                self.index.on_page(handle, next, at, id, rule.length)
+            }) else { break };
+            if crossing && stamp != Stamp::current(&self.memory, &self.index) { break; }
+            let Some(to) = self.window.graph.extend_linear(node, next, offset, rule, h, stamp) else { break };
+            if matches!(rule.instruction, Instruction::Syscall) {
+                terminal = true;
+            } else if rule.flags & crate::x86::RULE_SEQ == 0 {
+                break;
+            }
+            length = rule.length;
+            (pc, handle, node) = (next, h, to);
+        }
+        terminal
+    }
+
     /// Only a hosted static launch can service a first-block compile.
     /// Bare synchronous roots and externally owned processes never opt in.
     #[cfg(target_arch = "wasm32")]
@@ -1553,48 +1781,34 @@ impl Engine {
             && !self.code.ready(self.cpu.pc, &self.index, &self.memory)
     }
 
-    #[inline]
-    fn admit_reached_span(&mut self, previous_starts: u64, instruction: Instruction, node: NodeId)
+    #[cfg(target_arch = "wasm32")]
+    fn admit_reached_span(&mut self, instruction: Instruction, node: NodeId)
         -> Result<bool, CutRefusal>
     {
-        #[cfg(not(target_arch = "wasm32"))]
-        { let _ = (previous_starts, instruction, node); Ok(false) }
-        #[cfg(target_arch = "wasm32")]
-        {
-            if !self.can_prepare_reached(previous_starts) {
-                return Ok(false);
-            }
-            let known = self.window.graph.dependency_at(node, self.cpu.pc)
-                .and_then(|handle| self.index.get(handle)).map(|id| (&self.rules, id));
-            crate::tier::entry::Binding::remember_reached_span(
-                &mut self.entry_code, &self.memory, &mut self.index, self.cpu.pc, instruction,
-                &mut self.work, known, self.checked_entry_activated, &self.cpu.registers,
-            )
-        }
+        let known = self.window.graph.dependency_at(node, self.cpu.pc)
+            .and_then(|handle| self.index.get(handle)).map(|id| (&self.rules, id));
+        crate::tier::entry::Binding::remember_reached_span(
+            &mut self.entry_code, &self.memory, &mut self.index, self.cpu.pc, instruction,
+            &mut self.work, known, self.checked_entry_activated, &self.cpu.registers,
+        )
     }
 
-    #[cold]
-    #[inline(never)]
-    fn prepare_reached_word_fold(&mut self, previous_starts: u64, instruction: Instruction) -> Option<Stop> {
-        #[cfg(not(target_arch = "wasm32"))]
-        { let _ = (previous_starts, instruction); None }
-        #[cfg(target_arch = "wasm32")]
-        {
-            use crate::x86::{Address, Operand, Width};
-            if !matches!(instruction, Instruction::Mov(Width::Qword, Operand::Register(_), Operand::Memory(Address {
-                base: Some(_), index: None, displacement: 0, rip: false, segment: crate::x86::Segment::Flat, narrow: false, ..
-            }))) || !self.can_prepare_reached(previous_starts) {
-                return None;
-            }
-            let pc = self.cpu.pc;
-            let plan = crate::tier::word_fold::WordFold::at_reached_pc(pc, |address| self.resolve(address).ok())?;
-            let backedge = plan.operations.last()?.pc;
-            if !self.code.prepare(plan) { return None; }
-            // The exact reached entry is also the owning continuation. A
-            // grant ending at a word's interior resumes this same version.
-            self.linked.as_mut()?.at = Some(pc);
-            Some(Stop::PreparationRequested { header: pc, backedge })
+    #[cfg(target_arch = "wasm32")]
+    fn prepare_reached_word_fold(&mut self, instruction: Instruction) -> Option<Stop> {
+        use crate::x86::{Address, Operand, Width};
+        if !matches!(instruction, Instruction::Mov(Width::Qword, Operand::Register(_), Operand::Memory(Address {
+            base: Some(_), index: None, displacement: 0, rip: false, segment: crate::x86::Segment::Flat, narrow: false, ..
+        }))) {
+            return None;
         }
+        let pc = self.cpu.pc;
+        let plan = crate::tier::word_fold::WordFold::at_reached_pc(pc, |address| self.resolve(address).ok())?;
+        let backedge = plan.operations.last()?.pc;
+        if !self.code.prepare(plan) { return None; }
+        // The exact reached entry is also the owning continuation. A
+        // grant ending at a word's interior resumes this same version.
+        self.linked.as_mut()?.at = Some(pc);
+        Some(Stop::PreparationRequested { header: pc, backedge })
     }
 
     #[cold] #[inline(never)]
@@ -1642,25 +1856,42 @@ impl Engine {
                 return None;
             }
         }
-        if let Some(returned) = self.hot.observe_branch(pc, target, self.cpu.pc == target, self.work.retired) {
-            if returned.review && target < pc && matches!(cc, Some(2..=7)) {
-                self.stream = Some((target, pc));
-            }
-            #[cfg(target_arch = "wasm32")]
-            if returned.evaluate_reached && target < pc && self.code.allows_direct_loops()
-                && self.prepare_observed_loop(target, pc, cc == Some(5), &returned)
-            {
-                self.work.promoted += 1;
-                return Some(Stop::PreparationRequested { header: target, backedge: pc });
-            }
-            // A removed version can re-enter ordinary planning once,
-            // on an actual return in an earned review window.
-            if (returned.ordinary || returned.review && self.code.take_revocation(target))
-                && self.prepare_region(target, Some(pc))
-            {
-                self.work.promoted += 1;
-                return Some(Stop::PreparationRequested { header: target, backedge: pc });
-            }
+        let lap = self.hot.observe_branch(pc, target, self.cpu.pc == target, self.work.retired)?;
+        self.review_return(pc, target, cc, lap)
+    }
+
+    fn review_return(
+        &mut self, pc: u64, target: u64, cc: Option<u8>, returned: crate::hot::LoopReturn,
+    ) -> Option<Stop> {
+        // An arm in a different page may be the last missing
+        // execute grant. Retry once when this edge first returns.
+        #[cfg(target_arch = "wasm32")]
+        if returned.first && target < pc && pc >> 12 != target >> 12 && self.bind_image(target) {
+            return None;
+        }
+        if returned.review && target < pc && matches!(cc, Some(2..=7)) {
+            self.stream = Some((target, pc));
+        }
+        #[cfg(target_arch = "wasm32")]
+        if returned.evaluate_reached && target < pc && self.code.allows_direct_loops()
+            && self.prepare_observed_loop(target, pc, cc == Some(5), &returned)
+        {
+            self.work.promoted += 1;
+            return Some(Stop::PreparationRequested { header: target, backedge: pc });
+        }
+        // A single immutable page can pay for its own lap across
+        // short calls. Do not charge the caller or traverse its exits.
+        let recurring = returned.recurring && target < pc && target >> 12 == pc >> 12
+            && matches!(&self.environment, Environment::Guest(b) if self.window.graph.node_at(target)
+                .and_then(|node| self.window.graph.dependency_at(node, target))
+                .and_then(|h| b.image_start(target, h, &self.index)).is_some());
+        // A removed version can re-enter ordinary planning once,
+        // on an actual return in an earned review window.
+        if (returned.ordinary || recurring || returned.review && self.code.take_revocation(target))
+            && self.prepare_region(target, Some(pc), recurring)
+        {
+            self.work.promoted += 1;
+            return Some(Stop::PreparationRequested { header: target, backedge: pc });
         }
         None
     }
@@ -1722,73 +1953,6 @@ impl Engine {
         }
     }
 
-    fn run_compiled(&mut self, left: &mut u32, linked: bool, resident_once: bool) -> Result<bool, Stop> {
-        if self.code.has_entries() {
-            let mut limit = self.execution_limit(*left);
-            let group = !linked && self.entry_code.is_none() && self.can_continue()
-                && !self.code.has_preparations();
-            let flags = self.cpu.flags;
-            // A grant can cross bindings. Only its last real transfer
-            // supplies the predecessor of a subsequent scalar instruction.
-            let mut edge = None;
-            let result = loop {
-                let entry = self.entry_code.as_deref().filter(|e| e.has_protected_starts());
-                let protects = |pc| entry.is_some_and(|e| e.has_checked_cut(pc));
-                let Some(execution) = self.code.run(
-                    crate::execute::Core {
-                        cpu: &mut self.cpu, memory: &mut self.memory, index: &mut self.index,
-                        hot: &mut self.hot, environment: &self.environment, static_process: self.static_process,
-                    }, limit,
-                    linked || self.entry_proof == EntryProofState::Bound,
-                    self.linked.as_deref_mut().filter(|_| linked),
-                    entry.map(|_| &protects as &dyn Fn(u64) -> bool),
-                ) else { break None };
-                if execution.retired != 0 {
-                    edge = Some((execution.last_pc, self.cpu.pc));
-                }
-                let paid = self.account_compiled(&execution, left, linked);
-                // A refusal goes directly to the precise resident step.
-                // A delivered exception needs a new machine boundary.
-                if !matches!(paid, Ok(true)) || execution.fault.is_some() {
-                    break Some(paid);
-                }
-                #[cfg(target_arch = "wasm32")]
-                if let Some((entry, generation)) = execution.closing_handoff {
-                    if *left == 0 {
-                        self.retain_handoff(entry, generation, execution.last_pc);
-                    } else if let Some(stop) =
-                        self.prepare_joined_lap_at_exit(entry, generation, execution.last_pc)
-                    {
-                        break Some(Err(stop));
-                    }
-                    break Some(paid);
-                }
-                limit -= execution.retired;
-                if !group || limit == 0 || !self.can_group() || (flags ^ self.cpu.flags) & 512 != 0
-                    || self.relative_pc(self.cpu.pc).is_none()
-                {
-                    break Some(paid);
-                }
-            };
-            if let Some((from, to)) = edge {
-                self.window.graph.compiled_exit(from, to);
-            }
-            if let Some(result) = result { return result; }
-        }
-        // Native execution validates bindings through restore_entry.
-        if !resident_once
-            && (self.code.has_preparations() || cfg!(not(target_arch = "wasm32")) && self.code.has_entries())
-            && self.restore_observed(self.cpu.pc)
-        {
-            self.entry_proof = match self.entry_proof {
-                EntryProofState::Watch | EntryProofState::Confirm { .. } => EntryProofState::Bound,
-                _ => EntryProofState::Off,
-            };
-            return Err(Stop::PreparationRequested { header: self.cpu.pc, backedge: self.cpu.pc });
-        }
-        Ok(false)
-    }
-
     #[cold]
     #[inline(never)]
     fn acquire_cold_entry(&mut self, entry: u64) -> bool {
@@ -1829,9 +1993,9 @@ impl Engine {
         &mut self, execution: &crate::code::Executed, left: &mut u32, linked: bool,
     ) -> Result<bool, Stop> {
         let ran = execution.retired;
-        if ran > 0 {
-            PaidWork::completed(ran).record(left, &mut self.work);
-            self.work.tier1_retired += ran as u64;
+        if execution.paid > 0 {
+            PaidWork { paid: execution.paid, retired: ran }.record(left, &mut self.work);
+            self.work.tier1_retired += u64::from(ran - execution.assisted);
             self.work.tier1_entries += 1;
         }
         if execution.stack_transfer {
@@ -1844,7 +2008,7 @@ impl Engine {
             }
             return Err(TerminalFaultCharge(fault.clone()).stop(&mut self.work));
         }
-        if ran > 0 {
+        if execution.paid > 0 {
             if self.entry_proof == EntryProofState::Bound
                 && self.entry_code.as_ref().is_some_and(|entry| entry.has_checked_cut(self.cpu.pc))
             {
@@ -1934,6 +2098,14 @@ impl Engine {
     // check after the host returns the compiled module.
     fn offer_observed(&mut self, plan: crate::region::Plan) -> bool {
         let entry = plan.entry;
+        #[cfg(target_arch = "wasm32")]
+        let plan = match self.code.reuse_observed(plan, &self.index, &self.memory) {
+            Ok((ticket, slot, cursor)) => {
+                self.bind(ticket, slot, cursor);
+                return false;
+            }
+            Err(plan) => plan,
+        };
         if !self.code.prepare_observed(plan, &self.index, &self.memory) {
             return false;
         }
@@ -1947,10 +2119,11 @@ impl Engine {
 
     #[cold]
     #[inline(never)]
-    fn prepare_region(&mut self, entry: u64, backedge: Option<u64>) -> bool {
+    fn prepare_region(&mut self, entry: u64, backedge: Option<u64>, local_lap: bool) -> bool {
         if self.rules.mode == crate::x86::Mode::Protected { return false; }
         let bridge = backedge.is_none();
-        if self.code.ready(entry, &self.index, &self.memory) {
+        // The caller just checked the arriving bridge before recording the offer.
+        if !bridge && self.code.ready(entry, &self.index, &self.memory) {
             return false;
         }
         #[cfg(target_arch = "wasm32")]
@@ -1969,29 +2142,22 @@ impl Engine {
         {
             return self.offer_observed(plan);
         }
-        let Some(plan) = self.window.graph.plan_with_local(entry, &self.index, allow_local, |pc| {
-            bridge && code.loop_ready(pc, &self.index, &self.memory)
-        }) else {
+        let Some(plan) = self.window.graph.walk_seen_edges(
+            entry, &self.index, allow_local, None, backedge.filter(|_| local_lap), Some(&self.memory),
+            |pc| code.ready(pc, &self.index, &self.memory),
+        ) else {
             return false;
         };
-        // A paid return can absorb earlier fragments. A bridge may end
-        // at an existing loop. Count distinct admitted starts across both
-        // arms only as a build heuristic, never as dynamic retirements.
+        if local_lap && !plan.returns_to_entry() { return false; }
+        // The walk already stopped at every checked handoff. No need
+        // to resolve the final direct branch a second time.
         if plan.handoffs == 0 && !plan.worth_dispatch()
+            && !plan.operations.iter().any(|op| matches!(op.rule.instruction, Instruction::Syscall))
             && !plan.returns_to_entry() && (bridge || !plan.has_backedge())
+            && !(bridge && self.window.graph.sustained(entry))
         {
-            // Even when a fresh graph no longer contains a direct successor,
-            // the open prefix can still hand off to its checked binding.
-            use crate::region::{ExitKind, Target};
-            let continues = bridge && plan.operations.last().is_some_and(|op| {
-                matches!(op.rule.instruction, Instruction::Call(_) | Instruction::Jump(_))
-                    && matches!(op.taken, Target::Outside(exit) if exit.kind == ExitKind::Cold
-                        && self.code.ready(exit.pc, &self.index, &self.memory))
-            });
-            if !continues {
-                if bridge { self.window.graph.wait_for_edges(&plan); }
-                return false;
-            }
+            if bridge { self.window.graph.wait_for_edges(&plan); }
+            return false;
         }
         self.offer_observed(plan)
     }
@@ -2047,6 +2213,8 @@ impl Engine {
             .code
             .pending_shape()
             .map(|_| self.code.pending_artifact());
+        #[cfg(target_arch = "wasm32")]
+        let trace = self.code.pending_trace();
         let was_cold = self.cold_pending;
         self.cold_pending = false;
         let current = request != 0 && self.code.request() == request;
@@ -2076,7 +2244,29 @@ impl Engine {
                 m[4] += 1;
             }
         }
+        #[cfg(target_arch = "wasm32")]
+        if trace {
+            for window in &self.recent {
+                if let Some((code, _)) = &window.cached { code.unlink(entry.unwrap()); }
+            }
+            return true;
+        }
         if let Some((plan, heads)) = entry.and_then(|pc| self.code.bound_plan(pc)) {
+            #[cfg(target_arch = "wasm32")]
+            if let Environment::Guest(board) = &self.environment
+                && let Some(&head) = plan.dependencies.first()
+                && let Some(at) = board.image_start(plan.entry, head, &self.index)
+            {
+                self.rules.image_entries.set(at, Code::image_bucket(plan) as u32);
+            }
+            for window in &self.recent {
+                if let Some((code, _)) = &window.cached {
+                    code.unlink(plan.entry);
+                    for head in heads.iter().skip(1) {
+                        code.unlink(plan.operations[head.ordinal as usize].pc);
+                    }
+                }
+            }
             self.window.graph.compiled(request, plan, heads);
         }
         true
@@ -2181,8 +2371,8 @@ mod paid_accounting_tests {
             let mut engine = Engine::new(0x1000, 4096);
             let mut left = grant;
             let reported = crate::code::Executed {
-                retired, last_pc: 0x1000, fault: Some(Stop::Fault(fault)),
-                stack_transfer: false, outside_direct: false,
+                paid: retired, retired, assisted: 0, last_pc: 0x1000, fault: Some(Stop::Fault(fault)),
+                stack_transfer: false, outside_direct: false, missing: false,
                 #[cfg(target_arch = "wasm32")]
                 closing_handoff: None,
             };
@@ -2229,3 +2419,7 @@ mod checked_cut_mode_tests {
         assert_eq!(engine.resident_once, Some(0x1000));
     }
 }
+
+#[cfg(test)]
+#[path = "../../../test/unit/execution/runtime/windows.rs"]
+mod window_tests;

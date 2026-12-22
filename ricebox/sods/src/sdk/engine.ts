@@ -1,7 +1,7 @@
 import {memoryBridge,bindingNames,memoryBindings,type MemoryObserver} from './mapped-memory.ts';
 import type {EngineExports, StopCode} from './abi.ts';
 import type {Bytes, OutputSink, ProcessInput} from './contracts.ts';
-import type {PreparationCache} from './learning.ts';
+import {localModules,type PreparationCache} from './learning.ts';
 import type {WorkSnapshot} from './work.ts';
 import type {MappedContext, MappedSpace} from '../mapped.d.mts';
 import type {UserMemory} from '../../userspace.d.mts';
@@ -61,7 +61,10 @@ const u8Slice = Function.call.bind(U8.prototype.slice) as (view: Uint8Array, sta
 const viewLength = Function.call.bind(Object.getOwnPropertyDescriptor(
   Object.getPrototypeOf(U8.prototype), 'length')!.get!) as (view: Uint8Array) => number;
 const defineOwn = Object.defineProperty;
-const snapshotWriters = new WeakMap<EngineExports, (fd: number, address: number, length: number) => number>();
+const residents = new WeakMap<EngineExports, {
+  module: WebAssembly.Module;
+  snapshot(fd: number, address: number, length: number): number;
+}>();
 // A module's custom sections are immutable. Owners still bind separate
 // instances and slots, and old residents still use the ordinary read ABI.
 const scopedReaders = new WeakMap<WebAssembly.Module, boolean>();
@@ -117,7 +120,7 @@ export function residentExports(module: WebAssembly.Module, write: OutputSink): 
   }
   const e = new WebAssembly.Instance(module, {io:{write:snapshot}}).exports as EngineExports;
   memory = e.memory;
-  snapshotWriters.set(e, snapshot);
+  residents.set(e, {module,snapshot});
   return e;
 }
 // A custom clock can enter another reader synchronously during a grant.
@@ -159,7 +162,9 @@ export function attach(e: EngineExports, {realtimeMilliseconds = Date.now, priva
     catalogOwner?.release();
   }
   // Only the private direct-launch SDK opts into the typed borrowed write.
-  const snapshot = directSnapshot ? snapshotWriters.get(e) : undefined;
+  const resident = residents.get(e);
+  let local: ReturnType<typeof localModules> | undefined;
+  const snapshot = directSnapshot ? resident?.snapshot : undefined;
   const copiedRun = snapshot && e.sods_run_snapshot;
   const clock = new WebAssembly.Instance(clockBridge(), { host: { snapshot: snapshot ?? (() => {
     throw new Error("raw output has no SDK snapshot receiver");
@@ -241,11 +246,23 @@ export function attach(e: EngineExports, {realtimeMilliseconds = Date.now, priva
     reply.accepted?.();return true;
   }
   function submitPendingModule(receipt: Bytes | undefined) {
-    // This synchronous scope ends after native compile has taken its snapshot.
-    // No completion callback captures or reads the borrowed view.
+    // A directory stages its own copy before any suspension. A miss
+    // submits the original view to the native compiler in this turn.
     const bytes=new Uint8Array(memory.buffer,e.sods_loop_pointer()>>>0,e.sods_loop_length()>>>0);
-    const produce=(source: Bytes)=>WebAssembly.compile(source).then(module=>{compilations++;onCompiled?.();return module;});
-    if(!receipt?.length)return produce(bytes).then(module=>({module,id:0}));
+    // One bounded private region can be compiled in the caller's turn.
+    // Keep a promise boundary before callbacks and binding in either case.
+    const privateRegion = !learning && bytes.length <= 64 * 1024;
+    const produce = async (source: Bytes) => {
+      const module = await (privateRegion ? new WebAssembly.Module(source) : WebAssembly.compile(source));
+      compilations++;
+      onCompiled?.();
+      return module;
+    };
+    if (!receipt?.length) {
+      const cache = privateRegion && resident ? (local ??= localModules(resident.module)) : undefined;
+      const pending = cache ? cache(bytes, produce) : produce(bytes);
+      return pending.then(module => ({module, id: 0}));
+    }
     const entry=producerOnly ? undefined : Number(e.sods_catalog_entry());
     return learning!.compile(receipt,bytes,produce,entry,templates);
   }
@@ -270,6 +287,7 @@ export function attach(e: EngineExports, {realtimeMilliseconds = Date.now, priva
           if(retained && e.sods_retain_preparation?.(request,retained)!==1)learning!.refused();
           const scoped=e.sods_region_scoped_read && hasScopedRead(compiled);
           const region=new WebAssembly.Instance(compiled,{engine:{memory,
+            table:e.__indirect_function_table, target:e.sods_region_target!,
             read:scoped?e.sods_region_scoped_read!:e.sods_region_read,stack:e.sods_region_stack,effect:e.sods_region_effect!}});
           check?.();
           const slot=freeSlots.length?freeSlots.pop()!:e.__indirect_function_table.grow(1);
@@ -383,7 +401,7 @@ export function attach(e: EngineExports, {realtimeMilliseconds = Date.now, priva
       words.forEach((v,i)=>view.setBigUint64(i*8,v,true));input(data);
       if(e.sods_mapped_enter(e.sods_owner())!==1)throw new RangeError('mapped context is outside the admitted address profile');
     },
-    discard() {releaseLearning();e.sods_discard();for(const slot of [...ownedSlots])release(slot);},
+    discard() {local=undefined;releaseLearning();e.sods_discard();for(const slot of [...ownedSlots])release(slot);},
     linkedEntries() {
       const enable = e.sods_linked_entries;
       // An admitted older compiler has the ordinary entry generator only.
@@ -459,6 +477,7 @@ export function attach(e: EngineExports, {realtimeMilliseconds = Date.now, priva
       const process = processInput(argv, env, random);
       // Allocation refusal leaves the previous owner and its functions intact.
       input(bytes);
+      local=undefined;
       const accepted = e.sods_load(); // Discards the old Rust owner, even on refusal.
       for (const slot of ownedSlots) release(slot);
       if (accepted !== 1) throw new Error("unsupported ELF image");

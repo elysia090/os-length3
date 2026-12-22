@@ -1,5 +1,4 @@
-//! Compile a witnessed lap once. A grant asks for complete silent laps,
-//! then the CPU executes the last flag producers and the real departure.
+//! A grant names one paid prefix, including a final partial run or exit.
 use super::{
     CutRefusal,
     observation::{Event, Grant, Window},
@@ -42,7 +41,14 @@ pub(crate) struct Lap {
     end: usize,
     omit: std::ops::Range<usize>,
     pub(crate) length: u32,
-    model: RefCell<Option<Model>>,
+    model: RefCell<Option<Binding>>,
+}
+
+// Rejected shapes depend on the same read-only words as accepted ones.
+// A changing induction variable must not trigger another proof attempt.
+struct Binding {
+    constants: Vec<(usize, u64)>,
+    model: Option<Model>,
 }
 
 impl Lap {
@@ -71,15 +77,19 @@ impl Lap {
                     .collect::<Vec<_>>();
                 &projected
             };
-            self.model.replace(Model::build(path, self.length, state));
+            let symbols = Symbols::new(path, state);
+            let inputs = path.iter().fold(0, |mask, s| mask | s.effect.registers()) & !symbols.written;
+            let constants = (0..16).filter(|i| inputs & (1 << i) != 0)
+                .map(|i| (i, state[i])).collect();
+            let model = Model::build(path, self.length, state, symbols);
+            self.model.replace(Some(Binding { constants, model }));
         }
-        self.model.borrow()
+        Ref::map(self.model.borrow(), |slot| &slot.as_ref().unwrap().model)
     }
 }
 
 pub(crate) struct Model {
     length: u32,
-    constants: Vec<(usize, u64)>,
     independent: Vec<Independent>,
     // The earliest straight prefix that replaces every flag written
     // by a lap. Publishing that prefix needs no preceding flag replay.
@@ -87,6 +97,7 @@ pub(crate) struct Model {
     offer: RefCell<Option<Offer>>,
     orbit: Orbit,
     discount: Option<Discount>,
+    outputs: Option<Box<paid_weights::Outputs>>,
 }
 
 impl Polynomial {
@@ -109,6 +120,62 @@ impl Polynomial {
             }
         }
         Some(Self::new(steps, laps))
+    }
+
+    /// The binding already owns these decoded starts. Walk the long arm
+    /// in guest order, irrespective of the emitter's label order. A join
+    /// must land on this same tape. No missing arm can confer authority.
+    pub(crate) fn from_return(plan: &crate::region::Plan, tail: usize) -> Option<Self> {
+        use crate::region::Target::Inside;
+        let branch = plan.operations.get(tail)?;
+        let Inside(mut at) = branch.taken else { return None };
+        let head = plan.operations.get(at as usize)?.pc;
+        if head >= branch.pc { return None; }
+        let mut pc = head;
+        let mut steps = Vec::new();
+        loop {
+            let op = plan.operations.get(at as usize)?;
+            if op.pc != pc || pc > branch.pc || op.rule.length == 0 { return None; }
+            let length = op.rule.length;
+            let effect = normalize(op.rule.instruction)?;
+            let ordinal = steps.len() as u32;
+            steps.push(Step { ordinal, count: 1, pc, length, effect, live: 0 });
+            pc = pc.checked_add(u64::from(length))?;
+            if at as usize == tail {
+                if steps.last()?.destination()? != head { return None; }
+                break;
+            }
+            let edge = match effect {
+                RegisterEffect::Branch { cc: Some(_), .. } => {
+                    let dest = steps.last()?.destination()?;
+                    let Inside(j) = op.taken else { return None };
+                    if dest < pc || dest > branch.pc || plan.operations.get(j as usize)?.pc != dest {
+                        return None;
+                    }
+                    op.fallthrough
+                }
+                RegisterEffect::Branch { .. } | RegisterEffect::Jump(_) => return None,
+                _ => op.taken,
+            };
+            let Inside(j) = edge else { return None };
+            at = j;
+        }
+        Some(Self::ordinary(steps, true))
+    }
+
+    pub(crate) fn operands(&self) -> u16 {
+        self.steps.iter().fold(0, |mask, s| mask | s.effect.registers())
+    }
+
+    /// A generated return must publish the actual last instruction as well
+    /// as the next one. The last funded lap supplies both endpoints.
+    pub(crate) fn prefix(&self, cpu: &mut Cpu, budget: u32) -> Option<(u32, u64)> {
+        let binding = self.laps[0].model(&self.steps, &cpu.registers);
+        let model = binding.as_ref()?;
+        model.outputs.as_ref()?;
+        // Never pre-walk a disputed interval before executing its body.
+        let (paid, _, last) = model.skip(&self.steps, cpu, budget, false).ok()?;
+        Some((paid, last?))
     }
 
     pub(crate) fn ordinary(steps: Vec<Step>, cyclic: bool) -> Self {
@@ -178,7 +245,7 @@ impl Model {
         let x = self.orbit.pack(&cpu.registers, &mut inputs);
         let price = paid_weights::Price::new(self.length, limit, self.discount.as_ref(), &self.orbit, x);
         let Ok(Some(span)) = self.interval(x, &price, limit, false) else { return 0 };
-        if span.laps < 2 {
+        if span.laps < 2 && self.discount.is_none() {
             return 0;
         }
         self.offer.replace(Some(Offer { registers: cpu.registers, span }));
@@ -192,6 +259,7 @@ impl Model {
 struct Interval {
     laps: u64,
     units: u32,
+    observed: bool,
 }
 
 /// The scheduler may ask for the length before it commits a grant.
@@ -203,17 +271,18 @@ struct Offer {
 }
 
 impl Model {
-    fn build(steps: &[Step], length: u32, state: &[u64; 16]) -> Option<Self> {
+    fn build(steps: &[Step], length: u32, state: &[u64; 16], mut symbols: Symbols) -> Option<Self> {
         let head = steps.first()?.pc;
         let end = steps.last()?.end();
-        let mut symbols = Symbols::new(steps, state);
         let independent = Independent::collect(steps, symbols.written, symbols.projected)?;
+        let mut outputs = Box::<paid_weights::Outputs>::default();
         let mut flags_after = u32::MAX;
         let mut straight = independent.is_empty();
         let mut claims = Vec::new();
         let mut contiguous = true;
         for (i, step) in steps.iter().enumerate() {
             symbols.apply(step, &mut claims)?;
+            outputs.record(i, step, &symbols, state);
             straight &= claims.is_empty()
                 && !matches!(step.effect, RegisterEffect::Branch { .. } | RegisterEffect::Jump(_));
             if straight && symbols.killed_flags == crate::cpu::ARITHMETIC {
@@ -246,10 +315,6 @@ impl Model {
                 return None;
             }
         }
-        let constants = (0..16)
-            .filter(|&i| (symbols.read & !symbols.written) & (1 << i) != 0)
-            .map(|i| (i, state[i]))
-            .collect();
         symbols.restore_constants();
         let mut orbit = Orbit::project(&symbols.forms, symbols.narrow, symbols.output_masks()?, &claims)?;
         let discount = if contiguous && independent.is_empty() && symbols.projected == 0 {
@@ -257,7 +322,8 @@ impl Model {
         } else {
             None
         };
-        Some(Self { length, constants, orbit, discount, independent, flags_after, offer: RefCell::new(None) })
+        let outputs = contiguous.then_some(outputs);
+        Some(Self { length, orbit, discount, outputs, independent, flags_after, offer: RefCell::new(None) })
     }
 
     pub(crate) fn join(&self, at: u32, pc: u64) -> Option<u32> {
@@ -273,41 +339,77 @@ impl Model {
         walk: bool,
     ) -> Result<Option<Interval>, CutRefusal> {
         let funded = price.complete(budget);
-        if funded == 0 {
-            return Ok(Some(Interval { laps: 0, units: 0 }));
-        }
-        let grant = Grant { length: self.length, start: 0, budget: funded * u64::from(self.length) };
+        let residue = u64::from(budget) - price.paid(funded);
+        // A verified join leaves only the terminal guard. A strict
+        // residue cannot reach it, even on the short arm.
+        let grant = Grant { length: self.length, start: 0, budget: funded * u64::from(self.length) + residue };
         let orbit::Search::Known(first) = self.orbit.search(x, grant, walk)? else {
             return Ok(None);
         };
-        let laps = first.map_or(funded, |e| e.lap);
-        // Inside a weighted lap, the next join determines its partial
-        // price. Offer only the complete funded laps in that case.
-        let tail = first.filter(|_| self.discount.is_none()).map_or(0, |e| e.position + 1);
-        let units = price.paid(laps) as u32 + tail;
-        Ok(Some(Interval { laps, units }))
+        let Some(e) = first else { return Ok(Some(Interval { laps: funded, units: budget, observed: false })); };
+        let units = if self.discount.is_some() {
+            debug_assert_eq!(e.position + 1, self.length);
+            price.paid(e.lap + 1)
+        } else {
+            price.paid(e.lap) + u64::from(e.position) + 1
+        };
+        debug_assert!(units <= u64::from(budget));
+        Ok(Some(Interval { laps: e.lap, units: units as u32, observed: true }))
     }
 
-    /// Both an exact cut and the largest available interval use this
-    /// projection. A short grant never asks for an unfunded linear walk.
-    pub(crate) fn skip(&self, cpu: &mut Cpu, budget: u32) -> Result<u32, CutRefusal> {
+    /// Return a paid prefix and whether it followed a return to the head.
+    pub(crate) fn skip(
+        &self, steps: &[Step], cpu: &mut Cpu, budget: u32, walk: bool,
+    ) -> Result<(u32, bool, Option<u64>), CutRefusal> {
         let mut buffer = self.orbit.inputs.borrow_mut();
         let x = self.orbit.pack(&cpu.registers, &mut buffer);
         let price = paid_weights::Price::new(self.length, budget, self.discount.as_ref(), &self.orbit, x);
-        let mut rank = if let Some(quote) = self.offer.borrow_mut().take()
+        let span = if let Some(quote) = self.offer.borrow_mut().take()
             && quote.span.units == budget
             && quote.registers == cpu.registers
         {
-            quote.span.laps
+            quote.span
         } else {
-            self.interval(x, &price, budget, true)?.ok_or(CutRefusal::Meaning)?.laps
+            self.interval(x, &price, budget, walk)?.ok_or(CutRefusal::Meaning)?
         };
+        let mut rank = span.laps;
+        if let Some(long) = &self.outputs {
+            let complete = price.paid(rank);
+            let tail = span.units - complete as u32;
+            // An early unproved departure belongs to the ordinary tape.
+            // A verified join has no such interior observation.
+            let close = self.discount.is_some() || !span.observed || tail == self.length;
+            if rank == 0 && !close { return Ok((0, false, None)); }
+            let mut last = None;
+            let finish = |cpu: &mut Cpu, k: u64, n: u32| {
+                if let Some(a) = &self.discount && n > a.fork + 1 && price.takes_join(k) {
+                    a.outputs.finish(steps, cpu, n + a.join - a.fork - 1)
+                } else {
+                    long.finish(steps, cpu, n)
+                }
+            };
+            if rank > 0 {
+                let k = rank - 1;
+                cpu.registers = self.orbit.advance(&cpu.registers, x, k);
+                if k > 0 {
+                    for part in &self.independent { part.advance(cpu, k as u32); }
+                }
+                if let Some(a) = &self.discount {
+                    let short = price.short(k);
+                    for (word, d) in cpu.registers.iter_mut().zip(a.delta) {
+                        *word = word.wrapping_add(short.wrapping_mul(d));
+                    }
+                }
+                last = Some(finish(cpu, k, (complete - price.paid(k)) as u32));
+                debug_assert_eq!(cpu.pc, steps[0].pc);
+            }
+            if close && tail > 0 { last = Some(finish(cpu, rank, tail)); }
+            return Ok((if close { span.units } else { complete as u32 }, rank != 0, last));
+        }
         if u64::from(budget) - price.paid(rank) < u64::from(self.flags_after) {
             rank = rank.saturating_sub(1);
         }
-        if rank == 0 {
-            return Ok(0);
-        }
+        if rank == 0 { return Ok((0, false, None)); }
         let paid = price.paid(rank);
         if paid == 0 || paid > u64::from(budget) {
             return Err(CutRefusal::Meaning);
@@ -316,13 +418,7 @@ impl Model {
         for part in &self.independent {
             part.advance(cpu, rank as u32);
         }
-        if let Some(arm) = &self.discount {
-            let n = price.short(rank);
-            for (word, d) in cpu.registers.iter_mut().zip(arm.delta) {
-                *word = word.wrapping_add(n.wrapping_mul(d));
-            }
-        }
-        Ok(paid as u32)
+        Ok((paid as u32, true, None))
     }
 }
 

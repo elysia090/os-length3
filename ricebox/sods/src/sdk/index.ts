@@ -1,11 +1,11 @@
-import type {DirectoryExports, EngineExports} from './abi.ts';
+import type {EngineExports} from './abi.ts';
 import type {Bytes, CompilerInput, OutputSink, RunOptions, SourceOptions} from './contracts.ts';
 import type {DirectoryFactory, PreparationCache, PreparationProfile} from './learning.ts';
-import {attach, instantiate, residentExports} from './engine.ts';
+import {attach, instantiate, residentExports, STOP} from './engine.ts';
 import {recordCompilation} from './work.ts';
 import {observeOutput, runProcess} from './launch.ts';
 import {programImage, imageState, type EntryWork, type ProgramImage, type ProgramOrigin} from './image.ts';
-import {learningCache, preparationProfile} from './learning.ts';
+import {directoryFactory, learningCache, preparationProfile} from './learning.ts';
 import {captureInputs, namespaceInput} from './input.ts';
 
 export type {CompilerInput, InputFile, OutputSink, RunOptions, SourceOptions} from './contracts.ts';
@@ -261,26 +261,6 @@ function directLearning(e: EngineExports, makeDirectory: DirectoryFactory, profi
   };
 }
 
-const directoryModules=new WeakMap<WebAssembly.Module, WebAssembly.Module>();
-function directoryFactory(module: WebAssembly.Module): DirectoryFactory{
-  // A reader disappears with its owner. The only Image-wide mutable Rust
-  // instance is an import-free metadata map, not a spare guest CPU or RAM.
-  let directoryModule: WebAssembly.Module | undefined;
-  function makeDirectory(){
-    if(!directoryModule){
-      directoryModule=directoryModules.get(module);
-      if(!directoryModule){
-        const sections=WebAssembly.Module.customSections(module,'sods.directory');
-        if(sections.length!==1)throw Error('compiler needs one directory index');
-        directoryModule=new WebAssembly.Module(sections[0]);
-        directoryModules.set(module,directoryModule);
-      }
-    }
-    return new WebAssembly.Instance(directoryModule).exports as DirectoryExports;
-  }
-  return makeDirectory;
-}
-
 // Invoke intrinsic accessors, not caller-defined buffer/subarray hooks. The
 // ArrayBuffer accessor rejects SharedArrayBuffer even from another realm.
 const typed: object=Object.getPrototypeOf(Uint8Array.prototype);
@@ -341,37 +321,130 @@ function compileResident(input: CompilerInput): WebAssembly.Module | Promise<Web
 export interface LinuxBoot {
   image: Bytes;
   initrd?: Bytes;
+  /** Merged EROFS metadata followed by its ordered, immutable data layers. */
+  rootfs?: Bytes | readonly Bytes[];
+  /** Optional work bound for reaching the rootfs request barrier. */
+  bootUnits?: bigint;
+  /** Batch uses fixed E820 reservations. Other images follow usable RAM. */
+  memoryImage?: {bytes: Bytes; type: 'reserved' | 'pmem' | 'batch'};
+  /** Fresh 32-byte bootloader entropy for Linux SETUP_RNG_SEED. */
+  rngSeed?: Bytes;
   commandLine?: string;
   ramBytes?: number;
 }
 
-/** Prepare Linux's protected entry. No instruction is funded by loading. */
+/** A rootfs runs to the single request barrier. Raw boots stop at the kernel entry. */
 export async function startMachine(compiler: CompilerInput, options: LinuxBoot) {
-  const {image, initrd, commandLine = '', ramBytes = 512 * 1024 * 1024} = options;
+  const {image, initrd, rootfs, memoryImage, rngSeed} = options;
+  const batch = rootfs !== undefined || memoryImage?.type === 'batch';
+  if (rootfs !== undefined && (initrd !== undefined || memoryImage !== undefined))
+    throw new TypeError('rootfs already supplies the boot image');
+  const ramBytes = options.ramBytes ?? (batch ? 32 : 512) * 1024 * 1024;
+  const commandLine = options.commandLine ?? (batch
+    ? 'root=sods rootfstype=erofs_ram ro init=/init nokaslr quiet lpj=3054546 random.trust_bootloader=on panic=-1'
+    : '');
   if (!Number.isSafeInteger(ramBytes) || ramBytes < 2097152 ||
       ramBytes > 1073741824 || ramBytes % 4096) throw new RangeError('physical RAM size');
   if (typeof commandLine !== 'string' || commandLine.includes('\0')) throw new RangeError('invalid command line');
   const kernel = ownedBytes(image);
   const disk = initrd === undefined ? new Uint8Array() : ownedBytes(initrd);
   const cmd = new TextEncoder().encode(commandLine);
-  const length = kernel.length + disk.length + cmd.length;
-  if (length > 64 * 1024 * 1024) throw new RangeError('boot input capacity');
+  const parts = rootfs === undefined ? (memoryImage ? [ownedBytes(memoryImage.bytes)] : [])
+    : (Array.isArray(rootfs) ? rootfs : [rootfs]).map(ownedBytes);
+  const type = rootfs === undefined ? memoryImage?.type : 'batch';
+  const kind = type === 'reserved' ? 2 : type === 'pmem' ? 12 : type === 'batch' ? 3 : 0;
+  const extraSize = parts.reduce((n, part) => n + part.length, 0);
+  if ((extraSize && !kind) || parts.some(part => part.length % 4096) || (batch && !extraSize)
+      || ramBytes + extraSize > 1073741824) throw new RangeError('invalid physical image');
+  const seed = rngSeed === undefined ? (batch ? globalThis.crypto.getRandomValues(new Uint8Array(32))
+    : new Uint8Array()) : ownedBytes(rngSeed);
+  if (seed.length && seed.length !== 32) throw new RangeError('Linux boot seed size');
+  const length = kernel.length + disk.length + extraSize + seed.length + cmd.length;
+  if (length > 128 * 1024 * 1024) throw new RangeError('boot input capacity');
   // Capture bytes before the first asynchronous boundary.
   const bytes = new Uint8Array(length);
-  bytes.set(kernel);
-  bytes.set(disk, kernel.length);
-  bytes.set(cmd, kernel.length + disk.length);
-  const kernelSize = kernel.length, diskSize = disk.length;
+  let at = 0;
+  for (const part of [kernel, disk, ...parts, seed, cmd]) {
+    bytes.set(part, at);
+    at += part.length;
+  }
+  const kernelSize = kernel.length, diskSize = disk.length, seedSize = seed.length;
   const module = await compileResident(compiler);
   const e = residentExports(module, () => { throw new Error('unexpected process write from guest CPU'); });
   if (!e.sods_linux || !e.sods_mode || !e.sods_physical || !e.sods_instruction_byte ||
       !e.sods_transmit || !e.sods_receive) throw new TypeError('machine ABI unavailable');
+  if ((extraSize || seedSize) && !e.sods_linux_boot) throw new TypeError('extended boot ABI unavailable');
   transfer(e, bytes);
-  if (e.sods_linux(kernelSize, diskSize, ramBytes) !== 1) throw new RangeError('invalid Linux boot layout');
+  const loaded = e.sods_linux_boot
+    ? e.sods_linux_boot(kernelSize, diskSize, ramBytes, extraSize, kind, seedSize)
+    : e.sods_linux(kernelSize, diskSize, ramBytes);
+  if (loaded !== 1) throw new RangeError('invalid Linux boot layout');
+  if (batch && (!e.sods_batch || !e.sods_batch_ready || !e.sods_batch_output || !e.sods_abandon_batch))
+    throw new TypeError('batch ABI unavailable');
   const cpu = attach(e, {});
+  function submitBatch(argv: readonly string[], input: Uint8Array = new Uint8Array()) {
+    if (type !== 'batch' || !e.sods_batch) throw new TypeError('batch boot required');
+    if (!argv.length || !argv[0] || argv.length > 256 || argv.some(a => typeof a !== 'string' || a.includes('\0')))
+      throw new RangeError('invalid argv');
+    if (kindOf.call(input) !== 'Uint8Array') throw new TypeError('expected bytes');
+    const args = new TextEncoder().encode(argv.join('\0') + '\0');
+    if (args.length > 3840 || input.length > 4096) throw new RangeError('batch capacity');
+    const request = new Uint8Array(32 + args.length + input.length);
+    globalThis.crypto.getRandomValues(request.subarray(0, 32));
+    request.set(args, 32);
+    request.set(input, 32 + args.length);
+    transfer(e, request);
+    const pages = e.sods_batch(args.length);
+    if (pages < 0) throw new Error('not at a batch boundary');
+    return pages;
+  }
+  async function untilHalt(limit?: bigint) {
+    const end = limit === undefined ? undefined : cpu.work().units + limit;
+    for (;;) {
+      const remaining = end === undefined ? 2_000_000n : end - cpu.work().units;
+      if (remaining <= 0n) throw new RangeError('batch work limit');
+      const stop = cpu.run(remaining >= 2_000_000n ? 2_000_000 : Number(remaining));
+      if (stop.code === STOP.halt) return;
+      if (stop.code === STOP.compile) await cpu.compilePending();
+      else if (stop.code !== STOP.budget) throw new Error(`Linux stopped (${stop.code}) at 0x${stop.pc.toString(16)}`);
+    }
+  }
+  let executing = false;
+  /** Replay the prepared Linux image with fresh inputs and entropy. The optional
+   * work limit covers this request, including repeated instruction elements. */
+  async function runBatch(argv: readonly string[], input: Uint8Array = new Uint8Array(), maxUnits?: bigint) {
+    if (!batch || !e.sods_batch_output) throw new TypeError('batch boot required');
+    if (executing) throw new Error('a batch is already running');
+    if (maxUnits !== undefined && (typeof maxUnits !== 'bigint' || maxUnits <= 0n))
+      throw new RangeError('batch work limit');
+    executing = true;
+    let submitted = false;
+    try {
+      const restoredPages = submitBatch(argv, input);
+      submitted = true;
+      await untilHalt(maxUnits);
+      const p = e.sods_batch_output() >>> 0;
+      if (!p) throw new Error('invalid or truncated batch result');
+      const view = new DataView(e.memory.buffer, p, 5);
+      const n = view.getUint16(1, true), m = view.getUint16(3, true);
+      if (n > 4096 || m > 4096) throw new RangeError('batch result length');
+      const data = new Uint8Array(e.memory.buffer, p + 5, n + m);
+      return {exit: view.getUint8(0), stdout: data.slice(0,n), stderr: data.slice(n), restoredPages};
+    } catch (err) {
+      if (submitted) e.sods_abandon_batch!();
+      throw err;
+    } finally { executing = false; }
+  }
+  // The rootfs API pays for Linux startup only once. The low-level boot
+  // contract remains unfunded, including explicit E820 images.
+  if (rootfs !== undefined) {
+    await untilHalt(options.bootUnits);
+    if (!e.sods_batch_ready!()) throw new Error('Linux halted before the batch barrier');
+  }
   return Object.freeze({
     context: cpu.context, work: cpu.work, run: cpu.run, compilePending: cpu.compilePending,
     discard: cpu.discard, mode: e.sods_mode,
+    submitBatch, runBatch, resources: cpu.resources,
     /** Drain one byte from COM1. An empty queue has no byte. */
     transmit() {
       const byte = e.sods_transmit!();
@@ -393,7 +466,9 @@ export async function startMachine(compiler: CompilerInput, options: LinuxBoot) 
       return Uint8Array.from(bytes);
     },
     physical8(address: bigint) {
-      if (typeof address !== 'bigint' || address < 0n || address >= BigInt(ramBytes))
+      if (typeof address !== 'bigint' || address < 0n || (address >= BigInt(type === 'batch' ? ramBytes : ramBytes + extraSize)
+          && !(type === 'batch' && ((address >= 0x40000000n && address < 0x40000000n + BigInt(extraSize))
+            || (address >= 0x80000000n && address < 0x80004000n)))))
         throw new RangeError('physical address');
       const value = e.sods_physical!(address);
       if (value < 0) throw new RangeError('physical RAM unavailable');

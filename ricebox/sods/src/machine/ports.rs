@@ -8,7 +8,7 @@ use std::collections::VecDeque;
 
 const COM1: u16 = 0x3f8;
 
-#[derive(Default)]
+#[derive(Default, Clone)]
 pub(super) struct Ports {
     pic: [super::pic::Pic; 2],
     serial_irq: bool,
@@ -19,7 +19,7 @@ pub(super) struct Ports {
     serial: Uart,
 }
 
-#[derive(Default)]
+#[derive(Default, Clone)]
 struct Uart {
     divisor: [u8; 2],
     enable: u8,

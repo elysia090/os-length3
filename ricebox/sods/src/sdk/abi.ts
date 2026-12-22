@@ -43,6 +43,11 @@ interface ResidentBindings {
   sods_grant(): bigint;
   sods_load(): number;
   sods_linux?(kernel: number, initrd: number, ram: number): number;
+  sods_linux_boot?(kernel: number, initrd: number, ram: number, size: number, kind: number, seed: number): number;
+  sods_batch_ready?(): number;
+  sods_abandon_batch?(): void;
+  sods_batch?(argBytes: number): number;
+  sods_batch_output?(): number;
   sods_mode?(): number;
   sods_transmit?(): number;
   sods_receive?(byte: number): number;
@@ -83,6 +88,7 @@ interface ResidentBindings {
   sods_private_recipe_retention?(): number;
   sods_region_read(memory: number, address: bigint, length: number, out: number): number;
   sods_region_scoped_read?(memory: number, address: bigint, length: number, out: number): number;
+  sods_region_target?(frame: number, slot: number): number;
   sods_region_effect?(frame: number, index: number, a: bigint, b: bigint, flags: bigint): number;
   sods_region_stack(frame: number, first: bigint, second: bigint): number;
   sods_released_slot(): number;

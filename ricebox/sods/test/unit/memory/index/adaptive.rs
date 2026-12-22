@@ -57,3 +57,43 @@ fn compact_indices_keep_zero_distinct_from_absence_after_promotion() {
     assert_eq!(map.get(0), Some(u32::MAX - 1));
     assert!(!map.set(u32::MAX, 0));
 }
+
+#[test]
+fn sparse_leaves_share_storage_across_directories_without_aliasing() {
+    let mut image = RelImage::new(u32::MAX);
+    for i in 0..33u32 {
+        let k = (i << 22) | (i << 8);
+        assert!(image.set(k, i));
+        assert!(image.set(k + 255, !i));
+        assert!(image.set(k, i + 7));
+    }
+    assert_eq!(image.storage.len(), 3);
+    assert_eq!(image.used, 33);
+    for i in 0..33u32 {
+        let k = (i << 22) | (i << 8);
+        assert_eq!(image.get(k), Some(i + 7));
+        assert_eq!(image.get(k + 254), None);
+        assert_eq!(image.get(k + 255), Some(!i));
+        assert_eq!(image.get(k + 256), None);
+    }
+}
+
+#[test]
+fn a_recycled_window_reuses_storage_without_old_keys() {
+    let mut image = RelImage::new_adaptive(u32::MAX);
+    for i in 0..64 {
+        image.set(i << 18, i);
+    }
+    let size = image.storage.len();
+    image.recycle();
+    assert_eq!(image.allocated_pages(), 0);
+    for i in (0..64).rev() {
+        assert_eq!(image.get(i << 18), None);
+        image.set((i << 18) + 1, i);
+    }
+    assert_eq!(image.storage.len(), size);
+    for i in 0..64 {
+        assert_eq!(image.get(i << 18), None);
+        assert_eq!(image.get((i << 18) + 1), Some(i));
+    }
+}

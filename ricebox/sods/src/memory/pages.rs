@@ -7,18 +7,324 @@ use std::{cell::RefCell, rc::Rc};
 #[repr(C)]
 #[derive(Default)]
 pub(crate) struct Page {
-    pub(crate) data: Option<Box<[u8; PAGE]>>,
+    // Only generated code consumes the address. The span owns the bytes
+    // and never moves them. A zero address still defers to the owner.
+    #[cfg(target_arch = "wasm32")]
+    data: u32,
     // A byte of observed access classes per 8-byte page-table entry.
     // Allocated only on pages used for translation.
-    pub(crate) table: Option<Box<[u8; PAGE / 8]>>,
+    table: Option<Box<[u8; PAGE / 8]>>,
     pub(crate) code: bool,
+    clean: bool,
+    watched: u16,
     pub(crate) version: u32,
+    lines: u64,
+    // Candidate groups of write grants. A stale bit only costs a probe.
+    aliases: u64,
+}
+
+impl Page {
+    fn mask(offset: usize, n: usize) -> u64 {
+        debug_assert!(n > 0 && offset + n <= PAGE);
+        (u64::MAX << (offset / 64)) & (u64::MAX >> (63 - (offset + n - 1) / 64))
+    }
+
+    pub(crate) fn overlaps(&self, offset: usize, n: usize) -> bool {
+        self.code && self.lines & Self::mask(offset, n) != 0
+    }
+
+    pub(crate) fn invalidate_code(&mut self) {
+        self.code = false;
+        self.lines = 0;
+        self.version = self.version.wrapping_add(1);
+    }
+
+    // A page can be recycled as ordinary RAM. Keep the allocation and
+    // count nonempty masks, including when one PTE has several readers.
+    pub(crate) fn watch(&mut self, offset: usize, access: u8) {
+        let masks = self.table.get_or_insert_with(|| Box::new([0; PAGE / 8]));
+        let mask = &mut masks[offset / 8];
+        self.watched += u16::from(*mask == 0);
+        *mask |= access;
+    }
+
+    pub(crate) fn watches(&self) -> Option<&[u8; PAGE / 8]> {
+        if self.watched == 0 { None } else { self.table.as_deref() }
+    }
+
+    fn consume(&mut self, offset: usize, n: usize) -> u8 {
+        let Some(table) = &mut self.table else { return 0 };
+        let mut touched = 0;
+        for entry in &mut table[offset / 8..=(offset + n - 1) / 8] {
+            self.watched -= u16::from(*entry != 0);
+            touched |= std::mem::take(entry);
+        }
+        touched
+    }
+}
+
+// A first write commits sixteen consecutive guest frames. Pack these
+// banks in arrival order, so a distant write never fills a physical hole.
+// A published frame stays put. Grow by adding a new span, never by
+// reallocating a live one. Grow by 1/8 to bound unused capacity and
+// keep the number of allocations logarithmic in committed banks.
+const BANK: usize = 65536 / PAGE;
+type Frame = [u8; PAGE];
+
+#[derive(Clone, Copy)]
+struct Location {
+    span: usize,
+    start: usize,
+}
+
+// One candidate per virtual page residue and permission. Empty entries
+// have a page number that cannot select them, even at address zero.
+pub(crate) const STREAMS: usize = 256;
+pub(crate) const STRIDE: u32 = core::mem::size_of::<Grant>() as u32;
+pub(crate) const WORD_BIAS: u32 = core::mem::offset_of!(Grant, bias) as u32;
+pub(crate) const WORD_PAGES: u32 = core::mem::offset_of!(Grant, base) as u32;
+
+#[repr(C)]
+#[derive(Clone, Copy, PartialEq, Debug)]
+struct Grant {
+    base: u64,
+    bias: u32,
+    pfn: u32,
+}
+
+#[repr(C)]
+struct Grants {
+    read: [Grant; STREAMS],
+    write: [Grant; STREAMS],
+    // Bit i records that line i has been filled since its last revocation.
+    // Single-page invalidation may leave the bit set. It cannot hide a fill.
+    filled: [u64; 2],
+}
+
+pub(crate) const FILLED: u32 = core::mem::offset_of!(Grants, filled) as u32;
+pub(crate) const LINE: usize = STREAMS / u64::BITS as usize;
+const _: () = assert!(STREAMS == 64 * LINE && LINE.is_power_of_two() && READ == 1 && WRITE == 2);
+
+impl Grants {
+    const CLEAR: [Grant; STREAMS] = {
+        let mut bank = [Grant { base: 0, bias: 0, pfn: u32::MAX }; STREAMS];
+        bank[0].base = PAGE as u64;
+        bank
+    };
+    const EMPTY: Self = Self { read: Self::CLEAR, write: Self::CLEAR, filled: [0; 2] };
+
+    fn clear(bank: &mut [Grant; STREAMS], filled: &mut u64) {
+        let mut bits = std::mem::take(filled);
+        while bits != 0 {
+            let start = bits.trailing_zeros() as usize * LINE;
+            bits &= bits - 1;
+            bank[start..start + LINE].copy_from_slice(&Self::CLEAR[start..start + LINE]);
+        }
+    }
+
+    fn revoke(&mut self) {
+        Self::clear(&mut self.read, &mut self.filled[0]);
+        self.revoke_writes();
+    }
+
+    fn revoke_writes(&mut self) {
+        Self::clear(&mut self.write, &mut self.filled[1]);
+    }
+
+    fn protect(&mut self, pfn: usize, page: &mut Page) {
+        let mut bits = std::mem::take(&mut page.aliases) & self.filled[1];
+        while bits != 0 {
+            let start = bits.trailing_zeros() as usize * LINE;
+            bits &= bits - 1;
+            for i in start..start + LINE {
+                if self.write[i].pfn == pfn as u32 { self.write[i] = Self::CLEAR[i]; }
+            }
+        }
+    }
+
+    fn revoke_page(&mut self, va: u64) {
+        let base = va & !(PAGE as u64 - 1);
+        let i = (base as usize / PAGE) & (STREAMS - 1);
+        for grant in [&mut self.read[i], &mut self.write[i]] {
+            if grant.base == base { *grant = Self::CLEAR[i]; }
+        }
+    }
+}
+
+pub(crate) struct Pages {
+    grants: Grants,
+    pub(crate) state: Vec<Page>,
+    banks: Vec<Option<Location>>,
+    spans: Vec<Vec<Frame>>,
+    committed: usize,
+    // Reuse the high-water mark across requests. Only the dirty prefix
+    // contains live undo records and each PFN occurs there at most once.
+    undo: Vec<(usize, Box<[u8]>)>,
+    dirty: usize,
+}
+
+impl Pages {
+    fn new(n: usize) -> Self {
+        Self {
+            grants: Grants::EMPTY,
+            state: (0..n).map(|_| Page::default()).collect(),
+            banks: vec![None; n.div_ceil(BANK)],
+            spans: Vec::new(),
+            committed: 0,
+            undo: Vec::new(),
+            dirty: 0,
+        }
+    }
+
+    #[inline]
+    fn location(&self, i: usize) -> Option<(usize, usize)> {
+        let at = self.banks[i / BANK]?;
+        Some((at.span, at.start + i % BANK))
+    }
+
+    #[inline]
+    pub(crate) fn data(&self, i: usize) -> &[u8] {
+        let Some((span, at)) = self.location(i) else { return &[0; PAGE]; };
+        &self.spans[span][at]
+    }
+
+    pub(crate) fn table(&mut self, i: usize) -> Option<(&mut Page, &mut Frame)> {
+        let page = self.state.get_mut(i)?;
+        let loc = self.banks[i / BANK]?;
+        if page.watched == 0 { self.grants.protect(i, page); }
+        Some((page, &mut self.spans[loc.span][loc.start + i % BANK]))
+    }
+
+    pub(crate) fn mark_code(&mut self, i: usize, offset: usize, n: usize) -> u32 {
+        let page = &mut self.state[i];
+        if !page.code {
+            self.grants.protect(i, page);
+            page.code = true;
+        }
+        page.lines |= Page::mask(offset, n);
+        page.version
+    }
+
+    // The only paths to mutable backing are a scalar/host store, a transfer
+    // and an A/D update. Wasm may grant a store only after this first write.
+    fn prepare_write(&mut self, i: usize) {
+        if self.state[i].clean {
+            if self.dirty == self.undo.len() {
+                self.undo.push((i, self.data(i).into()));
+            } else {
+                let loc = self.location(i);
+                let slot = &mut self.undo[self.dirty];
+                slot.0 = i;
+                match loc {
+                    Some((span, at)) => slot.1.copy_from_slice(&self.spans[span][at]),
+                    None => slot.1.fill(0),
+                }
+            }
+            self.dirty += 1;
+            self.state[i].clean = false;
+        }
+    }
+
+    pub(crate) fn accessed(&mut self, i: usize, offset: usize, mask: u8, clock: &ExecutionClock) {
+        self.writable(i)[offset] |= mask;
+        if self.state[i].overlaps(offset, 1) {
+            self.grants.revoke();
+            self.state[i].invalidate_code();
+            clock.advance();
+        }
+    }
+
+    pub(crate) fn checkpoint(&mut self) {
+        self.grants.revoke_writes();
+        for page in &mut self.state { page.clean = true; }
+    }
+
+    pub(crate) fn rollback(&mut self) -> usize {
+        self.grants.revoke();
+        let count = std::mem::take(&mut self.dirty);
+        for &(i, ref bytes) in &self.undo[..count] {
+            let (bank, at) = self.location(i).unwrap();
+            let frame = &mut self.spans[bank][at];
+            let page = &mut self.state[i];
+            if page.code && frame[..] != bytes[..] { page.invalidate_code(); }
+            // The restored address space has no live translations. A
+            // recycled page-table frame may now contain ordinary data.
+            if page.watched != 0 {
+                page.table.as_mut().unwrap().fill(0);
+                page.watched = 0;
+            }
+            frame.copy_from_slice(&bytes[..]);
+            page.clean = true;
+        }
+        count
+    }
+
+    #[cold]
+    fn allocate(&mut self, bank: usize) -> Location {
+        if self.spans.last().is_none_or(|s| s.capacity() - s.len() < BANK) {
+            let remaining = self.banks.len() - self.committed;
+            let banks = self.committed.div_ceil(8).max(1).min(remaining);
+            self.spans.push(Vec::with_capacity(banks * BANK));
+        }
+        self.committed += 1;
+        let span = self.spans.len() - 1;
+        let frames = &mut self.spans[span];
+        let start = frames.len();
+        // SAFETY: the bank is wholly in spare capacity, every byte of a
+        // Frame accepts zero, and no pointer is published before the fill.
+        // One contiguous fill leaves all earlier frame addresses stable.
+        let spare = &mut frames.spare_capacity_mut()[..BANK];
+        unsafe {
+            spare.as_mut_ptr().write_bytes(0, BANK);
+            frames.set_len(start + BANK);
+        }
+        #[cfg(target_arch = "wasm32")]
+        for (page, frame) in self.state[bank * BANK..].iter_mut().zip(&frames[start..]) {
+            page.data = frame.as_ptr() as u32;
+        }
+        let at = Location { span, start };
+        self.banks[bank] = Some(at);
+        at
+    }
+
+    #[inline]
+    fn destination(&mut self, i: usize) -> (usize, usize) {
+        self.prepare_write(i);
+        let bank = i / BANK;
+        let at = self.banks[bank].unwrap_or_else(|| self.allocate(bank));
+        (at.span, at.start + i % BANK)
+    }
+
+    #[inline]
+    fn writable(&mut self, i: usize) -> &mut Frame {
+        let (span, at) = self.destination(i);
+        &mut self.spans[span][at]
+    }
+
+    pub(crate) fn transfer(&mut self, request: super::Transfer, to: usize, src: Option<usize>) -> super::Progress {
+        let Some(from) = src.filter(|&i| i != to) else {
+            return request.write(self.writable(to), None);
+        };
+        let (a, dst) = self.destination(to);
+        let Some((b, other)) = self.location(from) else {
+            return request.write(&mut self.spans[a][dst], Some(&[0; PAGE]));
+        };
+        if a == b {
+            let [dst, src] = self.spans[a].get_disjoint_mut([dst, other]).unwrap();
+            request.write(dst, Some(src))
+        } else {
+            let [out, input] = self.spans.get_disjoint_mut([a, b]).unwrap();
+            request.write(&mut out[dst], Some(&input[other]))
+        }
+    }
 }
 
 // Cache only committed translations, including the full access class.
 // Translations depend on data and instruction walks. Execution rights
 // depend only on instruction walks and observed code bytes.
-pub(crate) const SLOTS: usize = 64;
+// Each committed bank covers 4 MiB of consecutive 4 KiB pages for
+// one access class. The two banks together occupy 48 KiB on wasm32.
+pub(crate) const SLOTS: usize = 1024;
 pub(crate) const SALT: usize = 13;
 #[repr(C)]
 #[derive(Clone, Copy, Default)]
@@ -29,6 +335,14 @@ struct Translation {
 }
 
 impl Translation {
+    #[inline]
+    fn key(va: u64, access: u8) -> (usize, u64) {
+        let slot = ((va >> 12) as usize ^ (access as usize * SALT)) & (SLOTS - 1);
+        // The low bits of a page base are free for the exact access class.
+        let tag = (va & !(PAGE as u64 - 1)) | u64::from(access);
+        (slot, tag)
+    }
+
     // A stride of SLOTS pages aliases in the primary table. Keep the
     // displaced entry under the next group of page-number bits.
     #[inline]
@@ -38,15 +352,28 @@ impl Translation {
     }
 }
 
+pub(crate) const LARGE_PAGE: usize = 2 << 20;
+pub(crate) const LARGE_SLOTS: usize = 64;
+
+impl Translation {
+    fn large(va: u64, access: u8) -> (usize, u64) {
+        let page = va >> LARGE_PAGE.ilog2();
+        let slot = (page as usize ^ (access as usize * SALT)) & (LARGE_SLOTS - 1);
+        (slot, (page << LARGE_PAGE.ilog2()) | u64::from(access))
+    }
+}
+
 pub(crate) trait PageWalk {
+    // The second result certifies a complete aligned 2 MiB translation.
+    // The data backing and the rights to store are still per 4 KiB frame.
     fn resolve(
         &self,
-        pages: &mut [Page],
+        pages: &mut Pages,
         clock: &ExecutionClock,
         va: u64,
         access: u8,
         commit: bool,
-    ) -> Result<usize, Fault>;
+    ) -> Result<(usize, bool), Fault>;
 }
 
 #[repr(C)]
@@ -54,7 +381,8 @@ pub(crate) struct Paged<W: ?Sized> {
     epoch: u64,
     translations: [Translation; SLOTS],
     displaced: [Translation; SLOTS],
-    pub(crate) pages: Vec<Page>,
+    large: [Translation; LARGE_SLOTS],
+    pub(crate) pages: Pages,
     pub(crate) code_epoch: ExecutionClock,
     pub(crate) control: W,
 }
@@ -66,24 +394,37 @@ pub struct WordPages(pub(crate) Rc<RefCell<Paged<dyn PageWalk>>>);
 
 // The generated lookup sees only committed translations and the current
 // backing/watch state. The Rc, page directory and individual pages cannot
-// move during a synchronous call. No pointer to page data crosses a helper.
+// move during a synchronous call. The page owner alone retains grants
+// and revokes them at the same points that change the underlying rights.
 #[cfg(target_arch = "wasm32")]
-#[derive(Default)]
 #[repr(C)]
 pub(crate) struct WordView {
     cache: u32,
     pages: u32,
     clock: u32,
+    grants: u32,
     expected: u64,
+}
+
+#[cfg(target_arch = "wasm32")]
+impl Default for WordView {
+    fn default() -> Self {
+        // A disabled view still permits an unconditional probe. Empty
+        // biases miss, and cache == 0 rejects every attempted refill.
+        static EMPTY: Grants = Grants::EMPTY;
+        Self { cache: 0, pages: 0, clock: 0, grants: core::ptr::addr_of!(EMPTY) as u32, expected: 0 }
+    }
 }
 
 #[cfg(target_arch = "wasm32")]
 impl WordPages {
     pub(super) fn view(&self, expected: u64) -> WordView {
-        let space = self.0.borrow();
+        let mut space = self.0.borrow_mut();
+        if space.code_epoch.get() != expected { return WordView::default(); }
         WordView {
+            grants: core::ptr::addr_of_mut!(space.pages.grants) as u32,
             cache: self.0.as_ptr() as *const () as u32,
-            pages: space.pages.as_ptr() as u32,
+            pages: space.pages.state.as_ptr() as u32,
             clock: space.code_epoch.0.as_ptr() as u32,
             expected,
         }
@@ -95,21 +436,29 @@ const _: () = {
     use core::mem::{offset_of, size_of};
     assert!(offset_of!(WordView, cache) == 0 && offset_of!(WordView, pages) == 4);
     assert!(offset_of!(WordView, clock) == 8 && offset_of!(WordView, expected) == 16);
+    assert!(offset_of!(WordView, grants) == 12);
+    assert!(FILLED as usize == 2 * STREAMS * STRIDE as usize);
+    assert!(STRIDE == 16 && STREAMS.is_power_of_two() && STREAMS > 1);
     assert!(PAGE == 4096 && SLOTS.is_power_of_two());
     assert!(offset_of!(Paged<()>, epoch) == 0 && offset_of!(Paged<()>, translations) == 8);
     assert!(size_of::<Translation>() == 24 && offset_of!(Translation, epoch) == 0);
     assert!(offset_of!(Translation, tag) == 8 && offset_of!(Translation, base) == 16);
-    assert!(size_of::<Page>() == 16 && offset_of!(Page, data) == 0);
+    assert!(LARGE_SLOTS.is_power_of_two() && LARGE_SLOTS <= 1 << (32 - LARGE_PAGE.ilog2()));
+    assert!(offset_of!(Paged<()>, large) == 8 + 2 * SLOTS * 24);
+    assert!(offset_of!(Page, clean) == 9 && offset_of!(Page, aliases) == 24);
+    assert!(size_of::<Page>() == 32 && offset_of!(Page, data) == 0);
     assert!(offset_of!(Page, table) == 4 && offset_of!(Page, code) == 8);
+    assert!(offset_of!(Page, watched) == 10);
 };
 
 impl<W: PageWalk> Paged<W> {
     pub(crate) fn new(bytes: usize, control: W) -> Self {
         Self {
-            pages: (0..bytes / PAGE).map(|_| Page::default()).collect(),
+            pages: Pages::new(bytes / PAGE),
             translations: [Translation::default(); SLOTS],
             displaced: [Translation::default(); SLOTS],
-            epoch: 1,
+            large: [Translation::default(); LARGE_SLOTS],
+            epoch: 2,
             code_epoch: ExecutionClock::new(),
             control,
         }
@@ -117,14 +466,40 @@ impl<W: PageWalk> Paged<W> {
 }
 
 impl<W: PageWalk + ?Sized> Paged<W> {
+    pub(crate) fn flush_translations(&mut self) {
+        self.pages.grants.revoke();
+        self.epoch += 2;
+    }
+
     pub fn invalidate(&mut self) {
-        self.epoch += 1;
+        self.flush_translations();
         self.code_epoch.advance();
     }
 
+    pub(crate) fn select_privilege(&mut self, user: bool) {
+        self.pages.grants.revoke();
+        self.epoch = (self.epoch & !1) | u64::from(user);
+        self.code_epoch.set_user(user);
+    }
+
+    // Writes to a watched page table already revoke every dependent
+    // slice. INVLPG also drops the covering receipt in each access bank.
+    pub(crate) fn invalidate_page(&mut self, va: u64) {
+        self.pages.grants.revoke_page(va);
+        for access in [READ, WRITE, EXECUTE] {
+            let (wide, key) = Translation::large(va, access);
+            if self.large[wide].tag == key { self.large[wide] = Translation::default(); }
+            let (slot, tag) = Translation::key(va, access);
+            for t in [&mut self.translations[slot], &mut self.displaced[Translation::alternate(tag)]] {
+                if t.tag == tag { *t = Translation::default(); }
+            }
+        }
+    }
+
     pub fn byte(&self, at: u64) -> Option<u8> {
-        let page = self.pages.get(usize::try_from(at / PAGE as u64).ok()?)?;
-        Some(page.data.as_ref().map_or(0, |p| p[at as usize % PAGE]))
+        let i = usize::try_from(at / PAGE as u64).ok()?;
+        self.pages.state.get(i)?;
+        Some(self.pages.data(i)[at as usize % PAGE])
     }
 
     pub fn put(&mut self, mut at: usize, mut data: &[u8]) {
@@ -145,11 +520,11 @@ impl<W: PageWalk + ?Sized> Paged<W> {
 
     #[inline]
     fn store(&mut self, at: usize, n: usize, put: impl FnOnce(&mut [u8])) {
-        let page = &mut self.pages[at / PAGE];
         let offset = at % PAGE;
-        let bytes = page.data.get_or_insert_with(|| Box::new([0; PAGE]));
+        let bytes = self.pages.writable(at / PAGE);
         put(&mut bytes[offset..offset + n]);
-        if !page.code && page.table.is_none() {
+        let page = &self.pages.state[at / PAGE];
+        if !page.code && page.watched == 0 {
             return;
         }
         self.changed(at, n);
@@ -157,33 +532,38 @@ impl<W: PageWalk + ?Sized> Paged<W> {
 
     #[inline(never)]
     pub(crate) fn changed(&mut self, at: usize, n: usize) {
-        let page = &mut self.pages[at / PAGE];
+        let page = &mut self.pages.state[at / PAGE];
         let offset = at % PAGE;
         // A write consumes only the watches it overlaps. Reusing a
         // former table as a data buffer cannot invalidate every store.
-        let mut touched = 0;
-        if let Some(table) = &mut page.table {
-            for entry in &mut table[offset / 8..=(offset + n - 1) / 8] {
-                touched |= std::mem::take(entry);
-            }
-        }
-        if touched != 0 {
-            self.epoch += 1;
-        }
-        if page.code || touched & EXECUTE != 0 {
+        let touched = page.consume(offset, n);
+        let changed_code = page.overlaps(offset, n);
+        if touched != 0 || changed_code { self.pages.grants.revoke(); }
+        if touched != 0 { self.epoch += 2; }
+        if changed_code || touched & EXECUTE != 0 {
             self.code_epoch.advance();
         }
-        if page.code {
-            page.code = false;
-            page.version = page.version.wrapping_add(1);
-        }
+        if changed_code { page.invalidate_code(); }
+    }
+
+    // No walk, watch consumption or code invalidation inside a granted loop.
+    pub(crate) fn plain_page(&self, va: u64, access: u8) -> Option<usize> {
+        let i = self.cached_page(va, access)?;
+        let p = &self.pages.state[i];
+        (p.watches().is_none() && (access != super::WRITE || !p.code)).then_some(i)
+    }
+
+    // Only committed entries have already installed accessed/dirty bits.
+    // A miss here never walks or publishes a speculative translation.
+    pub(crate) fn cached_page(&self, va: u64, access: u8) -> Option<usize> {
+        let (slot, tag) = Translation::key(va, access);
+        [self.translations[slot], self.displaced[Translation::alternate(tag)]]
+            .into_iter().find(|t| t.epoch == self.epoch && t.tag == tag).map(|t| t.base / PAGE)
     }
 
     #[inline]
     pub(crate) fn translate(&mut self, va: u64, access: u8, commit: bool) -> Result<usize, Fault> {
-        let slot = ((va >> 12) as usize ^ (access as usize * SALT)) & (SLOTS - 1);
-        // The low bits of a page base are free for the exact access class.
-        let tag = (va & !(PAGE as u64 - 1)) | u64::from(access);
+        let (slot, tag) = Translation::key(va, access);
         let t = self.translations[slot];
         if t.epoch == self.epoch && t.tag == tag {
             return Ok(t.base | (va as usize & (PAGE - 1)));
@@ -201,9 +581,22 @@ impl<W: PageWalk + ?Sized> Paged<W> {
         } else {
             // Probing a permission never satisfies the first real access.
             // Publish only after the walk has installed accessed/dirty bits.
-            let at = self.control.resolve(&mut self.pages, &self.code_epoch, va, access, commit)?;
-            if !commit { return Ok(at); }
-            at
+            let (wide, key) = Translation::large(va, access);
+            let t = self.large[wide];
+            if t.epoch == self.epoch && t.tag == key {
+                let at = t.base | (va as usize & (LARGE_PAGE - 1));
+                if !commit { return Ok(at); }
+                at
+            } else {
+                let (at, large) = self.control.resolve(&mut self.pages, &self.code_epoch, va, access, commit)?;
+                if !commit { return Ok(at); }
+                if large {
+                    self.large[wide] = Translation {
+                        epoch: self.epoch, tag: key, base: at & !(LARGE_PAGE - 1),
+                    };
+                }
+                at
+            }
         };
         if old.epoch == self.epoch {
             self.displaced[Translation::alternate(old.tag)] = old;
@@ -240,10 +633,7 @@ impl<W: PageWalk + ?Sized> Paged<W> {
             return Ok(0);
         }
         let at = self.translate(address, READ, true)?;
-        Ok(self.pages[at / PAGE]
-            .data
-            .as_ref()
-            .map_or(0, |data| load_word(&data[offset..offset + length])))
+        Ok(load_word(&self.pages.data(at / PAGE)[offset..offset + length]))
     }
     #[inline(never)]
     pub(crate) fn read(&mut self, address: u64, bytes: &mut [u8]) -> Result<(), Fault> {
@@ -258,10 +648,7 @@ impl<W: PageWalk + ?Sized> Paged<W> {
             let pos = at % PAGE;
             let len = (PAGE - pos).min(bytes.len() - start);
             let out = &mut bytes[start..start + len];
-            match &self.pages[at / PAGE].data {
-                Some(data) => out.copy_from_slice(&data[pos..pos + len]),
-                None => out.fill(0),
-            }
+            out.copy_from_slice(&self.pages.data(at / PAGE)[pos..pos + len]);
             start += len;
         }
         Ok(())
@@ -303,3 +690,7 @@ impl<W: PageWalk + ?Sized> Paged<W> {
         Ok(())
     }
 }
+
+#[cfg(test)]
+#[path = "../../test/unit/memory/pages.rs"]
+mod tests;

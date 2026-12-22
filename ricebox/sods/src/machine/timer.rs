@@ -5,14 +5,14 @@ use crate::runtime::Stop;
 const DIVISOR: u64 = 256;
 pub(super) const HZ: u64 = 1_193_182 * DIVISOR;
 
-#[derive(Default)]
+#[derive(Default, Clone)]
 pub(super) struct Timer {
     channels: [Channel; 3],
     pub next: Option<u64>,
     speaker: u8,
 }
 
-#[derive(Default)]
+#[derive(Default, Clone)]
 struct Channel {
     mode: u8,
     access: u8,

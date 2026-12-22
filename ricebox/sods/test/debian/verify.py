@@ -26,6 +26,38 @@ def checked_file(path, size_digest):
         need(hashlib.file_digest(f, "sha256").hexdigest() == digest, f"SHA256 mismatch: {path}")
 
 
+# erofs-utils 1.8.6 with 4096-byte blocks and libarchive 3.7.4.
+# This identifies the complete derived filesystem, including its metadata.
+ROOT = [71737344, "a560aef950617f527105a023688bc52999fd0c46c63eb396133cc053423ed1e6"]
+
+
+def direct_profile(kernel, mib):
+    need(mib in (64, 128), "invalid usable RAM size")
+    ram = mib << 20
+    command = ("console=ttyS0,115200 BOOT_DEBUG=3 quiet nokaslr nolapic tsc=reliable "
+               f"init=/init ro root=/dev/mtdblock0 rootfstype=erofs phram.phram=rootfs,{ram},{ROOT[0]}")
+    return {
+        "kernel": kernel,
+        "kernelVersion": "6.12.117", "sourceInitrd": PIN["sources"]["initrd.gz"][1],
+        "rootfs": ROOT, "fs": "erofs", "type": "reserved",
+        "ramBytes": ram, "commandLine": command,
+    }
+
+
+def pinned_bytes(folder, name):
+    # Bind the image actually handed to the vCPU to the signed source. The
+    # verification step and the RAM builder must not trust a mutable pathname
+    # to mean the same bytes on a second open.
+    size, digest = PIN["sources"][name]
+    with (folder / name).open("rb") as source:
+        data = source.read(size + 1)
+    need(
+        len(data) == size and hashlib.sha256(data).hexdigest() == digest,
+        f"source changed before handoff: {name}",
+    )
+    return data
+
+
 def sources():
     base, images = PIN["snapshot"], PIN["directory"]
     for name, (primary, size, digest) in PIN["keys"].items():

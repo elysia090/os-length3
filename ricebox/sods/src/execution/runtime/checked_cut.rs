@@ -25,7 +25,8 @@ pub(crate) fn next_grant(cut: Authorized<'_>, cpu: &Cpu) -> u32 {
     let mut head = cpu.clone();
     let remaining = plan.length - cut.position;
     let Ok(prefix) = run(plan, (cut.step, cut.position), &mut head, remaining, true) else { return 0 };
-    if prefix.exit || head.pc != plan.steps[0].pc { return 0; }
+    if prefix.exit { return prefix.paid; }
+    if head.pc != plan.steps[0].pc { return 0; }
     let units = plan.next_grant(&head, u32::MAX - prefix.paid);
     if units == 0 { 0 } else { prefix.paid + units }
 }
@@ -52,17 +53,24 @@ fn run(
     while result.paid < budget {
         if at == 0 && target.is_none_or(|r| shadow.registers[r.index as usize] == head) {
             for lap in &plan.laps {
-                if (budget - result.paid) / lap.length < 2 { continue; }
+                if plan.laps.len() > 1 && (budget - result.paid) / lap.length < 2 { continue; }
                 let binding = lap.model(&plan.steps, &shadow.registers);
                 let Some(model) = binding.as_ref() else { continue };
-                let skipped = model.skip(&mut shadow, budget - result.paid)?;
-                result.paid += skipped;
-                if skipped != 0 {
-                    result.returned = true;
-                    break;
+                let (paid, returned, _) = model.skip(&plan.steps, &mut shadow, budget - result.paid, true)?;
+                if paid == 0 { continue; }
+                result.paid += paid;
+                result.returned |= returned;
+                if shadow.pc != head {
+                    if let Some(pos) = plan.locate(shadow.pc) {
+                        (i, at) = pos;
+                    } else {
+                        result.exit = true;
+                    }
                 }
+                break;
             }
         }
+        if result.exit || result.paid == budget { break; }
         let step = &plan.steps[i];
         if step.indirect().is_some_and(|r| shadow.registers[r.index as usize] != head) {
             break;

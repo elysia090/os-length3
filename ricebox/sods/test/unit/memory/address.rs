@@ -174,7 +174,7 @@ fn repeated_run_allocation_reuses_storage_and_retires_frame_handles() {
         memory
             .anonymous(base, 4 * PAGE as u64, READ | WRITE, false, &mut index)
             .unwrap();
-        let old = memory.maps.borrow().get(&(base >> 12)).unwrap().frame;
+        let old = memory.maps.borrow().view(base >> 12).unwrap().frame;
         memory.write(base, 8, 123, &mut index).unwrap();
         for page in 0..4 {
             memory.unmap(base + page * PAGE as u64, &mut index);
@@ -366,4 +366,150 @@ fn initial_extents_keep_byte_scope_and_revocation_on_a_shared_boundary_page() {
     assert!(memory.write(base + page, 1, 0xff, &mut index).is_err());
     assert!(view.resolve(split, 1, READ).is_none()); // Old byte scope did not revive.
     assert!(view.resolve(base + 2 * page, 1, READ).is_some());
+}
+
+#[test]
+fn one_run_per_relevant_authority_change() {
+    let mut m = Memory::default();
+    let mut index = SpanIndex::new(32);
+    let p = PAGE as u64;
+    let base = 0x2000_0000;
+    let count = 4096;
+    let bytes = count * PAGE;
+    m.anonymous(base, bytes as u64, READ | WRITE | EXECUTE, false, &mut index).unwrap();
+    let spans = |m: &Memory, access| {
+        let mut lengths = Vec::new();
+        let result = m.visit_runs(base + 11, bytes - 14, access, |_, _, n| lengths.push(n));
+        (lengths, result)
+    };
+    assert_eq!(spans(&m, READ), (vec![bytes - 14], Ok(())));
+    assert_eq!(m.vacant(base, 7 * p, 1 << 47), Some(base + (count as u64).div_ceil(7) * 7 * p));
+    let cut = base + 1024 * p;
+    let last = base + bytes as u64;
+    let watched = index.insert(base, 4, &[m.fetch(base + 99).unwrap().1]).unwrap();
+    m.protect(cut, READ, &mut index).unwrap();
+    assert_eq!(spans(&m, READ), (vec![bytes - 14], Ok(())));
+    assert_eq!(spans(&m, WRITE), (vec![1024 * PAGE - 11],
+        Err((1024 * PAGE - 11, Fault {address: cut, access: WRITE, present: true}))));
+    assert_eq!(m.ticket_prefix(base + 1, bytes, WRITE), 1024 * PAGE - 1);
+    assert_eq!(m.prefix(base + 1, bytes, WRITE), 1024 * PAGE - 1);
+    assert!(m.address_view().resolve(base, bytes as u64, READ).is_some());
+    assert!(m.address_view().resolve(base, bytes as u64, WRITE).is_none());
+    let data = vec![0x55; 1025 * PAGE];
+    assert!(m.write_bytes(base, &data, &mut index).is_err());
+    assert_eq!(index.get(watched), Some(4));
+    assert_eq!(m.read(base + 99, 1), Ok(0));
+    m.protect(cut, READ | WRITE, &mut index).unwrap();
+    m.write_bytes(base, &data, &mut index).unwrap();
+    assert_eq!(index.get(watched), None);
+    assert_eq!(m.bytes(base, data.len()).unwrap(), data);
+    m.unmap(cut, &mut index);
+    assert!(!m.covers(base, last));
+    assert_eq!(m.vacant(base, p, last), Some(cut));
+    assert_eq!(m.vacant(base, 2 * p, last), None);
+    assert_eq!(m.check(base, bytes, READ), Err(Fault { address: cut, access: READ, present: false }));
+    let frame = m.new_frame(&[42]);
+    m.map(cut, frame, READ | WRITE, &mut index).unwrap();
+    assert!(m.covers(base, last));
+    assert_eq!(m.read(cut, 1), Ok(42));
+    assert!(m.address_view().resolve(base, bytes as u64, READ).is_none());
+    assert_eq!(m.ticket_prefix(base, bytes, READ), 1024 * PAGE);
+    m.unmap_range(0, 1 << 47, &mut index);
+    assert!(!m.overlaps(0, 1 << 47));
+}
+
+#[test]
+fn occupied_runs_match_page_search_on_every_small_fragmented_layout() {
+    const P: u64 = PAGE as u64;
+    let mut m = Memory::default();
+    let mut ix = SpanIndex::new(4);
+    // Gray order alternates insertions and removals with both neighbors.
+    for k in 0u64..512 {
+        let mask = k ^ (k >> 1);
+        if k != 0 {
+            let i = k.trailing_zeros();
+            if mask & (1 << i) == 0 {
+                m.unmap(u64::from(i) * P, &mut ix);
+            } else {
+                let frame = m.new_frame(&[]);
+                m.map(u64::from(i) * P, frame, READ, &mut ix).unwrap();
+            }
+        }
+        for lo in 0u64..10 {
+            for hi in lo + 1..=10 {
+                let step = hi - lo;
+                let free = (lo..=10 - step).step_by(step as usize)
+                    .find(|&a| (a..a + step).all(|i| mask & (1 << i) == 0));
+                assert_eq!(m.vacant(lo * P, step * P, 10 * P), free.map(|p| p * P));
+                assert_eq!(m.overlaps(lo * P, hi * P), (lo..hi).any(|i| mask & (1 << i) != 0));
+                assert_eq!(m.covers(lo * P, hi * P), (lo..hi).all(|i| mask & (1 << i) != 0));
+            }
+        }
+    }
+}
+
+#[test]
+fn checks_follow_required_bits_across_rows_holes_and_the_address_limit() {
+    const P: u64 = PAGE as u64;
+    let mut m = Memory::default();
+    let mut ix = SpanIndex::new(16);
+    m.anonymous(10 * P, 16 * P, READ | WRITE, false, &mut ix).unwrap();
+    for i in 10..26 {
+        m.protect(i * P, READ | if i % 2 == 0 { WRITE } else { EXECUTE }, &mut ix).unwrap();
+    }
+    let mut lengths = Vec::new();
+    m.visit_runs(10 * P, 16 * PAGE, READ, |_, _, n| lengths.push(n)).unwrap();
+    assert_eq!(lengths, [16 * PAGE]);
+    assert_eq!(m.ticket_prefix(10 * P, 16 * PAGE, READ), 16 * PAGE);
+    let compare = |m: &Memory, at, len| {
+        for access in 0..=8 {
+            let scalar = m.visit_runs(at, len, access, |_, _, _| {});
+            assert_eq!(m.prefix(at, len, access), scalar.map_or_else(|(n, _)| n, |_| len));
+            assert_eq!(m.check(at, len, access), scalar.map_err(|(_, e)| e));
+        }
+    };
+    m.unmap(14 * P, &mut ix);
+    m.unmap(21 * P, &mut ix);
+    let f = m.new_frame(&[]);
+    m.map(14 * P, f, READ, &mut ix).unwrap();
+    m.map(u64::MAX - P + 1, f, READ, &mut ix).unwrap();
+    compare(&m, u64::MAX - 4, 5);
+    compare(&m, u64::MAX - 4, 6);
+    for mask in [0, 7, READ, WRITE, READ | WRITE, EXECUTE] {
+        m.protect_pages(12, 19, mask, &mut ix).unwrap();
+        for page in 9..27 {
+            for n in [0, 1, 8, PAGE, 2 * PAGE + 10, 16 * PAGE] {
+                compare(&m, page * P + 4090, n);
+            }
+        }
+    }
+}
+
+#[test]
+fn range_protection_is_atomic_and_revokes_only_the_covered_mapping_ids() {
+    const P: u64 = PAGE as u64;
+    let mut m = Memory::default();
+    let mut ix = SpanIndex::new(32);
+    m.anonymous(2 * P, 10 * P, 7, false, &mut ix).unwrap();
+    let f = m.new_frame(&[]);
+    for page in [6, 20] {
+        m.map(page * P, f, 7, &mut ix).unwrap();
+    }
+    let watched = [2, 3, 6, 10, 11, 20].map(|page| {
+        let source = m.fetch(page * P).unwrap().1;
+        let handle = ix.insert(page * P, page as u32, &[source]).unwrap();
+        (page, source, handle)
+    });
+    let split = [m.fetch(3 * P - 1).unwrap().1, m.fetch(3 * P).unwrap().1];
+    let h = ix.insert(3 * P - 1, 42, &split).unwrap();
+    assert!(m.protect_pages(3, 13, 0, &mut ix).is_err());
+    assert_eq!(m.check(2 * P, 10 * PAGE, 7), Ok(()));
+    assert_eq!(ix.get(h), Some(42));
+    for (page, _, handle) in watched { assert_eq!(ix.get(handle), Some(page as u32)); }
+    m.protect_pages(3, 11, 7, &mut ix).unwrap();
+    assert_eq!(ix.get(h), None);
+    for (page, source, handle) in watched {
+        assert_eq!(m.fetch(page * P).unwrap().1, source);
+        assert_eq!(ix.get(handle), (!(3..11).contains(&page)).then_some(page as u32));
+    }
 }

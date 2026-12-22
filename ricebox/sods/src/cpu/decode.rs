@@ -99,6 +99,10 @@ pub enum VectorOp {
     Add(u8),
     MinU8,
     MaxU8,
+    PackUnsignedBytes,
+    MulUnsignedDwords,
+    PackSignedBytes,
+    PackSignedWords,
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Mmx {
@@ -121,6 +125,12 @@ pub enum System {
     FnWait,
     FnInit,
     FnStore(bool, Address),
+    Fldcw(Address),
+    Fld(Address),
+    Fstp(Address),
+    FstpReg(u8),
+    Fprem,
+    FnStatus,
     Task(bool, Operand),
     VerifySegment(bool, Operand),
     Interrupt(bool),
@@ -130,6 +140,7 @@ pub enum System {
     Segment(u8, Operand),
     ReadSegment(u8, Width, Operand),
     Breakpoint,
+    Ud2,
     Sysret,
     InterruptReturn,
     FarReturn(Width),
@@ -152,6 +163,8 @@ pub enum Instruction {
     StoreMxcsr(Address),
     CompareDoubles(bool, u8, Operand),
     MaxDouble(u8, Operand),
+    MinDouble(u8, Operand),
+    ScalarFloat(u8, Width, u8, Operand),
     TruncateDouble(Width, Register, Operand),
     NormalScalarMath(u8, u8, Operand),
     BitScan(bool, Width, Register, Operand),
@@ -160,6 +173,8 @@ pub enum Instruction {
     Mmx(Mmx),
     VectorLoad(u8, Operand, bool),
     VectorShuffle(u8, u8, u8, u8),
+    ShuffleMemory(u8, u8, Address, u8),
+    InsertWord(u8, Operand, u8),
     VectorSelect(bool, u8, u8, u8),
     VectorShift(Shift, u8, u8, u8),
     VectorStore(Operand, u8, bool),
@@ -596,12 +611,19 @@ fn decode_primary_other(
     let stack_width = p.stack(word);
     Ok(match opcode {
         0xdb if p.machine() && f.byte()? == 0xe3 => Instruction::System(System::FnInit),
-        0xd9 | 0xdd if p.machine() => {
+        0xd9 | 0xdd | 0xdf if p.machine() => {
             let m = f.byte()?;
-            if (m >> 3) & 7 != 7 {
-                return Err(DecodeError::Unsupported);
-            }
-            Instruction::System(System::FnStore(opcode == 0xd9, lea_address(f, m, rex, segment, narrow)?))
+            let mut address = || lea_address(f, m, rex, segment, narrow);
+            Instruction::System(match (opcode, m, (m >> 3) & 7) {
+                (0xdf, 0xe0, _) => System::FnStatus,
+                (0xd9, 0xf8, _) => System::Fprem,
+                (0xdd, 0xd8..=0xdf, _) => System::FstpReg(m & 7),
+                (0xdd, _, 0) => System::Fld(address()?),
+                (0xdd, _, 3) => System::Fstp(address()?),
+                (0xd9, _, 5) => System::Fldcw(address()?),
+                (0xd9 | 0xdd, _, 7) => System::FnStore(opcode == 0xd9, address()?),
+                _ => return Err(DecodeError::Unsupported),
+            })
         }
         0x8c | 0x8e if p.machine() => {
             let m = f.byte()?;
@@ -887,6 +909,7 @@ fn decode_extended(
                 System::Debug(write, index, reg)
             })
         }
+        0x0b if p.machine() => Instruction::System(System::Ud2),
         0x30 | 0x32 if p.machine() => Instruction::System(System::Msr(opcode == 0x30)),
         0x31 if p.machine() => Instruction::System(System::Tsc),
         0xa2 if p.machine() => Instruction::System(System::CpuId),
@@ -925,24 +948,20 @@ fn decode_extended(
                 Instruction::Mmx(Mmx::Shift(kind, width, m & 7, count))
             }
         }
-        0x70 if word || matches!(repeat, 0xf2 | 0xf3) => {
+        0xc4 if word && repeat == 0 && !lock => {
             let m = f.byte()?;
-            if m >> 6 != 3 {
-                return Err(DecodeError::Unsupported);
+            let src = operand(f, m, rex, false, segment, narrow)?;
+            Instruction::InsertWord(((m >> 3) & 7) + ((rex & 4) << 1), src, f.byte()? & 7)
+        }
+        0x70 if !lock && (word || matches!(repeat, 0xf2 | 0xf3)) => {
+            let m = f.byte()?;
+            let lane = match repeat { 0xf2 => 1, 0xf3 => 2, _ => 0 };
+            let dst = ((m >> 3) & 7) + ((rex & 4) << 1);
+            match operand(f, m, rex, false, segment, narrow)? {
+                Operand::Register(r) => Instruction::VectorShuffle(lane, dst, r.index, f.byte()?),
+                Operand::Memory(a) => Instruction::ShuffleMemory(lane, dst, a, f.byte()?),
+                _ => unreachable!(),
             }
-            let lane = if repeat == 0xf2 {
-                1
-            } else if repeat == 0xf3 {
-                2
-            } else {
-                0
-            };
-            Instruction::VectorShuffle(
-                lane,
-                ((m >> 3) & 7) + ((rex & 4) << 1),
-                (m & 7) + ((rex & 1) << 3),
-                f.byte()?,
-            )
         }
         op @ (0x12 | 0x13 | 0x16 | 0x17) if repeat == 0 => {
             let m = f.byte()?;
@@ -1028,6 +1047,15 @@ fn decode_extended(
             let dst = register(((m >> 3) & 7) + ((rex & 4) << 1), rex, false);
             Instruction::Multiply(width, dst, Operand::Register(dst), src)
         }
+        op @ (0x10 | 0x11 | 0x2a | 0x2c | 0x58 | 0x59 | 0x5a | 0x5c | 0x5d | 0x5e | 0x5f)
+            if !word && !lock && (repeat == 0xf3 || repeat == 0xf2 && op == 0x5a) =>
+        {
+            let m = f.byte()?;
+            let src = operand(f, m, rex, false, segment, narrow)?;
+            let wide = repeat == 0xf2 || matches!(op, 0x2a | 0x2c) && rex & 8 != 0;
+            Instruction::ScalarFloat(op, if wide { Width::Qword } else { Width::Dword },
+                ((m >> 3) & 7) + ((rex & 4) << 1), src)
+        }
         // Scalar memory loads zero the upper lane; memory stores do not touch XMM.
         op @ (0x10 | 0x11) if repeat == 0xf2 && !word && !lock => {
             let m = f.byte()?;
@@ -1035,7 +1063,7 @@ fn decode_extended(
             let r = ((m >> 3) & 7) + ((rex & 4) << 1);
             match rm {
                 Operand::Memory(_) => Instruction::VectorLow(op == 0x10, r, rm),
-                _ => return Err(DecodeError::Unsupported),
+                _ => Instruction::ScalarFloat(op, Width::Qword, r, rm),
             }
         }
         0x2a if repeat == 0xf2 && !word && !lock => {
@@ -1065,15 +1093,18 @@ fn decode_extended(
                 }
             }
         }
-        op @ (0x2e | 0x2f) if repeat == 0 && word && !lock => {
+        op @ (0x2e | 0x2f) if repeat == 0 && !lock => {
             let m = f.byte()?;
             let src = operand(f, m, rex, false, segment, narrow)?;
-            Instruction::CompareDoubles(op == 0x2f, ((m >> 3) & 7) + ((rex & 4) << 1), src)
+            let dst = ((m >> 3) & 7) + ((rex & 4) << 1);
+            if word { Instruction::CompareDoubles(op == 0x2f, dst, src) }
+            else { Instruction::ScalarFloat(op, Width::Dword, dst, src) }
         }
-        0x5f if repeat == 0xf2 && !word && !lock => {
+        op @ (0x5d | 0x5f) if repeat == 0xf2 && !word && !lock => {
             let m = f.byte()?;
             let src = operand(f, m, rex, false, segment, narrow)?;
-            Instruction::MaxDouble(((m >> 3) & 7) + ((rex & 4) << 1), src)
+            let make = if op == 0x5d { Instruction::MinDouble } else { Instruction::MaxDouble };
+            make(((m >> 3) & 7) + ((rex & 4) << 1), src)
         }
         0x2c if repeat == 0xf2 && !word && !lock => {
             let m = f.byte()?;
@@ -1136,7 +1167,7 @@ fn decode_extended(
                 (m & 7) + ((rex & 1) << 3),
             )
         }
-        op @ (0x54..=0x57 | 0x60..=0x66 | 0x68..=0x6d | 0x74..=0x76 | 0xd4 | 0xda | 0xdb | 0xde | 0xdf | 0xeb | 0xef | 0xf8..=0xfe)
+        op @ (0x54..=0x57 | 0x60..=0x6d | 0x74..=0x76 | 0xd4 | 0xda | 0xdb | 0xde | 0xdf | 0xeb | 0xef | 0xf4 | 0xf8..=0xfe)
             if repeat == 0 =>
         {
             if matches!(op, 0x6c | 0x6d) && !word {
@@ -1148,12 +1179,16 @@ fn decode_extended(
                 0x56 | 0xeb => VectorOp::Or,
                 0x57 | 0xef => VectorOp::Xor,
                 0x60..=0x62 => VectorOp::UnpackLow(1 << (op - 0x60)),
+                0x63 => VectorOp::PackSignedBytes,
+                0x67 => VectorOp::PackUnsignedBytes,
+                0x6b => VectorOp::PackSignedWords,
                 0x68..=0x6a => VectorOp::UnpackHigh(1 << (op - 0x68)),
                 0x6c => VectorOp::UnpackLow(8),
                 0x6d => VectorOp::UnpackHigh(8),
                 0x64..=0x66 => VectorOp::Greater(1 << (op - 0x64)),
                 0x74..=0x76 => VectorOp::Equal(1 << (op - 0x74)),
                 0xd4 => VectorOp::Add(8),
+                0xf4 => VectorOp::MulUnsignedDwords,
                 0xda => VectorOp::MinU8,
                 0xde => VectorOp::MaxU8,
                 0xf8..=0xfb => VectorOp::Sub(1 << (op - 0xf8)),

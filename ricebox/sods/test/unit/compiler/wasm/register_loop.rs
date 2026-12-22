@@ -72,7 +72,7 @@ fn observed_plan(bytes: &[u8], count: usize, allow_local: bool) -> Plan {
         }
     }
     let plan = graph
-        .plan_with_local(ENTRY, &spans, allow_local, |_| false)
+        .plan_with_local(ENTRY, &spans, allow_local, None, |_| false)
         .unwrap();
     assert_eq!(plan.operations.len(), count);
     plan

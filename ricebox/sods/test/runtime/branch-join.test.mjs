@@ -49,11 +49,23 @@ tail:
   const Instance = WebAssembly.Instance;
   let owner;
   const regions = [], chunks = [];
-  t.mock.method(WebAssembly, 'compile', function(source, ...args) {
-    const imports = WebAssembly.Module.imports(new WebAssembly.Module(source));
-    if (imports.some(i => i.module === 'engine' && i.name === 'memory')) {
-      regions.push(Buffer.from(source));
+  // Private regions can be built synchronously. Both constructors
+  // consume the same guest-dependent bytes before the next bind.
+  const Module = WebAssembly.Module;
+  function record(module, bytes) {
+    if (Module.imports(module).some(i => i.module === 'engine' && i.name === 'memory')) {
+      regions.push(Buffer.from(bytes));
     }
+  }
+  WebAssembly.Module = new Proxy(Module, {
+    construct(target, args) {
+      const module = Reflect.construct(target, args);
+      record(module, args[0]);
+      return module;
+    },
+  });
+  t.mock.method(WebAssembly, 'compile', function(source, ...args) {
+    record(new Module(source), source);
     return Reflect.apply(compile, WebAssembly, [source, ...args]);
   });
   t.mock.method(WebAssembly, 'Instance', function(...args) {
@@ -70,8 +82,9 @@ tail:
     assert.equal(status, 37);
     assert.deepEqual(chunks, [elf.native.stdout]);
     assert.equal(owner.sods_work(0), owner.sods_work(10));
-    return {regions, symbols: elf.symbols, retired: owner.sods_work(0)};
+    return {regions, symbols: elf.symbols, retired: owner.sods_work(0), entryRetired: owner.sods_work(35)};
   } finally {
+    WebAssembly.Module = Module;
     t.mock.restoreAll();
   }
 }
@@ -210,17 +223,26 @@ test('a register diamond prepays full laps and refunds a shorter arm exactly', a
   }
 });
 
-test('the SDK promotes a single guarded exit but never assumes a countdown on a bypass', async t => {
+test('a guarded exit stops at the first true comparison, including a narrow counter and a bypass', async t => {
+  // The checked entry already covers the long countdown and its early exit.
   const result = await capture(t, head + '; add %ebx,%eax');
   assert.equal(result.retired, 500003n);
-  assert.equal(result.regions.length, 1);
-  assert.deepEqual(instructions(result.regions[0]).tables, [5]);
-  for (const body of [
-    'cmp $99999,%ecx; je early; add %ebx,%eax',
-    'test $1,%eax; jz choose; cmp $3,%ecx; choose: je early; add %ebx,%eax',
-    'cmp $3,%cx; je early; add %ebx,%eax',
-    'cmp $4,%ebx; je early; add %ebx,%eax',
+  assert.equal(result.entryRetired, 99997n * 5n + 2n);
+  assert.equal(result.regions.length, 0);
+  for (const [body, retired] of [
+    ['cmp $99999,%ecx; je early; add %ebx,%eax', 23n],
+    ['test $1,%eax; jz choose; cmp $3,%ecx; choose: je early; add %ebx,%eax', 26n],
+    ['cmp $4,%ebx; je early; add %ebx,%eax', 500016n],
   ]) {
-    assert.equal((await capture(t, body)).regions.length, 0, body);
+    const run = await capture(t, body);
+    assert.equal(run.retired, retired, body);
+    assert.equal(run.regions.length, 0, body);
   }
+  // A 16-bit guard sees 3 at 65539. The generated body must take that
+  // first exit even though the 32-bit countdown still has work left.
+  const narrow = await capture(t, 'cmp $3,%cx; je early; add %ebx,%eax');
+  assert.equal(narrow.retired, (100000n - 65539n) * 5n + 18n);
+  assert.equal(narrow.entryRetired, 0n);
+  assert.equal(narrow.regions.length, 1);
+  assert.deepEqual(instructions(narrow.regions[0]).tables, [5]);
 });

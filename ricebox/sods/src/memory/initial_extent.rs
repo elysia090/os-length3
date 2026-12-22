@@ -9,7 +9,6 @@ pub(super) struct InitialExtent {
     pub(super) hi: u64,
     pub(super) first: FrameHandle,
     pub(super) mapping: u32,
-    pub(super) permissions: u8,
     pub(super) offset: usize,
     pub(super) allocation: usize,
     pub(super) base: Rc<super::Backing>,
@@ -127,14 +126,14 @@ impl InitialExtent {
         self.lo <= page && page < self.hi && !self.retired.covers(page, page + 1)
     }
 
-    pub(super) fn view(&self, page: u64) -> MappingView<'_> {
+    pub(super) fn view(&self, page: u64, permissions: u8) -> MappingView<'_> {
         let delta = (page - self.lo) as u32;
         MappingView {
             frame: FrameHandle {
                 slot: self.first.slot + delta,
                 generation: self.first.generation,
             },
-            permissions: self.permissions,
+            permissions,
             id: self.mapping + delta,
             base: &self.base,
             offset: self.offset + delta as usize * PAGE,

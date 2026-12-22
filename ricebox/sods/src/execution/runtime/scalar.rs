@@ -1,9 +1,9 @@
-//! Execute the intersection of a checked fallthrough and the current grant.
+//! Execute the intersection of a checked path and the current grant.
 //! The graph is consulted at an observable site or a cut. The interior cursor
 //! is a slice iterator, including when execution starts with a single rule.
-use super::{Engine, Io, NodeId, Stop};
+use super::{Engine, EntryProofState, Io, NodeId, Stop};
 use crate::{
-    cpu::{effect::RegisterEffect, step::Step},
+    cpu::{effect::RegisterEffect, step::{Family, Step}},
     region::Stamp,
     rule::Rule,
 };
@@ -29,49 +29,65 @@ pub(super) struct Endpoint {
 impl Engine {
     #[inline(always)]
     pub(super) fn execute_prefix(
-        &mut self, initial: &Rule, at: NodeId, end: NodeId, active: Stamp, io: &mut impl Io,
+        &mut self, initial: &Rule, at: NodeId, end: NodeId, active: Stamp,
+        io: &mut impl Io,
     ) -> Endpoint {
-        let graph = &self.window.graph;
+        let start = at;
+        let (column, mut entries) = self.window.graph.execution();
         let one;
         let steps = if at == NodeId::MAX {
             one = crate::region::Row::new(self.cpu.pc, *initial);
             std::slice::from_ref(&one)
         } else {
-            graph.rows(at, end)
+            &column[at as usize..=end as usize]
         };
         let mut rows = steps.iter();
         let mut flow = Flow::Primary;
         while let Some(row) = rows.next() {
             let op = &row.step;
             match *op {
-                Step::Branch { cc, pc, len, target } => {
-                    debug_assert_eq!(rows.len(), 0);
-                    let next = pc.wrapping_add(u64::from(len));
+                Step::Branch { cc, target } => {
+                    let at = end - rows.len() as u32;
+                    let (pc, next) = (row.pc, row.next());
                     self.cpu.pc = if cc.is_none_or(|cc| self.cpu.condition(cc)) { target } else { next };
+                    // Only forward direct branches have interior links.
+                    // The other arm, an active entry proof or a promotion
+                    // threshold ends the slice at this exact instruction.
+                    if let Some(to) = rows.as_slice().first()
+                        && self.cpu.pc == to.pc && self.entry_proof == EntryProofState::Off
+                    {
+                        debug_assert!(target > pc);
+                        if entries.enter_next(at) {
+                            if self.hot.observes(pc, target) {
+                                self.hot.observe_branch(pc, target, self.cpu.pc == target,
+                                    self.work.retired + u64::from(at - start) + 1);
+                            }
+                            continue;
+                        }
+                    }
                     return Endpoint {
-                        flow: Flow::Branch { cc, target }, at: end, pc, next,
+                        flow: Flow::Branch { cc, target }, at, pc, next,
                         flags: crate::x86::RULE_CTRL, step: Ok(None),
                     };
                 }
-                Step::Operands | Step::Stack | Step::Vector | Step::Scalar | Step::Boundary => {
+                Step::Decoded(family, ref ins) => {
                     // Only an observation needs the node ordinal. The PC is
                     // exact even on a fault half way through the grant.
                     let at = end - rows.len() as u32;
-                    let (pc, rule) = (row.pc, &row.rule);
-                    let next = pc.wrapping_add(u64::from(rule.length));
-                    let flags = rule.flags;
+                    let (pc, next, flags) = (row.pc, row.next(), row.flags);
                     let mut core = crate::execute::Core {
                         cpu: &mut self.cpu, memory: &mut self.memory, index: &mut self.index,
-                        hot: &mut self.hot, environment: &self.environment,
+                        hot: &mut self.hot, environment: &mut self.environment,
                         static_process: self.static_process,
                     };
-                    if matches!(op, Step::Boundary) {
+                    if matches!(family, Family::Boundary) {
                         debug_assert_eq!(at, end);
                         self.cpu.pc = pc;
-                        let step = self.step_boundary(rule.instruction, next, io);
+                        let instruction = *ins;
+                        let step = self.step_boundary(instruction, next, io);
                         return Endpoint { flow: Flow::Boundary, at, pc, next, flags, step };
                     }
-                    let result = core.apply_step(*op, &rule.instruction, next);
+                    let result = core.apply_decoded(family, ins, next);
                     match result {
                         Err(stop) => {
                             self.cpu.pc = pc;
@@ -79,7 +95,7 @@ impl Engine {
                         }
                         Ok(dest) if at == end || active != Stamp::current(&self.memory, &self.index) => {
                             self.cpu.pc = dest;
-                            if matches!(rule.instruction, crate::x86::Instruction::Indirect(..)) {
+                            if matches!(ins, crate::x86::Instruction::Indirect(..)) {
                                 flow = Flow::Indirect;
                             }
                             return Endpoint { flow, at, pc, next, flags, step: Ok(None) };
@@ -91,16 +107,32 @@ impl Engine {
             }
         }
         let row = steps.last().unwrap();
-        let (pc, rule) = (row.pc, &row.rule);
-        let next = pc.wrapping_add(u64::from(rule.length));
+        let (pc, next) = (row.pc, row.next());
         self.cpu.pc = next;
-        Endpoint { flow, at: end, pc, next, flags: rule.flags, step: Ok(None) }
+        Endpoint { flow, at: end, pc, next, flags: row.flags, step: Ok(None) }
     }
 }
 
 impl Step {
+    /// One already fetched instruction. A boundary is not attempted.
+    /// The second result selects the alternate edge of a conditional.
+    #[cfg(target_arch = "wasm32")]
+    pub(crate) fn apply_prepared(&self, core: &mut crate::execute::Core, next: u64)
+        -> Option<Result<(u64, bool), Stop>>
+    {
+        Some(match *self {
+            Step::Branch { cc, target } => {
+                if cc.is_none_or(|cc| core.cpu.condition(cc)) { Ok((target, false)) }
+                else { Ok((next, true)) }
+            }
+            Step::Decoded(Family::Boundary, _) => return None,
+            Step::Decoded(family, ref decoded) => core.apply_decoded(family, decoded, next).map(|pc| (pc, false)),
+            _ => { self.apply_register(core.cpu); Ok((next, false)) }
+        })
+    }
+
     #[inline(always)]
-    fn apply_register(self, cpu: &mut crate::cpu::Cpu) {
+    pub(crate) fn apply_register(self, cpu: &mut crate::cpu::Cpu) {
         match self {
             Step::Nop => {}
             Step::Carry(on) => {
@@ -128,15 +160,15 @@ impl crate::execute::Core<'_> {
     /// The graph and a cut in a validated binding use the same effects.
     /// Only the owner of the instruction sequence advances its cursor.
     #[inline(always)]
-    pub(crate) fn apply_step(
-        &mut self, action: Step, ins: &crate::x86::Instruction, next: u64,
+    pub(crate) fn apply_decoded(
+        &mut self, action: Family, ins: &crate::x86::Instruction, next: u64,
     ) -> Result<u64, Stop> {
         match action {
-            Step::Operands => ins.transfer(self.cpu, self.memory, self.index, next)?,
-            Step::Stack => return self.step_stack_ctrl(ins, next),
-            Step::Vector => self.step_vector(ins, next)?,
-            Step::Scalar => self.step_scalar_rest(ins, next)?,
-            action => action.apply_register(self.cpu),
+            Family::Operands => ins.transfer(self.cpu, self.memory, self.index, next)?,
+            Family::Stack => return self.step_stack_ctrl(ins, next),
+            Family::Vector => self.step_vector(ins, next)?,
+            Family::Scalar => self.step_scalar_rest(ins, next)?,
+            Family::Boundary => unreachable!(),
         }
         Ok(next)
     }

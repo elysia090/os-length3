@@ -170,7 +170,15 @@ impl Transfer {
             let offset = if self.backward { at - i * self.width } else { at + i * self.width };
             self.word(&bytes[offset..])
         };
-        let mut i = if self.stop.is_some() { 0 } else { self.count - 1 };
+        // A pair reading the very same bytes has a known comparison
+        // throughout this authorized page. Only its endpoint is visible.
+        let alias = peer.is_some_and(|p| std::ptr::eq(p, page))
+            && self.source.unwrap() as usize % PAGE == self.destination.unwrap() as usize % PAGE;
+        let mut i = match self.stop {
+            None => self.count - 1,
+            Some(false) if alias => self.count - 1,
+            _ => 0,
+        };
         loop {
             let a = word(page, self.source.unwrap(), i);
             let b = peer.map_or(self.value, |p| word(p, self.destination.unwrap(), i));
@@ -198,11 +206,14 @@ impl Transfer {
             if let Some(other) = separate {
                 page[out.clone()].copy_from_slice(&other[input]);
             } else if let Some(d) = distance.filter(|&d| d != 0 && d < len) {
-                if d >= width {
+                // Alternating loads and stores finish a word at a time.
+                // The seed only needs to cover that atomic read, even
+                // when the distance is smaller than the whole group.
+                let unit = if self.alternating { self.part } else { width };
+                if d >= unit {
                     expand(|r, w| page.copy_within(r, w), from, to, width, d, len, self.backward);
                 } else {
                     // A partial overlap still reads a complete element before writing it.
-                    let unit = if self.alternating { self.part } else { width };
                     for i in 0..len / unit {
                         let at = if self.backward { len - (i + 1) * unit } else { i * unit };
                         let start = input.start + at;
@@ -249,6 +260,71 @@ impl Transfer {
 }
 
 impl Memory {
+    /// Inside generated code only previously committed, ordinary pages
+    /// can be borrowed. The call cannot install watches or change epochs.
+    #[cfg(any(test, target_arch = "wasm32"))]
+    pub(crate) fn committed(&mut self, request: Transfer) -> Option<Progress> {
+        let mut ram = self.word_pages.as_ref()?.0.borrow_mut();
+        let src = match request.source {
+            Some(a) => Some(ram.plain_page(a, READ)?),
+            None => None,
+        };
+        if request.read_only() { return Some(request.read(ram.pages.data(src?), None)); }
+        let to = ram.plain_page(request.destination?, WRITE)?;
+        Some(ram.pages.transfer(request, to, src))
+    }
+
+    /// At most one unfinished group. Resolve exactly the reached operands
+    /// before the first store. Paired words use the ordinary transfer. An
+    /// unpaired load observes the stores only in an alternating stream.
+    #[cfg(any(test, target_arch = "wasm32"))]
+    pub(crate) fn final_group(
+        &mut self, req: Transfer, loads: usize, bytes: usize,
+    ) -> Option<Progress> {
+        let mut ram = self.word_pages.as_ref()?.0.borrow_mut();
+        let reverse = req.backward && req.source.is_some();
+        let range = |base: Option<u64>, len: usize, access| {
+            let step = (req.count * req.width) as u64;
+            let first = if req.backward { base?.wrapping_sub(step) } else { base?.wrapping_add(step) };
+            let va = if reverse { first.wrapping_add((req.width - len) as u64) } else { first };
+            let at = va as usize % PAGE;
+            if at + len > PAGE { return None; }
+            Some((ram.plain_page(va, access)?, at))
+        };
+        let read = loads * req.part;
+        let input = if loads == 0 { None } else { Some(range(req.source, read, READ)?) };
+        let output = if bytes == 0 { None } else { Some(range(req.destination, bytes, WRITE)?) };
+        let pairs = if input.is_some() { bytes / req.part } else { 0 };
+        let extras = |page: &[u8], lo: usize, done: &mut Progress| {
+            for i in pairs..loads {
+                let at = lo + (if reverse { loads - i - 1 } else { i }) * req.part;
+                let word = req.word(&page[at..]);
+                if i == 0 { done.last = word; } else { done.extra[i - 1] = word; }
+            }
+        };
+        let mut done = Progress::default();
+        if let Some((src, lo)) = input && !req.alternating {
+            extras(ram.pages.data(src), lo, &mut done);
+        }
+        if let Some((dst, lo)) = output {
+            let mut cut = req;
+            cut.source = input.map(|(_, at)| (at + if reverse { read - bytes } else { 0 }) as u64);
+            cut.destination = Some(lo as u64);
+            cut.count = 1;
+            cut.width = bytes;
+            cut.part = req.part.min(bytes);
+            let written = ram.pages.transfer(cut, dst, input.map(|(i, _)| i));
+            if pairs != 0 {
+                done.last = written.last;
+                done.extra[..pairs - 1].copy_from_slice(&written.extra[..pairs - 1]);
+            }
+        }
+        if let Some((src, lo)) = input && req.alternating {
+            extras(ram.pages.data(src), lo, &mut done);
+        }
+        Some(done)
+    }
+
     /// Multiple virtual pages may alias a frame, and different frames can
     /// share one backing allocation. Use the resolved allocation and offsets;
     /// no temporary buffer, rereading through a guest VA, or raw pointer.
@@ -350,7 +426,7 @@ impl Memory {
         static_process: bool,
         index: &mut SpanIndex,
     ) -> Result<Progress, u32> {
-        if request.count < 2 || self.lookup_slot.is_some() {
+        if request.count == 0 || self.lookup_slot.is_some() {
             return Err(1);
         }
         if let Some(owner) = &self.external {
@@ -373,7 +449,7 @@ impl Memory {
                 request.backward,
                 static_process,
             ));
-            if request.count < 2 {
+            if request.count == 0 {
                 return Err(1);
             }
             Ok((m.frame.slot, m.permissions))

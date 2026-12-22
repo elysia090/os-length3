@@ -6,7 +6,7 @@ mod arena;
 mod physical;
 use arena::{Arena, Id, NONE};
 use crate::memory::{ExecutePage, Memory};
-use std::{cell::Cell, collections::{HashMap, HashSet}};
+use std::{cell::Cell, collections::{BTreeMap, HashMap, HashSet}};
 use physical::{Interval, PhysicalIndex};
 use std::num::NonZeroU32;
 
@@ -163,7 +163,7 @@ pub struct SpanIndex {
     pinned: usize,
     free: Id,
     physical: PhysicalIndex,
-    maps: HashMap<u32, Id>,
+    maps: BTreeMap<u32, Id>,
     pages: HashMap<ExecutePage, Id>,
     members: Arena<Membership>,
     overflow: Arena<(Interval, u32, Id)>,
@@ -182,7 +182,7 @@ pub struct SpanIndex {
 /// The plan already holds the exact slot generations in either case.
 pub(crate) enum Permissions {
     Runs,
-    Pages { pages: Box<[ExecutePage]>, slots: Box<[SpanHandle]> },
+    Pages { pages: Vec<ExecutePage>, slots: Vec<SpanHandle> },
 }
 
 impl Permissions {
@@ -238,7 +238,7 @@ impl SpanIndex {
             pinned: 0,
             free: NONE,
             physical: PhysicalIndex::default(),
-            maps: HashMap::new(),
+            maps: BTreeMap::new(),
             pages: HashMap::new(),
             members: Arena::default(),
             overflow: Arena::default(),
@@ -320,25 +320,27 @@ impl SpanIndex {
             return self.permits_runs(deps, memory).then_some(Permissions::Runs);
         }
         let mut seen = HashSet::new();
-        let mut pages = Vec::new();
+        let mut pages = Vec::with_capacity(1);
         let mut live = HashSet::new();
-        let mut slots: Vec<SpanHandle> = Vec::new();
+        let mut slots: Vec<SpanHandle> = Vec::with_capacity(1);
         for &h in deps {
             let key = (h.slot, h.generation);
-            if slots.last().is_some_and(|x| (x.slot, x.generation) == key) || !live.insert(key) {
+            if slots.last().is_some_and(|x| x.shares_grant(h))
+                || slots.first().is_some_and(|x| x.shares_grant(h)) || !slots.is_empty() && !live.insert(key) {
                 continue;
             }
             slots.push(h);
             self.runs(h, |a, s, n| {
                 let Some(page) = ExecutePage::of(a, s, n) else { return false };
-                if pages.last() == Some(&page) || !seen.insert(page) {
+                if pages.last() == Some(&page) || pages.first() == Some(&page)
+                    || !pages.is_empty() && !seen.insert(page) {
                     return true;
                 }
                 pages.push(page);
                 page.permitted(memory)
             })?;
         }
-        Some(Permissions::Pages { pages: pages.into_boxed_slice(), slots: slots.into_boxed_slice() })
+        Some(Permissions::Pages { pages, slots })
     }
 
     /// Retirement of any marked slot bumps code_epoch. Even on uniform
@@ -426,6 +428,51 @@ impl SpanIndex {
         Some(h.rule)
     }
 
+    /// Physical identity of an observed, page-local instruction. This
+    /// identifies a candidate only. It grants no permission to execute it.
+    pub(crate) fn page_source(&self, h: SpanHandle, pc: u64) -> Option<ByteSource> {
+        let slot = self.slot(h)?;
+        let Tracking::Page(page) = slot.tracking else { return None };
+        (slot.pc.checked_add(u64::from(h.offset))? == pc).then(|| page.source(h.offset))
+    }
+
+    /// A uniform executable page lends a slot, never the rule identity.
+    /// The caller supplies a separately decoded start on that same frame.
+    pub(crate) fn on_page(
+        &self, head: SpanHandle, pc: u64, at: u32, id: u32, length: u8,
+    ) -> Option<SpanHandle> {
+        let slot = self.slot(head)?;
+        let Tracking::Page(page) = slot.tracking else { return None };
+        let offset = (at & 4095) as u16;
+        if slot.pc.checked_add(u64::from(offset))? != pc
+            || page.source(offset).frame != at >> 12
+            || usize::from(offset) + usize::from(length) > PAGE { return None; }
+        Some(SpanHandle { rule: id, offset, length: length.into(), ..head })
+    }
+
+    pub(crate) fn place_image(&mut self, pc: u64, at: u32, id: u32, n: u8, epoch: u64) -> Option<SpanHandle> {
+        if self.watch_writes { return None; }
+        let first = ByteSource { frame: at >> 12, offset: (at & 4095) as u16, mapping: 0 };
+        let page = ExecutePage::of(pc, first, n.into())?;
+        self.place_page(pc, first, id, n.into(), page, epoch)
+    }
+
+    fn place_page(
+        &mut self, pc: u64, first: ByteSource, rule: u32, length: u16, page: ExecutePage, epoch: u64,
+    ) -> Option<SpanHandle> {
+        let slot = if let Some(&id) = self.pages.get(&page) {
+            id
+        } else {
+            let (id, _) = self.allocate(pc - u64::from(first.offset), false)?;
+            self.slots[id as usize].tracking = Tracking::Page(page);
+            self.pages.insert(page, id);
+            id
+        };
+        let generation = NonZeroU32::new(self.slots[slot as usize].generation)?;
+        self.slots[slot as usize].epoch = epoch;
+        Some(SpanHandle { slot, generation, rule, offset: first.offset, length })
+    }
+
     /// Publish only the start actually decoded. Uniform fetches on the
     /// same translation share a single receipt, independent of visit order.
     pub(crate) fn place(
@@ -436,16 +483,7 @@ impl SpanIndex {
         let h = if !self.watch_writes && resolved.contiguous && memory.uniform_fetch_page()
             && let Some(page) = ExecutePage::of(pc, first, length)
         {
-            let slot = if let Some(&id) = self.pages.get(&page) {
-                id
-            } else {
-                let (id, _) = self.allocate(pc - u64::from(first.offset), false)?;
-                self.slots[id as usize].tracking = Tracking::Page(page);
-                self.pages.insert(page, id);
-                id
-            };
-            let generation = NonZeroU32::new(self.slots[slot as usize].generation)?;
-            SpanHandle { slot, generation, rule: resolved.id, offset: first.offset, length }
+            return self.place_page(pc, first, resolved.id, length, page, epoch);
         } else {
             self.insert_fast(pc, resolved)?
         };
@@ -825,6 +863,30 @@ impl SpanIndex {
             self.write_generation = end + u64::from(wrap);
         }
     }
+    /// The mapping supplied consecutive physical frame identities.
+    /// Pay skipped byte epochs together. Re-seek after each notification
+    /// because a single invalidation may remove later subscriptions too.
+    pub(crate) fn write_run(&mut self, source: ByteSource, length: usize) {
+        if length <= PAGE - usize::from(source.offset) {
+            if !self.advance_if_unwatched_frame(source.frame, length as u16) {
+                self.write(source.frame, source.offset, length);
+            }
+            return;
+        }
+        let mut at = (u64::from(source.frame) << 12) + u64::from(source.offset);
+        let end = at + length as u64;
+        while at < end {
+            let Some(frame) = self.physical.next_watched((at >> 12) as u32) else { break };
+            let base = u64::from(frame) << 12;
+            if base >= end { break; }
+            self.advance_unobserved_writes(base.saturating_sub(at));
+            let begin = at.max(base);
+            at = end.min(base + PAGE as u64);
+            self.write(frame, (begin - base) as u16, (at - begin) as usize);
+        }
+        self.advance_unobserved_writes(end - at);
+    }
+
     pub fn write(&mut self, frame: u32, first: u16, length: usize) {
         assert!(usize::from(first) <= PAGE && length <= PAGE - usize::from(first));
         if length == 0 {
@@ -855,6 +917,24 @@ impl SpanIndex {
         self.work.visits += visits;
         self.finish();
     }
+    pub(crate) fn has_mapping_watches(&self) -> bool { !self.maps.is_empty() }
+
+    // The owner allocates increasing IDs within one backing run. Only
+    // subscribed IDs require a walk. A split placement can unsubscribe
+    // the next mapping, so resume the ordered search after each removal.
+    pub(crate) fn remap_run(&mut self, first: u32, len: u32) {
+        if len == 0 { return; }
+        let last = first + (len - 1);
+        let mut at = first;
+        while let Some((&id, _)) = self.maps.range(at..=last).next() {
+            self.advance_unobserved_writes(u64::from(id - at));
+            self.remap(id);
+            if id == last { return; }
+            at = id + 1;
+        }
+        self.advance_unobserved_writes(u64::from(last - at) + 1);
+    }
+
     pub fn remap(&mut self, mapping: u32) {
         self.begin();
         let head = self.head(Head::Mapping(mapping));
@@ -892,6 +972,7 @@ pub(crate) struct IdImage(RelImage<NonZeroU32>);
 impl IdImage {
     pub(crate) fn new(length: u32) -> Self { Self(RelImage::new_adaptive(length)) }
     pub(crate) fn extent(&self) -> u32 { self.0.extent() }
+    pub(crate) fn recycle(&mut self) { self.0.recycle(); }
     pub(crate) fn contains_offset(&self, k: u32) -> bool { self.0.contains_offset(k) }
     #[inline(always)]
     pub(crate) fn get(&self, k: u32) -> Option<u32> {
@@ -904,10 +985,13 @@ impl IdImage {
 }
 
 /// Stay inline through sixteen starts. Beyond that, split the 32-bit
-/// offset into 10/10/12 bits. Replacing a window then drops only the
+/// offset into 10/14/8 bits. Replacing a window then drops only the
 /// populated directories, even when the caller spans all four GiB.
 const REL_INLINE: usize = 16;
-const DIRECTORY: usize = 1 << 10;
+// A directory still covers 4 MiB. Map each occupied 256-byte range to
+// a dense leaf. Sixteen leaves share an allocation, even for distant PCs.
+const LEAF: usize = 256;
+const DIRECTORY: usize = (1 << 22) / LEAF;
 type Table<T> = Box<[Option<T>]>;
 
 pub struct RelImage<T: Copy> {
@@ -915,7 +999,10 @@ pub struct RelImage<T: Copy> {
     inline_len: usize,
     inline_keys: [u32; REL_INLINE],
     inline_vals: [Option<T>; REL_INLINE],
-    pages: Vec<Option<Table<Table<T>>>>,
+    pages: Vec<Option<Table<NonZeroU32>>>,
+    spare: Vec<Table<NonZeroU32>>,
+    storage: Vec<Table<T>>,
+    used: usize,
 }
 
 impl<T: Copy> RelImage<T> {
@@ -934,11 +1021,22 @@ impl<T: Copy> RelImage<T> {
             inline_keys: [0; REL_INLINE],
             inline_vals: [None; REL_INLINE],
             pages: Vec::new(),
+            spare: Vec::new(),
+            storage: Vec::new(),
+            used: 0,
         }
     }
 
+    // Keep storage across address windows. Detaching the directory
+    // makes every old key unreachable. Clear on reuse only.
+    pub(crate) fn recycle(&mut self) {
+        self.inline_len = 0;
+        self.spare.extend(self.pages.drain(..).flatten());
+        self.used = 0;
+    }
+
     fn allocate_root(&mut self) {
-        self.pages.resize_with((self.length as usize).div_ceil(DIRECTORY * PAGE), || None);
+        self.pages.resize_with((self.length as usize).div_ceil(DIRECTORY * LEAF), || None);
     }
 
     pub(crate) fn contains_offset(&self, k: u32) -> bool { k < self.length }
@@ -955,9 +1053,10 @@ impl<T: Copy> RelImage<T> {
             return self.inline_vals[self.find(k)?];
         }
         let k = k as usize;
-        let dir = self.pages[k / (DIRECTORY * PAGE)].as_ref()?;
-        let page = dir[k / PAGE % DIRECTORY].as_ref()?;
-        page[k % PAGE]
+        let dir = self.pages[k / (DIRECTORY * LEAF)].as_ref()?;
+        let leaf = dir[k / LEAF % DIRECTORY]?.get() as usize - 1;
+        let at = leaf * LEAF + k % LEAF;
+        self.storage[at / PAGE][at % PAGE]
     }
 
     #[inline(never)]
@@ -982,17 +1081,38 @@ impl<T: Copy> RelImage<T> {
 
     #[cold]
     fn put(&mut self, k: usize, value: T) {
-        let dir = self.pages[k / (DIRECTORY * PAGE)].get_or_insert_with(|| {
-            let remaining = (self.length as usize).div_ceil(PAGE) - k / (DIRECTORY * PAGE) * DIRECTORY;
-            vec![None; remaining.min(DIRECTORY)].into_boxed_slice()
+        let dir = self.pages[k / (DIRECTORY * LEAF)].get_or_insert_with(|| {
+            let remaining = (self.length as usize).div_ceil(LEAF) - k / (DIRECTORY * LEAF) * DIRECTORY;
+            let size = remaining.min(DIRECTORY);
+            if let Some(mut dir) = self.spare.pop() && dir.len() == size {
+                dir.fill(None);
+                return dir;
+            }
+            vec![None; size].into_boxed_slice()
         });
-        let page = dir[k / PAGE % DIRECTORY].get_or_insert_with(|| vec![None; PAGE].into_boxed_slice());
-        page[k % PAGE] = Some(value);
+        let slot = &mut dir[k / LEAF % DIRECTORY];
+        let start = if let Some(id) = *slot {
+            (id.get() as usize - 1) * LEAF
+        } else {
+            let start = self.used * LEAF;
+            if start / PAGE == self.storage.len() {
+                self.storage.push(vec![None; PAGE].into_boxed_slice());
+            } else if start % PAGE == 0 {
+                self.storage[start / PAGE].fill(None);
+            }
+            *slot = NonZeroU32::new((start / LEAF + 1) as u32);
+            self.used += 1;
+            start
+        };
+        let at = start + k % LEAF;
+        self.storage[at / PAGE][at % PAGE] = Some(value);
     }
 
-    /// Count physical 4K-entry leaves. Inline values allocate no leaves.
+    /// Count populated 4 KiB address ranges, independent of the physical leaf size.
     pub fn allocated_pages(&self) -> usize {
-        self.pages.iter().flatten().map(|dir| dir.iter().flatten().count()).sum()
+        self.pages.iter().flatten()
+            .map(|dir| dir.chunks(PAGE / LEAF).filter(|range| range.iter().any(Option::is_some)).count())
+            .sum()
     }
 }
 

@@ -34,6 +34,14 @@ pub(super) enum Search {
     NeedsWalk,
 }
 
+// A witnessed return of the observation is a proof about all future
+// ranks. An ordinary budget end proves only the finite prefix.
+enum Walked {
+    End,
+    Hit(Event),
+    Cycle { through: u64 },
+}
+
 pub(super) struct Orbit {
     keys: Vec<Key>,
     pub(super) inputs: RefCell<Row>,
@@ -67,12 +75,17 @@ impl Orbit {
         }
         // Close the coordinate set under substitution. A product such as
         // x*y can itself be a coordinate even when a register accumulates it.
-        let include = |keys: &mut Vec<Key>, f: &Form| {
+        // Column order is first discovery, independent of map ordering.
+        // The same index serves both closure and dense row construction.
+        let mut columns: std::collections::BTreeMap<Key, usize> =
+            keys.iter().copied().enumerate().map(|(i, key)| (key, i)).collect();
+        let mut include = |keys: &mut Vec<Key>, f: &Form| {
             for (key, _) in f.0.iter() {
-                if !keys.contains(key) {
+                if let std::collections::btree_map::Entry::Vacant(slot) = columns.entry(*key) {
                     if keys.len() == forms::CAPACITY {
                         return None;
                     }
+                    slot.insert(keys.len());
                     keys.push(*key);
                 }
             }
@@ -92,7 +105,7 @@ impl Orbit {
         let dense = |f: &Form| {
             let mut row = vec![0; keys.len()];
             for (key, weight) in f.0.iter() {
-                row[keys.iter().position(|k| k == key).unwrap()] = *weight;
+                row[columns[key]] = *weight;
             }
             row
         };
@@ -163,19 +176,26 @@ impl Orbit {
             // A hint can inspect one boundary per group. Failure to prove a longer
             // quiet prefix need not mean the branch fires at that rank.
             let stop = if walk { last } else { start };
-            let hit = self.walk(x, group, start, stop);
-            if !walk && hit.is_none() && start < last {
+            let result = self.walk(x, group, start, stop);
+            if !walk && matches!(result, Walked::End) && start < last {
                 return Ok(Search::NeedsWalk);
             }
             if walk {
-                let end = hit.map_or(last + 1, |e| e.lap);
                 for &(g, span) in group {
+                    // The saved anchor is at or after the first eligible
+                    // rank. Intervals before span.lo were already proved
+                    // quiet. A shorter guard need not cover the cycle.
+                    let end = match result {
+                        Walked::Cycle { through } if span.hi >= through => u64::MAX,
+                        Walked::Hit(e) => e.lap.min(span.hi + 1),
+                        _ => last.min(span.hi) + 1,
+                    };
                     if end > span.lo {
-                        g.remember(x, u64::from(g.position < grant.start), end.min(span.hi + 1));
+                        g.remember(x, u64::from(g.position < grant.start), end);
                     }
                 }
             }
-            if let Some(event) = hit {
+            if let Walked::Hit(event) = result {
                 return Ok(Search::Known(Some(first.map_or(event, |prior| prior.min(event)))));
             }
             rest = tail;
@@ -185,7 +205,7 @@ impl Orbit {
 
     // Walk all unresolved observations together. A late or absent first
     // guard cannot spend a whole grant ahead of an early second guard.
-    fn walk(&self, x: &[u64], pending: &[(&Guard, Window)], start: u64, last: u64) -> Option<Event> {
+    fn walk(&self, x: &[u64], pending: &[(&Guard, Window)], start: u64, last: u64) -> Walked {
         let mut v =
             if start == 0 { x.to_vec() } else { self.powers.borrow_mut().apply(&self.step, x, start).to_vec() };
         let mut tmp = vec![0; x.len()];
@@ -202,9 +222,8 @@ impl Orbit {
                 .filter(|(g, w)| (w.lo..=w.hi).contains(&lap) && g.unit.holds(&v))
                 .map(|(g, _)| Event { lap, position: g.position })
                 .min();
-            if hit.is_some() || lap == last {
-                return hit;
-            }
+            if let Some(e) = hit { return Walked::Hit(e); }
+            if lap == last { break; }
             self.step.advance(&mut v, &mut tmp);
             // Brent's cycle check on the observed words. Use a power-of-two
             // stride of at least m laps to amortize the m-term equality certificate.
@@ -213,7 +232,7 @@ impl Orbit {
                 saved.copy_from_slice(&v);
             } else if lap + 1 == probe {
                 if prefix::same_future(&self.step, &saved, &v, pending.iter().map(|&(g, _)| g)) {
-                    break;
+                    return Walked::Cycle { through: lap };
                 }
                 if probe == reset {
                     saved.copy_from_slice(&v);
@@ -223,7 +242,7 @@ impl Orbit {
                 probe += stride;
             }
         }
-        None
+        Walked::End
     }
 
     pub(super) fn advance(&self, state: &[u64; 16], x: &[u64], rank: u64) -> [u64; 16] {
@@ -341,22 +360,32 @@ impl Guard {
     // A reconverging branch also needs the number of hits in a prefix.
     // Certify that its words are affine after at most one incoming sample.
     pub(super) fn counted(&self, orbit: &Orbit) -> bool {
-        let Test::Order(_) = self.unit.test else {
-            return false;
-        };
-        self.unit.clocks.iter().all(|c| c.tail.is_empty() || orbit.step.left(&c.tail).iter().all(|&x| x == 0))
+        self.unit.clocks.iter().all(|c| {
+            // A zero observation may store more differences than an order
+            // observation. In either case certify the second difference.
+            let second = c.rows.get(2).unwrap_or(&c.tail);
+            second.is_empty() || orbit.step.left(second).iter().all(|&x| x == 0)
+        })
     }
 
     pub(super) fn counts(&self, orbit: &Orbit, x: &[u64], bound: u64) -> super::paid_weights::Counts {
-        let Test::Order(test) = self.unit.test else { unreachable!() };
         let first = bound > 0 && self.unit.holds(x);
         let mut next = x.to_vec();
         if bound > 1 {
             orbit.step.advance(&mut next, &mut vec![0; x.len()]);
         }
         let word = |c: &Clock| if bound > 1 { c.word(&next, bound - 1) } else { [0; 2] };
-        let (lhs, rhs) = test.words(word(&self.unit.clocks[0]), word(&self.unit.clocks[1]));
-        super::paid_weights::Counts { first, lhs, rhs, want_less: test.want_less }
+        // A modular word is zero iff its unsigned value is below one.
+        // Both predicates now use the same count, inverse and final arm.
+        let lhs = word(&self.unit.clocks[0]);
+        let (lhs, rhs, want_less) = match self.unit.test {
+            Test::Zero(sense) => (lhs, [1, 0], sense == Divergence::Zero),
+            Test::Order(test) => {
+                let (a, b) = test.words(lhs, word(&self.unit.clocks[1]));
+                (a, b, test.want_less)
+            }
+        };
+        super::paid_weights::Counts { first, lhs, rhs, want_less }
     }
 }
 

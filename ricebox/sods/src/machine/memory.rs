@@ -5,7 +5,7 @@ use crate::{
     inline::InlineBuf,
     memory::{
         EXECUTE, ExecutionClock, ExternalMemory, Fault, PAGE, Progress, READ, Transfer, WRITE, WordPages,
-        pages::{Page, PageWalk, Paged},
+        pages::{Pages, PageWalk, Paged, LARGE_PAGE},
     },
 };
 use std::{cell::RefCell, rc::Rc};
@@ -28,8 +28,11 @@ struct ExecuteProbe {
 
 const PROBES: usize = 64;
 
+#[derive(Clone)]
 pub(super) struct Control {
+    pub(super) batch: Option<(usize, usize)>,
     probes: [ExecuteProbe; PROBES],
+    other_root: Option<u64>,
     pub cr: [u64; 9],
     pub efer: u64,
     pub user: bool,
@@ -42,7 +45,9 @@ impl Ram {
         Self(Rc::new(RefCell::new(Paged::new(
             bytes,
             Control {
+                batch: None,
                 probes: [ExecuteProbe::default(); PROBES],
+                other_root: None,
                 cr,
                 efer: 0,
                 user: false,
@@ -69,9 +74,31 @@ impl Space {
     pub fn set_user(&mut self, user: bool) {
         if self.user != user {
             self.user = user;
-            self.invalidate();
+            self.select_privilege(user);
         }
     }
+    // A reload always drops committed translations. Only a return to
+    // the same page-table root can reuse a permission proof. Replacing
+    // either root or touching a watched PTE expires both generations.
+    pub(super) fn reload_root(&mut self, value: u64) {
+        let old = std::mem::replace(&mut self.cr[3], value) & ADDRESS;
+        let root = value & ADDRESS;
+        self.flush_translations();
+        if old == root { return; }
+        if self.other_root.is_some_and(|saved| saved != root) {
+            self.code_epoch.advance();
+        }
+        self.other_root = Some(old);
+        self.code_epoch.switch_root();
+    }
+
+    pub(super) fn invalidate_address(&mut self, address: u64) {
+        self.invalidate_page(address);
+        let page = address / PAGE as u64;
+        let probe = &mut self.probes[page as usize % PROBES];
+        if probe.page == page { *probe = ExecuteProbe::default(); }
+    }
+
     fn probe_execute(&mut self, address: u64) -> Result<usize, Fault> {
         let epoch = self.code_epoch.get();
         let page = address / PAGE as u64;
@@ -94,39 +121,56 @@ impl Space {
 impl PageWalk for Control {
     fn resolve(
         &self,
-        pages: &mut [Page],
+        pages: &mut Pages,
         clock: &ExecutionClock,
         va: u64,
         access: u8,
         commit: bool,
-    ) -> Result<usize, Fault> {
+    ) -> Result<(usize, bool), Fault> {
         self.walk(pages, clock, va, access, commit, None)
     }
 }
 
 impl Control {
+    // Keep the sparse GPA holes out of the page directory. Only normal RAM
+    // may supply a page table. No writable GPA aliases the read-only slot.
+    pub(super) fn backing(&self, pa: u64, access: u8) -> Option<usize> {
+        let p = usize::try_from(pa).ok()?;
+        if let Some((ram, len)) = self.batch {
+            if p < ram { return Some(p); }
+            if (super::ROOT..super::ROOT + len).contains(&p) && access & WRITE == 0 {
+                return Some(ram + p - super::ROOT);
+            }
+            if (super::IO..super::IO + 4 * PAGE).contains(&p) {
+                return Some(ram + len + (p - super::IO));
+            }
+            return None;
+        }
+        Some(p)
+    }
+
     fn walk(
         &self,
-        pages: &mut [Page],
+        pages: &mut Pages,
         clock: &ExecutionClock,
         va: u64,
         access: u8,
         commit: bool,
         mut tables: Option<&mut Tables>,
-    ) -> Result<usize, Fault> {
+    ) -> Result<(usize, bool), Fault> {
         let fault = |present| Fault {
             address: va,
             access,
             present,
         };
+        let frames = pages.state.len();
         let physical = |pa: u64| {
-            usize::try_from(pa)
-                .ok()
-                .filter(|&p| p / PAGE < pages.len())
+            self.backing(pa, access)
+                .filter(|&p| p / PAGE < frames)
                 .ok_or_else(|| fault(false))
         };
         if self.cr[0] >> 31 & 1 == 0 {
-            return physical(va);
+            return physical(va).map(|at| (at, false));
         }
         // Four-level IA-32e. Do not approximate unsupported paging modes.
         if self.efer & (1 << 10) == 0 || self.cr[4] & (1 << 12) != 0 || !matches!(va >> 47, 0 | 0x1ffff) {
@@ -136,7 +180,8 @@ impl Control {
         for shift in [39, 30, 21, 12] {
             let at = base + ((va >> shift) & 511) * 8;
             let pos = usize::try_from(at).map_err(|_| fault(false))?;
-            let page = pages.get_mut(pos / PAGE).ok_or_else(|| fault(false))?;
+            if self.batch.is_some_and(|(ram, _)| pos >= ram) { return Err(fault(false)); }
+            let (page, bytes) = pages.table(pos / PAGE).ok_or_else(|| fault(false))?;
             if let Some(log) = tables.as_mut() {
                 // An A/D update on a code page can change a later instruction.
                 if page.code {
@@ -144,7 +189,6 @@ impl Control {
                 }
                 log.push(pos / PAGE);
             }
-            let bytes = page.data.as_mut().ok_or_else(|| fault(false))?;
             let offset = pos % PAGE;
             let entry = u64::from_le_bytes(bytes[offset..offset + 8].try_into().unwrap());
             if entry & 1 == 0 {
@@ -165,27 +209,24 @@ impl Control {
             // plan. Watch its entire walk, without setting guest A/D bits
             // or creating a committed translation.
             if commit || access & EXECUTE != 0 {
-                let table = page.table.get_or_insert_with(|| Box::new([0; PAGE / 8]));
-                table[offset / 8] |= access;
+                page.watch(offset, access);
             }
             if commit {
                 let mask = if leaf && access & WRITE != 0 { 0x60 } else { 0x20 };
                 if bytes[offset] & mask != mask {
-                    bytes[offset] |= mask;
-                    if page.code {
-                        page.code = false;
-                        clock.advance();
-                        page.version = page.version.wrapping_add(1);
-                    }
+                    pages.accessed(pos / PAGE, offset, mask, clock);
                 }
             }
             if leaf {
                 let low = (1 << shift) - 1;
                 let pa = (base & !low) | (va & low);
-                return usize::try_from(pa)
-                    .ok()
-                    .filter(|&p| p / PAGE < pages.len())
-                    .ok_or_else(|| fault(false));
+                let at = physical(pa)?;
+                // Only private RAM has an identity mapping throughout
+                // every full extent. A sparse GPA hole, the image and I/O
+                // always retain their individual backing checks.
+                let ram = self.batch.map_or(pages.state.len() * PAGE, |(ram, _)| ram);
+                let whole = shift >= LARGE_PAGE.ilog2() && (pa | (LARGE_PAGE - 1) as u64) < ram as u64;
+                return Ok((at, whole));
             }
         }
         unreachable!()
@@ -194,33 +235,41 @@ impl Control {
 
 impl ExternalMemory for Ram {
     fn transfer(&self, mut request: Transfer) -> Option<Progress> {
-        if request.count < 2 {
+        if request.count == 0 {
             return None;
         }
         let mut space = self.0.borrow_mut();
         let s = &mut *space;
-        // Resolve both operands without setting A/D bits, including the
-        // case where one aliases a page table used by the other.
-        let mut tables = Tables::default();
-        let mut resolve = |va, access| {
-            s.control
-                .walk(&mut s.pages, &s.code_epoch, va, access, false, Some(&mut tables))
-                .map(|p| p / PAGE)
-        };
-        let src = request.source.map(|a| resolve(a, READ)).transpose().ok()?;
+        // Already committed translations of ordinary data cannot alias
+        // either walk. Otherwise probe both before touching A/D bits.
         let access = if request.read_only() { READ } else { WRITE };
-        let dst = request.destination.map(|a| resolve(a, access)).transpose().ok()?;
-        // Neither endpoint may alias a walk used by this transfer.
-        // Previous use as a page table alone imposes no restriction.
-        if src.into_iter().chain(dst).any(|i| tables.contains(&i)) {
-            return None;
-        }
+        let cached = |a: Option<u64>, kind| -> Option<Option<usize>> {
+            let Some(a) = a else { return Some(None) };
+            s.plain_page(a, kind).map(Some)
+        };
+        let ready = cached(request.source, READ).zip(cached(request.destination, access));
+        let (src, dst) = if let Some(pair) = ready { pair } else {
+            let mut tables = Tables::default();
+            let mut resolve = |va, access| {
+                s.control
+                    .walk(&mut s.pages, &s.code_epoch, va, access, false, Some(&mut tables))
+                    .map(|(p, _)| p / PAGE)
+            };
+            let src = request.source.map(|a| resolve(a, READ)).transpose().ok()?;
+            let dst = request.destination.map(|a| resolve(a, access)).transpose().ok()?;
+            // Neither endpoint may alias a walk used by this transfer.
+            // Previous use as a page table alone imposes no restriction.
+            if src.into_iter().chain(dst).any(|i| tables.contains(&i)) {
+                return None;
+            }
+            (src, dst)
+        };
         if access == WRITE {
-            let page = &s.pages[dst?];
+            let page = &s.pages.state[dst?];
             if page.code {
                 return None;
             }
-            if let Some(masks) = &page.table {
+            if let Some(masks) = page.watches() {
                 // Only an executable translation can change the next
                 // instruction inside the grant. Stop before that whole
                 // element, including an unaligned or descending write.
@@ -241,7 +290,7 @@ impl ExternalMemory for Ram {
                 };
                 if let Some(bytes) = room {
                     request.count = bytes / request.width;
-                    if request.count < 2 {
+                    if request.count == 0 {
                         return None;
                     }
                 }
@@ -249,27 +298,20 @@ impl ExternalMemory for Ram {
         }
         // No callout or retranslation boundary while the owner is borrowed.
         // Accessed and dirty bits are idempotent on these ordinary pages.
-        if let Some(a) = request.source {
-            s.translate(a, READ, true).unwrap();
-        }
-        if let Some(a) = request.destination {
-            s.translate(a, access, true).unwrap();
-        }
-        fn data(p: &Page) -> &[u8] {
-            p.data.as_deref().unwrap_or(&[0; PAGE])
+        if ready.is_none() {
+            if let Some(a) = request.source {
+                s.translate(a, READ, true).unwrap();
+            }
+            if let Some(a) = request.destination {
+                s.translate(a, access, true).unwrap();
+            }
         }
         if request.read_only() {
-            return Some(request.read(data(&s.pages[src.unwrap()]), dst.map(|i| data(&s.pages[i]))));
+            return Some(request.read(s.pages.data(src.unwrap()), dst.map(|i| s.pages.data(i))));
         }
         let to = dst.unwrap();
-        let (before, rest) = s.pages.split_at_mut(to);
-        let (page, after) = rest.split_first_mut().unwrap();
-        let other = src
-            .filter(|&i| i != to)
-            .map(|i| data(if i < to { &before[i] } else { &after[i - to - 1] }));
-        let bytes = page.data.get_or_insert_with(|| Box::new([0; PAGE]));
-        let done = request.write(&mut bytes[..], other);
-        if page.table.is_some() {
+        let done = s.pages.transfer(request, to, src);
+        if s.pages.state[to].watches().is_some() {
             // Apply the ordinary store notification once to the exact
             // committed interval, expiring all affected data translations.
             let span = request.span(request.destination.unwrap());
@@ -287,19 +329,19 @@ impl ExternalMemory for Ram {
         let mut s = self.0.borrow_mut();
         let at = s.translate(address, EXECUTE, true)?;
         let frame = (at / PAGE) as u32;
-        let p = &mut s.pages[frame as usize];
-        p.code = true;
         let offset = at % PAGE;
         let n = dst.len().min(PAGE - offset);
-        match &p.data {
-            Some(data) => dst[..n].copy_from_slice(&data[offset..offset + n]),
-            None => dst[..n].fill(0),
-        }
+        let version = if s.batch.is_some_and(|(ram, len)| at >= ram && at < ram + len) {
+            0 // immutable image, no store can reach this backing
+        } else if n != 0 {
+            s.pages.mark_code(frame as usize, offset, n)
+        } else { s.pages.state[frame as usize].version };
+        dst[..n].copy_from_slice(&s.pages.data(frame as usize)[offset..offset + n]);
         Ok((
             ByteSource {
                 frame,
                 offset: offset as u16,
-                mapping: p.version,
+                mapping: version,
             },
             n,
         ))
@@ -316,7 +358,13 @@ impl ExternalMemory for Ram {
         // Fetch commits the accessed bits and code watch. A successful
         // translation preserves the page offset. Every later byte in this
         // same page has the same permission, frame and version.
-        usize::from(start.offset) + usize::from(len) <= PAGE && self.refetch(address, start)
+        let off = usize::from(start.offset);
+        if off + usize::from(len) > PAGE || !self.refetch(address, start) { return false; }
+        let mut s = self.0.borrow_mut();
+        if len > 1 && s.pages.state[start.frame as usize].code {
+            s.pages.mark_code(start.frame as usize, off, len.into());
+        }
+        true
     }
     fn authorized_run(&self, address: u64, start: ByteSource, len: u16) -> bool {
         usize::from(start.offset) + usize::from(len) <= PAGE && self.authorized(address, start)
@@ -328,7 +376,7 @@ impl ExternalMemory for Ram {
         };
         at / PAGE == source.frame as usize
             && at % PAGE == source.offset as usize
-            && s.pages[at / PAGE].version == source.mapping
+            && s.pages.state[at / PAGE].version == source.mapping
     }
     fn epoch(&self) -> u64 {
         self.0.borrow().code_epoch.get()

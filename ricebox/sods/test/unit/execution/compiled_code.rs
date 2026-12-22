@@ -367,7 +367,10 @@ fn many_incoming_branches_share_one_bound_suffix_and_one_revocation() {
         assert!(code.bind(code.request(), 7, &mut index, &memory));
         for i in (0..=count).rev() {
             let pc = u64::from(i * 6);
-            assert_eq!(code.target(pc), Some((0, u64::from(i))));
+            // Each block contains exactly one instruction in layout
+            // order. Both the offset and the selector must survive caching.
+            let start = u64::from(i) << 16 | u64::from(i);
+            assert_eq!(code.target(pc), Some((0, start)));
             assert_eq!(code.resolve(pc), code.target(pc));
             assert_eq!(code.resolve(pc), code.target(pc));
             assert!(code.ready(pc, &index, &memory));
@@ -417,8 +420,9 @@ fn a_reused_selector_cannot_enter_a_different_block_after_rebinding() {
         };
         assert!(code.prepare_observed(plan, &index, &memory));
         assert!(code.bind(code.request(), function, &mut index, &memory));
-        assert_eq!(code.target(u64::from(target)), Some((0, 1)));
-        assert_eq!(code.resolve(u64::from(target)), Some((0, 1)));
+        let start = (1 << 16) | 1; // displacement one, selector one
+        assert_eq!(code.target(u64::from(target)), Some((0, start)));
+        assert_eq!(code.resolve(u64::from(target)), Some((0, start)));
         if function == 1 {
             assert_eq!(code.resolve(24), None);
             assert_eq!(code.resolve(24), None);

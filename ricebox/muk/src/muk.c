@@ -84,6 +84,7 @@ static i64 ok(i64 r, const char *what, const char *about) {
 }
 
 #include "bundle.h"
+#include "exec.h"
 
 /* ---- What is lent: the words of the one who runs muk. config.json asks; nothing of the host's is a box's by its
  * asking. A path of the host's (what a bind takes, the root, a namespace joined) is the bundle's own or one lent
@@ -554,39 +555,7 @@ __attribute__((noreturn)) static void inside(const u64 *mask, const int *told) {
   ok(sys4(SYS_rt_sigprocmask, 2 /* SIG_SETMASK */, (i64)mask, 0, 8), "signals: ", "not restored");
   filtered(); /* (last: what is done above is what a box may not do) */
 
-  /* The program: as it is named, or where PATH (the box's) has it. */
-  char *name = c.args[0];
-  const char *stop = name;
-  while (*stop && *stop != '/') stop++;
-  if (*stop) r = sys3(SYS_execve, (i64)name, (i64)c.args, (i64)c.env);
-  else {
-    const char *path = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin";
-    for (u32 i = 0; i < c.nenv; i++)
-      if (c.env[i][0] == 'P' && c.env[i][1] == 'A' && c.env[i][2] == 'T' && c.env[i][3] == 'H' && c.env[i][4] == '=') path = c.env[i] + 5;
-    u64 n = (u64)(stop - name), room = slen(path);
-    u8 *slash = grab(room + n + 2) + room; /* any directory ends at this one slash */
-    int ready = 0;
-    r = -ENOENT;
-    while (*path) {
-      const char *end = path;
-      while (*end && *end != ':') end++;
-      const char *file = name; /* an empty component already has its complete candidate */
-      if (end != path) {
-        if (!ready) {
-          *slash = '/';
-          for (u64 i = 0; i <= n; i++) slash[1 + i] = (u8)name[i];
-          ready = 1;
-        }
-        u8 *p = slash - (end - path);
-        file = (const char *)p;
-        while (path < end) *p++ = (u8)*path++;
-      }
-      i64 e = sys3(SYS_execve, (i64)file, (i64)c.args, (i64)c.env);
-      if (e != -ENOENT && e != -ENOTDIR) r = e; /* (the one worth saying: it is there, and is not run) */
-      path = *end ? end + 1 : end;
-    }
-  }
-  die("exec ", name, r);
+  die("exec ", c.args[0], exec_path(c.args, c.env, c.nenv));
 }
 
 static int main_(int argc, char **argv, char **envp) {
@@ -711,7 +680,7 @@ static int main_(int argc, char **argv, char **envp) {
     if (sig < 0) die("signals: ", "not waited for", sig);
     if (sig == SIGCHLD) {
       int status = 0;
-      if (sys4(SYS_wait4, pid, (i64)&status, 1 /* WNOHANG */, 0) == pid) return status & 0x7f ? 128 + (status & 0x7f) : status >> 8 & 0xff;
+      if (sys4(SYS_wait4, pid, (i64)&status, 1 /* WNOHANG */, 0) == pid) return exit_status(status);
     } else if (sig > 0 && info.code <= 0) sys2(SYS_kill, pid, sig); /* (one a process sent: what the terminal sends, the box has had) */
   }
 }

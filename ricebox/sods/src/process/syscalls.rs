@@ -435,7 +435,7 @@ impl LinuxProcessState {
                     let result = if let Some(region) = &mut self.heap_region {
                         memory.resize_anonymous(region, new - base, index)
                     } else if new > old {
-                        if (old..new).step_by(4096).any(|p| memory.mapped(p)) {
+                        if memory.overlaps(old, new) {
                             Err(())
                         } else {
                             memory
@@ -489,15 +489,8 @@ impl LinuxProcessState {
                     return Value(-22);
                 }
                 if flags & 0x10 == 0 {
-                    while (address..address + length)
-                        .step_by(4096)
-                        .any(|p| memory.mapped(p))
-                    {
-                        address = address.checked_add(length).unwrap_or(USER_END);
-                        if address >= USER_END || length > USER_END - address {
-                            return Value(-12);
-                        }
-                    }
+                    let Some(free) = memory.vacant(address, length, USER_END) else { return Value(-12) };
+                    address = free;
                 }
                 if memory
                     .anonymous(address, length, c as u8, false, index)
@@ -519,18 +512,11 @@ impl LinuxProcessState {
                 }
                 let end = (a + b + 4095) & !4095;
                 if number == 10 {
-                    if (a..end).step_by(4096).any(|p| !memory.mapped(p)) {
+                    if memory.protect_pages(a >> 12, end >> 12, c as u8, index).is_err() {
                         return Value(-12);
                     }
-                    for p in (a..end).step_by(4096) {
-                        if memory.protect(p, c as u8, index).is_err() {
-                            return Value(-12);
-                        }
-                    }
                 } else {
-                    for p in (a..end).step_by(4096) {
-                        memory.unmap(p, index);
-                    }
+                    memory.unmap_range(a, end, index);
                 }
                 Value(0)
             }

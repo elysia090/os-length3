@@ -27,6 +27,7 @@ impl Engine {
             }
             Stop::Fault(_) | Stop::GeneralProtection => (13, Some(0)),
             Stop::DivideError => (0, None),
+            Stop::InvalidOpcode => (6, None),
             _ => return false,
         };
         if self.enter_gate(vector, error, None).is_err() {
@@ -43,35 +44,49 @@ impl Engine {
     // IDT, GDT and TSS accesses are supervisor accesses, even when a
     // user instruction caused the fault. Restore the old CPL on failure.
     pub(super) fn enter_gate(&mut self, vector: u8, error: Option<u64>, resume: Option<u64>) -> Result<(), Stop> {
-        let ram = self.board_mut()?.ram.clone();
-        let from_user = ram.0.borrow().user;
-        ram.0.borrow_mut().set_user(false);
-        let result = self.push_gate(vector, error, resume, from_user);
+        let Environment::Guest(b) = &mut self.environment else { return Err(Stop::Unsupported) };
+        let (sp, pc, flags) = b.enter_gate(&mut self.memory, &mut self.index, vector, error,
+            (self.cpu.registers[4], resume.unwrap_or(self.cpu.pc),
+             self.cpu.flags | if resume.is_none() { RF } else { 0 }))?;
+        self.cpu.registers[4] = sp;
+        self.cpu.pc = pc;
+        self.cpu.flags = flags;
+        Ok(())
+    }
+}
+
+impl super::Board {
+    // The guest frame is architectural. The continuation only predicts
+    // which generated label can consume the result of IRETQ.
+    pub(crate) fn enter_gate(
+        &mut self, memory: &mut crate::memory::Memory, index: &mut crate::cache::SpanIndex,
+        vector: u8, error: Option<u64>, state: (u64, u64, u64),
+    ) -> Result<(u64, u64, u64), Stop> {
+        if !self.long { return Err(Stop::Unsupported); }
+        let from_user = self.ram.0.borrow().user;
+        self.ram.0.borrow_mut().set_user(false);
+        let result = self.push_gate(memory, index, vector, error, state, from_user);
         if result.is_err() {
-            ram.0.borrow_mut().set_user(from_user);
+            self.ram.0.borrow_mut().set_user(from_user);
         }
         result
     }
 
     fn push_gate(
-        &mut self,
-        vector: u8,
-        error: Option<u64>,
-        resume: Option<u64>,
-        from_user: bool,
-    ) -> Result<(), Stop> {
-        let b = self.board_mut()?;
-        let task = b.task;
-        let (base, limit) = b.idtr;
-        let cs = b.selectors[1];
-        let ss = b.selectors[2];
+        &mut self, memory: &mut crate::memory::Memory, index: &mut crate::cache::SpanIndex,
+        vector: u8, error: Option<u64>, (sp, pc, flags): (u64, u64, u64), from_user: bool,
+    ) -> Result<(u64, u64, u64), Stop> {
+        let task = self.task;
+        let (base, limit) = self.idtr;
+        let cs = self.selectors[1];
+        let ss = self.selectors[2];
         let offset = u64::from(vector) * 16;
         if offset + 15 > u64::from(limit) {
             return Err(Stop::GeneralProtection);
         }
         let at = base.checked_add(offset).filter(|&a| a <= u64::MAX - 15).ok_or(Stop::GeneralProtection)?;
-        let lo = self.read_memory(at, 8).map_err(Stop::Fault)?;
-        let hi = self.read_memory(at + 8, 8).map_err(Stop::Fault)?;
+        let lo = memory.read(at, 8).map_err(Stop::Fault)?;
+        let hi = memory.read(at + 8, 8).map_err(Stop::Fault)?;
         let selector = (lo >> 16) as u16;
         let kind = (lo >> 40) as u8;
         let target = lo & 65535 | ((lo >> 32) & 0xffff0000) | hi << 32;
@@ -81,11 +96,10 @@ impl Engine {
             || kind & 0x9e != 0x8e
             || (from_user && vector == 3 && kind & 0x60 != 0x60)
             || !matches!(target >> 47, 0 | 0x1ffff)
-            || !self.descriptor(selector, true, 0)?
+            || !self.descriptor(memory, index, selector, true, 0)?
         {
             return Err(Stop::GeneralProtection);
         }
-        let sp = self.cpu.registers[4];
         let stack = if ist != 0 || from_user {
             let (_, base, limit) = task.ok_or(Stop::GeneralProtection)?;
             let offset = if ist == 0 { 4 } else { 36 + 8 * (ist as u64 - 1) };
@@ -93,15 +107,15 @@ impl Engine {
                 return Err(Stop::GeneralProtection);
             }
             let at = base.checked_add(offset).ok_or(Stop::GeneralProtection)?;
-            self.read_memory(at, 8).map_err(Stop::Fault)?
+            memory.read(at, 8).map_err(Stop::Fault)?
         } else {
             sp
         };
         let frame = [
             error.unwrap_or(0),
-            resume.unwrap_or(self.cpu.pc),
+            pc,
             cs as u64,
-            self.cpu.flags | if resume.is_none() { RF } else { 0 },
+            flags,
             sp,
             ss as u64,
         ];
@@ -112,24 +126,22 @@ impl Engine {
         }
         let n = frame.len() * 8;
         let dest = (stack & !15).checked_sub(n as u64).ok_or(Stop::GeneralProtection)?;
-        self.memory.write_bytes(dest, &bytes[..n], &mut self.index).map_err(Stop::Fault)?;
-        self.cpu.registers[4] = dest;
-        self.cpu.pc = target;
-        self.cpu.flags &= !(CLEAR | if kind & 1 == 0 { IF } else { 0 });
-        let b = self.board_mut()?;
-        b.selectors[1] = selector;
-        if from_user {
-            b.selectors[2] = 0;
-        }
-        Ok(())
+        memory.write_bytes(dest, &bytes[..n], index).map_err(Stop::Fault)?;
+        self.selectors[1] = selector;
+        if from_user { self.selectors[2] = 0; }
+        Ok((dest, target, flags & !(CLEAR | if kind & 1 == 0 { IF } else { 0 })))
     }
 
-    pub(super) fn interrupt_return(&mut self) -> Result<u64, Stop> {
-        let sp = self.cpu.registers[4];
+    /// Resolve the whole architectural frame before committing CPL or
+    /// selectors. Both execution modes supply the live stack pointer.
+    pub(crate) fn interrupt_return(
+        &mut self, memory: &mut crate::memory::Memory, index: &mut crate::cache::SpanIndex, sp: u64,
+    ) -> Result<(u64, u64, u64), Stop> {
+        if self.ram.0.borrow().user { return Err(Stop::GeneralProtection); }
         let mut words = [0u64; 5];
         for (i, word) in words.iter_mut().enumerate() {
             let at = sp.checked_add(i as u64 * 8).ok_or(Stop::GeneralProtection)?;
-            *word = self.read_memory(at, 8).map_err(Stop::Fault)?;
+            *word = memory.read(at, 8).map_err(Stop::Fault)?;
         }
         let [pc, cs, flags, rsp, ss] = words;
         let ring = cs as u16 & 3;
@@ -137,19 +149,16 @@ impl Engine {
             || !matches!(pc >> 47, 0 | 0x1ffff)
             || !matches!(rsp >> 47, 0 | 0x1ffff)
             || flags & (1 << 17) != 0
-            || !self.descriptor(cs as u16, true, ring)?
+            || !self.descriptor(memory, index, cs as u16, true, ring)?
         {
             return Err(Stop::GeneralProtection);
         }
         if ring != 0 || ss as u16 != 0 {
-            self.descriptor(ss as u16, false, ring)?;
+            self.descriptor(memory, index, ss as u16, false, ring)?;
         }
-        let b = self.board_mut()?;
-        b.selectors[1] = cs as u16;
-        b.selectors[2] = ss as u16;
-        b.ram.0.borrow_mut().set_user(ring == 3);
-        self.cpu.flags = (flags & 0x257fd5) | 2;
-        self.cpu.registers[4] = rsp;
-        Ok(pc)
+        self.selectors[1] = cs as u16;
+        self.selectors[2] = ss as u16;
+        self.ram.0.borrow_mut().set_user(ring == 3);
+        Ok((pc, rsp, (flags & 0x257fd5) | 2))
     }
 }

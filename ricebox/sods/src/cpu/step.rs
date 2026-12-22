@@ -14,7 +14,12 @@ pub(crate) enum Step {
     Move(Width, Register, RegisterValue),
     Arithmetic(Alu, Width, Register, RegisterValue),
     Address(Width, Register, Address, u64),
-    Branch { cc: Option<u8>, pc: u64, len: u8, target: u64 },
+    Branch { cc: Option<u8>, target: u64 },
+    Decoded(Family, Instruction),
+}
+
+#[derive(Clone, Copy)]
+pub(crate) enum Family {
     Operands,
     Stack,
     Vector,
@@ -25,7 +30,7 @@ pub(crate) enum Step {
 impl Step {
     pub(crate) fn new(pc: u64, rule: &Rule) -> Self {
         if !rule.can_chain() {
-            return Self::Boundary;
+            return Self::Decoded(Family::Boundary, rule.instruction);
         }
         let next = pc.wrapping_add(u64::from(rule.length));
         match RegisterEffect::from_decoded(rule.instruction) {
@@ -35,10 +40,10 @@ impl Step {
             Some(RegisterEffect::Arithmetic(op, w, dst, v)) => Self::Arithmetic(op, w, dst, v),
             Some(RegisterEffect::Address(w, dst, a)) => Self::Address(w, dst, a, next),
             Some(RegisterEffect::Branch { cc, displacement }) =>
-                Self::Branch { cc, pc, len: rule.length, target: next.wrapping_add_signed(displacement) },
-            _ => match rule.instruction {
-                Instruction::ByteSwap(w, r) => Self::ByteSwap(w, r),
-                Instruction::Mov(..) | Instruction::Alu(..) => Self::Operands,
+                Self::Branch { cc, target: next.wrapping_add_signed(displacement) },
+            _ => Self::Decoded(match rule.instruction {
+                Instruction::ByteSwap(w, r) => return Self::ByteSwap(w, r),
+                Instruction::Mov(..) | Instruction::Alu(..) => Family::Operands,
                 Instruction::Nop | Instruction::Carry(..) | Instruction::Lea(..)
                 | Instruction::Jump(..) | Instruction::Branch(..)
                 | Instruction::System(..) | Instruction::Syscall | Instruction::String { .. } => unreachable!(),
@@ -51,6 +56,10 @@ impl Step {
                 | Instruction::StoreMxcsr(..)
                 | Instruction::CompareDoubles(..)
                 | Instruction::MaxDouble(..)
+                | Instruction::MinDouble(..)
+                | Instruction::ScalarFloat(..)
+                | Instruction::ShuffleMemory(..)
+                | Instruction::InsertWord(..)
                 | Instruction::TruncateDouble(..)
                 | Instruction::NormalScalarMath(..)
                 | Instruction::VectorLoad(..)
@@ -58,14 +67,14 @@ impl Step {
                 | Instruction::VectorLow(..)
                 | Instruction::VectorScalar(..)
                 | Instruction::VectorBinary(..)
-                | Instruction::VectorMask(..) => Self::Vector,
+                | Instruction::VectorMask(..) => Family::Vector,
                 Instruction::Call(..)
                 | Instruction::Indirect(..)
                 | Instruction::Return(..)
                 | Instruction::Push(..)
                 | Instruction::Pop(..)
                 | Instruction::PushFlags(..)
-                | Instruction::Leave(..) => Self::Stack,
+                | Instruction::Leave(..) => Family::Stack,
                 Instruction::BitTest(..)
                 | Instruction::Direction(..)
                 | Instruction::ComplementCarry
@@ -82,8 +91,31 @@ impl Step {
                 | Instruction::BitScan(..)
                 | Instruction::PopCount(..)
                 | Instruction::DoubleShift(..)
-                | Instruction::Shift(..) => Self::Scalar,
-            },
+                | Instruction::Shift(..) => Family::Scalar,
+            }, rule.instruction),
+        }
+    }
+
+    /// The planner needs the original instruction. Only one representation
+    /// of its operands is stored in the execution row.
+    pub(crate) fn instruction(self, next: u64) -> Instruction {
+        use crate::{cpu::effect::RegisterValue as V, x86::Operand as O};
+        let operand = |v| match v {
+            V::Register(r) => O::Register(r),
+            V::Immediate(x) => O::Immediate(x),
+        };
+        match self {
+            Self::Nop => Instruction::Nop,
+            Self::Carry(b) => Instruction::Carry(b),
+            Self::ByteSwap(w, r) => Instruction::ByteSwap(w, r),
+            Self::Move(w, dst, v) => Instruction::Mov(w, O::Register(dst), operand(v)),
+            Self::Arithmetic(op, w, dst, v) => Instruction::Alu(op, w, O::Register(dst), operand(v)),
+            Self::Address(w, dst, a, _) => Instruction::Lea(w, dst, a),
+            Self::Branch { cc, target } => {
+                let d = target.wrapping_sub(next) as i64;
+                cc.map_or(Instruction::Jump(d), |cc| Instruction::Branch(cc, d))
+            }
+            Self::Decoded(_, ins) => ins,
         }
     }
 }

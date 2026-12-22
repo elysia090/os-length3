@@ -189,14 +189,60 @@ impl Engine {
     /// A REP grant counts elements, including the one that ends a scan.
     /// Clip the index separately from the linear page (FS/GS, address size).
     pub(crate) fn try_repeated(&mut self, instruction: Instruction, budget: u32, next: u64) -> Result<u32, u32> {
+        if !self.can_group() { return Err(1); }
+        let extend = self.can_continue();
+        Repetition {
+            cpu: &mut self.cpu, memory: &mut self.memory, index: &mut self.index,
+            static_process: self.static_process, repeat_flags: &mut self.repeat_flags,
+        }.run(instruction, budget, next, extend)
+    }
+}
+
+/// Both callers supply the live registers and the same memory owner.
+/// A page cut advances indices, but only the final element advances PC.
+pub(crate) struct Repetition<'a> {
+    pub cpu: &'a mut Cpu,
+    pub memory: &'a mut Memory,
+    pub index: &'a mut SpanIndex,
+    pub static_process: bool,
+    pub repeat_flags: &'a mut Option<(u64, u64)>,
+}
+
+impl Repetition<'_> {
+    pub(crate) fn run(&mut self, instruction: Instruction, budget: u32, next: u64, extend: bool) -> Result<u32, u32> {
+        use crate::region::Stamp;
+        // One architectural operation can span many page-sized owner
+        // grants. Its time and retirement are settled once by the caller.
+        let pc = self.cpu.pc;
+        let stamp = Stamp::current(self.memory, self.index);
+        let mut paid = 0;
+        loop {
+            match self.repeat_chunk(instruction, budget - paid, next) {
+                Ok(n) => paid += n,
+                Err(n) if paid == 0 => return Err(n),
+                Err(_) => break,
+            }
+            if self.cpu.pc != pc || paid == budget || !extend
+                || stamp != Stamp::current(self.memory, self.index)
+            { break; }
+        }
+        Ok(paid)
+    }
+
+    fn repeat_chunk(&mut self, instruction: Instruction, budget: u32, next: u64) -> Result<u32, u32> {
         use crate::memory::Transfer;
         let Instruction::String { op, width, repeat, narrow, segment } = instruction else { return Err(1) };
-        if budget < 2 || !self.can_group() || repeat == 0 {
+        if budget == 0 || repeat == 0 {
             return Err(1);
         }
         let reg = |index| Register { index, high: false };
         let aw = if narrow { Width::Dword } else { Width::Qword };
         let count = self.cpu.read(reg(1), aw);
+        if count == 0 {
+            self.cpu.pc = next;
+            *self.repeat_flags = None;
+            return Ok(1);
+        }
         let bytes = (width.bits() / 8) as usize;
         let backward = self.cpu.flags & (1 << 10) != 0;
         let mut limit = count.min(u64::from(budget));
@@ -219,10 +265,10 @@ impl Engine {
             StringOp::Scan | StringOp::Compare => request.until(accumulator, repeat != 0xf3),
             _ => request,
         };
-        let done = self.memory.transfer(request, self.static_process, &mut self.index)?;
+        let done = self.memory.transfer(request, self.static_process, self.index)?;
         if matches!(op, StringOp::Scan | StringOp::Compare) {
             if self.repeat_flags.is_none_or(|(pc,_)| pc != self.cpu.pc) {
-                self.repeat_flags = Some((self.cpu.pc, self.cpu.flags));
+                *self.repeat_flags = Some((self.cpu.pc, self.cpu.flags));
             }
             let (a, b) = if op == StringOp::Scan {
                 (accumulator, done.last)
@@ -233,13 +279,36 @@ impl Engine {
         } else if op == StringOp::Load {
             self.cpu.write(reg(0), width, done.last);
         }
-        if !self.advance_string(op, aw, repeat, bytes, u64::from(done.count)) {
+        if !self.cpu.advance_string(op, aw, repeat, bytes, u64::from(done.count)) {
             self.cpu.pc = next;
-            self.repeat_flags = None;
+            *self.repeat_flags = None;
         }
         Ok(done.count)
     }
+}
 
+impl Cpu {
+    fn advance_string(&mut self, op: StringOp, aw: Width, repeat: u8, bytes: usize, elements: u64) -> bool {
+        let reg = |index| Register { index, high: false };
+        let distance = elements * bytes as u64;
+        let delta = if self.flags & (1 << 10) != 0 { distance.wrapping_neg() } else { distance };
+        if matches!(op, StringOp::Move | StringOp::Load | StringOp::Compare) {
+            self.write(reg(6), aw, self.read(reg(6), aw).wrapping_add(delta));
+        }
+        if !matches!(op, StringOp::Load) {
+            self.write(reg(7), aw, self.read(reg(7), aw).wrapping_add(delta));
+        }
+        if repeat == 0 {
+            return false;
+        }
+        let remaining = self.read(reg(1), aw) - elements;
+        self.write(reg(1), aw, remaining);
+        let equal = self.flags & crate::cpu::ZF != 0;
+        remaining != 0 && (!matches!(op, StringOp::Compare | StringOp::Scan) || (repeat == 0xf3) == equal)
+    }
+}
+
+impl Engine {
     /// Complete at most one string element, so Stop never waits for an
     /// unbounded REP count. Faulting elements commit neither count nor pointers.
     fn string_step(
@@ -282,27 +351,9 @@ impl Engine {
                 self.cpu.arithmetic(Alu::Compare, width, a, b);
             }
         }
-        Ok(self.advance_string(op, aw, repeat, bytes, 1))
+        Ok(self.cpu.advance_string(op, aw, repeat, bytes, 1))
     }
 
-    fn advance_string(&mut self, op: StringOp, aw: Width, repeat: u8, bytes: usize, elements: u64) -> bool {
-        let reg = |index| Register { index, high: false };
-        let distance = elements * bytes as u64;
-        let delta = if self.cpu.flags & (1 << 10) != 0 { distance.wrapping_neg() } else { distance };
-        if matches!(op, StringOp::Move | StringOp::Load | StringOp::Compare) {
-            self.cpu.write(reg(6), aw, self.cpu.read(reg(6), aw).wrapping_add(delta));
-        }
-        if !matches!(op, StringOp::Load) {
-            self.cpu.write(reg(7), aw, self.cpu.read(reg(7), aw).wrapping_add(delta));
-        }
-        if repeat == 0 {
-            return false;
-        }
-        let remaining = self.cpu.read(reg(1), aw) - elements;
-        self.cpu.write(reg(1), aw, remaining);
-        let equal = self.cpu.flags & crate::cpu::ZF != 0;
-        remaining != 0 && (!matches!(op, StringOp::Compare | StringOp::Scan) || (repeat == 0xf3) == equal)
-    }
     #[inline(never)]
     pub(crate) fn step_boundary(&mut self, op: Instruction, next: u64, io: &mut impl Io) -> Result<Option<Stop>, Stop> {
         let mut destination = next;
@@ -386,6 +437,59 @@ impl Engine {
 
 }
 
+impl Instruction {
+    /// Both encodings copy a full register. Alignment belongs to memory operands.
+    pub(crate) fn vector_copy(self) -> Option<(u8, u8)> {
+        use Operand::Register;
+        let (dst, src) = match self {
+            Self::VectorLoad(dst, Register(r), _) if !r.high => (dst, r.index),
+            Self::VectorStore(Register(r), src, _) if !r.high => (r.index, src),
+            _ => return None,
+        };
+        (dst < 16 && src < 16).then_some((dst, src))
+    }
+
+    pub(crate) fn vector_address(self) -> Option<Address> {
+        use Operand::Memory;
+        match self {
+            Self::VectorHalf(_, _, _, Memory(a)) | Self::VectorLoad(_, Memory(a), _)
+            | Self::VectorStore(Memory(a), _, _) | Self::VectorBinary(_, _, Memory(a)) => Some(a),
+            _ => None,
+        }
+    }
+
+    /// A vector access is one architectural operation even across pages.
+    /// The caller resolves the effective address in its own register file.
+    pub(crate) fn vector_memory(
+        self, cpu: &mut Cpu, memory: &mut Memory, index: &mut SpanIndex, address: u64,
+    ) -> Result<(), Stop> {
+        use Instruction::*;
+        match self {
+            VectorLoad(_, _, true) | VectorStore(_, _, true) if address & 15 != 0 =>
+                return Err(Stop::GeneralProtection),
+            VectorLoad(r, ..) => cpu.vectors[r as usize] = memory.read_vector(address).map_err(Stop::Fault)?,
+            VectorStore(_, r, _) =>
+                memory.write_vector(address, &cpu.vectors[r as usize], index).map_err(Stop::Fault)?,
+            VectorBinary(op, r, _) => {
+                let src = memory.read_vector(address).map_err(Stop::Fault)?;
+                let dst = &mut cpu.vectors[r as usize];
+                *dst = packed::binary(op, *dst, src);
+            }
+            VectorHalf(store, high, r, _) => {
+                let half = if high { 8 } else { 0 };
+                let lane = &mut cpu.vectors[r as usize][half..half + 8];
+                if store {
+                    memory.write_bytes(address, lane, index).map_err(Stop::Fault)?;
+                } else {
+                    lane.copy_from_slice(&memory.read(address, 8).map_err(Stop::Fault)?.to_le_bytes());
+                }
+            }
+            _ => return Err(Stop::Unsupported),
+        }
+        Ok(())
+    }
+}
+
 /// Only ordinary instruction state is borrowed. No instruction in this
 /// view can change the dispatch window, deliver interrupts or request I/O.
 pub(crate) struct Core<'a> {
@@ -393,7 +497,7 @@ pub(crate) struct Core<'a> {
     pub memory: &'a mut Memory,
     pub index: &'a mut SpanIndex,
     pub hot: &'a mut crate::hot::HotLoops,
-    pub environment: &'a Environment,
+    pub environment: &'a mut Environment,
     pub static_process: bool,
 }
 
@@ -438,42 +542,6 @@ impl Core<'_> {
         self.cpu.registers[4] = sp;
         Ok(())
     }
-    fn vector_read(&self, operand: Operand, next: u64, aligned: bool) -> Result<[u8; 16], Stop> {
-        match operand {
-            Operand::Register(r) => Ok(self.cpu.vectors[r.index as usize]),
-            Operand::Memory(a) => {
-                let address = self.address(a, next);
-                if aligned && address & 15 != 0 {
-                    return Err(Stop::GeneralProtection);
-                }
-                self.memory.read_vector(address).map_err(Stop::Fault)
-            }
-            _ => Err(Stop::Unsupported),
-        }
-    }
-    fn vector_write(
-        &mut self,
-        operand: Operand,
-        next: u64,
-        aligned: bool,
-        bytes: [u8; 16],
-    ) -> Result<(), Stop> {
-        match operand {
-            Operand::Register(r) => self.cpu.vectors[r.index as usize] = bytes,
-            Operand::Memory(a) => {
-                let address = self.address(a, next);
-                if aligned && address & 15 != 0 {
-                    return Err(Stop::GeneralProtection);
-                }
-                self.memory
-                    .write_vector(address, &bytes, self.index)
-                    .map_err(Stop::Fault)?;
-            }
-            _ => return Err(Stop::Unsupported),
-        };
-        Ok(())
-    }
-
     fn mm(&self, reg: u8) -> [u8; 8] {
         self.cpu.fp[usize::from(reg & 7)][..8].try_into().unwrap()
     }
@@ -519,36 +587,16 @@ impl Core<'_> {
     #[cold]
     #[inline(never)]
     pub(crate) fn step_vector(&mut self, instruction: &Instruction, next: u64) -> Result<(), Stop> {
+        if let Some(a) = instruction.vector_address() {
+            let address = self.address(a, next);
+            return instruction.vector_memory(self.cpu, self.memory, self.index, address);
+        }
         match *instruction {
-            Instruction::VectorHalf(store, high, register, operand) => {
-                let half = if high { 8 } else { 0 };
-                if store {
-                    let Operand::Memory(address) = operand else {
-                        return Err(Stop::Unsupported);
-                    };
-                    let bytes: [u8; 8] = self.cpu.vectors[register as usize][half..half + 8]
-                        .try_into()
-                        .unwrap();
-                    self.memory
-                        .write_block(self.address(address, next), &bytes, self.index)
-                        .map_err(Stop::Fault)?;
-                } else {
-                    let bytes: [u8; 8] = match operand {
-                        Operand::Register(r) => {
-                            let from = if high { 0 } else { 8 };
-                            self.cpu.vectors[r.index as usize][from..from + 8]
-                                .try_into()
-                                .unwrap()
-                        }
-                        Operand::Memory(a) => self
-                            .memory
-                            .read(self.address(a, next), 8)
-                            .map_err(Stop::Fault)?
-                            .to_le_bytes(),
-                        _ => return Err(Stop::Unsupported),
-                    };
-                    self.cpu.vectors[register as usize][half..half + 8].copy_from_slice(&bytes);
-                }
+            Instruction::VectorHalf(true, ..) => return Err(Stop::Unsupported),
+            Instruction::VectorHalf(false, high, dst, Operand::Register(r)) => {
+                let to = if high { 8 } else { 0 };
+                let src = self.cpu.vectors[r.index as usize];
+                self.cpu.vectors[dst as usize][to..to + 8].copy_from_slice(&src[8 - to..16 - to]);
             }
             Instruction::VectorSelect(double, dst, src, control) => {
                 let a = self.cpu.vectors[dst as usize];
@@ -573,8 +621,21 @@ impl Core<'_> {
                 let v = &mut self.cpu.vectors[reg as usize];
                 *v = packed::shift(kind, width, *v, count);
             }
-            Instruction::VectorShuffle(lane, dst, src, control) => {
-                let input = self.cpu.vectors[src as usize];
+            Instruction::InsertWord(dst, src, lane) => {
+                let word = self.read(src, Width::Word, next)? as u16;
+                let at = 2 * lane as usize;
+                self.cpu.vectors[dst as usize][at..at+2].copy_from_slice(&word.to_le_bytes());
+            }
+            Instruction::VectorShuffle(lane, dst, _, control) | Instruction::ShuffleMemory(lane, dst, _, control) => {
+                let input = match *instruction {
+                    Instruction::VectorShuffle(_, _, src, _) => self.cpu.vectors[src as usize],
+                    Instruction::ShuffleMemory(_, _, addr, _) => {
+                        let at = self.address(addr, next);
+                        if at & 15 != 0 { return Err(Stop::GeneralProtection); }
+                        self.memory.read_vector(at).map_err(Stop::Fault)?
+                    }
+                    _ => unreachable!(),
+                };
                 let mut out = input;
                 let (base, width) = match lane {
                     0 => (0, 4),
@@ -621,7 +682,51 @@ impl Core<'_> {
                 self.cpu.flags = (self.cpu.flags & !crate::cpu::ARITHMETIC) | flags;
                 self.cpu.mxcsr = csr;
             }
-            Instruction::MaxDouble(dst, source) => {
+            Instruction::ScalarFloat(op, width, r, src) => {
+                let old = self.cpu.vectors[r as usize];
+                let n = if op == 0x2c { 4 } else { width.bits() as usize / 8 };
+                let raw = match src {
+                    Operand::Register(reg) if op != 0x2a =>
+                        u64::from_le_bytes(self.cpu.vectors[reg.index as usize][..8].try_into().unwrap()),
+                    _ if op == 0x11 => 0,
+                    _ => self.read(src, if n == 4 { Width::Dword } else { Width::Qword }, next)?,
+                };
+                match op {
+                    0x10 => {
+                        let dst = &mut self.cpu.vectors[r as usize];
+                        if matches!(src, Operand::Memory(_)) { *dst = [0; 16]; }
+                        dst[..n].copy_from_slice(&raw.to_le_bytes()[..n]);
+                    }
+                    0x11 => match src {
+                        Operand::Register(to) => self.cpu.vectors[to.index as usize][..n].copy_from_slice(&old[..n]),
+                        _ => self.write(src, width, next, u64::from_le_bytes(old[..8].try_into().unwrap()))?,
+                    },
+                    0x2c => {
+                        let value = crate::cpu::scalar::widen(raw as u32).ok_or(Stop::Unsupported)?;
+                        let (out, status) = crate::cpu::scalar::truncate_double(value, width.bits()).ok_or(Stop::Unsupported)?;
+                        if status & !(self.cpu.mxcsr >> 7) != 0 { return Err(Stop::Unsupported); }
+                        self.cpu.write(Register { index: r, high: false }, width, out);
+                        self.cpu.mxcsr |= status;
+                    }
+                    0x5a if n == 4 => {
+                        let value = crate::cpu::scalar::widen(raw as u32).ok_or(Stop::Unsupported)?;
+                        if f32::from_bits(raw as u32).is_nan() { return Err(Stop::Unsupported); }
+                        self.cpu.vectors[r as usize][..8].copy_from_slice(&value.to_le_bytes());
+                    }
+                    _ => {
+                        let a = u32::from_le_bytes(old[..4].try_into().unwrap());
+                        let (value, flags, csr) = crate::cpu::scalar::single(op, a, raw, n, self.cpu.mxcsr)
+                            .ok_or(Stop::Unsupported)?;
+                        if let Some(flags) = flags {
+                            self.cpu.flags = (self.cpu.flags & !crate::cpu::ARITHMETIC) | flags;
+                        } else {
+                            self.cpu.vectors[r as usize][..4].copy_from_slice(&value.to_le_bytes());
+                        }
+                        self.cpu.mxcsr = csr;
+                    }
+                }
+            }
+            op @ (Instruction::MinDouble(dst, source) | Instruction::MaxDouble(dst, source)) => {
                 let a = u64::from_le_bytes(self.cpu.vectors[dst as usize][..8].try_into().unwrap());
                 let b = self.scalar_qword(source, next)?;
                 // Ordered comparison sets no CPU flags here. On equality
@@ -630,7 +735,8 @@ impl Core<'_> {
                 let (flags, csr) =
                     crate::cpu::scalar::compare_scalar_doubles(a, b, true, self.cpu.mxcsr)
                         .ok_or(Stop::Unsupported)?;
-                let bits = if flags == 0 { a } else { b };
+                let first = if matches!(op, Instruction::MinDouble(..)) { crate::cpu::CF } else { 0 };
+                let bits = if flags == first { a } else { b };
                 self.cpu.vectors[dst as usize][..8].copy_from_slice(&bits.to_le_bytes());
                 self.cpu.mxcsr = csr;
             }
@@ -658,13 +764,6 @@ impl Core<'_> {
                     self.cpu.mxcsr |= 1 << 5;
                 }
                 self.cpu.vectors[dst as usize][..8].copy_from_slice(&bits.to_le_bytes());
-            }
-            Instruction::VectorLoad(r, o, aligned) => {
-                let value = self.vector_read(o, next, aligned)?;
-                self.cpu.vectors[r as usize] = value;
-            }
-            Instruction::VectorStore(o, r, aligned) => {
-                self.vector_write(o, next, aligned, self.cpu.vectors[r as usize])?
             }
             Instruction::VectorLow(into, r, o) => {
                 if into {
@@ -712,9 +811,9 @@ impl Core<'_> {
                     self.write(o, w, next, v)?;
                 }
             }
-            Instruction::VectorBinary(op, r, o) => {
+            Instruction::VectorBinary(op, r, Operand::Register(src)) => {
                 let a = self.cpu.vectors[r as usize];
-                let b = self.vector_read(o, next, false)?;
+                let b = self.cpu.vectors[src.index as usize];
                 self.cpu.vectors[r as usize] = packed::binary(op, a, b);
             }
             Instruction::VectorMask(r, v) => {
@@ -725,6 +824,11 @@ impl Core<'_> {
                 self.cpu.write(r, Width::Dword, mask);
             }
 
+            Instruction::VectorLoad(..) | Instruction::VectorStore(..) => {
+                let (dst, src) = instruction.vector_copy().ok_or(Stop::Unsupported)?;
+                self.cpu.vectors[dst as usize] = self.cpu.vectors[src as usize];
+            }
+            Instruction::VectorHalf(..) | Instruction::VectorBinary(..) => return Err(Stop::Unsupported),
             _ => unreachable!("instruction class selected by step"),
         }
         Ok(())
@@ -924,12 +1028,9 @@ impl Core<'_> {
                 let dst = dst.resolve(self.cpu, next);
                 let a = dst.load(self.cpu, self.memory, w, true)?;
                 let n = self.read(count, Width::Byte, next)?;
-                let flags = self.cpu.flags;
-                let value = self.cpu.shift(op, w, a, n);
-                if let Err(e) = dst.store(self.cpu, self.memory, self.index, w, value) {
-                    self.cpu.flags = flags;
-                    return Err(e);
-                }
+                let (value, flags) = crate::cpu::Cpu::shift_result(self.cpu.flags, op, w, a, n);
+                dst.store(self.cpu, self.memory, self.index, w, value)?;
+                self.cpu.flags = flags;
             }
             _ => unreachable!("instruction class selected by step"),
         }

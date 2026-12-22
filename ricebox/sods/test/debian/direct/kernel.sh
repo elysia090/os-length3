@@ -1,0 +1,32 @@
+#!/bin/sh
+# Build the direct-boot test kernel from an unmodified Linux 6.12.117 tree.
+set -eu
+: "${KBUILD_OUTPUT:?specify a fresh out-of-tree build directory}"
+export ARCH=x86_64 LOCALVERSION= KBUILD_BUILD_VERSION=1
+export KBUILD_BUILD_TIMESTAMP='2026-01-01 00:00:00 UTC' KBUILD_BUILD_USER=sods KBUILD_BUILD_HOST=build
+test "$(make -s kernelversion)" = 6.12.117
+make -s tinyconfig
+cfg=$KBUILD_OUTPUT/.config
+scripts/config --file "$cfg" \
+    -d PCI -d ACPI -d SMP -d MODULES -d BLK_DEV_INITRD -d RELOCATABLE -d RANDOMIZE_BASE \
+    -e CC_OPTIMIZE_FOR_SIZE -e SLUB_TINY -e HZ_100 -d HZ_250 -d X86_5LEVEL \
+    -e PROCESSOR_SELECT -e CPU_SUP_INTEL -d CPU_SUP_AMD -d CPU_SUP_HYGON -d CPU_SUP_CENTAUR -d CPU_SUP_ZHAOXIN \
+    -d INIT_ON_ALLOC_DEFAULT_ON -d INIT_ON_FREE_DEFAULT_ON -d KALLSYMS -d X86_MCE -d MTRR \
+    -e PRINTK -e BUG -e MULTIUSER -e POSIX_TIMERS -e BINFMT_ELF -e BINFMT_SCRIPT -e FUTEX -e FILE_LOCKING \
+    -e TTY -e UNIX98_PTYS -d VT -d LEGACY_PTYS -d INPUT -d SERIO -d HID_SUPPORT -d VGA_CONSOLE \
+    -e SERIAL_8250 -e SERIAL_8250_CONSOLE -d SERIAL_8250_DEPRECATED_OPTIONS \
+    --set-val SERIAL_8250_NR_UARTS 1 --set-val SERIAL_8250_RUNTIME_UARTS 1 \
+    -e SHMEM -e TMPFS -e PROC_FS -d PROC_PAGE_MONITOR -e SYSFS -e DEVTMPFS \
+    -e NET -e UNIX -d NETWORK_FILESYSTEMS -e INOTIFY_USER -e SIGNALFD -e EPOLL -e EVENTFD -e TIMERFD \
+    -e BLOCK -d BLK_DEV -d PARTITION_ADVANCED -d MQ_IOSCHED_DEADLINE -d MQ_IOSCHED_KYBER \
+    -e MTD -e MTD_PHRAM -e MTD_BLOCK_RO -d MTD_BLOCK -e MISC_FILESYSTEMS -e EROFS_FS \
+    -d EROFS_FS_ZIP -d EROFS_FS_XATTR -d EROFS_FS_BACKED_BY_FILE
+make -s olddefconfig
+for key in 64BIT SERIAL_8250_CONSOLE PRINTK BINFMT_ELF BINFMT_SCRIPT MTD_PHRAM MTD_BLOCK_RO EROFS_FS TMPFS DEVTMPFS; do
+    grep -qx "CONFIG_$key=y" "$cfg" || { echo "missing CONFIG_$key" >&2; exit 1; }
+done
+if grep -Eq '^CONFIG_(ACPI|PCI|SMP|MODULES|BLK_DEV_INITRD|LEGACY_PTYS|VT|RANDOMIZE_BASE|EROFS_FS_ZIP)=y' "$cfg"; then
+    echo "unexpected kernel configuration" >&2
+    exit 1
+fi
+make -s -j"${JOBS:-3}" vmlinux

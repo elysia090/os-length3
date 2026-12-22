@@ -1,6 +1,6 @@
 //! A taken edge is a hint. Re-read the live placements, derive one
 //! contiguous group per lap, and ask the memory owner for a paid prefix.
-//! Partial laps stay with the instruction dispatcher.
+//! A cut is a whole number of groups and one bounded prefix.
 use super::{Cpu, Engine, Instruction, PaidWork};
 use crate::{
     inline::InlineBuf,
@@ -9,6 +9,8 @@ use crate::{
 };
 use Operand::{Immediate, Memory, Register as Reg};
 
+#[cfg(any(test, target_arch = "wasm32"))]
+mod scan;
 const CAPACITY: usize = 12;
 
 impl Engine {
@@ -62,13 +64,15 @@ impl Engine {
         if limit < 2 {
             return None;
         }
-        let lap = body.prove(&self.cpu, cc, limit)?;
+        let proof = body.finish(cc)?;
+        let lap = proof.bind(&self.cpu, limit)?;
         let done = self.memory.transfer(lap.request, self.static_process, &mut self.index).ok()?;
-        self.window.graph.remember_stream(head, tail);
+        let paid = cost * done.count;
+        let repeat = self.window.graph.remember_stream(head, tail, paid);
         lap.restore(&mut self.cpu, done);
-        PaidWork::completed(cost * done.count).record(left, &mut self.work);
+        PaidWork::completed(paid).record(left, &mut self.work);
         if self.cpu.condition(cc) {
-            self.stream = Some((head, tail));
+            self.stream = repeat.then_some((head, tail));
         } else {
             self.cpu.pc = exit;
             self.hot.leave();
@@ -132,39 +136,84 @@ struct Load {
     signed: bool,
 }
 
+// Normalize each address to the beginning of the lap, including any
+// updates before its use. Equal register expressions need no live guard.
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct Origin {
+    address: Address,
+    bias: i64,
+}
+
+impl Origin {
+    fn resolve(self, cpu: &Cpu) -> u64 {
+        cpu.address_with_stack(self.address, 0, None).wrapping_add_signed(self.bias)
+    }
+}
+
 #[derive(Default)]
 struct Span {
-    first: Option<u64>,
+    first: Option<Origin>,
+    guards: Vec<Origin>,
     bytes: usize,
+    back: usize,
 }
 impl Span {
-    fn append(&mut self, first: u64, bytes: usize, backward: bool) -> Option<()> {
-        if let Some(low) = self.first {
+    fn append(&mut self, mut at: Origin, bytes: usize, backward: bool) -> Option<()> {
+        if let Some(first) = self.first {
+            // Normalize to the first access, even in a descending group.
             if backward {
-                if first.checked_add(bytes as u64)? != low {
-                    return None;
-                }
-                self.first = Some(first);
-            } else if low.checked_add(self.bytes as u64)? != first {
-                return None;
+                self.back += bytes;
+                at.bias += self.back as i64;
+            } else {
+                at.bias -= self.bytes as i64;
+            }
+            if first.address == at.address {
+                if first.bias != at.bias { return None; }
+            } else {
+                self.guards.push(at);
             }
         } else {
-            self.first = Some(first);
+            self.first = Some(at);
         }
         self.bytes += bytes;
         Some(())
     }
+
+    fn resolve(&self, cpu: &Cpu) -> Option<Option<u64>> {
+        let Some(first) = self.first else { return Some(None) };
+        let origin = first.resolve(cpu);
+        for guard in &self.guards {
+            if guard.resolve(cpu) != origin { return None; }
+        }
+        let low = origin.checked_sub(self.back as u64)?;
+        low.checked_add((self.bytes - 1) as u64)?;
+        Some(Some(low))
+    }
 }
 
+#[derive(Clone, Copy, Default)]
+struct Cut {
+    ordinal: u32,
+    reads: u8,
+    bytes: u8,
+}
+
+#[derive(Clone, Copy)]
+enum Limit {
+    Compare { width: Width, varying: Option<Update>, bound: Operand, reverse: bool },
+    Update(Update),
+}
+
+#[derive(Clone, Copy)]
 enum Flags {
     Compare { width: Width, varying: Option<Register>, bound: u64, reverse: bool },
     Update(Update),
 }
 
-struct Stream {
+struct Stream<'a> {
     request: Transfer,
-    updates: InlineBuf<Update, 3>,
-    loads: InlineBuf<Load, 8>,
+    updates: &'a [Update],
+    loads: &'a [Load],
     flags: Flags,
     part: usize,
 }
@@ -174,6 +223,7 @@ struct Stream {
 #[derive(Default)]
 struct Body {
     ops: InlineBuf<Instruction, CAPACITY>,
+    cuts: [Cut; CAPACITY + 1],
     compare: Option<(Width, Operand, Operand)>,
     updated: u16,
     scratch: u16,
@@ -186,6 +236,16 @@ fn bit(r: Register) -> u16 {
 
 impl Body {
     fn push(&mut self, op: Instruction, last: bool) -> Option<()> {
+        let i = self.ops.len();
+        let mut cut = self.cuts[i];
+        match op {
+            Instruction::Mov(_, Reg(_), Memory(_)) | Instruction::Extend(_, _, _, _, Memory(_))
+            | Instruction::Alu(Alu::Compare, _, Memory(_), _)
+            | Instruction::Alu(Alu::Compare, _, _, Memory(_)) => cut.reads += 1,
+            Instruction::Mov(w, Memory(_), _) => cut.bytes += (w.bits() / 8) as u8,
+            _ => {}
+        }
+        self.cuts[i + 1] = cut;
         match op {
             Instruction::Alu(Alu::Compare, w, a, b) if last => {
                 self.compare = Some((w, a, b));
@@ -211,45 +271,41 @@ impl Body {
         Some(())
     }
 
-    fn prove(self, cpu: &Cpu, cc: u8, mut limit: u32) -> Option<Stream> {
-        let Self { ops, compare, updated, scratch, updates } = self;
+    // All register dependencies and the order of effects are immutable.
+    // Only live values, independent address equalities and authority vary.
+    fn finish(self, cc: u8) -> Option<Repeat> {
+        let Self { ops, compare, updated, scratch, updates, cuts } = self;
         let body = ops.as_slice();
-        if updated & scratch != 0 || updated == 0 {
-            return None;
-        }
-        let stable = |operand, w: Width| match operand {
-            Immediate(v) => Some(v & w.mask()),
-            Reg(r) if (updated | scratch) & bit(r) == 0 => Some(cpu.read(r, w)),
-            _ => None,
+        if updated & scratch != 0 || updated == 0 { return None; }
+        let output_mask = updated | scratch;
+        let mut input_mask = output_mask;
+        let stable = |operand| match operand {
+            Immediate(_) => true,
+            Reg(r) => output_mask & bit(r) == 0,
+            _ => false,
         };
-
+        let mut changes = [None; 16];
+        for u in updates.iter() { changes[u.reg.index as usize] = Some(u); }
+        let mut address_mask = 0u16;
         let mut stride = 0i64;
-        let mut address = |a: Address, at: usize| {
-            if a.rip || a.narrow || [a.base, a.index].into_iter().flatten().any(|r| scratch & (1 << r) != 0) {
-                return None;
-            }
-            let mut first = cpu.address_with_stack(a, 0, None);
+        let mut address = |mut a: Address, at: usize| {
+            if a.rip || a.narrow { return None; }
+            let mut bias = i64::from(a.displacement);
+            a.displacement = 0;
             let mut step = 0;
-            for u in updates.iter() {
-                let factor = i64::from(a.base == Some(u.reg.index))
-                    + (i64::from(a.index == Some(u.reg.index)) << a.scale);
-                if factor == 0 {
-                    continue;
-                }
-                if u.width != Width::Qword {
-                    return None;
-                }
-                let d = factor * u.delta;
+            for (reg, shift) in [(a.base, 0), (a.index, a.scale)] {
+                let Some(r) = reg else { continue };
+                address_mask |= 1 << r;
+                if scratch & (1 << r) != 0 { return None; }
+                let Some(u) = changes[r as usize] else { continue };
+                if u.width != Width::Qword { return None; }
+                let d = u.delta << shift;
                 step += d;
-                if u.at < at {
-                    first = first.wrapping_add_signed(d);
-                }
+                if u.at < at { bias += d; }
             }
-            if step == 0 || stride != 0 && stride != step {
-                return None;
-            }
+            if step == 0 || stride != 0 && stride != step { return None; }
             stride = step;
-            Some((first, step < 0))
+            Some((Origin { address: a, bias }, step < 0))
         };
 
         let mut input = Span::default();
@@ -257,8 +313,7 @@ impl Body {
         let mut loads = InlineBuf::<Load, 8>::default();
         let mut stores = 0;
         let mut part = 0;
-        let mut seed = 0;
-        let mut repeat = true;
+        let mut fill = Vec::new();
         let mut alternating = false;
         let mut pending = 0;
         for (i, &op) in body.iter().enumerate() {
@@ -291,15 +346,9 @@ impl Body {
                         }
                         pending &= !bit(load.reg);
                     } else {
-                        let word = stable(src, w)?;
-                        // Pack a short pattern. Longer fills must repeat
-                        // one invariant word at every slot.
-                        repeat &= bytes == part && (stores == 0 || seed & w.mask() == word);
-                        if output.bytes + bytes <= 8 {
-                            seed |= word << (8 * output.bytes);
-                        } else if !repeat {
-                            return None;
-                        }
+                        if !stable(src) { return None; }
+                        if let Reg(r) = src { input_mask |= bit(r); }
+                        fill.push((w, src));
                     }
                     output.append(first, bytes, rev && scratch != 0)?;
                     stores += 1;
@@ -326,21 +375,17 @@ impl Body {
             loads.push(load);
         }
 
-        let mut stop = None;
-        let flags = if let Some((width, a, b)) = compare {
-            let (operand, bound, reverse) =
-                if let Some(v) = stable(b, width) { (a, v, false) } else { (b, stable(a, width)?, true) };
+        let limit = if let Some((width, a, b)) = compare {
+            let (operand, bound, reverse) = if stable(b) { (a, b, false) }
+                else if stable(a) { (b, a, true) } else { return None };
             let varying = match operand {
                 Reg(r) if updated & bit(r) != 0 => {
-                    let u = updates.iter().find(|u| u.reg == r && u.width == width)?;
-                    let n = u.limit(cpu.read(r, width), bound, cc, reverse)?;
-                    limit = u64::from(limit).min(n) as u32;
-                    Some(r)
+                    let u = *changes[r.index as usize]?;
+                    if u.reg != r || u.width != width { return None; }
+                    Some(u)
                 }
                 other => {
-                    if !matches!(cc, 4 | 5) || stores != 0 {
-                        return None;
-                    }
+                    if !matches!(cc, 4 | 5) || stores != 0 { return None; }
                     let bytes = width.bits() as usize / 8;
                     match other {
                         Memory(addr) if loads.is_empty() => {
@@ -351,33 +396,24 @@ impl Body {
                         Reg(r) if loads.len() == 1 && loads[0].reg == r && part == bytes => {}
                         _ => return None,
                     }
-                    stop = Some((bound, cc == 5));
                     None
                 }
             };
-            Flags::Compare { width, varying, bound, reverse }
+            if let Reg(r) = bound { input_mask |= bit(r); }
+            Limit::Compare { width, varying, bound, reverse }
         } else {
-            // With no CMP, a single arithmetic update owns the live flags.
-            // For JAE stop before the first borrowing subtraction.
             let mut writers = updates.iter().filter(|u| u.flags.is_some());
             let u = *writers.next()?;
-            if writers.next().is_some() || u.delta >= 0 {
-                return None;
-            }
-            let (op, _) = u.flags?;
-            if !matches!((op, cc), (Alu::Sub, 3 | 5) | (Alu::Dec, 5)) {
-                return None;
-            }
-            let n = cpu.read(u.reg, u.width) / u.delta.unsigned_abs();
-            limit = u64::from(limit).min(n) as u32;
-            Flags::Update(u)
+            if writers.next().is_some() || u.delta >= 0 { return None; }
+            if !matches!((u.flags?.0, cc), (Alu::Sub, 3 | 5) | (Alu::Dec, 5)) { return None; }
+            Limit::Update(u)
         };
+        input_mask |= address_mask;
         let width = stride.unsigned_abs() as usize;
         if input.first.is_none() && width <= 8 {
             part = width;
         }
-        if limit < 2
-            || part == 0
+        if part == 0
             || width == 0
             || width % part != 0
             || width / part > 8
@@ -388,35 +424,331 @@ impl Body {
         {
             return None;
         }
-        let mut request =
-            Transfer::group(input.first, output.first, part, width / part, stride < 0, limit, alternating);
-        if let Some((bound, equal)) = stop {
-            request = request.until(bound, equal);
+        if width > 8 && !fill.is_empty() {
+            // A long fill repeats one word. Only distinct live operands
+            // can still disagree after compilation.
+            if fill.iter().any(|(w, _)| w.bits() as usize != part * 8) { return None; }
+            if fill.iter().all(|v| *v == fill[0]) { fill.truncate(1); }
         }
-        if input.first.is_none() {
-            request = request.fill(seed);
-        }
-        Some(Stream { request, updates, loads, flags, part })
+        let cost = (body.len() + usize::from(compare.is_some()) + 1) as u32;
+        Some(Repeat {
+            input, output, fill, updates, loads, limit, cuts, input_mask, output_mask,
+            width, part, backward: stride < 0, alternating, cc, cost,
+        })
     }
 }
 
-impl Stream {
+// One immutable proof for an observed lap, independent of its entry values.
+pub(crate) struct Repeat {
+    input: Span,
+    output: Span,
+    fill: Vec<(Width, Operand)>,
+    updates: InlineBuf<Update, 3>,
+    loads: InlineBuf<Load, 8>,
+    limit: Limit,
+    cuts: [Cut; CAPACITY + 1],
+    input_mask: u16,
+    output_mask: u16,
+    width: usize,
+    part: usize,
+    backward: bool,
+    alternating: bool,
+    cc: u8,
+    cost: u32,
+}
+
+pub(crate) enum Bound {
+    Counter(Width, Operand, Operand, u64),
+    Scan(u32),
+}
+
+/// Masks are in guest register order. They must cover the entire lap,
+/// even when a producer appears after the latch in the Wasm layout.
+pub(crate) struct Offer {
+    pub span: Option<Box<SpanCopy>>,
+    pub distance: Bound,
+    pub input: u16,
+    pub output: u16,
+    pub register_only: bool,
+}
+
+/// A contiguous transfer whose only runtime predicates are the trip
+/// count and the two live page grants. The generator can consume this
+/// descriptor in place, without exporting the guest register tuple.
+pub(crate) struct SpanCopy {
+    pub source: Address,
+    pub destination: Address,
+    pub steps: Vec<(Register, Width, i64)>,
+    pub bytes: usize,
+    pub unit: usize,
+    pub backward: bool,
+    pub cost: u32,
+}
+
+/// Most bindings never reach a summary. Allocate only the pointer
+/// table on first use, then construct each reached latch once.
+#[cfg(target_arch = "wasm32")]
+#[derive(Default)]
+pub(crate) struct Index(std::cell::OnceCell<Box<[Slot]>>);
+
+#[cfg(target_arch = "wasm32")]
+type Slot = std::cell::OnceCell<Option<Box<Lap>>>;
+
+#[cfg(target_arch = "wasm32")]
+impl Index {
+    pub(crate) fn get(&self, plan: &crate::region::Plan, tail: usize) -> Option<&Lap> {
+        let slots = self.0.get_or_init(|| (0..plan.operations.len()).map(|_| Slot::new()).collect());
+        slots[tail].get_or_init(|| Lap::at(plan, tail).map(Box::new)).as_deref()
+    }
+}
+
+/// Freeze the shape, never a prior result or a memory permission.
+pub(crate) enum Lap {
+    Words(Repeat),
+    #[cfg(any(test, target_arch = "wasm32"))]
+    Scan(scan::Scan),
+    #[cfg(any(test, target_arch = "wasm32"))]
+    Registers(crate::verifieder::polynomial::Polynomial),
+}
+
+impl Lap {
+    pub(crate) fn at(plan: &crate::region::Plan, tail: usize) -> Option<Self> {
+        let edge = plan.operations.get(tail)?;
+        if !matches!(edge.rule.instruction, Instruction::Branch(..)) { return None; }
+        if let Some(words) = Repeat::at(plan, tail) {
+            return Some(Self::Words(words));
+        }
+        #[cfg(any(test, target_arch = "wasm32"))]
+        if let Some(tape) = crate::verifieder::polynomial::Polynomial::from_return(plan, tail) {
+            return Some(Self::Registers(tape));
+        }
+        #[cfg(any(test, target_arch = "wasm32"))]
+        if let Some(scan) = scan::Scan::at(plan, tail) {
+            return Some(Self::Scan(scan));
+        }
+        None
+    }
+
+    pub(crate) fn offer(&self, paged: bool) -> Option<Offer> {
+        match self {
+            Self::Words(words) => {
+                if !paged { return None; }
+                Some(Offer {
+                    span: words.copy(), distance: words.distance(), input: words.input_mask,
+                    output: words.output_mask, register_only: false,
+                })
+            }
+            #[cfg(any(test, target_arch = "wasm32"))]
+            Self::Scan(scan) => paged.then_some(Offer {
+                span: None, distance: Bound::Scan(scan.cost()), input: u16::MAX, output: u16::MAX, register_only: true,
+            }),
+            #[cfg(any(test, target_arch = "wasm32"))]
+            Self::Registers(tape) => {
+                let mask = tape.operands();
+                Some(Offer { span: None, distance: Bound::Scan(tape.length), input: mask, output: mask, register_only: true })
+            }
+        }
+    }
+
+    /// Return the debit and both endpoints of the last paid instruction.
+    /// A refusal leaves all live operands available to the same edge.
+    #[cfg(any(test, target_arch = "wasm32"))]
+    pub(crate) fn apply(
+        &self, plan: &crate::region::Plan, tail: usize, cpu: &mut Cpu,
+        memory: &mut super::Memory, left: u32, previous: u64,
+    ) -> Option<(u32, u64, u64)> {
+        use crate::region::Target::Inside;
+        match self {
+            Self::Scan(scan) => scan.apply(plan, cpu, memory, left),
+            Self::Registers(tape) => {
+                let (paid, last) = tape.prefix(cpu, left)?;
+                Some((paid, last, cpu.pc))
+            }
+            Self::Words(words) => {
+                debug_assert_eq!(words.cuts[0].ordinal as usize, tail);
+                let (paid, part) = words.run(cpu, memory, left, previous)?;
+                let last = &plan.operations[words.cuts[part].ordinal as usize];
+                let next = if part == 0 && cpu.condition(words.cc) {
+                    let Inside(j) = last.taken else { unreachable!() };
+                    plan.operations[j as usize].pc
+                } else {
+                    last.pc.wrapping_add(last.rule.length.into())
+                };
+                Some((paid, last.pc, next))
+            }
+        }
+    }
+}
+
+impl Repeat {
+    pub(crate) fn at(plan: &crate::region::Plan, tail: usize) -> Option<Self> {
+        use crate::region::Target::Inside;
+        let edge = plan.operations.get(tail)?;
+        let Instruction::Branch(cc @ 2..=7, _) = edge.rule.instruction else { return None };
+        let Inside(mut next) = edge.taken else { return None };
+        let mut body = Body::default();
+        body.cuts[0].ordinal = tail as u32;
+        for length in 1..=CAPACITY {
+            let op = plan.operations.get(next as usize)?;
+            let Inside(j) = op.taken else { return None };
+            let last = j as usize == tail;
+            body.push(op.rule.instruction, last)?;
+            body.cuts[length].ordinal = next;
+            if last { return body.finish(cc); }
+            next = j;
+        }
+        None
+    }
+
+    fn copy(&self) -> Option<Box<SpanCopy>> {
+        // For an ordered comparison the step must approach the limit.
+        // Before the last step, strict and inclusive guards agree.
+        if let Limit::Compare { varying: Some(u), reverse, .. } = self.limit {
+            if self.cc != 5 && !(matches!(self.cc, 2 | 3 | 6 | 7)
+                && matches!(self.cc, 3 | 7) == ((u.delta < 0) ^ reverse)) {
+                return None;
+            }
+        } else if !matches!(self.limit, Limit::Update(_)) {
+            return None;
+        }
+        let start = |span: &Span| {
+            let first = span.first?;
+            if !span.guards.is_empty() { return None; }
+            let displacement = (first.bias - span.back as i64).try_into().ok()?;
+            Some(Address { displacement, ..first.address })
+        };
+        Some(Box::new(SpanCopy {
+            source: start(&self.input)?,
+            destination: start(&self.output)?,
+            steps: self.updates.iter().map(|u| (u.reg, u.width, u.delta)).collect(),
+            bytes: self.width,
+            unit: if self.alternating { self.part } else { self.width },
+            backward: self.backward,
+            cost: self.cost,
+        }))
+    }
+
+    // A forecast has no authority. Resolve the actual count in bind.
+    pub(crate) fn distance(&self) -> Bound {
+        let (u, bound) = match self.limit {
+            Limit::Compare { varying: Some(u), bound, .. } => (u, bound),
+            Limit::Compare { varying: None, .. } => return Bound::Scan(self.cost),
+            Limit::Update(u) => (u, Immediate(0)),
+        };
+        let (hi, lo) = if u.delta < 0 { (Reg(u.reg), bound) } else { (bound, Reg(u.reg)) };
+        Bound::Counter(u.width, hi, lo, u.delta.unsigned_abs())
+    }
+
+    fn bind(&self, cpu: &Cpu, mut count: u32) -> Option<Stream<'_>> {
+        let value = |operand, w: Width| match operand {
+            Immediate(v) => v & w.mask(),
+            Reg(r) => cpu.read(r, w),
+            Memory(_) => unreachable!(),
+        };
+        let flags = match self.limit {
+            Limit::Compare { width, varying, bound, reverse } => {
+                let bound = value(bound, width);
+                if let Some(u) = varying {
+                    let n = u.limit(cpu.read(u.reg, width), bound, self.cc, reverse)?;
+                    count = u64::from(count).min(n) as u32;
+                }
+                Flags::Compare { width, varying: varying.map(|u| u.reg), bound, reverse }
+            }
+            Limit::Update(u) => {
+                let laps = cpu.read(u.reg, u.width) / u.delta.unsigned_abs();
+                count = u64::from(count).min(laps.saturating_add(u64::from(self.cc == 3))) as u32;
+                Flags::Update(u)
+            }
+        };
+        if count == 0 { return None; }
+        let mut request = Transfer::group(
+            self.input.resolve(cpu)?, self.output.resolve(cpu)?, self.part,
+            self.width / self.part, self.backward, count, self.alternating,
+        );
+        if let Flags::Compare { varying: None, bound, .. } = flags {
+            request = request.until(bound, self.cc == 5);
+        }
+        if let Some((&(w, src), rest)) = self.fill.split_first() {
+            let mut seed = value(src, w);
+            if self.width <= 8 {
+                let mut shift = w.bits();
+                for &(w, src) in rest {
+                    seed |= value(src, w) << shift;
+                    shift += w.bits();
+                }
+            } else if rest.iter().any(|&(w, src)| value(src, w) != seed) {
+                return None;
+            }
+            request = request.fill(seed);
+        }
+        Some(Stream { request, updates: &self.updates, loads: &self.loads, flags, part: self.part })
+    }
+
+    // Called only after the branch was taken. Reconstruct its flags
+    // from the same final operands if the next grant is shorter than
+    // one lap. A refused prefix cannot change registers or memory.
+    #[cfg(any(test, target_arch = "wasm32"))]
+    pub(crate) fn run(
+        &self, cpu: &mut Cpu, memory: &mut super::Memory, left: u32, previous: u64,
+    ) -> Option<(u32, usize)> {
+        if left == 0 { return None; }
+        let (whole, tail) = (left / self.cost, (left % self.cost) as usize);
+        let cut = self.cuts[tail];
+        let reads = usize::from(cut.reads);
+        let compare = matches!(self.limit, Limit::Compare { .. }) && tail + 1 == self.cost as usize;
+        let mut lap = self.bind(cpu, whole.max(1))?;
+        lap.request.count = lap.request.count.min(whole as usize);
+        let mut count = 0;
+        if lap.request.count != 0 {
+            let done = memory.committed(lap.request)?;
+            count = done.count;
+            lap.restore(cpu, done);
+        }
+        if count == whole && tail != 0 && (whole == 0 || cpu.condition(self.cc))
+            && let Some(words) = memory.final_group(lap.request, reads, usize::from(cut.bytes))
+        {
+            if whole == 0 { lap.status(cpu, previous); }
+            lap.restore_loads(cpu, words, reads);
+            for u in lap.updates.iter().filter(|u| u.at < tail) {
+                let value = cpu.read(u.reg, u.width);
+                let next = match u.flags {
+                    Some((op, v)) => cpu.arithmetic(op, u.width, value, v),
+                    None => value.wrapping_add_signed(u.delta),
+                };
+                cpu.write(u.reg, u.width, next);
+            }
+            if compare { lap.status(cpu, words.last); }
+            return Some((left, tail));
+        }
+        (count != 0).then_some((count * self.cost, 0))
+    }
+}
+
+impl Stream<'_> {
     // Materialize the last completed group. All updates are independent,
     // and a partial destination register retains its untouched high bits.
-    fn restore(self, cpu: &mut Cpu, done: crate::memory::Progress) {
+    fn restore(&self, cpu: &mut Cpu, done: crate::memory::Progress) {
         for u in self.updates.iter() {
             let value = cpu.read(u.reg, u.width).wrapping_add_signed(u.delta * i64::from(done.count));
             cpu.write(u.reg, u.width, value);
         }
-        for (i, load) in self.loads.iter().enumerate() {
+        self.restore_loads(cpu, done, self.loads.len());
+        self.status(cpu, done.last);
+    }
+
+    fn restore_loads(&self, cpu: &mut Cpu, done: crate::memory::Progress, count: usize) {
+        for (i, load) in self.loads.iter().take(count).enumerate() {
             let shift = 64 - 8 * self.part;
             let last = done.word(i);
             let value = if load.signed { ((last << shift) as i64 >> shift) as u64 } else { last };
             cpu.write(load.reg, load.width, value);
         }
+    }
+
+    fn status(&self, cpu: &mut Cpu, last: u64) {
         match self.flags {
             Flags::Compare { width, varying, bound, reverse } => {
-                let observed = varying.map_or(done.last, |r| cpu.read(r, width));
+                let observed = varying.map_or(last, |r| cpu.read(r, width));
                 let (a, b) = if reverse { (bound, observed) } else { (observed, bound) };
                 cpu.arithmetic(Alu::Compare, width, a, b);
             }

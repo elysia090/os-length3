@@ -289,11 +289,19 @@ impl Cpu {
         Some(r)
     }
     pub fn shift(&mut self, op: Shift, w: Width, value: u64, count: u64) -> u64 {
+        let (value, flags) = Self::shift_result(self.flags, op, w, value, count);
+        self.flags = flags;
+        value
+    }
+
+    pub(crate) fn shift_result(
+        mut flags: u64, op: Shift, w: Width, value: u64, count: u64,
+    ) -> (u64, u64) {
         let bits = w.bits();
         let a = value & w.mask();
         let n = (count as u32) & if bits == 64 { 63 } else { 31 };
         if n == 0 {
-            return a;
+            return (a, flags);
         }
         if matches!(op, Shift::RotateLeft | Shift::RotateRight) {
             let effective = n % bits;
@@ -309,16 +317,16 @@ impl Cpu {
             } else {
                 r >> (bits - 1)
             };
-            self.flags = (self.flags & !CF) | cf;
+            flags = (flags & !CF) | cf;
             if n == 1 {
                 let of = if op == Shift::RotateLeft {
                     (r >> (bits - 1)) ^ cf
                 } else {
                     (r >> (bits - 1)) ^ (r >> (bits - 2))
                 };
-                self.flags = (self.flags & !OF) | ((of & 1) << 11);
+                flags = (flags & !OF) | ((of & 1) << 11);
             }
-            return r;
+            return (r, flags);
         }
         let signed = ((a << (64 - bits)) as i64) >> (64 - bits);
         let r = match op {
@@ -355,7 +363,7 @@ impl Cpu {
         } else {
             0
         };
-        self.flags = (self.flags & !(CF | PF | ZF | SF))
+        flags = (flags & !(CF | PF | ZF | SF))
             | cf
             | if r == 0 { ZF } else { 0 }
             | if r >> (bits - 1) != 0 { SF } else { 0 }
@@ -370,8 +378,8 @@ impl Cpu {
                 Shift::Right => a >> (bits - 1),
                 _ => 0,
             };
-            self.flags = (self.flags & !OF) | ((of & 1) << 11);
+            flags = (flags & !OF) | ((of & 1) << 11);
         }
-        r
+        (r, flags)
     }
 }
