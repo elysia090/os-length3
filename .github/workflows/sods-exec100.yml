@@ -25,7 +25,8 @@ jobs:
           make compiler
           mkdir "$RUNNER_TEMP/hybrid"
           cd "$RUNNER_TEMP/hybrid"
-          npm install --ignore-scripts --no-audit --no-fund playwright-core@1.56.1 unkernel@0.3.0
+          npm install --ignore-scripts --no-audit --no-fund playwright-core@1.56.1 unkernel@latest
+          npm ls unkernel
           ls node_modules/unkernel/dist
           cp "$GITHUB_WORKSPACE/ricebox/sods/compiler.wasm" .
           mkdir src
@@ -38,11 +39,53 @@ jobs:
            const [wasm,target,ld,libc,bridge]=await Promise.all(['compiler.wasm','target','ld','libc','bridge'].map(bytes));
            const start=await openMapped(wasm);
            console.log('Sods ready');
+           try{const {space,init}=prepare(target,ld);let s=start(space,init);while(s.kind==='need-code')s=await s.resume(); console.log('first',s.kind,String(s.number));}catch(e){console.log('failure',String(e));}
            const vm=await createKernel({mounts:{'/mnt/bin':{target,ld,libc,bridge}}});
            const check=await vm.exec('/bin/sh',['-c','set -ex; uname -a; ls -l /usr/bin/true; cat /proc/filesystems; mkdir -p /tmp/x; cp /mnt/bin/* /tmp/x; chmod +x /tmp/x/bridge; /tmp/x/bridge']);
            console.log('setup',JSON.stringify(check).slice(0,450));
            console.log('setup tail',JSON.stringify(check).slice(-440));
            if(check.exitCode!==0)throw Error(check.stderr);
+          }
+          const enc=new TextEncoder(),dec=new TextDecoder();
+          function prepare(target,ld){
+           const memory=new WebAssembly.Memory({initial:1024}),u=new Uint8Array(memory.buffer),v=new DataView(memory.buffer);
+           const prot=new Uint8Array(u.length/4096),grants=new Map();
+           function protect(a,n,p){
+             if(a<4096||a+n>u.length||n<=0)throw Error('range '+[a,n,p]);
+             prot.fill(p,a>>>12,Math.ceil((a+n)/4096));
+             for(let i=a>>>12;i<Math.ceil((a+n)/4096);i++)grants.delete(i);
+             space.generation={};
+           }
+           const allowed=(a,n,m)=>{a=Number(a);n=Number(n);if(a<0||n<0||a+n>u.length)return false;
+             for(let i=a>>>12;i<Math.ceil((a+n)/4096);i++)if(!(prot[i]&m))return false;
+             return true};
+           const space={memory,generation:{},find(pc,g){
+            let k=Number(pc)>>>12;
+            if(g!==space.generation||!allowed(pc,1,4))return null;
+            if(!grants.has(k))grants.set(k,{window(gen,a,n){if(gen!==space.generation||!allowed(a,n,4))throw Error('RX');return u.subarray(Number(a),Number(a)+n)}});
+            return grants.get(k);
+           },permits:(a,n,t)=>allowed(a,n,t==='read'?1:2),beginRead:(a,n)=>allowed(a,n,1),beginWrite:(a,n)=>allowed(a,n,2)};
+           function elf(data,base){
+             const dv=new DataView(data.buffer,data.byteOffset,data.byteLength),q=i=>Number(dv.getBigUint64(i,true)),w=i=>dv.getUint16(i,true);
+             if(w(18)!==62||w(16)!==3)throw Error('ELF');
+             for(let i=0;i<w(56);i++){
+              let j=q(32)+i*w(54);
+              if(dv.getUint32(j,true)!==1)continue;
+              let flags=dv.getUint32(j+4,true),a=base+q(j+16),off=q(j+8);
+              u.set(data.subarray(off,off+q(j+32)),a);
+              protect(a,q(j+40),((flags&4)>>2)|(flags&2)|((flags&1)<<2));
+             }
+             return {entry:base+q(24),ph:base+q(32),size:w(54),num:w(56)};
+           }
+           const app=elf(target,0x400000),loader=elf(ld,0x1000000);
+           let sp=u.length-4096;
+           protect(sp-1048576,1048576,3);
+           function push(data){sp-=data.length;u.set(data,sp);return sp;}
+           const arg=push(enc.encode('/usr/bin/true\0')),random=push(crypto.getRandomValues(new Uint8Array(16)));
+           const words=[1,arg,0,0,3,app.ph,4,app.size,5,app.num,6,4096,7,0x1000000,8,0,9,app.entry,11,0,12,0,13,0,14,0,17,100,23,0,25,random,31,arg,0,0];
+           sp=(sp-words.length*8)&~15;
+           words.forEach((x,i)=>v.setBigUint64(sp+8*i,BigInt(x),true));
+           return {space,u,protect,init:{entry:BigInt(loader.entry),stack:BigInt(sp),budget:1000000}};
           }
           JS
           cat > bridge.c <<'C'
