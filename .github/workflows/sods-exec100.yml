@@ -1,4 +1,4 @@
-name: Chromium kwbench and BusyBox on Sods and unkernel
+name: Sods Chromium TabBench CLI subset
 on:
   push:
     branches: [bench/sods-chromium-true100-b0928a5]
@@ -25,101 +25,59 @@ jobs:
           make compiler
           mkdir "$RUNNER_TEMP/hybrid"
           cd "$RUNNER_TEMP/hybrid"
-          npm install --ignore-scripts --no-audit --no-fund playwright-core@1.56.1 unkernel@0.3.0-261211-8c60aa6
-          npm ls unkernel
-          ls node_modules/unkernel/dist
+          npm install --ignore-scripts --no-audit --no-fund playwright-core@1.56.1
           cp "$GITHUB_WORKSPACE/ricebox/sods/compiler.wasm" .
           mkdir src
           cp "$GITHUB_WORKSPACE"/ricebox/sods/src/*.mjs src/
           cat > probe.mjs <<'JS'
-          import {createKernel} from '/node_modules/unkernel/dist/web.mjs';
           import {startMachine} from '/src/index.mjs';
           const bytes=async p=>new Uint8Array(await (await fetch('/'+p)).arrayBuffer());
-          const dec=new TextDecoder();
           export async function main(){
-           const [wasm,image,meta,files,kw,bb]=await Promise.all(['compiler.wasm','vmlinux','0000','0001','kwarm','bbarm'].map(bytes));
-           const vm=await createKernel({memoryMiB:256,mounts:{'/mnt/bin':{kw,bb}}});
-           const prep=await vm.exec('/bin/sh',['-ec','cp /mnt/bin/kw /tmp/kw; cp /mnt/bin/bb /tmp/busybox; chmod +x /tmp/kw /tmp/busybox; /tmp/kw g 1; /tmp/busybox | head -1']);
-           console.log('prep',JSON.stringify(prep));if(prep.exitCode)throw Error(prep.stderr);
-           const sys=await startMachine(wasm,{image,rootfs:[meta,files],ramBytes:64*1048576,bootUnits:200_000_000n});
-           async function run(kind,op,n){
-             let cmd=typeof n==='string'?['/tmp/busybox','sh','-c','set -o pipefail; '+n,'/tmp/busybox']:['/tmp/kw',op,String(n)];
-             if(kind==='sods')cmd=cmd.map(s=>s.replace('/tmp/','/usr/bin/'));
-             const t=performance.now();
-             const res=kind==='sods'?await sys.runBatch(cmd,new Uint8Array(),30000000000n):await vm.exec(cmd[0],cmd.slice(1));
-             const ms=performance.now()-t;
-             const [code,out,err]=kind==='sods'?[res.exit,dec.decode(res.stdout),dec.decode(res.stderr)]:[res.exitCode,res.stdout,res.stderr];
-             if(code||err||(typeof n==='number'&&!out.endsWith('ok\n')))throw Error(JSON.stringify([code,out,err]));
-             return {ms,out};
-           }
-           const tasks={getppid:100000,read:100000,pipe:100000,fork:200,clock:100000,time:100000,int:50000000,mem:8,double:10000000,
-           ash:'i=0; while [ $i -lt 30000 ]; do i=$((i+1)); done; echo $i',
-           sort:'BB=$0; "$BB" seq 100000 | "$BB" sort -r >/dev/null',
-           gzip:'BB=$0; "$BB" seq 250000 | "$BB" gzip | "$BB" gunzip >/dev/null',
-           sha:'BB=$0; "$BB" head -c 8000000 /dev/zero | "$BB" sha256sum'};
-           for(const [op,n] of Object.entries(tasks)){
-             let out;
-             for(const kind of ['unkernel','sods']){
-               try{
-                 const times=[],base=[];
-                 for(let i=0;i<4;i++){
-                   let b=typeof n==='number'?(await run(kind,op,0)).ms:0;
-                   const r=await run(kind,op,n);
-                   if(out===undefined)out=r.out;
-                   if(r.out!==out)throw Error('output mismatch '+r.out+' vs '+out);
-                   if(i){times.push(r.ms);base.push(b);}
-                 }
-                 console.log('bench',JSON.stringify({kind,op,times,base,out}));
-               }catch(e){console.log('failure',kind,op,String(e));}
+           const [wasm,image,meta,files]=await Promise.all(['compiler.wasm','vmlinux','0000','0001'].map(bytes));
+           const dec=new TextDecoder();
+           const tasks=JSON.parse(dec.decode(await bytes('tasks.json')));
+           for(const [op,cmd] of Object.entries(tasks)){
+            let sys;
+            try{
+             sys=await startMachine(wasm,{image,rootfs:[meta,files],ramBytes:256*1048576,bootUnits:300_000_000n});
+             for(let i=-1;i<3;i++){
+              const t=performance.now();
+              const r=await sys.runBatch(['/bench/busybox','sh','-c','cd /bench || exit 1; export PATH=/bench; '+cmd],new Uint8Array(),300_000_000_000n);
+              const ms=performance.now()-t;
+              const out=dec.decode(r.stdout);
+              if(r.exit||r.stderr.length||out!==(op==='sha256sum'?'ce556259fd93076716fb4263042090613294ebe84d988daa381fa6d56d7ebe51  data.txt\n':''))throw Error(JSON.stringify([r.exit,out,dec.decode(r.stderr)]));
+              console.log('tab',op,i,ms);
              }
+            }catch(e){console.log('failure',op,String(e));}
+            finally{sys?.discard();}
            }
-           sys.discard();
           }
           JS
-          cat > bridge.c <<'C'
-          // SPDX-License-Identifier: GPL-2.0-or-later
-          // Adapted from pithings/unkernel guest/src/test/kwbench.c
-          // Copyright (C) 2026 Pooya Parsa <pooya@pi0.io>
-          // One workload per invocation. Host-side elapsed time, explicit output checks.
-          #include <sys/wait.h>
-          #include <unistd.h>
-          #include <fcntl.h>
-          #include <stdio.h>
-          #include <stdlib.h>
-          #include <time.h>
-          #include <stdint.h>
-          #include <math.h>
-          #define OK(x) do{if(!(x))return 77;}while(0)
-          int main(int argc,char **argv){
-           OK(argc==3);
-           unsigned long n=strtoul(argv[2],0,10),acc=1;
-           int p[2],fd;
-           char buf[64]={0};
-           struct timespec ts;
-           switch(argv[1][0]){
-           case 'i':
-            for(unsigned long i=0;i<n;i++)acc=acc*6364136223846793005UL+i;
-            printf("%lu\n",acc);break;
-           case 'm':{
-            unsigned long *v=calloc(1<<20,sizeof(long));OK(v);
-            for(unsigned long r=0;r<n;r++)for(unsigned long i=0;i<(1<<20);i++)v[i]+=i^r;
-            for(unsigned long i=0;i<(1<<20);i++)acc+=v[i];
-            printf("%lu\n",acc);break;}
-           case 'd':{
-            volatile double seed=1.0;
-            double a=seed,s=0;
-            for(unsigned long i=0;i<n;i++){a=a*1.0000001+1e-9;s+=__builtin_sqrt(a)/(a+1.0);}
-            printf("%lu\n",(unsigned long)s);break;}
-           case 'g':for(unsigned long i=0;i<n;i++)OK(getppid()>0);break;
-           case 'r':fd=open("/dev/zero",O_RDONLY);OK(fd>=0);for(unsigned long i=0;i<n;i++)OK(read(fd,buf,64)==64);break;
-           case 'p':OK(!pipe(p));for(unsigned long i=0;i<n;i++){OK(write(p[1],buf,1)==1);OK(read(p[0],buf,1)==1);}break;
-           case 'c':case 't':for(unsigned long i=0;i<n;i++)OK(!clock_gettime(argv[1][0]=='c'?CLOCK_MONOTONIC:CLOCK_REALTIME,&ts));break;
-           case 'f':for(unsigned long i=0;i<n;i++){int st;pid_t id=fork();if(!id)_exit(0);OK(id>0&&waitpid(id,&st,0)==id&&st==0);}break;
-           default:return 88;
-           }
-           puts("ok");return 0;
+          cat > tasks.json <<'TASK'
+          {"sha256sum":"sha256sum data.txt","shell-loop":"i=0; while [ $i -lt 1000000 ]; do i=$((i+1)); done","sort":"sort lines.txt >/dev/null","gzip":"gzip -c data.txt >/dev/null"}
+          TASK
+          curl -fsSL --retry 3 https://raw.githubusercontent.com/leaningtech/tabbench/main/setup/text-inputs.mjs -o gen.mjs
+          test "$(git hash-object gen.mjs)" = 469b9d779be7e9ec2df197b3bf38186cb3278712
+          node gen.mjs
+          echo "ce556259fd93076716fb4263042090613294ebe84d988daa381fa6d56d7ebe51  build/inputs/data.txt" | sha256sum -c -
+          echo "30d942ee8fc9abf1680a3c22513027b25f779d12e869497e35d639fe28bfdc37  build/inputs/lines.txt" | sha256sum -c -
+          alpine=docker.io/library/alpine:3.24@sha256:0f49f331d9212aff11b932863be4eb01cdf962969aa86dab7d1ee21ac6f5f52b
+          id=$(docker create "$alpine")
+          docker cp "$id:/bin/busybox" ./busybox
+          docker cp "$id:/lib/ld-musl-x86_64.so.1" ./ld-musl-x86_64.so.1
+          docker rm "$id"
+          cat > native.mjs <<'NATIVE'
+          import {spawnSync} from 'node:child_process';
+          import {readFileSync} from 'node:fs';
+          for(const [op,cmd] of Object.entries(JSON.parse(readFileSync('tasks.json')))){
+            for(let i=-1;i<3;i++){
+              const start=performance.now();
+              const r=spawnSync('/bench/busybox',['sh','-c','cd /bench/build/inputs || exit 1; export PATH=/bench; '+cmd]);
+              if(r.status||r.stderr.length)throw Error(String(r.stderr));
+              console.log('native',op,i,performance.now()-start,String(r.stdout));
+            }
           }
-          C
+          NATIVE
           cat > run.mjs <<'JS'
           import {chromium} from 'playwright-core';
           import {createServer} from 'node:http';
@@ -149,17 +107,11 @@ jobs:
           } finally {await b.close();srv.close()}
           JS
           docker run --rm -v "$GITHUB_WORKSPACE/ricebox:/repo:ro" -v "$PWD:/bench" -w /bench debian:trixie bash -euxo pipefail -c '
-            dpkg --add-architecture arm64
             apt-get update -qq
-            apt-get install -y --no-install-recommends chromium nodejs gcc-aarch64-linux-gnu libc6-dev-arm64-cross build-essential bc bison flex libssl-dev libelf-dev ca-certificates curl xz-utils erofs-utils python3 jq mawk kmod rsync cpio
-            gcc -static -O2 -ffp-contract=off -fno-math-errno bridge.c -o kw -lm
-            aarch64-linux-gnu-gcc -static -O2 -ffp-contract=off -fno-math-errno bridge.c -o kwarm -lm
-            apt-get download busybox-static:amd64 busybox-static:arm64
-            dpkg-deb -x *amd64.deb x64
-            dpkg-deb -x *arm64.deb arm
-            cp "$(find arm -name busybox -type f | head -1)" bbarm
-            cp "$(find x64 -name busybox -type f | head -1)" busybox
-            ./busybox | head -1 || true
+            apt-get install -y --no-install-recommends chromium nodejs build-essential bc bison flex libssl-dev libelf-dev ca-certificates curl xz-utils erofs-utils python3 jq mawk kmod rsync cpio
+            cp ld-musl-x86_64.so.1 /lib/
+            for app in sort sha256sum gzip; do ln -s busybox "$app"; done
+            node native.mjs
             cd /tmp
             curl -fSL --retry 3 https://cdn.kernel.org/pub/linux/kernel/v6.x/linux-6.12.117.tar.xz -o linux.tar.xz
             curl -fSL --retry 3 https://cdn.kernel.org/pub/linux/kernel/v6.x/sha256sums.asc | grep " linux-6.12.117.tar.xz$" | sed "s/linux-6.12.117.tar.xz/linux.tar.xz/" | sha256sum -c -
@@ -169,7 +121,9 @@ jobs:
             cd /tmp
             bash /repo/sods/linux/debian.sh /tmp/images
             cd images
-            cp /bench/kw /bench/busybox base/usr/bin/
+            mkdir base/bench
+            cp /bench/ld-musl-x86_64.so.1 base/usr/lib/
+            cp -a /bench/busybox /bench/sort /bench/sha256sum /bench/gzip /bench/build/inputs/*.txt base/bench/
             rm base.erofs
             mkfs.erofs -b4096 -T0 -x-1 -E noinline_data --all-root -U00000000-0000-0000-0000-000000000000 base.erofs base
             python3 /repo/sods/linux/merge.py core base.erofs
