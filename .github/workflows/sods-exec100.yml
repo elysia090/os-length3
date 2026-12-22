@@ -23,6 +23,24 @@ jobs:
           rustup target add wasm32-unknown-unknown
           npm ci --prefix src/build/tools --ignore-scripts --include=optional --no-audit --no-fund
           make compiler
+          cp compiler.wasm normal.wasm
+          python3 - <<'PY'
+          from pathlib import Path
+          def edit(name,a,b):
+              path=Path(name)
+              s=path.read_text()
+              assert s.count(a)==1
+              path.write_text(s.replace(a,b))
+          edit('src/machine/memory.rs','self.user = user;', '''self.user = user;
+                      #[cfg(target_arch="wasm32")]
+                      {
+                          #[link(wasm_import_module="io")]
+                          unsafe extern "C" {fn privilege(user: u32);}
+                          unsafe {privilege(user as u32);}
+                      }''')
+          edit('src/sdk/engine.ts','{io:{write:snapshot}}','{io:{write:snapshot,privilege:(globalThis as any).privilege}}')
+          PY
+          make compiler
           mkdir "$RUNNER_TEMP/exec100"
           RUNNER_TEMP="$RUNNER_TEMP/exec100"
           npm install --prefix "$RUNNER_TEMP" --ignore-scripts --no-audit --no-fund playwright-core@1.56.1
@@ -34,7 +52,7 @@ jobs:
           import { extname } from 'node:path';
           const [compiler,kernel,core] = process.argv.slice(2);
           const layers = (await readdir(core)).sort();
-          const paths = new Map([['/compiler',compiler],['/kernel',kernel], ...layers.map(n=>['/fs/'+n,core+'/'+n])]);
+          const paths = new Map([['/profile','compiler.wasm'],['/compiler',compiler],['/kernel',kernel], ...layers.map(n=>['/fs/'+n,core+'/'+n])]);
           const srv = createServer(async (req,res)=>{
             const path = req.url;
             if (path==='/') return res.end('<!DOCTYPE html>');
@@ -60,20 +78,28 @@ jobs:
               const bytes=async p=>new Uint8Array(await (await fetch(p)).arrayBuffer());
               const [wasm,image,...rootfs]=await Promise.all(['/compiler','/kernel',...layers.map(n=>'/fs/'+n)].map(bytes));
               const text=new TextDecoder();
-              for (const cmd of ['/usr/bin/true','true','(exit 0)']) {
-                const vm=await startMachine(wasm,{image,rootfs,ramBytes:32*1048576,bootUnits:200_000_000n});
+              const profile=await bytes('/profile');
+              let last=0,mode=0,durations=[0,0],edges=0;
+              globalThis.privilege=u=>{
+                const now=performance.now();
+                durations[mode]+=now-last; last=now; mode=u; edges++;
+              };
+              for (const key of ['/usr/bin/true','true','(exit 0)','profile']) {
+                const cmd=key==='profile'?'/usr/bin/true':key;
+                const vm=await startMachine(key==='profile'?profile:wasm,{image,rootfs,ramBytes:32*1048576,bootUnits:200_000_000n});
                 const times=[];
                 try {
                   for(let i=0;i<6;i++){
                     const argv=['bash','-c','for ((i=0;i<100;i++));do '+cmd+' || exit;done;echo ok'];
                     const before=vm.resources().compilations,t=performance.now();
-                    const r=await vm.runBatch(argv,new Uint8Array(),2_000_000_000n);
-                    const ms=performance.now()-t;
+                    durations=[0,0]; edges=mode=0; last=t; const r=await vm.runBatch(argv,new Uint8Array(),2_000_000_000n);
+                    const end=performance.now(),ms=end-t; durations[mode]+=end-last;
+                    if(key==='profile') console.log('CPL '+JSON.stringify({i,ms,kernelAndHost:durations[0],user:durations[1],edges,mode}));
                     if(r.exit!==0||text.decode(r.stdout)!=='ok\n'||r.stderr.length||(r.restoredPages===0)!==(i===0))throw Error('bad run '+cmd+' '+r.exit+' '+text.decode(r.stderr));
                     console.log(JSON.stringify({cmd,i,ms,pages:Number(r.restoredPages),compilations:Number(vm.resources().compilations-before)}));
                     if(i) times.push(ms);
                   }
-                  console.log('restored median ms '+cmd+' '+[...times].sort((a,b)=>a-b)[2]);
+                  console.log('restored median ms '+key+' '+[...times].sort((a,b)=>a-b)[2]);
                 } finally {vm.discard();}
               }
             },layers);
@@ -93,5 +119,5 @@ jobs:
             cd images
             python3 /repo/sods/linux/merge.py core base.erofs
             cd /repo/sods
-            node /bench/exec.mjs compiler.wasm /tmp/kernel/vmlinux /tmp/images/core
+            node /bench/exec.mjs normal.wasm /tmp/kernel/vmlinux /tmp/images/core
           '
