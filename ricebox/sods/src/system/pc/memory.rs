@@ -259,12 +259,26 @@ impl ExternalMemory for Ram {
         }
         let mut space = self.0.borrow_mut();
         let s = &mut *space;
-        // Already committed translations of ordinary data cannot alias
-        // either walk. Otherwise probe both before touching A/D bits.
+        // With committed translations of both endpoints nothing walks, so
+        // only a written entry can change a translation this transfer uses.
+        // A live translation keeps a watch on every entry of its walk, and
+        // the walk of an address reads one fixed index per level. A page
+        // watched at none of those indices for either endpoint cannot hold
+        // one of them; its other watches are still consumed by changed().
+        // Otherwise probe both before touching A/D bits.
         let access = if request.read_only() { READ } else { WRITE };
+        let endpoints = [request.source, request.destination];
         let cached = |a: Option<u64>, kind| -> Option<Option<usize>> {
             let Some(a) = a else { return Some(None) };
-            s.plain_page(a, kind).map(Some)
+            let i = s.cached_page(a, kind)?;
+            let page = &s.pages.state[i];
+            let clear = match page.watches() {
+                None => true,
+                Some(masks) => kind == READ || endpoints.iter().flatten().all(|&x| {
+                    [39, 30, 21, 12].iter().all(|shift| masks[(x >> shift) as usize & 511] == 0)
+                }),
+            };
+            (clear && (kind != WRITE || !page.code)).then_some(Some(i))
         };
         let ready = cached(request.source, READ).zip(cached(request.destination, access));
         let (src, dst) = if let Some(pair) = ready { pair } else {

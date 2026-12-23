@@ -397,6 +397,31 @@ fn transfers_stop_at_executable_walks_and_expire_only_touched_entries() {
 }
 
 #[test]
+fn a_cached_transfer_into_a_table_is_refused_only_on_its_own_walk() {
+    use crate::mem::{Progress, Transfer};
+    let (_, ram) = paged(&[0x90]);
+    // A leaf table for 0x200000..0x400000, mapped as data at 0x4000 by
+    // the identity large page. Entry 3 translates 0x203000.
+    ram.write(0x3008, &0x4003u64.to_le_bytes()).unwrap();
+    ram.write(0x4018, &0x16003u64.to_le_bytes()).unwrap();
+    ram.write(0x11000, &[7; 16]).unwrap();
+    ram.read_word(0x203000, 1).unwrap();
+    ram.write(0x4100, &[0; 8]).unwrap();
+    let epoch = ram.epoch();
+    let copy = |a, b| Transfer::new(Some(a), Some(b), 1, false, 8);
+    // The source is translated through entry 3 of the destination page.
+    assert_eq!(ram.transfer(copy(0x203000, 0x4018)), None);
+    assert_eq!(ram.read_word(0x4018, 8).unwrap() & !0x60, 0x16003);
+    // The same table off both walks (the large page translates both
+    // endpoints): the copy proceeds and leaves the watched entry, its
+    // translation and the epoch alone.
+    assert_eq!(ram.transfer(copy(0x11000, 0x4100)), Some(Progress { count: 8, last: 7, ..Progress::default() }));
+    assert_eq!(ram.read_word(0x4100, 8).unwrap(), 0x0707_0707_0707_0707);
+    assert_eq!(ram.epoch(), epoch);
+    assert_eq!(ram.read_word(0x203000, 1).unwrap(), 0);
+}
+
+#[test]
 fn ordinary_pages_grant_only_ordered_prefixes_and_never_commit_a_refusal() {
     use crate::mem::{Progress, Transfer};
     let (_, ram) = paged(&[0x90]);
