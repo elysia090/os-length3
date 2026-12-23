@@ -16,7 +16,7 @@ pub use pages::WordPages;
 use backing::{Allocation, Backing};
 use initial_extent::{InitialExtent, RetiredPages};
 mod repeated;
-pub use repeated::{Transfer, Progress};
+pub use repeated::{Fold, Transfer, Progress};
 mod ticket;
 mod access;
 mod external;

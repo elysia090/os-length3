@@ -346,3 +346,12 @@ fn a_byte_fill_offers_its_laps_to_process_memory() {
     let offer = lap.offer(false).expect("an offer without word pages");
     assert!(offer.span.is_none());
 }
+
+#[test]
+fn probe_cmp() {
+    let bytes = [0x0f, 0xb6, 0x06, 0x3a, 0x07, 0x75, 0x0a, 0x48, 0xff, 0xc6, 0x48, 0xff, 0xc7, 0xff, 0xc9, 0x75, 0xef];
+    let plan = observed_plan(&bytes, 7, false);
+    for (i, op) in plan.operations.iter().enumerate() { eprintln!("{i} {:?} {:?} {:?}", op.rule.instruction, op.taken, op.fallthrough); }
+    let lap = crate::exec::stream::Lap::at(&plan, 6);
+    eprintln!("lap {}", lap.is_some());
+}

@@ -88,6 +88,17 @@ pub struct Transfer {
     alternating: bool,
     value: u64,
     stop: Option<bool>,
+    fold: Option<Fold>,
+}
+
+/// acc = acc * multiplier + element for each element read, where an
+/// element is sign or zero filled from `part` bytes and then masked.
+#[derive(Clone, Copy)]
+pub struct Fold {
+    pub multiplier: u64,
+    pub initial: u64,
+    pub signed: bool,
+    pub mask: u64,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -97,6 +108,8 @@ pub struct Progress {
     /// Remaining words of the final group in guest order, or the
     /// second comparison operand. Only requested words are defined.
     pub extra: [u64; 7],
+    /// The accumulator before and after the last element of a fold.
+    pub fold: [u64; 2],
 }
 
 impl Progress {
@@ -132,7 +145,7 @@ impl Transfer {
         for address in source.into_iter().chain(destination) {
             count = count.min(page_elements(address, width, backward));
         }
-        Self { source, destination, width, backward, count, part, alternating, value: 0, stop: None }
+        Self { source, destination, width, backward, count, part, alternating, value: 0, stop: None, fold: None }
     }
     pub(crate) fn fill(mut self, value: u64) -> Self {
         debug_assert!(self.source.is_none());
@@ -143,6 +156,12 @@ impl Transfer {
         debug_assert!(self.source.is_some() && self.width == self.part);
         self.value = value;
         self.stop = Some(equal);
+        self
+    }
+
+    pub(crate) fn fold(mut self, fold: Fold) -> Self {
+        debug_assert!(self.destination.is_none() && self.stop.is_none() && self.width == self.part);
+        self.fold = Some(fold);
         self
     }
 
@@ -174,6 +193,13 @@ impl Transfer {
         // throughout this authorized page. Only its endpoint is visible.
         let alias = peer.is_some_and(|p| std::ptr::eq(p, page))
             && self.source.unwrap() as usize % PAGE == self.destination.unwrap() as usize % PAGE;
+        if let Some(f) = self.fold {
+            return self.fold_page(&page[self.span(self.source.unwrap())], f);
+        }
+        if let Some(equal) = self.stop && !alias {
+            let peer = peer.map(|p| &p[self.span(self.destination.unwrap())]);
+            return self.scan_page(&page[self.span(self.source.unwrap())], peer, equal);
+        }
         let mut i = match self.stop {
             None => self.count - 1,
             Some(false) if alias => self.count - 1,
@@ -189,6 +215,66 @@ impl Transfer {
                 return done;
             }
         }
+    }
+
+    /// The first element in guest order with `(a == b) == equal`, included.
+    fn scan_page(self, bytes: &[u8], peer: Option<&[u8]>, equal: bool) -> Progress {
+        fn run<const N: usize>(t: Transfer, bytes: &[u8], peer: Option<&[u8]>, equal: bool) -> usize {
+            let value = t.value.to_le_bytes();
+            let value: &[u8] = &value[..N];
+            let hit = |a: &[u8], b: &[u8]| (a == b) == equal;
+            match (peer, t.backward) {
+                (Some(p), false) => bytes.chunks_exact(N).zip(p.chunks_exact(N)).position(|(a, b)| hit(a, b)),
+                (Some(p), true) => bytes.rchunks_exact(N).zip(p.rchunks_exact(N)).position(|(a, b)| hit(a, b)),
+                (None, false) => bytes.chunks_exact(N).position(|a| hit(a, value)),
+                (None, true) => bytes.rchunks_exact(N).position(|a| hit(a, value)),
+            }
+            .map_or(t.count, |i| i + 1)
+        }
+        let n = match self.part {
+            1 => run::<1>(self, bytes, peer, equal),
+            2 => run::<2>(self, bytes, peer, equal),
+            4 => run::<4>(self, bytes, peer, equal),
+            _ => run::<8>(self, bytes, peer, equal),
+        };
+        let at = |i: usize| if self.backward { bytes.len() - (i + 1) * self.part } else { i * self.part };
+        let last = self.word(&bytes[at(n - 1)..]);
+        let mut done = Progress { count: n as u32, last, ..Progress::default() };
+        done.extra[0] = peer.map_or(self.value, |p| self.word(&p[at(n - 1)..]));
+        done
+    }
+
+    /// Every element of the span in guest order, one multiply-add each.
+    fn fold_page(self, bytes: &[u8], f: Fold) -> Progress {
+        fn run<const N: usize>(bytes: &[u8], backward: bool, f: Fold) -> ([u64; 2], u64) {
+            let shift = 64 - 8 * N as u32;
+            let element = |c: &[u8]| {
+                let mut w = [0; 8];
+                w[..N].copy_from_slice(&c[..N]);
+                let a = u64::from_le_bytes(w);
+                (if f.signed { ((a << shift) as i64 >> shift) as u64 } else { a }) & f.mask
+            };
+            let (mut before, mut acc, mut last) = (f.initial, f.initial, 0);
+            let mut step = |e: u64| {
+                before = acc;
+                acc = acc.wrapping_mul(f.multiplier).wrapping_add(e);
+                last = e;
+            };
+            if backward {
+                bytes.rchunks_exact(N).for_each(|c| step(element(c)));
+            } else {
+                bytes.chunks_exact(N).for_each(|c| step(element(c)));
+            }
+            ([before, acc], last)
+        }
+        let (fold, _) = match self.part {
+            1 => run::<1>(bytes, self.backward, f),
+            2 => run::<2>(bytes, self.backward, f),
+            4 => run::<4>(bytes, self.backward, f),
+            _ => run::<8>(bytes, self.backward, f),
+        };
+        let edge = if self.backward { 0 } else { bytes.len() - self.part };
+        Progress { count: self.count as u32, last: self.word(&bytes[edge..]), fold, ..Progress::default() }
     }
 
     /// A distinct page can be borrowed separately. A physical alias

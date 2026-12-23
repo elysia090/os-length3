@@ -104,7 +104,7 @@ impl Plan {
         if heads.is_some() && !local && block.is_none() && latch.is_none()
             && n <= crate::jit::region::OBSERVED_LIMIT {
             for (i, op) in self.operations.iter().enumerate() {
-                if matches!(op.rule.instruction, Instruction::Branch(..))
+                if matches!(op.rule.instruction, Instruction::Branch(..) | Instruction::Jump(_))
                     && let Some(lap) = crate::exec::stream::Lap::at(self, i)
                     && let Some(offer) = lap.offer(paged)
                 {
@@ -530,6 +530,21 @@ impl Plan {
                     labels.edge(&mut b, pos, o.taken, end, 1);
                     b.op(0x0b);
                     labels.edge(&mut b, pos, o.fallthrough, end, 0);
+                } else if let Instruction::Jump(_) = o.rule.instruction
+                    && projection.is_none() && let Some(offer) = offer
+                {
+                    // A loop closed by JMP: the same latch under an always-taken edge.
+                    b.i32(1);
+                    b.op(0x04);
+                    b.byte(0x40);
+                    let bias = if labels.reserve == 0 { 0 } else { range[1] };
+                    let suffix = match o.taken {
+                        Target::Inside(j) if labels.rank[j as usize] > pos as u32 => labels.reserve,
+                        _ => 0,
+                    };
+                    frame::repeat(&mut b, tail, bias, suffix, imports.count() - 1, offer, retry, depth, |_| {});
+                    b.op(0x0b);
+                    labels.edge(&mut b, pos, o.taken, end, 0);
                 } else {
                     labels.edge(&mut b, pos, o.taken, end, 0);
                 }

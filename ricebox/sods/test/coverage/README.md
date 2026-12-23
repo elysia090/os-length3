@@ -26,7 +26,7 @@ under [Gaps](#gaps).
 | 5 2-adic roots | 5.1–5.9 | `first_root`, `height_bound`, `Compact.leaves_bound` | `test/unit/solver/coset.rs`: every family against evaluation; cosets plus splits below 2d | |
 | 6 Compound guards | 6.1–6.6 | `CosetDiff.insertCoset_partition`, `collapse_length_le` | no partition in Rust: atoms combine by first exit | |
 | | 6.7, 6.8 | `firstMatchCollapsed_eq` | | OR, AND, `jl` (SF ≠ OF), `jbe` (CF ∨ ZF) and an unknown memory predicate solved |
-| 7 Memory operators | 7.1–7.6 | none | word copy, word sum, byte copy kernels | Qword copy 1.6 ns/byte, Qword sum 0.4 ns/byte; every byte loop 17–60 ns/byte (G4) |
+| 7 Memory operators | 7.1–7.6 | none | `test/unit/exec/stream.rs`: folds, compare, search and rotated scan against the interpreter at every budget | fill, byte copy, LZ77 copy, strlen, memcmp, byte sum and Horner hash run as page transfers at 1.8–2.9 ns/byte (were 17–75) |
 | 8 Restoration and hybrid | 8.1, 8.4 | | orbit restoration and budget tests | restored state exact at every size |
 | | 8.2, 8.3 | | | dead registers (G1); warp, step, warp is linear (G3) |
 | 9 Complexity | 9.1 | `total_little_o_linear` | | 2^28 laps in under a millisecond |
@@ -44,6 +44,8 @@ under [Gaps](#gaps).
 - **G3** A lap with a rare arm, such as an output every 2^k laps, is not
   cut between events. The arm's guard is a coset, so the cost should be
   E · polylog(N), not N.
-- **G4** Only Qword copies and sums with a DEC/JNZ latch, and NUL-ended
-  byte copies, have span kernels. Fill, byte copy, overlapping (LZ77)
-  copy, scans and folds of any stride run one lap at a time.
+- **G4** (closed) Memory loops run as page transfers: fills, copies
+  with any overlap, folds (sum, Horner), scans against an invariant or a
+  second stream, with a counter, a middle exit or a JMP-closed rotation.
+  The cost stays linear in bytes, as it must, at a memset/memcpy
+  constant. Qword copies still go through their own span kernel.

@@ -339,7 +339,7 @@ pub(super) unsafe extern "C" fn sods_region_effect(
             if state != 1 || a - u64::from(paid) < b { return 2; }
             return 1;
         }
-        Instruction::Branch(..) => {
+        Instruction::Branch(..) | Instruction::Jump(_) => {
             let tail = ordinal as usize;
             let plan = &version.plan;
             let Some(lap) = version.repeats.get(plan, tail) else { return 0 };
