@@ -346,7 +346,10 @@ pub(super) unsafe extern "C" fn sods_region_effect(
             let (cpu, memory, index) = unsafe { (&mut *frame.cpu, &mut *frame.memory, &mut *frame.index) };
             cpu.flags = flags;
             let Some((paid, last, next)) =
-                lap.apply(plan, tail, cpu, memory, index, frame.single_mapping, a as u32, b) else { return 0 };
+                lap.apply(plan, tail, cpu, memory, index, frame.single_mapping, a as u32, b) else {
+                    frame.chain.window.wanted.set(lap.wanted());
+                    return 0;
+                };
             frame.committed(index, memory);
             if paid == a as u32 {
                 frame.scratch = last;

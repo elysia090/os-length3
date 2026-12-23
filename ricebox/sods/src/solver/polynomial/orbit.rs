@@ -32,7 +32,7 @@ fn dot(row: &[u64], x: &[u64]) -> u64 {
 }
 
 pub(super) struct Orbit {
-    keys: Vec<Key>,
+    keys: Vec<Form>,
     pub(super) inputs: RefCell<Row>,
     writes: Vec<(usize, u64)>,
     step: Matrix,
@@ -44,65 +44,56 @@ pub(super) struct Orbit {
 impl Orbit {
     #[cfg(test)]
     pub(super) fn verify(forms: &[Form; 16], narrow: u16, claims: &[(u32, ObservedForm)]) -> Option<Self> {
-        Self::project(forms, narrow, &[u64::MAX; 16], claims)
+        Self::project(forms, narrow, &[u64::MAX; 16], claims, 0)
     }
 
+    /// `dead` registers are overwritten after the exit before any read:
+    /// they need no coordinate, and every grant ends past that write.
     pub(super) fn project(
         forms: &[Form; 16],
         narrow: u16,
         masks: &[u64; 16],
         claims: &[(u32, ObservedForm)],
+        dead: u16,
     ) -> Option<Self> {
-        let mut keys = Vec::new();
+        let mut basis = Basis::default();
         let mut writes = Vec::new();
         for (i, f) in forms.iter().enumerate() {
             let mask = masks[i] & if narrow & (1 << i) != 0 { u32::MAX.into() } else { u64::MAX };
-            if !f.is_variable(i) || mask != u64::MAX {
-                keys.push(forms::variable(i));
+            if dead & (1 << i) == 0 && (!f.is_variable(i) || mask != u64::MAX) {
+                basis.insert(Form::variable(i))?;
                 writes.push((i, mask));
             }
         }
-        // Close the coordinate set under substitution. A product such as
-        // x*y can itself be a coordinate even when a register accumulates it.
-        // Column order is first discovery, independent of map ordering.
-        // The same index serves both closure and dense row construction.
-        let mut columns: std::collections::BTreeMap<Key, usize> =
-            keys.iter().copied().enumerate().map(|(i, key)| (key, i)).collect();
-        let mut include = |keys: &mut Vec<Key>, f: &Form| {
-            for (key, _) in f.0.iter() {
-                if let std::collections::btree_map::Entry::Vacant(slot) = columns.entry(*key) {
-                    if keys.len() == forms::CAPACITY {
-                        return None;
-                    }
-                    slot.insert(keys.len());
-                    keys.push(*key);
-                }
-            }
-            Some(())
-        };
+        // Close the span of the restored registers and the guards under
+        // one lap. A coordinate is any polynomial, not only a monomial:
+        // x - y can close while x and y do not.
         for (_, claim) in claims {
             for f in claim.rows() {
-                include(&mut keys, f)?;
+                basis.express(f)?;
             }
         }
         let mut updates = Vec::new();
-        while updates.len() < keys.len() {
-            let next = Form::substitute(&keys[updates.len()], forms)?;
-            include(&mut keys, &next)?;
-            updates.push(next);
+        while updates.len() < basis.len() {
+            let next = basis.polys[updates.len()].after(forms)?;
+            updates.push(basis.express(&next)?);
         }
-        let dense = |f: &Form| {
-            let mut row = vec![0; keys.len()];
-            for (key, weight) in f.0.iter() {
-                row[columns[key]] = *weight;
-            }
+        let claim_terms: Vec<Vec<Vec<(usize, u64)>>> = claims.iter()
+            .map(|(_, claim)| claim.rows().iter().map(|f| basis.express(f)).collect::<Option<_>>())
+            .collect::<Option<_>>()?;
+        // Every row was in the span before closure finished: no new column.
+        let n = basis.len();
+        let dense = |terms: &[(usize, u64)]| {
+            let mut row = vec![0u64; n];
+            for &(i, w) in terms { row[i] = row[i].wrapping_add(w); }
             row
         };
-        let step = Matrix(updates.iter().flat_map(dense).collect());
+        let step = Matrix(updates.iter().flat_map(|t| dense(t)).collect());
         let mut guards: Vec<_> = claims
             .iter()
-            .map(|(position, claim)| {
-                let rows: Vec<Row> = claim.rows().iter().map(dense).collect();
+            .zip(&claim_terms)
+            .map(|((position, claim), terms)| {
+                let rows: Vec<Row> = terms.iter().map(|t| dense(t)).collect();
                 let test = claim.test();
                 let phase = Phase::find(&rows, &step, test.terms());
                 Guard { position: *position, test, rows, phase }
@@ -110,8 +101,8 @@ impl Orbit {
             .collect();
         // Earlier cheap answers narrow all remaining funded windows.
         guards.sort_unstable_by_key(|g| (g.cost(), g.position));
-        let inputs = RefCell::new(vec![0; keys.len()]);
-        Some(Self { keys, writes, inputs, step, powers: Default::default(), guards })
+        let inputs = RefCell::new(vec![0; basis.len()]);
+        Some(Self { keys: basis.polys, writes, inputs, step, powers: Default::default(), guards })
     }
 
     pub(super) fn pack<'a>(&self, state: &[u64; 16], x: &'a mut [u64]) -> &'a [u64] {
@@ -120,8 +111,8 @@ impl Orbit {
         for (v, &(i, _)) in words.iter_mut().zip(&self.writes) {
             *v = state[i];
         }
-        for (v, key) in products.iter_mut().zip(&self.keys[words.len()..]) {
-            *v = forms::value(key, state);
+        for (v, poly) in products.iter_mut().zip(&self.keys[words.len()..]) {
+            *v = poly.value(state);
         }
         x
     }
@@ -502,3 +493,58 @@ impl Powers {
 
 #[cfg(test)]
 mod tests;
+
+/// Polynomials in echelon form by leading monomial, each led by one.
+#[derive(Default)]
+struct Basis {
+    polys: Vec<Form>,
+    lead: std::collections::BTreeMap<Key, usize>,
+}
+
+impl Basis {
+    fn len(&self) -> usize { self.polys.len() }
+
+    fn insert(&mut self, f: Form) -> Option<usize> {
+        let &(key, _) = f.0.as_slice().last()?;
+        if self.polys.len() == forms::CAPACITY || self.lead.contains_key(&key) { return None; }
+        self.lead.insert(key, self.polys.len());
+        self.polys.push(f);
+        Some(self.polys.len() - 1)
+    }
+
+    /// f as a combination of the basis, extended by its remainder.
+    fn express(&mut self, f: &Form) -> Option<Vec<(usize, u64)>> {
+        let mut rest = f.clone();
+        let mut terms = Vec::new();
+        let mut remainder = Form::default();
+        while let Some(&(key, c)) = rest.0.as_slice().last() {
+            let Some(&i) = self.lead.get(&key) else {
+                remainder.add(key, c);
+                rest.add(key, c.wrapping_neg());
+                continue;
+            };
+            rest.update(&self.polys[i].scale(c), true);
+            terms.push((i, c));
+        }
+        // A unit leading coefficient keeps the remainder whole; otherwise
+        // each of its monomials becomes a coordinate of its own.
+        match remainder.0.as_slice().last() {
+            None => {}
+            Some(&(_, lead)) if lead & 1 == 1 => {
+                terms.push((self.insert(remainder.scale(inverse(lead)))?, lead));
+            }
+            Some(_) => {
+                for &(key, c) in remainder.0.iter() {
+                    terms.push((self.insert(Form::single(key, 1))?, c));
+                }
+            }
+        }
+        Some(terms)
+    }
+}
+
+fn inverse(odd: u64) -> u64 {
+    let mut x = 1u64;
+    for _ in 0..6 { x = x.wrapping_mul(2u64.wrapping_sub(odd.wrapping_mul(x))); }
+    x
+}

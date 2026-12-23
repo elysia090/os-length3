@@ -219,6 +219,8 @@ pub(crate) const SLOT_BITS: u32 = 12;
 pub(crate) const SLOT_MASK: u32 = (1 << SLOT_BITS) - 1;
 
 pub struct Code {
+    // A proved exit beyond the last grant asks for this many units.
+    pub(super) wanted: Cell<u32>,
     base: u64,
     cursor: Option<Cursor>,
     addresses: RelImage<Start>,
@@ -249,6 +251,7 @@ pub struct Code {
 impl Code {
     pub fn new(base: u64, length: u32) -> Self {
         Self {
+            wanted: Cell::new(0),
             base,
             cursor: None,
             addresses: RelImage::new_adaptive(length),

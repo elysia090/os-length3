@@ -179,3 +179,74 @@ fn a_system_call_every_sixteen_laps_is_an_exit_of_the_short_lap() {
         0x0f, 0x05, 0x48, 0xff, 0xc9, 0x75, 0xed];
     agree(&code, |e| e.cpu.registers[1] = 1000);
 }
+
+#[test]
+fn a_register_dead_after_the_exit_need_not_close() {
+    // h: imul %rbx,%rbx; inc %rbx; add $2,%rax; dec %rcx; jnz h; xor %ebx,%ebx; xor %edx,%edx
+    let code = [0x48, 0x0f, 0xaf, 0xdb, 0x48, 0xff, 0xc3, 0x48, 0x83, 0xc0, 0x02, 0x48, 0xff, 0xc9, 0x75, 0xf0,
+        0x31, 0xdb, 0x31, 0xd2];
+    agree_exit(&code, 4, |e| {
+        e.cpu.registers[1] = 3000;
+        e.cpu.registers[3] = 3;
+    });
+}
+
+#[test]
+fn a_difference_closes_while_its_terms_do_not() {
+    // h: add %rsi,%rax; add %rsi,%rbx; imul %rsi,%rsi; inc %rsi; inc %rdi;
+    //    mov %rbx,%rdx; sub %rax,%rdx; add %rdi,%rdx; cmp $4000,%rdx; jb h;
+    //    xor %eax,%eax; xor %ebx,%ebx; xor %esi,%esi
+    let code = [0x48, 0x01, 0xf0, 0x48, 0x01, 0xf3, 0x48, 0x0f, 0xaf, 0xf6, 0x48, 0xff, 0xc6, 0x48, 0xff, 0xc7,
+        0x48, 0x89, 0xda, 0x48, 0x29, 0xc2, 0x48, 0x01, 0xfa, 0x48, 0x81, 0xfa, 0xa0, 0x0f, 0x00, 0x00, 0x72, 0xde,
+        0x31, 0xc0, 0x31, 0xdb, 0x31, 0xf6];
+    agree_exit(&code, 9, |e| {
+        e.cpu.registers[3] = 9;
+        e.cpu.registers[6] = 3;
+    });
+}
+
+/// A loop followed by its exit block: only a grant that reaches the exit,
+/// past the instructions that overwrite the dead registers, is offered.
+fn agree_exit(code: &[u8], tail: usize, setup: impl Fn(&mut Engine)) {
+    let data = vec![0u8; 8192];
+    let mut e = engine(code, &data);
+    let mut p = plan(&e, code);
+    let end = CODE + code.len() as u64;
+    let last = p.operations.len() - 1;
+    p.operations[last].taken = Outside(Exit { pc: end, kind: ExitKind::Cold });
+    let lap = Lap::at(&p, tail).expect("a proved lap");
+    let exit = p.operations[tail].pc + u64::from(p.operations[tail].rule.length);
+    e.cpu.pc = CODE;
+    setup(&mut e);
+    e.run(1, &mut NoProcessIo);
+    while e.cpu.pc != CODE { e.run(1, &mut NoProcessIo); }
+    let start = e.cpu.clone();
+    let mut reached = false;
+    for budget in [3, 50, 1000, 100_000, 10_000_000] {
+        let mut cpu = start.clone();
+        let Some((paid, _, next)) = lap.apply(&p, tail, &mut cpu, &mut e.memory, &mut e.index, false, budget, 0)
+            else { continue };
+        let mut oracle = engine(code, &data);
+        oracle.cpu = start.clone();
+        let step = |e: &mut Engine| match e.run(1, &mut NoProcessIo) {
+            Stop::Budget | Stop::PreparationRequested { .. } => {}
+            stop => panic!("{stop:?} at budget {budget}"),
+        };
+        while oracle.work.retired < u64::from(paid) { step(&mut oracle); }
+        assert_eq!(next, oracle.cpu.pc, "budget {budget}");
+        // A grant that reaches the exit leaves room for the exit block,
+        // which overwrites every register the lap did not restore.
+        let mut lapped = engine(code, &data);
+        lapped.cpu = cpu.clone();
+        lapped.cpu.pc = next;
+        if next == exit {
+            assert!(budget > paid + 1, "budget {budget}");
+            while lapped.cpu.pc < end { step(&mut lapped); }
+            while oracle.cpu.pc < end { step(&mut oracle); }
+            reached = true;
+        }
+        assert_eq!(lapped.cpu.registers, oracle.cpu.registers, "budget {budget}");
+        assert_eq!(lapped.cpu.flags & 0x8d5, oracle.cpu.flags & 0x8d5, "budget {budget}");
+    }
+    assert!(reached, "no grant reached the exit");
+}

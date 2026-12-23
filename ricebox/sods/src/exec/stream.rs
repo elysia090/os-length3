@@ -645,6 +645,14 @@ impl Lap {
         None
     }
 
+    /// After a refusal: the grant that a proved exit needs.
+    pub(crate) fn wanted(&self) -> u32 {
+        match self {
+            Self::Registers { tapes, .. } => tapes.iter().map(|t| t.wanted()).max().unwrap_or(0),
+            _ => 0,
+        }
+    }
+
     /// Only the lap that leaves where an arm begins was proved.
     pub(crate) fn exits_at_arm(&self) -> bool {
         matches!(self, Self::Registers { long: false, .. })
@@ -680,7 +688,9 @@ impl Lap {
         match self {
             Self::Scan(scan) => scan.apply(plan, cpu, memory, left),
             Self::Registers { tapes, .. } => {
-                let (paid, last) = tapes.iter().find_map(|t| t.prefix(cpu, left))?;
+                let decode = |pc| crate::exec::rules::decode_for_entry(memory, pc, &mut Default::default())
+                    .ok().map(|w| (w.rule.instruction, w.rule.length));
+                let (paid, last) = tapes.iter().find_map(|t| t.prefix(cpu, left, decode))?;
                 Some((paid, last, cpu.pc))
             }
             Self::Words(words) => {

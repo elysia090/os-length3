@@ -809,7 +809,7 @@ fn mixed_width_residues_and_isolated_writers_restore_every_flag_cut() {
                     let last = expected.pc;
                     assert_eq!(scalar_budget(&memory, &mut expected, end, 1), 1);
                     let mut cpu = start.clone();
-                    assert_eq!(span.plan.prefix(&mut cpu, n), Some((n, last)), "body={body:x?} seed={seed:x} flags={flags:x} n={n}");
+                    assert_eq!(span.plan.prefix(&mut cpu, n, |_| None), Some((n, last)), "body={body:x?} seed={seed:x} flags={flags:x} n={n}");
                     assert_eq!(cpu, expected, "body={body:x?} seed={seed:x} flags={flags:x} n={n}");
                 }
             }

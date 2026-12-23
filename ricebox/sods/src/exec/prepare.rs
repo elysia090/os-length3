@@ -699,6 +699,8 @@ impl Engine {
     }
     /// A scheduler hint never changes an explicit caller grant.
     pub(crate) fn next_grant(&self) -> u32 {
+        let wanted = self.code.wanted.take();
+        if wanted != 0 && !self.call_pending && self.terminal.is_none() { return wanted; }
         if !self.checked_cut_mode() || self.call_pending || self.terminal.is_some() { return 0; }
         self.entry_code.as_ref().map_or(0, |e| e.next_grant(&self.cpu, &self.memory, &self.index))
     }

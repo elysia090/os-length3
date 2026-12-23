@@ -28,6 +28,14 @@ use symbols::Symbols;
 
 pub(crate) struct Polynomial {
     pub steps: Vec<Step>,
+    // Registers overwritten after the exit before any read, and the
+    // instructions that overwrite them. A grant then ends past them.
+    // The exit edge, and once read: registers that the exit block
+    // overwrites before any read, and how many instructions it takes.
+    exit: Option<u64>,
+    dead: std::cell::OnceCell<(u16, u32)>,
+    // The work to the exit, when a grant was refused for lack of it.
+    wanted: Cell<u32>,
     pub length: u32,
     pub(crate) laps: Vec<Lap>,
     pub(crate) cyclic: bool,
@@ -40,6 +48,7 @@ pub(crate) struct Lap {
     end: usize,
     omit: std::ops::Range<usize>,
     pub(crate) length: u32,
+    dead: Cell<u16>,
     model: RefCell<Option<Binding>>,
 }
 
@@ -54,7 +63,7 @@ impl Lap {
     fn new(steps: &[Step], omit: std::ops::Range<usize>) -> Self {
         let length = steps.last().unwrap().ordinal + steps.last().unwrap().count
             - steps[omit.clone()].iter().map(|s| s.count).sum::<u32>();
-        Self { end: steps.len(), omit, length, model: RefCell::new(None) }
+        Self { end: steps.len(), omit, length, dead: Cell::new(0), model: RefCell::new(None) }
     }
 
     pub(crate) fn model(&self, steps: &[Step], state: &[u64; 16]) -> Ref<'_, Option<Model>> {
@@ -80,7 +89,7 @@ impl Lap {
             let inputs = path.iter().fold(0, |mask, s| mask | s.effect.registers()) & !symbols.written;
             let constants = (0..16).filter(|i| inputs & (1 << i) != 0)
                 .map(|i| (i, state[i])).collect();
-            let model = Model::build(path, self.length, state, symbols, self.omit.is_empty());
+            let model = Model::build(path, self.length, state, symbols, self.omit.is_empty(), self.dead.get());
             self.model.replace(Some(Binding { constants, model }));
         }
         Ref::map(self.model.borrow(), |slot| &slot.as_ref().unwrap().model)
@@ -97,6 +106,7 @@ pub(crate) struct Model {
     orbit: Orbit,
     discount: Option<Discount>,
     outputs: Option<Box<paid_weights::Outputs>>,
+    exit_only: bool,
 }
 
 impl Polynomial {
@@ -174,8 +184,13 @@ impl Polynomial {
             at = j;
         }
         if short && !skipped { return None; }
-        Some(Self::ordinary(steps, true))
+        let mut tape = Self::ordinary(steps, true);
+        tape.exit = Some(branch.pc + u64::from(branch.rule.length));
+        Some(tape)
     }
+
+    /// The grant that would reach the exit, once, after a refusal.
+    pub(crate) fn wanted(&self) -> u32 { self.wanted.take() }
 
     pub(crate) fn operands(&self) -> u16 {
         self.steps.iter().fold(0, |mask, s| mask | s.effect.registers())
@@ -183,11 +198,24 @@ impl Polynomial {
 
     /// A generated return must publish the actual last instruction as well
     /// as the next one. The last funded lap supplies both endpoints.
-    pub(crate) fn prefix(&self, cpu: &mut Cpu, budget: u32) -> Option<(u32, u64)> {
+    /// `decode` reads the straight exit block, once.
+    pub(crate) fn prefix(
+        &self, cpu: &mut Cpu, budget: u32, decode: impl Fn(u64) -> Option<(Instruction, u8)>,
+    ) -> Option<(u32, u64)> {
+        let written = self.steps.iter().fold(0u16, |m, s| m | s.effect.registers());
+        let &(dead, kills) = self.dead.get_or_init(|| self.exit.map_or((0, 0), |pc| exit_writes(pc, written, decode)));
+        self.laps[0].dead.set(dead);
         let binding = self.laps[0].model(&self.steps, &cpu.registers);
         let model = binding.as_ref()?;
         model.outputs.as_ref()?;
-        let (paid, _, last) = model.skip(&self.steps, cpu, budget).ok()?;
+        // A dead register is stale at the exit. The grant must leave room
+        // for the exit block to overwrite it before the grant can end.
+        let room = if dead == 0 { 0 } else { kills + 1 };
+        let (paid, _, last) = model.skip(&self.steps, cpu, budget.checked_sub(room)?).ok()?;
+        if last.is_none() && dead != 0 {
+            let units = model.next_grant(cpu, u32::MAX - room);
+            self.wanted.set(if units == 0 { 0 } else { units + room });
+        }
         Some((paid, last?))
     }
 
@@ -214,7 +242,7 @@ impl Polynomial {
                 _ => {}
             }
         }
-        Self { steps, length, cyclic: !laps.is_empty(), laps, last: Cell::new(None) }
+        Self { steps, length, cyclic: !laps.is_empty(), laps, last: Cell::new(None), exit: None, dead: Default::default(), wanted: Cell::new(0) }
     }
 
     pub(crate) fn locate(&self, pc: u64) -> Option<(usize, u32)> {
@@ -284,7 +312,7 @@ struct Offer {
 impl Model {
     // `own`: the path is the tape itself, so a partial lap can be replayed
     // from it even across a skipped arm.
-    fn build(steps: &[Step], length: u32, state: &[u64; 16], mut symbols: Symbols, own: bool) -> Option<Self> {
+    fn build(steps: &[Step], length: u32, state: &[u64; 16], mut symbols: Symbols, own: bool, dead: u16) -> Option<Self> {
         let head = steps.first()?.pc;
         let end = steps.last()?.end();
         let independent = Independent::collect(steps, symbols.written, symbols.projected)?;
@@ -335,14 +363,16 @@ impl Model {
             }
         }
         symbols.restore_constants();
-        let mut orbit = Orbit::project(&symbols.forms, symbols.narrow, symbols.output_masks()?, &claims)?;
-        let discount = if contiguous && !skips && independent.is_empty() && symbols.projected == 0 {
+        let mut orbit = Orbit::project(&symbols.forms, symbols.narrow, symbols.output_masks()?, &claims, dead)?;
+        let discount = if dead == 0 && contiguous && !skips && independent.is_empty() && symbols.projected == 0 {
             Discount::verify(steps, &claims, &symbols, &mut orbit, state)
         } else {
             None
         };
         let outputs = contiguous.then_some(outputs);
-        Some(Self { length, orbit, discount, outputs, independent, flags_after, offer: RefCell::new(None) })
+        Some(Self {
+            length, orbit, discount, outputs, independent, flags_after, offer: RefCell::new(None), exit_only: dead != 0,
+        })
     }
 
     pub(crate) fn join(&self, at: u32, pc: u64) -> Option<u32> {
@@ -395,6 +425,8 @@ impl Model {
             // An early unproved departure belongs to the ordinary tape.
             // A verified join has no such interior observation.
             let close = self.discount.is_some() || !span.observed || tail == self.length;
+            // Dead registers are stale until the exit overwrites them.
+            if self.exit_only && !(span.observed && tail == self.length) { return Ok((0, false, None)); }
             if rank == 0 && !close { return Ok((0, false, None)); }
             let mut last = None;
             let finish = |cpu: &mut Cpu, k: u64, n: u32| {
@@ -436,6 +468,34 @@ impl Model {
         }
         Ok((paid as u32, true, None))
     }
+}
+
+/// Registers of the lap that the straight exit block overwrites before
+/// any read, and the number of exit instructions up to the last such
+/// write. A zero idiom reads nothing.
+fn exit_writes(mut pc: u64, written: u16, decode: impl Fn(u64) -> Option<(Instruction, u8)>) -> (u16, u32) {
+    let (mut read, mut dead, mut used) = (0u16, 0u16, 0);
+    for n in 1..=8 {
+        let Some((instruction, length)) = decode(pc) else { break };
+        let Some(effect) = normalize(instruction) else { break };
+        if length == 0 || matches!(effect, Op::Branch { .. } | Op::Jump(_)) { break; }
+        let full = |w: Width| matches!(w, Width::Dword | Width::Qword);
+        let (target, source) = match effect {
+            Op::Move(w, d, src) if full(w) => (Some(d), match src { Value::Register(r) => 1 << r.index, _ => 0 }),
+            Op::Arithmetic(Alu::Xor | Alu::Sub, w, d, Value::Register(r)) if full(w) && r == d => (Some(d), 0),
+            e => (None, e.registers()),
+        };
+        read |= source;
+        if let Some(d) = target {
+            let bit = 1u16 << d.index;
+            if read & bit == 0 && written & bit != 0 && dead & bit == 0 {
+                dead |= bit;
+                used = n;
+            }
+        }
+        pc += u64::from(length);
+    }
+    (dead, used)
 }
 
 fn is_start(steps: &[Step], target: u64) -> bool {
