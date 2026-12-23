@@ -233,7 +233,6 @@ impl Prefix {
 /// existing exact counted-copy recognizer may hand off a reachable loop
 /// here; a different live branch retains the usual checked linked seed.
 fn opens_word_copy(memory: &Memory, pc: u64, record: RuleRecord, work: &mut Work) -> bool {
-    use super::super::word_copy::WordCopy;
     if !matches!(record.rule.instruction,
         Instruction::Mov(Width::Qword, Operand::Register(_), Operand::Memory(_)))
     {
@@ -258,7 +257,7 @@ fn opens_word_copy(memory: &Memory, pc: u64, record: RuleRecord, work: &mut Work
             pc = next;
         }
     }
-    WordCopy::recognize(&ops).is_some()
+    super::super::word_loop::WordLoop::copy(&ops).is_some()
 }
 
 #[cfg(test)]

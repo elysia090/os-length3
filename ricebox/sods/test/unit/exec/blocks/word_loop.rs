@@ -4,15 +4,15 @@ use crate::{arch::x86::CF, mem::{READ, WRITE, EXECUTE}};
 const ENTRY: u64 = 0x8000;
 const PAGE: u64 = 4096;
 
-fn shape() -> WordCopy {
-    WordCopy {
-        source: 6, destination: 7, scratch: 0,
-        transfer: [
-            Transfer::Store,
-            Transfer::Advance { register: 6, writes_flags: true },
-            Transfer::Advance { register: 7, writes_flags: true },
+fn shape() -> WordLoop {
+    WordLoop {
+        source: 6, scratch: 0, counter: 1, width: Width::Dword, middle: 3,
+        steps: [
+            Step::Store { destination: 7 },
+            Step::Advance { register: 6, writes_flags: true },
+            Step::Advance { register: 7, writes_flags: true },
         ],
-        counter: 1, width: Width::Dword, offsets: [0, 3, 6, 10, 14, 16, 18],
+        offsets: [0, 3, 6, 10, 14, 16, 18],
     }
 }
 
@@ -24,12 +24,12 @@ fn at(cpu: &mut Cpu, src: u64, dst: u64, count: u64, left: u32) -> Run<'_> {
     Run { cpu, shape: shape(), entry: ENTRY, left, phase: 0, last: 0 }
 }
 
-fn advance_before_store(writes_flags: bool) -> WordCopy {
-    WordCopy {
-        transfer: [
-            Transfer::Advance { register: 6, writes_flags },
-            Transfer::Store,
-            Transfer::Advance { register: 7, writes_flags: false },
+fn advance_before_store(writes_flags: bool) -> WordLoop {
+    WordLoop {
+        steps: [
+            Step::Advance { register: 6, writes_flags },
+            Step::Store { destination: 7 },
+            Step::Advance { register: 7, writes_flags: false },
         ],
         offsets: [0, 3, 7, 10, 14, 16, 18],
         ..shape()
@@ -244,7 +244,7 @@ fn width_wrap_and_carry_belong_to_the_last_dec_and_second_add() {
         let count = if w == Width::Dword { 0xdead_beef_0000_0000 } else { 0 };
         let mut run = at(&mut cpu, 0x1000, 0x1100, count, 18);
         run.shape.width = w;
-        assert!(run.full_laps(&mut m, &mut ix));
+        assert_eq!(run.full_laps(&mut m, &mut ix), Ok(true));
         assert_eq!(run.cpu.registers[1], w.mask() - 2);
         assert_eq!(run.cpu.pc, ENTRY);
         for reverse in [false, true] {
@@ -255,7 +255,7 @@ fn width_wrap_and_carry_belong_to_the_last_dec_and_second_add() {
             run.phase = 2;
             run.cpu.pc = ENTRY + 6;
             if reverse {
-                run.shape.transfer[1..].reverse();
+                run.shape.steps[1..].reverse();
             }
             run.run(&mut m, &mut ix).unwrap();
             assert_eq!(run.cpu.flags & CF != 0, !reverse);

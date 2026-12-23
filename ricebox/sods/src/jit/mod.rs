@@ -5,8 +5,7 @@
 pub mod region;
 pub(crate) mod witness;
 pub(crate) mod byte_copy;
-pub(crate) mod word_fold;
-pub(crate) mod word_copy;
+pub(crate) mod word_loop;
 pub(crate) mod fp_tape;
 pub(crate) mod entry;
 mod bits;
@@ -1592,37 +1591,8 @@ fn emit_value(b: &mut Bytes, o: &crate::jit::region::Operation, entry: u64, live
 #[derive(Clone, Copy)]
 pub(crate) enum SpanKernel {
     ByteCopy(byte_copy::ByteCopy),
-    WordFold(word_fold::WordFold),
-    WordCopy(word_copy::WordCopy),
+    Words(word_loop::WordLoop),
     FloatTape(fp_tape::Shape),
-}
-
-// Decode the forms common to word loops, not their alias or exit proofs.
-fn word_base(a: Address, displacement: i32) -> Option<u8> {
-    (a.index.is_none() && a.displacement == displacement && !a.rip && !a.narrow && a.segment == crate::arch::x86::decode::Segment::Flat)
-        .then_some(a.base?)
-}
-
-fn word_load(i: Instruction) -> Option<(Register, u8)> {
-    let Instruction::Mov(Width::Qword, Operand::Register(r), Operand::Memory(a)) = i else { return None };
-    (!r.high).then_some((r, word_base(a, 0)?))
-}
-
-fn word_advance(i: Instruction) -> Option<(u8, bool)> {
-    match i {
-        Instruction::Alu(Alu::Add, Width::Qword, Operand::Register(r), Operand::Immediate(8))
-            if !r.high => Some((r.index, true)),
-        Instruction::Lea(Width::Qword, r, a) if !r.high && word_base(a, 8)? == r.index =>
-            Some((r.index, false)),
-        _ => None,
-    }
-}
-
-fn word_countdown(dec: Instruction, branch: Instruction) -> Option<(u8, Width, i64)> {
-    let Instruction::Alu(Alu::Dec, w @ (Width::Dword | Width::Qword),
-        Operand::Register(r), Operand::Immediate(1)) = dec else { return None };
-    let Instruction::Branch(5, displacement) = branch else { return None };
-    (!r.high).then_some((r.index, w, displacement))
 }
 
 pub(crate) fn owner_local_instruction(instruction: Instruction) -> bool {
@@ -1656,15 +1626,15 @@ impl Plan {
     pub(crate) fn owner_local(&self) -> bool {
         self.starts_vector_tape() && (xmm_loop::closed(&self.operations)
             || fp_tape::Shape::recognize(&self.operations).is_some())
-            || word_copy::WordCopy::recognize(&self.operations).is_some()
+            || word_loop::WordLoop::copy(&self.operations).is_some()
     }
 
     pub(crate) fn span_kernel(&self, direct_loops: bool) -> Option<SpanKernel> {
-        if direct_loops && let Some(shape) = word_fold::WordFold::recognize(&self.operations) {
-            return Some(SpanKernel::WordFold(shape));
-        }
-        if let Some(shape) = word_copy::WordCopy::recognize(&self.operations) {
-            return Some(SpanKernel::WordCopy(shape));
+        // A fold runs as a kernel only for an owner that opted into direct loops.
+        if let Some(shape) = word_loop::WordLoop::recognize(&self.operations)
+            && (direct_loops || shape.destination().is_some())
+        {
+            return Some(SpanKernel::Words(shape));
         }
         if let Some(copy) = byte_copy::ByteCopy::from_operations(&self.operations) {
             return Some(SpanKernel::ByteCopy(copy));
@@ -1696,7 +1666,7 @@ impl Plan {
         if let Some(kernel) = self.span_kernel(direct_loops) {
             return Some(match kernel {
                 SpanKernel::ByteCopy(_) => byte_copy::ByteCopy::module(),
-                SpanKernel::WordFold(_) | SpanKernel::WordCopy(_) => byte_copy::ByteCopy::span_module(true),
+                SpanKernel::Words(_) => byte_copy::ByteCopy::span_module(true),
                 SpanKernel::FloatTape(shape) => shape.vector_module(&self.operations)
                     .unwrap_or_else(|| byte_copy::ByteCopy::span_module(true)),
             });

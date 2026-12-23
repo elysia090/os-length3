@@ -2,8 +2,7 @@
 //! not a naked function pointer. Publication consumes one request identity and
 //! revalidates its captured dependencies. Editable CFG views are not guards.
 mod byte_copy;
-mod word_fold;
-mod word_copy;
+mod word_loop;
 mod fp_math;
 mod fp_tape;
 mod handoff;
@@ -1614,8 +1613,7 @@ unsafe extern "C" fn sods_region_stack(frame: *mut CallFrame, first: u64, second
         }
         return match kernel {
             SpanKernel::ByteCopy(shape) => byte_copy::execute(frame, budget, shape),
-            SpanKernel::WordFold(shape) => word_fold::execute(frame, budget, shape),
-            SpanKernel::WordCopy(shape) => word_copy::execute(frame, budget, shape),
+            SpanKernel::Words(shape) => word_loop::execute(frame, budget, shape),
             SpanKernel::FloatTape(_) => fp_tape::execute(frame, budget),
         };
     }

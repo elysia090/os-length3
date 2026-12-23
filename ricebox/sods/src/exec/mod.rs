@@ -1769,7 +1769,7 @@ impl Engine {
             return None;
         }
         let pc = self.cpu.pc;
-        let plan = crate::jit::word_fold::WordFold::at_reached_pc(pc, |address| self.resolve(address).ok())?;
+        let plan = crate::jit::word_loop::WordLoop::fold_at(pc, |address| self.resolve(address).ok())?;
         let backedge = plan.operations.last()?.pc;
         if !self.code.prepare(plan) { return None; }
         // The exact reached entry is also the owning continuation. A
@@ -2050,7 +2050,7 @@ impl Engine {
                 count > laps && self.cpu.flags & ((1 << 8) | (1 << 18)) == 0
                     && self.memory.stable_copy_prefix(
                         self.cpu.registers[shape.source as usize],
-                        self.cpu.registers[shape.destination as usize],
+                        self.cpu.registers[shape.destination().map_or(0, usize::from)],
                         laps * 8, &self.index)
             },
         ) else { return false };

@@ -217,7 +217,7 @@ fn counted_register_loop_prefixes() {
     assert!(node.wait().unwrap().success());
 }
 
-// The ordinary SDK emits this exact stack-import peer for WordCopy. Its
+// The ordinary SDK emits this exact stack-import peer for a word copy. Its
 // run/resume exports share the same body and zero fuel never enters stack.
 const SPAN_PEER: &[u8; 88] = b"\x00\x61\x73\x6d\x01\x00\x00\x00\x01\x0e\x02\x60\x02\x7f\x7f\x01\
     \x7f\x60\x03\x7f\x7e\x7e\x01\x7f\x02\x10\x01\x06\x65\x6e\x67\x69\
@@ -238,7 +238,7 @@ fn word_span_keeps_the_exact_peer_but_rejects_a_false_edge() {
     ];
     let mut plan = observed_plan(&bytes, 6, true);
     for direct in [false, true] {
-        assert!(matches!(plan.span_kernel(direct), Some(SpanKernel::WordCopy(_))));
+        assert!(matches!(plan.span_kernel(direct), Some(SpanKernel::Words(s)) if s.destination().is_some()));
         for cursor in [false, true] {
             assert_eq!(
                 plan.compile_with_loops(direct, cursor).as_deref(),
@@ -268,7 +268,7 @@ fn a_word_copy_must_use_each_pointer_before_its_own_advance() {
         0xff, 0xc9, 0x75, 0xee, // dec %ecx; jnz to the first load
     ];
     let mut plan = observed_plan(&bytes, 6, true);
-    assert!(matches!(plan.span_kernel(true), Some(SpanKernel::WordCopy(_))));
+    assert!(matches!(plan.span_kernel(true), Some(SpanKernel::Words(s)) if s.destination().is_some()));
     let Instruction::Lea(w, r, addr) = plan.operations[1].rule.instruction else { unreachable!() };
     let destination_update = plan.operations[3].rule.instruction;
     let mut reject = |instruction| {
@@ -297,7 +297,7 @@ fn word_sum_needs_the_loaded_value_and_its_own_full_width_pointer() {
         0xff, 0xc9, 0x75, 0xf2, // dec %ecx; jnz to the load
     ];
     let mut plan = observed_plan(&bytes, 5, false);
-    assert!(matches!(plan.span_kernel(true), Some(SpanKernel::WordFold(_))));
+    assert!(matches!(plan.span_kernel(true), Some(SpanKernel::Words(s)) if s.destination().is_none()));
     assert!(plan.span_kernel(false).is_none());
     let Instruction::Lea(w, pointer, a) = plan.operations[1].rule.instruction else { unreachable!() };
     let Instruction::Alu(_, _, acc, word) = plan.operations[2].rule.instruction else { unreachable!() };

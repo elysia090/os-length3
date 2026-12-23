@@ -1047,7 +1047,7 @@ impl Graph {
         index: &SpanIndex,
         ready: &mut dyn FnMut(u64) -> bool,
         allow_local: bool,
-        sustained: Option<&dyn Fn(crate::jit::word_copy::WordCopy) -> bool>,
+        sustained: Option<&dyn Fn(crate::jit::word_loop::WordLoop) -> bool>,
     ) -> Option<Plan> {
         use crate::arch::x86::decode::{Alu, Operand, Width};
         let mut id = first;
@@ -1105,7 +1105,7 @@ impl Graph {
             id = edge;
         }
         if word {
-            let shape = crate::jit::word_copy::WordCopy::recognize(&ops)?;
+            let shape = crate::jit::word_loop::WordLoop::copy(&ops)?;
             if sustained.is_some_and(|admit| !admit(shape) || ready(entry)) {
                 return None;
             }
@@ -1140,7 +1140,7 @@ impl Graph {
         entry: u64,
         index: &SpanIndex,
         mut ready: impl FnMut(u64) -> bool,
-        sustained: impl Fn(crate::jit::word_copy::WordCopy) -> bool,
+        sustained: impl Fn(crate::jit::word_loop::WordLoop) -> bool,
     ) -> Option<Plan> {
         self.copy_plan(self.lookup(entry)?, index, &mut ready, true, Some(&sustained))
     }
