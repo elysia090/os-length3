@@ -1,6 +1,6 @@
 import Execution
 
-/-! Lean 4.37.0 で実行する独立検査。表現の違う直接計算と照合する。 -/
+/-! An independent check run with Lean 4.37.0. It compares against direct computations with a different representation. -/
 
 
 /- One permission slot between revocations. A key identifies a whole

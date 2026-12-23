@@ -1,52 +1,52 @@
 /-!
-# 条件が成立するまで何歩進めるか
+# How many steps to advance until a condition holds
 
-Lean 4.37.0。標準の Init だけを使う。このファイルのある場所で実行する。
+Lean 4.37.0. Uses only the standard Init. Run it from this file's directory.
 
     lean Execution.lean
     lean --run Execution.lean
     lean --run Execution.lean 7 8
 
-最後の例は目標値 7、予算 8。初期値 0 から 7 回更新し、8 回目の判定で停止する。
-予算が 7 なら同じ状態に着くが、停止判定はまだ行わない。
+The last example has target 7 and budget 8. From 0 it updates 7 times and stops at the 8th check.
+With budget 7 it reaches the same state but has not yet made the stopping check.
 
-1. まず、1 歩ずつ実行したときの結果を定義する。
-2. 続けて進める区間を調べ、残りを同じ規則で実行する。結果の一致を証明する。
-3. 区間の長さを上位ビットから決め、判定回数を抑える。
-4. 平方和を計算する機械で、目標値まで進める具体例を作る。
-5. 整数多項式の合同条件を解き、指定した精度で根を表す木を圧縮する。
-6. 論理式を区間上で判定する。
-7. 実行例と検査を置く。
-付録では有限差分からの変換、次数による上界、精度を倍にする処理のビット演算量を証明する。
+1. Define the result of executing one step at a time.
+2. Find an interval to advance at once and run the rest by the same rule. Prove the results agree.
+3. Choose the interval length from the high bits down, bounding the number of checks.
+4. Build a concrete machine that sums squares and advances to a target value.
+5. Solve congruences of integer polynomials and compact the tree of roots at a given precision.
+6. Decide logical formulas over an interval.
+7. Give execution examples and checks.
+The appendices prove the conversion from finite differences, bounds by degree, and the bit cost of doubling precision.
 
-求根の定義は grow と build、最小解の証明は first_root。
-height_bound は構築した木の高さに直接適用できる。
-charged_nodes_upper は Plan を満たす次数列についての定理。
-入力多項式の末尾の零を除き、次数を少なくとも 1 にした値を d とする。
-付録 B では任意の精度について以下を仮定なしで証明する。
-  Compact.leaves_bound   合同類は d 個以下
-  Compact.storage_linear 格納節点数は 2d−1 以下
-  Compact.height_linear  高さは d−1 以下
-  Compact.degree_work    根に d を割り当てたときの次数列による上界
-いずれも圧縮後の木に関する定理で、圧縮前の一時領域の上界とは区別する。
+Root finding is defined by grow and build; minimality is proved by first_root.
+height_bound applies directly to the height of a built tree.
+charged_nodes_upper is a theorem about degree sequences satisfying Plan.
+Let d be the degree of the input polynomial with trailing zeros removed, and at least 1.
+Appendix B proves, for every precision and without assumptions:
+  Compact.leaves_bound   at most d congruence classes
+  Compact.storage_linear at most 2d−1 stored nodes
+  Compact.height_linear  height at most d−1
+  Compact.degree_work    the bound by the degree sequence when the root is assigned d
+All concern the compacted tree, as distinct from bounds on temporary space before compaction.
 
-一般の一致定理は runBatched_eq。目標値については target_correct、
-論理式については Formula.execute_eq を参照。target_calls が数えるのは
-区間の判定回数であり、多項式の求根や任意精度演算にかかる時間は含まない。
+The general agreement theorem is runBatched_eq. For the target value see target_correct;
+for formulas see Formula.execute_eq. target_calls counts
+interval checks; it excludes the time for polynomial root finding and arbitrary-precision arithmetic.
 
-このファイルで証明する等式は Lean の関数について成り立つ。
-コンパイラや実行環境は検証の対象に含めない。
+The equations proved in this file hold for Lean functions.
+The compiler and runtime are not part of what is verified.
 
-逐次実行、最小値、多項式の補題の一部は elysia090/os-length3 の
-動作検証用の証明（コミット b0928a5a2e0540e7acf1b03134b6c2338e9fad36）を利用した。
+Parts of sequential execution, minimum selection and the polynomial lemmas reuse the
+execution proof in elysia090/os-length3 (commit b0928a5a2e0540e7acf1b03134b6c2338e9fad36).
 -/
 
 namespace Execution
 
-/-! ## 1. 1 歩ずつ実行する
+/-! ## 1. Executing one step at a time
 
-続行したら予算を 1 消費する。停止時は消費の有無を指定できる。
-完了した命令数は消費した予算と別に数え、出力は発生順に残す。
+Continuing consumes one unit of budget. A stop states whether it consumes one.
+Completed instructions are counted separately from consumed budget, and output is kept in order.
 -/
 
 inductive Step (S : Type u) (E : Type v) (Stop : Type w) where
@@ -75,7 +75,7 @@ def run (step : S → Step S E Reason) : Nat → S → Result S E Reason
     | .next t completed trace => (run step remaining t).before trace 1 completed.toNat
     | .stopped t why consumesStep completed trace => ⟨t, some why, consumesStep.toNat, completed.toNat, trace⟩
 
-/-- 再開するときは、すでに停止していれば結果をそのまま返す。 -/
+/-- On resumption, a result that has already stopped is returned unchanged. -/
 def continuation (step : S → Step S E Reason) (b : Nat) (a : Result S E Reason) : Result S E Reason :=
   match a.stop with
   | some _ => a
@@ -99,11 +99,11 @@ theorem run_add (step : S → Step S E Reason) (a b : Nat) (s : S) :
       | none => simp only [Result.before, stop, Nat.add_assoc, List.append_assoc]
       | some why => simp only [Result.before, stop]
 
-/-! ## 2. まとめて進めても結果が変わらない条件
+/-! ## 2. When advancing at once does not change the result
 
-長さを選ぶ関数 choose は、常に上限以下の値を返す。
-選んだ長さでの結果を正確に計算できればよい。途中で停止した場合も含む。
-長さ 0 も許す。必ず通常の 1 歩を残すため、何も省略できなくても終了する。
+The length chooser choose always returns a value within the limit.
+It suffices to compute the result at the chosen length exactly, including an early stop.
+Length 0 is allowed. One ordinary step always remains, so execution ends even when nothing can be skipped.
 -/
 
 structure Batch (step : S → Step S E R) where
@@ -115,8 +115,8 @@ structure Batch (step : S → Step S E R) where
 section
 variable {step : S → Step S E R}
 
-/-- 省略できる区間が短くても、呼び出しの深さを増やさずに進める。
-    出力を逆順で蓄え、停止時に一度だけ元の順に戻す。 -/
+/-- Advance without deepening the call stack even when skippable intervals are short.
+    Output is accumulated in reverse and restored to order once, at the stop. -/
 private def loop (batch : Batch step) : Nat → S → Nat → Nat → List E → Result S E R
   | 0, x, used, done, rev => ⟨x, none, used, done, rev.reverse⟩
   | n+1, x, used, done, rev =>
@@ -160,27 +160,27 @@ private theorem loop_eq (batch : Batch step) (n : Nat) (x : S)
         simp [hs, ih (n - batch.choose n x) (by omega), Result.before,
           List.reverseAux_eq, List.append_assoc, Nat.add_assoc]
 
-/-- 状態、停止理由、消費量、完了数、出力列のすべてが一致する。 -/
+/-- State, stop reason, consumption, completed count and output all agree. -/
 theorem runBatched_eq (batch : Batch step) (n : Nat) (x : S) :
     runBatched batch n x = run step n x := by
   simp [runBatched, loop_eq, Result.before]
 
 end
 
-/-! ## 3. 区間の長さを選ぶ
+/-! ## 3. Choosing the interval length
 
-条件が初めて成立する位置を i とすると、先頭 k 歩で一度も成立しないのは
-k ≤ i のとき。条件自体は何度でも真偽が変わってよい。
+If the condition first holds at position i, it never holds in the first k steps
+exactly when k ≤ i. The condition itself may change value any number of times.
 
-判定が真なら安全だと分かるだけで interval_is_safe は成り立つ。
-逆向きも成り立つ場合、longest_interval と find_first で最大性と最小性が分かる。
+interval_is_safe needs only that a true check implies safety.
+When the converse also holds, longest_interval and find_first give maximality and minimality.
 -/
 
 end Execution
 
 namespace PolynomialRoots
-/-! ## 最小解の選択
-none は解なし。二分木、位相、複数ガードは同じ三操作で合成する。
+/-! ## Selecting the least solution
+none means no solution. Binary trees, phases and multiple guards compose through the same three operations.
 -/
 structure First (P : Nat → Prop) (a : Option Nat) : Prop where
   sound : ∀ i, a = some i → P i
@@ -253,8 +253,8 @@ open PolynomialRoots (First)
 
 def NoEvent (hit : Nat → Prop) (n : Nat) := ∀ i, i < n → ¬hit i
 
-/-- 2^d 歩を追加できるか調べる。返すのは長さと判定回数。
-    予算を越える候補では判定関数を呼ばない。 -/
+/-- Check whether 2^d more steps can be added. Returns the length and the number of checks.
+    Candidates beyond the budget never call the check. -/
 def probe (q : Nat → Bool) (budget : Nat) : Nat → Nat → Nat × Nat
   | 0, lo => (lo, 0)
   | d+1, lo =>
@@ -364,8 +364,8 @@ theorem find_first {hit : Nat → Prop} {q : Nat → Bool} {b : Nat}
     · rintro i ⟨lt,hi⟩
       exact (safe i (by omega) hi).elim
 
-/-- 先頭 k 歩で条件が成立しない限り、まとめて計算した結果は逐次実行に等しい。
-    1 歩分の更新式から、任意の長さに対する証明を得る。 -/
+/-- Unless the condition holds within the first k steps, the batched result equals sequential execution.
+    A proof for any length follows from the one-step update. -/
 theorem interval_correct (step : S → Step S E R) (x : S)
     (hit : Nat → Prop) (result : Nat → Result S E R)
     (start : result 0 = .empty x)
@@ -376,10 +376,10 @@ theorem interval_correct (step : S → Step S E R) (x : S)
   | succ i ih =>
     rw [run_add, ih (fun j lt => safe j (by omega)), update i (safe i (by omega))]
 
-/-! ## 4. 目標値に到達したら停止する
+/-! ## 4. Stopping when a target value is reached
 
-x を 1 増やすたびに、更新前の x の二乗を加算して命令位置を切り替える。
-条件が成立したときの処理は呼び出し側が指定する。出力して続行することもできる。
+Each time x increases by 1, add the square of the old x and switch the instruction position.
+The caller decides what happens when the condition holds; it may output and continue.
 -/
 
 structure State where
@@ -390,7 +390,7 @@ structure State where
 
 def next (s : State) : State := ⟨s.x+1, s.sumSquares+s.x*s.x, !s.pc⟩
 
-/-- 0 から n−1 までの二乗の和。 -/
+/-- The sum of squares from 0 to n−1. -/
 def squares : Nat → Nat
   | 0 => 0
   | n+1 => (n*(n+1)*(2*n+1))/6
@@ -445,7 +445,7 @@ def batchFor (condition : Nat → Bool) (handler : Handler)
       have f : condition (advance s i).x = false := Bool.eq_false_iff.mpr hi
       simp [ordinarySteps,continuation,step,f,run,Result.before,Result.empty,advance_next]
 
-/-- 目標値が [x, x+k) の外にあれば、通常の更新を k 回まとめて行える。 -/
+/-- If the target lies outside [x, x+k), k ordinary updates can be done at once. -/
 def beforeTarget (target : Nat) (s : State) (k : Nat) :=
   decide (target < s.x ∨ s.x+k ≤ target)
 
@@ -470,7 +470,7 @@ def targetBatch (target : Nat) (handler : Handler) :=
 
 def halt : Handler := fun s => .stopped s 17 false false [s.x]
 
-/-- 停止することが分かっている場合は、探索を一度行えば最終結果が決まる。 -/
+/-- When the run is known to stop, one search determines the final result. -/
 def finish (b : Nat) (s : State) (k : Nat) : Result State Nat Nat :=
   let y := advance s k
   if k < b then ⟨y,some 17,k,k,[y.x]⟩ else ordinarySteps s k
@@ -510,19 +510,19 @@ theorem target_correct (target b : Nat) (s : State) :
 
 end Execution
 
-/-! ## 5. 多項式の値が指定した 2 の冪で割り切れる最初の時刻
+/-! ## 5. The first time a polynomial value is divisible by a given power of 2
 
-係数を低次から並べる。入力が x から始まるとき、p(x+i) を i の多項式に
-変換する。根と根以外の両方を同じ木で検索する。
+Coefficients are listed from low degree. For input starting at x, p(x+i) is converted to a
+polynomial in i. Roots and non-roots are both searched in the same tree.
 
-1. 最小解の選択と多項式の変換を定義する。
-2. 単根の精度を倍にし、必要な次数まで係数を減らす。
-3. 木の意味を定義し、複数桁を一度に進める条件を証明する。
-4. これらの処理を組み合わせ、最小解の正しさを証明する。
+1. Define least-solution selection and polynomial conversion.
+2. Double the precision of simple roots and reduce coefficients to the needed degree.
+3. Define the meaning of the tree and prove when several digits can be advanced at once.
+4. Combine these and prove the least solution correct.
 -/
 
 namespace PolynomialRoots
-/-- 幅 w の法。 -/
+/-- The modulus for width w. -/
 abbrev W (w : Nat) : Int := 2 ^ w
 theorem weaken {k n : Nat} {x : Int} (h : k ≤ n) (d : W n ∣ x) : W k ∣ x := by
   obtain ⟨m, rfl⟩ := Nat.le.dest h
@@ -571,13 +571,13 @@ theorem mod_preserves {k n : Nat} (le : k ≤ n) (x : Int) : W k ∣ x % W n ↔
 end PolynomialRoots
 
 namespace PolynomialRoots
-/-! ## 多項式の共通操作 -/
+/-! ## Shared polynomial operations -/
 abbrev Poly := List Int
 def eval : Poly → Int → Int
   | [], _ => 0
   | c :: p, x => c + x * eval p x
 
-/-- c + (a + bX)P。変数変換と Newton 基底の変換で共有する。 -/
+/-- c + (a + bX)P, shared by substitution and the Newton basis conversion. -/
 def push (a b : Int) : Int → Poly → Poly
   | c, [] => [c]
   | c, u :: p => (c + a*u) :: push a b (b*u) p
@@ -612,7 +612,7 @@ theorem eval_reduce (n : Nat) (p : Poly) (x : Int) : W n ∣ eval (reduce n p) x
   rw [← Int.neg_sub]
   exact Int.dvd_neg.mpr (reduce_ok p (W n) x)
 
--- 変数を 2X または 1+2X に置き換えると定数項以外はすべて偶数になる。
+-- Substituting 2X or 1+2X makes every coefficient except the constant even.
 def EvenCoeffs (p : Poly) : Prop := ∀ c ∈ p, (2 : Int) ∣ c
 instance (p : Poly) : Decidable (EvenCoeffs p) := by
   unfold EvenCoeffs
@@ -658,7 +658,7 @@ theorem eval_parity (p : Poly) (x : Int) (h : EvenCoeffs p.tail) :
     simp only [List.headD_cons]
     exact shadow ⟨x * eval (p.map (· / 2)) x, by grind⟩
 
-/-! ### 共通因子を一度に取り出す -/
+/-! ### Extracting a common factor at once -/
 def content (n : Nat) : Poly → Nat
   | [] => n
   | a :: p => min (valuation n a) (content n p)
@@ -669,7 +669,7 @@ theorem content_iff (n k : Nat) (p : Poly) : k ≤ content n p ↔ k ≤ n ∧ �
     simp only [content, Nat.le_min, valuation_iff, ih, List.forall_mem_cons]
     grind
 
-/-- 係数の高次側に並ぶ零を消す。 -/
+/-- Remove zeros at the high-degree end of the coefficients. -/
 def trim : Poly → Poly
   | [] => []
   | a :: p =>
@@ -685,15 +685,15 @@ theorem eval_trim (p : Poly) (x : Int) : eval (trim p) x = eval p x := by
     · next h => rw [h.1, h.2]; simp [eval]
     · rfl
 
-/-- 奇数係数の最高次数に 1 を足した値。全係数が偶数なら 0。 -/
+/-- One more than the highest degree with an odd coefficient; 0 if all are even. -/
 def topOdd : Poly → Nat
   | [] => 0
   | a :: p =>
     let i := topOdd p
     if i > 0 then i+1 else if a%2 = 1 then 1 else 0
 
-/-! ### 根を合同類で返す
-同じ木に対し、開始位置だけ変えて検索するときは classes の結果を再利用できる。
+/-! ### Returning roots as congruence classes
+Searching the same tree from a different start can reuse the result of classes.
 -/
 structure Coset where
   base : Int
@@ -734,13 +734,13 @@ def nextRoot (cs : List Coset) (start : Int) : Option Nat :=
 end PolynomialRoots
 
 namespace PolynomialRoots
-/-! ## 単根の精度倍増
-法 2 で与えた根の導関数が奇数なら、この偶奇のすべての根は一つの合同類になる。
-二分木を作らずに代表元を得る。更新ごとに根と逆元の両方を剰余に戻す。
+/-! ## Doubling the precision of a simple root
+If the derivative at a root given mod 2 is odd, all roots of that parity form one congruence class.
+A representative is found without building a tree. Each update reduces both the root and the inverse.
 -/
 
 namespace Factor
-/-- 実行時に各段で使う精度。最後の段だけ上限で切る。 -/
+/-- The precision used at each stage at run time. Only the last stage is clipped to the limit. -/
 def schedule (k n : Nat) : List Nat :=
   if 1 ≤ k ∧ k < n then
     if 2*k < n then 2*k :: schedule (2*k) n else [n]
@@ -777,7 +777,7 @@ end Factor
 
 namespace Hensel
 
--- 値と導関数を一度の Horner 評価で得る。
+-- One Horner evaluation gives both the value and the derivative.
 private def jet : Poly → Int → Int × Int
   | [], _ => (0, 0)
   | c :: p, x =>
@@ -817,7 +817,7 @@ private theorem trim {p : Poly} {d x v : Int} (ok : Good p d x v) : Good p d (x 
     unfold h
     grind
 
--- Horner の各段で値と導関数を法 m に戻す。
+-- Each Horner stage reduces the value and the derivative mod m.
 private def jetMod (m x : Int) : Poly → Int × Int
   | [] => (0,0)
   | c :: p =>
@@ -948,9 +948,9 @@ end Hensel
 end PolynomialRoots
 
 namespace PolynomialRoots
-/-! ## モニック除算と下降階乗基底
-除数 Q の最高係数 1 は格納しない。一つの Horner 段で余りを更新し、
-取り出した一桁をもう一度同じ段に通すと、Q² による余りも得られる。
+/-! ## Monic division and the falling factorial basis
+The leading coefficient 1 of the divisor Q is not stored. One Horner stage updates the remainder;
+passing the extracted digit through the same stage again also gives the remainder by Q².
 -/
 structure Monic where
   lower : Poly
@@ -993,7 +993,7 @@ private theorem cancel_ok (c m x : Int) (p q : Poly) (h : p.length = q.length) :
       simp only [eval,cancel]
       grind
 
-/-- m = 0 は無制限の整数演算。m = W w なら更新ごとに w ビットに戻す。 -/
+/-- m = 0 is unbounded integer arithmetic. m = W w reduces to w bits after each update. -/
 def step (q : Monic) (m root a : Int) (r : Poly) : Int × Poly :=
   let p := push (-root) 1 a r
   if r.length < q.degree then (0, p.map (· % m)) else
@@ -1042,7 +1042,7 @@ private theorem sweep_cons (next : α → Nat → Int → α) (init : α) (p : P
     sweep next init (a::p) i = next (sweep next init p (i+1)) i a := by
   simp [sweep, List.zipIdx_cons]
 
-/-- 通常の除算。商も低次から並べ、次数を越える零を格納しない。 -/
+/-- Ordinary division. The quotient is also listed from low degree, with no zeros beyond its degree. -/
 private def divStep (q : Monic) (s : Poly × Poly) (_ : Nat) (a : Int) :=
   let y := q.step 0 0 a s.2
   (if s.2.length < q.degree then s.1 else y.1 :: s.1, y.2)
@@ -1091,7 +1091,7 @@ theorem divMod_exact (q : Monic) (p : Poly) :
     ∀ x, eval p x = eval q.coefficients x * eval (q.divMod p).1 x + eval (q.divMod p).2 x :=
   q.div_spec p 0
 
-/-- 要求された時だけ二段目の余りを更新する。積 Q² の展開は不要。 -/
+/-- Update the second remainder only when asked. The product Q² is never expanded. -/
 private def next (q : Monic) (m : Int) (root : Nat → Int) (two : Bool)
     (s : Poly × Poly) (i : Nat) (a : Int) : Poly × Poly :=
   let z := q.step m (root i) a s.2
@@ -1100,7 +1100,7 @@ def remainder (q : Monic) (m : Int) (root : Nat → Int) (p : Poly) : Poly :=
   (sweep (q.next m root false) ([],[]) p 0).2
 def squarePass (q : Monic) (m : Int) (root : Nat → Int) (p : Poly) : Poly × Poly :=
   sweep (q.next m root true) ([],[]) p 0
-/-- 下降階乗基底の係数を降順に受け取り、下位 t ビットで Q² の除算を一巡する。 -/
+/-- Take falling factorial coefficients in descending order and run one round of division by Q² in the low t bits. -/
 def squarePassLow (q : Monic) (t : Nat) (inputs : List (Int × Nat)) :=
   let mask := 2^t-1
   let pass := q.next (W t) (fun i => ↑(i &&& mask : Nat)) true
@@ -1213,7 +1213,7 @@ theorem square_range (q : Monic) {m : Int} (pos : 0 < m) (root : Nat → Int) (p
 
 theorem source_steps (p : Poly) (i : Nat) : (p.zipIdx i).reverse.length = p.length := by simp
 
-/-- (X-a)Q を最高係数 1 を除いた形で作る。 -/
+/-- Build (X-a)Q without its leading coefficient 1. -/
 def timesLinear (q : Monic) (a : Int) : Monic := ⟨(push (-a) 1 0 q.coefficients).dropLast⟩
 private theorem timesLinear_eq (q : Monic) (a : Int) :
     (q.timesLinear a).coefficients = push (-a) 1 0 q.coefficients := by
@@ -1237,7 +1237,7 @@ theorem timesLinear_degree (q : Monic) (a : Int) :
   unfold degree
   omega
 
-/-- X(X−1) は全整数で偶数。幅 w に対してその w 乗で割った余りだけを残せる。 -/
+/-- X(X−1) is even on all integers. Only the remainder after dividing by its w-th power is kept for width w. -/
 def nullPoly : Nat → Monic
   | 0 => ⟨[]⟩
   | w+1 => ((nullPoly w).timesLinear 1).timesLinear 0
@@ -1277,9 +1277,9 @@ theorem shorten_correct (w : Nat) (p : Poly) (x : Int) :
 end PolynomialRoots
 
 namespace PolynomialRoots
-/-! ## 位数を記録する木
-jump は同じ重複度で連続する分岐をまとめる。外側は中心までの距離、
-内側は残りの木だけが必要になる。gain は先に取り出した共通因子の指数。
+/-! ## A tree that records valuations
+jump merges consecutive branches of the same multiplicity. The outer part needs the distance
+to the center; the inner part only the remaining tree. gain is the exponent of the extracted common factor.
 -/
 structure Jump where
   center : Int
@@ -1321,7 +1321,7 @@ theorem order_join (l r : Tree) (x : Int) :
   split <;> simp_all [orderAt]
 end Tree
 
-/-- 位数の上限と全精度での意味を一つの不変条件にまとめる。 -/
+/-- One invariant combines the valuation bound and the meaning at full precision. -/
 def Represents (n : Nat) (p : Poly) (t : Tree) : Prop :=
   ∀ x k, k ≤ t.orderAt x ↔ k ≤ n ∧ W k ∣ eval p x
 
@@ -1330,7 +1330,7 @@ theorem Tree.scaled {n s : Nat} (le : s ≤ n) {v : Nat} {z : Int}
   rw [← Nat.sub_le_iff_le_add',factor_shift,spec]
   exact and_congr_left fun _ => by omega
 
-/-! ### 低精度の問い合わせと残余座標 -/
+/-! ### Low-precision queries and residual coordinates -/
 def Jump.width (j : Jump) (k : Nat) := (k+j.mult-1)/j.mult
 theorem Jump.width_le (j : Jump) (k i : Nat) : j.width k ≤ i ↔ k ≤ j.mult*i := by
   have h := Nat.div_lt_iff_lt_mul (x := k+j.mult-1) (y := i+1) j.hm
@@ -1371,7 +1371,7 @@ private theorem coset_mod (a x : Int) (d : Nat) : W d ∣ x - (a % W d) ↔ W d 
   have e := Int.emod_add_mul_ediv a (W d)
   exact ⟨a / W d, by omega⟩
 
-/-- k ビットが確定したら、その先の枝を調べない。 -/
+/-- Once k bits are settled, branches beyond are not examined. -/
 def Tree.query : Tree → Nat → Int → Bool
   | .flat v, k, _ => decide (k ≤ v)
   | .fork g l r, k, x =>
@@ -1397,8 +1397,8 @@ theorem Tree.query_iff (t : Tree) (k : Nat) (x : Int) : t.query k x = true ↔ k
     · next no =>
       rw [j.deep _ _ (Nat.lt_of_not_ge no), Bool.and_eq_true, decide_eq_true_eq, ih]
 
-/-! ### 最大深さと格納ノード数
-height は葉を除く段数、nodes は葉を含めた格納数。ジャンプも一段で数える。
+/-! ### Maximum depth and stored node count
+height counts levels excluding leaves; nodes counts stored nodes including leaves. A jump counts as one level.
 -/
 def Tree.height : Tree → Nat
   | .flat _ => 0
@@ -1475,7 +1475,7 @@ private theorem Tree.gather_spec (t : Tree) (k : Nat) (a : Coset) (rest : List C
       rw [ih,Coset.composed,Coset.nested,j.deep t _ (Nat.lt_of_not_ge h),and_assoc]
       rfl
 
-/-- 外側の座標を持ち回り、答えの合同類を葉で一度だけ書き出す。 -/
+/-- Carry the outer coordinates and write each answer class once, at its leaf. -/
 def Tree.classes (t : Tree) (k : Nat) := t.gather k ⟨0,0⟩ []
 theorem Tree.classes_correct (t : Tree) (k : Nat) (x : Int) :
     (∃ c ∈ t.classes k, c.Contains x) ↔ k ≤ t.orderAt x := by
@@ -1489,7 +1489,7 @@ private theorem seek_classes (t : Tree) (k : Nat) :
   intro i
   rw [Int.zero_add, Tree.classes_correct]
 
--- 1 ビット以上をまとめた枝に入れるのは片方の偶奇だけ。
+-- A branch that merges one or more bits enters only one parity.
 private theorem Jump.parity (j : Jump) (g : Nat) (t : Tree) (x : Int)
     (h : g < (Tree.jump g j t).orderAt x) : (2 : Int) ∣ x - j.center := by
   have a := (j.offset g t x (g+1)).mp h
@@ -1501,7 +1501,7 @@ private theorem Jump.parity (j : Jump) (g : Nat) (t : Tree) (x : Int)
     omega
   exact weaken (k := 1) bit ((j.shallow t x le).mp a)
 
-/-- want = true で零、false で非零を探す。位数が既に十分なら子を読まない。 -/
+/-- want = true seeks zero, false seeks nonzero. Children are not read once the valuation suffices. -/
 def Tree.seek (want : Bool) : Tree → Nat → Option Nat
   | .flat v, k => if decide (k ≤ v) = want then some 0 else none
   | .fork g l r, k =>
@@ -1570,9 +1570,9 @@ theorem Tree.seek_correct (t : Tree) (k : Nat) (want : Bool) :
 end PolynomialRoots
 
 namespace PolynomialRoots
-/-! ### ジャンプの局所検査
-中心 a に平行移動した列 c を調べる。i < m で cᵢ が 2^((m-i)K) の倍数、
-cₘ は奇数、それより上は偶数なら、距離の位数 j < K での値の位数は m*j。
+/-! ### Local check of a jump
+Examine the sequence c translated to center a. If cᵢ is a multiple of 2^((m-i)K) for i < m,
+cₘ is odd and higher terms are even, the value at distance valuation j < K has valuation m*j.
 -/
 def stair (K : Nat) : Nat → Poly → Bool
   | _, [] => false
@@ -1614,7 +1614,7 @@ private theorem exact_order {e k : Nat} {v : Int} (odd : v % 2 = 1) : W k ∣ W 
     omega
   · exact fun h => weaken h (Int.dvd_mul_right ..)
 
-/-- 平行移動では Horner の各段で剰余に戻す。 -/
+/-- Translation reduces at each Horner stage. -/
 def affineMod (n : Nat) (a b : Int) : Poly → Poly
   | [] => []
   | c :: p => reduce n (push a b c (affineMod n a b p))
@@ -1631,7 +1631,7 @@ theorem affineMod_ok (n : Nat) (p : Poly) (a b x : Int) :
     rw [affineMod, eval]
     grind
 
-/-- 変数の拡大は 1 走査で済む。倍率が法で零になった先は全部省ける。 -/
+/-- Scaling the variable takes one pass. Everything past the point where the factor is zero mod the modulus is skipped. -/
 private def stretch (n : Nat) (b : Int) : Int → Poly → Poly
   | _, [] => []
   | t, c :: p => if t = 0 then [] else
@@ -1654,7 +1654,7 @@ private theorem eval_stretch (p : Poly) (n : Nat) (b t x : Int) :
 def Fits (n m : Nat) (p : Poly) (a : Int) (k : Nat) : Prop :=
   m*k ≤ n ∧ stair k m (affineMod n a 1 p) = true
 
-/-- 中心に平行移動した係数列に x = 2^depth y を代入し、消費した桁を取り除く。 -/
+/-- Substitute x = 2^depth y into the coefficients translated to the center, and remove the consumed digits. -/
 private def Jump.descend (j : Jump) (n : Nat) (q : Poly) :=
   divide j.paid (stretch n (W j.depth) 1 q)
 def Jump.inside (j : Jump) (n : Nat) (p : Poly) := j.descend n (affineMod n j.center 1 p)
@@ -1730,7 +1730,7 @@ theorem Fits.inside_ok {n : Nat} {p : Poly} {j : Jump} {t : Tree}
     change k ≤ j.mult * z.trailingZeros ↔ _
     omega
 
-/-- 外部の候補を検査する。各係数の割り切れ方は fits_content から従う。 -/
+/-- Check an external candidate. The divisibility of each coefficient follows from fits_content. -/
 def checked (n : Nat) (p : Poly) (j : Jump) : Option Poly :=
   let q := affineMod n j.center 1 p
   if j.paid ≤ n ∧ stair j.depth j.mult q = true then some (j.descend n q) else none
@@ -1741,12 +1741,12 @@ theorem checked_ok {n : Nat} {p q : Poly} {j : Jump} (ok : checked n p j = some 
   · next h => cases ok; exact ⟨h.1,fun _ ih => Fits.inside_ok (j:=j) h ih⟩
   · contradiction
 
-/-! ### 中心の提案と検査を分離する
-重複度 m は法 2 での最高次数に限られる。補助多項式は m−1 次の Hasse 微分。
-最長性の証明は初期中心の選び方に依存しない。
+/-! ### Separating the proposal of a center from its check
+The multiplicity m is bounded by the degree mod 2. The auxiliary polynomial is the (m−1)-th Hasse derivative.
+The proof of maximal length does not depend on how the initial center is chosen.
 -/
 
-/-- b = binom(i+k,k) を隣の項に更新する。 -/
+/-- Update b = binom(i+k,k) to the neighboring term. -/
 private def weighted (k : Nat) : Nat → Int → Poly → Poly
   | _, _, [] => []
   | i, b, a :: xs => a*b :: weighted k (i+1) (b * ↑(i+k+1) / ↑(i+1)) xs
@@ -1765,9 +1765,9 @@ private def radius (n : Nat) : Nat → Poly → Nat
   | _, [] => 0
   | i+1, a :: p => min (valuation n a / (i+1)) (radius n i p)
 
-/-! ### 中心の取り替え
-同じ合同類のどの代表でも係数検査の結果は同じ。まず整数上で平行移動を
-合成し、法を取る位置を移してもよいことを示す。
+/-! ### Changing the center
+Every representative of the same class gives the same coefficient check. First compose translations
+over the integers, then show that the point where the modulus is taken may move.
 -/
 private theorem swap_push (t a : Int) (p : Poly) (c u : Int) :
     push t 1 (c+a*u) (push (a+t) 1 u p) = push (a+t) 1 c (push t 1 u p) := by
@@ -1886,9 +1886,9 @@ private theorem stair_translate {K m : Nat} {t : Int} (dt : W K ∣ t)
       rw [stair,Bool.and_eq_true,decide_eq_true_eq] at ok
       exact step _ _ _ (ih ok.2) ok.1
 
-/-! ### 全中心で最長のジャンプ
-最初の中心は自由に選べる。その中心で進める最大の深さを K とする。
-さらに深い中心は法 2^K で一致し、次のビットだけが必ず異なる。
+/-! ### The longest jump over all centers
+The first center is free. Let K be the deepest advance at that center.
+Any deeper center agrees mod 2^K, and always differs in the next bit.
 -/
 def fixedDepth (n m : Nat) (p : Poly) (a : Int) :=
   let q := affineMod n a 1 p
@@ -2110,7 +2110,7 @@ def propose (n : Nat) (p : Poly) : Option Jump :=
     offer n m p (centerFor p m n e)
   else none
 
-/-- 重複度も中心も呼び出し側で選ばなくてよい。 -/
+/-- The caller chooses neither the multiplicity nor the center. -/
 theorem propose_spec (n : Nat) (p : Poly) :
     match propose n p with
     | none => ∀ j : Jump, ¬Fits n j.mult p j.center j.depth
@@ -2142,10 +2142,10 @@ theorem propose_spec (n : Nat) (p : Poly) :
 end PolynomialRoots
 
 namespace PolynomialRoots
-/-! ## 根の木の構築
-build から grow に進む。各分岐の補題を grow_spec でまとめる。
+/-! ## Building the root tree
+build proceeds to grow. grow_spec combines the lemma of each branch.
 -/
-/-- 定数項の検査は他の係数がすべて偶数のときに限る。 -/
+/-- The constant term is checked only when every other coefficient is even. -/
 private def peel (next : Poly → Tree) (p : Poly) : Tree :=
   if (2 : Int) ∣ p.headD 0 then Tree.raiseBy 1 (next (p.map (· / 2))) else .flat 0
 private theorem peel_ok {n : Nat} {next : Poly → Tree}
@@ -2169,8 +2169,8 @@ private theorem peel_ok {n : Nat} {next : Poly → Tree}
       have no : ¬ W (k+1) ∣ eval p x := fun d => odd (weaken (k := 1) (by omega) d)
       simp [Tree.orderAt, no]
 
-/-! ### 片方の偶奇に単根が一つだけある場合
-Hensel の一意性をそのまま使い、係数全体の平行移動を省く。
+/-! ### Exactly one simple root of one parity
+Hensel uniqueness applies directly, and translating all coefficients is skipped.
 -/
 private def simple (n : Nat) (p : Poly) : Option Tree :=
   let e := p.headD 0 % 2
@@ -2238,8 +2238,8 @@ private theorem simple_ok {p : Poly} {n : Nat} {t : Tree} (ok : simple n p = som
       omega
   · contradiction
 
-/-! ### 偶数の三次係数を消す
-逆順の多項式を偶数の単根から持ち上げる。因子 1−yx は常に奇数。
+/-! ### Removing an even cubic coefficient
+Lift the reversed polynomial from an even simple root. The factor 1−yx is always odd.
 -/
 def foldCubic (n : Nat) (p : Poly) : Poly :=
   match p with
@@ -2302,7 +2302,7 @@ private theorem branch_height {f : Nat} {next : Poly → Tree} (ok : ∀ p, (nex
   · exact Nat.le_succ_of_le (small _)
   · exact Nat.le_trans (Tree.height_join ..) (Nat.succ_le_succ (Nat.max_le.mpr ⟨small _,small _⟩))
 
-/-- 再帰の引数は残りの精度。共通因子、単根、複数ビットのジャンプ、偶奇分岐の順に試す。 -/
+/-- The recursion argument is the remaining precision. Tries a common factor, a simple root, a multi-bit jump, then a parity split. -/
 private def grow : Nat → Poly → Tree
   | 0, _ => .flat 0
   | n+1, p =>
@@ -2370,7 +2370,7 @@ theorem build_correct (n : Nat) (p : Poly) : Represents n p (build n p) := by
   exact and_congr_right fun h => (shadow (weaken h (shorten_correct n p x))).symm
 theorem height_bound (n : Nat) (p : Poly) : (build n p).height ≤ n := (grow_spec n _).2
 
-/-- 二分木の高さから得られる、葉を含む格納数の上界。 -/
+/-- A bound on stored nodes, including leaves, from the height of a binary tree. -/
 theorem Tree.size_bound (t : Tree) : t.nodes + 1 ≤ 2^(t.height+1) := by
   induction t with
   | flat => simp [Tree.nodes, Tree.height]
@@ -2397,7 +2397,7 @@ theorem query_correct {k n : Nat} (le : k ≤ n) (p : Poly) (x : Int) :
 theorem order_bound (n : Nat) (p : Poly) (x : Int) : (build n p).orderAt x ≤ n :=
   ((build_correct n p x _).mp (Nat.le_refl _)).1
 
-/-- 原点をずらしたり刻みを変えたりしても同じ構築器を使える。 -/
+/-- The same builder works with a shifted origin or a different stride. -/
 theorem query_affine {k n : Nat} (le : k ≤ n) (p : Poly) (a b x : Int) :
     (build n (affine a b p)).query k x = true ↔ W k ∣ eval p (a + b*x) := by
   rw [query_correct le, eval_affine]
@@ -2415,11 +2415,11 @@ theorem first_root {k n : Nat} (le : k ≤ n) (p : Poly) (want : Bool) :
   rw [build_correct, and_iff_right le]
 end PolynomialRoots
 
-/-! ## 5.1 指定した精度の根だけを保持する
+/-! ## 5.1 Keeping only the roots at a given precision
 
-各節点には、そこへ入る辺の合同条件を元の変数の座標で記録する。
-片方だけが残った場合には、その子を直接返す。根に入る辺も同様に扱う。
-空集合は none。定数零のように全体が解なら、幅 0 の葉が一つになる。
+Each node records the congruence of its incoming edge in the coordinates of the original variable.
+When only one child remains, that child is returned directly. The edge into the root is treated the same way.
+The empty set is none. When everything is a solution, as for the constant zero, there is one leaf of width 0.
 -/
 namespace PolynomialRoots
 namespace Compact
@@ -2450,7 +2450,7 @@ def collect : Tree → Nat → Coset → Index
 
 def index (n : Nat) (p : Poly) := collect (build n p) n ⟨0,0⟩
 
-/-- 証明用に辺の終点を列挙する。実際の検索ではリストを作らない。 -/
+/-- Enumerate edge endpoints for the proof. The actual search builds no list. -/
 def Node.list : Node → List Coset
   | .leaf a => [a]
   | .fork _ l r => l.list ++ r.list
@@ -2509,7 +2509,7 @@ theorem first_correct (n : Nat) (p : Poly) (start : Int) :
   intro i
   rw [index_eq,Tree.classes_correct,build_correct,and_iff_right (Nat.le_refl _)]
 
-/-- 精度を固定した時点で非零を探す場合には、元の木の専用探索を使う。 -/
+/-- Searching for nonzero at a fixed precision uses the original tree's dedicated search. -/
 def seek (n : Nat) (p : Poly) (zero : Bool) :=
   if zero then first 0 (index n p) else (build n p).seek false n
 
@@ -2532,17 +2532,17 @@ theorem solve_correct (zero : Bool) (n : Nat) (p : Poly) :
     First (fun i => W n ∣ eval p i ↔ zero = true) (solve zero n p) := by
   exact PolynomialRoots.Compact.seek_correct n p zero
 
-/-! ## 6. 論理式の値が区間全体で一定だと分かる場合
+/-! ## 6. When a formula is constant over a whole interval
 
-AND が偽だと示すには、一方が区間全体で偽なら十分。
-OR が偽だと示すには、両方が区間全体で偽であることを確かめる。
-判定できないときは長さを短くする。長さ 0 でも通常の 1 歩は必ず実行する。
+To show AND is false, it suffices that one side is false over the whole interval.
+To show OR is false, check that both sides are false over the whole interval.
+When undecided, shorten the length. Even at length 0 one ordinary step always runs.
 -/
 
 structure PolynomialTest where
   bits : Nat
   polynomial : Poly
-  isZero : Bool  -- true なら余りが零、false なら零以外
+  isZero : Bool  -- true: the remainder is zero; false: nonzero
   deriving Repr
 
 def PolynomialTest.matchesAt (a : PolynomialTest) (x : Nat) :=
@@ -2557,13 +2557,13 @@ theorem PolynomialTest.correct (a : PolynomialTest) (s : State) :
   intro i
   simp only [eval_affine,Int.one_mul,PolynomialTest.matchesAt,decide_eq_true_eq,Int.natCast_add]
 
-/-- test k が真なら、最初の k 個の入力で f の値はすべて v である。 -/
+/-- If test k is true, f takes the value v on all of the first k inputs. -/
 
 structure ConstantOnInterval (f : Nat → Bool) (v : Bool) where
   test : Nat → Bool
   sound : ∀ k, test k = true → ∀ i, i < k → f i = v
 
-/-- 目当ての真偽と反対の値を初めて取る位置まで、同じ値が続く。 -/
+/-- The same value continues until the first position taking the opposite of the wanted value. -/
 def testPolynomial (a : PolynomialTest) (s : State) (v : Bool) :
     ConstantOnInterval (fun i => a.matchesAt (s.x+i)) v :=
   let opposite := if v then {a with isZero := !a.isZero} else a
@@ -2598,7 +2598,7 @@ def evalAt : Formula → Nat → Bool
   | both a b,t => a.evalAt t && b.evalAt t
   | either a b,t => a.evalAt t || b.evalAt t
 
-/-- 任意の関数 other には区間全体の保証を与えず、必要な位置で直接調べる。 -/
+/-- An arbitrary function other gets no interval-wide guarantee and is evaluated where needed. -/
 def certify (s : State) : (g : Formula) → (v : Bool) →
     ConstantOnInterval (fun i => g.evalAt (s.x+i)) v
   | atom a,v => testPolynomial a s v
@@ -2662,12 +2662,12 @@ end Formula
 
 end Execution
 
-/-! ## 7. 実行と検査
+/-! ## 7. Execution and checks
 
-x² を 65536 で割った余りが 9 になった時刻に x を出力する。
-命令位置が true で、x を 65536 で割った商をさらに 4 で割ると 1 余るとき停止する。
-それ以外では出力を残して続ける。判定で使った 1 歩は完了数に加えない。
-論理式を使う例では条件に x ≥ 65536 を加え、100003 でも判定を行う。
+Output x at the time x² mod 65536 becomes 9.
+Stop when the instruction position is true and the quotient of x by 65536 is 1 mod 4.
+Otherwise keep the output and continue. The step used by the check is not added to the completed count.
+The formula example adds x ≥ 65536 to the condition and also checks at 100003.
 -/
 
 open Execution
@@ -2777,10 +2777,10 @@ def main (args : List String) : IO UInt32 := do
     IO.eprintln "Usage: lean --run Execution.lean [target budget]"
     return 2
 
-/-! ## 付録 A. 有限差分で与えられた多項式 -/
+/-! ## Appendix A. Polynomials given by finite differences -/
 namespace PolynomialRoots
-/-! ## Newton 基底から整数係数へ
-C(x,i) と階乗は仕様だけに現れる。実行時は下降階乗基底で分母を払う。
+/-! ## From the Newton basis to integer coefficients
+C(x,i) and factorials appear only in the specification. At run time the falling factorial basis clears denominators.
 -/
 def choose : Nat → Nat → Int
   | _, 0 => 1
@@ -2812,7 +2812,7 @@ def series (x : Nat) : Nat → List Int → Int
   | i, c :: cs => c * choose x i + series x (i+1) cs
 def newton (cs : List Int) (x : Nat) := series x 0 cs
 
-/-- 返り値は共通分母と分子の係数。最後の係数では余分な因子を掛けない。 -/
+/-- Returns the common denominator and the numerator coefficients. The last coefficient gets no extra factor. -/
 def clearFrom : Nat → List Int → Nat × Poly
   | _, [] => (1, [])
   | _, [c] => (1, [c])
@@ -2861,7 +2861,7 @@ theorem numerator_exact (cs : List Int) (x : Nat) :
   simp [fac] at d
   simpa [numerator, newton, choose, d] using cleared x 0 cs
 
-/-- v₂(d!) = ⌊d/2⌋ + ⌊d/4⌋ + …。 -/
+/-- v₂(d!) = ⌊d/2⌋ + ⌊d/4⌋ + …. -/
 def loss (d : Nat) : Nat :=
   if d = 0 then 0 else d/2 + loss (d/2)
 termination_by d
@@ -2913,7 +2913,7 @@ theorem clear_iff (w d : Nat) (z : Int) : W (loss d + w) ∣ (fac d : Int) * z �
   rw [e, Int.natCast_mul, Int.natCast_pow, Int.mul_assoc, show W (loss d + w) = W (loss d) * W w from Int.pow_add ..]
   exact (Int.mul_dvd_mul_iff_left nz).trans (odd_cancel (by omega) w z)
 
-/-- 分母を払う前に実際に必要な係数だけを残す。 -/
+/-- Keep only the coefficients actually needed before clearing denominators. -/
 def compact (w : Nat) (cs : List Int) := trim (reduce w cs)
 theorem compact_ok (w : Nat) (cs : List Int) (x : Nat) :
     W w ∣ newton (compact w cs) x ↔ W w ∣ newton cs x := by
@@ -2939,7 +2939,7 @@ theorem compact_ok (w : Nat) (cs : List Int) (x : Nat) :
       (c * choose x i + series x (i+1) cs)
     exact ⟨q - c / W w * choose x i, by grind⟩
 
-/-- 二項係数の表は対角成分が 1 の下三角行列。最初の非零の位置は不変。 -/
+/-- The binomial table is lower triangular with unit diagonal. The position of the first nonzero is invariant. -/
 private def firstNZ (w : Nat) : Nat → List Int → Option Nat
   | _, [] => none
   | i, c::cs => if W w ∣ c then firstNZ w (i+1) cs else some i
@@ -2976,11 +2976,11 @@ private theorem firstNZ_ok (w i : Nat) (cs : List Int) :
         rw [above _ _ _ lt]
         simp
 
-/-! ### 分母を払い、零点を決めるモニック因子だけを持ち上げる -/
+/-! ### Clear denominators and lift only the monic factor that determines the zeros -/
 namespace Factor
 open Monic
 
-/-- 返すのは d!/i! と、下降階乗基底での係数。両方とも法 m で保つ。 -/
+/-- Returns d!/i! and the falling factorial coefficients, both kept mod m. -/
 def clear (m : Int) : Nat → Poly → Int × Poly
   | _, [] => (1, [])
   | _, [c] => (1, [c%m])
@@ -3028,7 +3028,7 @@ private theorem strip (n : Nat) (p : Poly) (x : Int) :
       grind only
   rw [eq,factor_shift]
 
-/-- 0, 1 で商が奇数になることと、目標精度で余りが消えることを一走査で検査する。 -/
+/-- Check in one pass that the quotient is odd at 0 and 1 and that the remainder vanishes at the target precision. -/
 private def check (q : Monic) (m : Int) : Nat → Poly → Bool × Poly
   | i, [] => (decide (i ≠ 0), [])
   | i, a::p =>
@@ -3087,11 +3087,11 @@ private def times (p : Poly) : Poly → Poly
   | [] => []
   | a::r => plus (p.map (· * a)) (0::times p r)
 
-/-- (X−e) による組立除法。法 2 の下降階乗基底を保つ。 -/
+/-- Synthetic division by (X−e), keeping the falling factorial basis mod 2. -/
 private def linearDiv (e : Int) (p : Poly) : Poly × Int :=
   sweep (fun (qs,r) i a => (r::qs, (a+(e-↑i)*r)%2)) ([],0) p 0
 
-/-- 0 と 1 で消える因子を重複度ぶんだけ取り出す。 -/
+/-- Extract the factors vanishing at 0 and 1, as many times as their multiplicity. -/
 private def splitRoots : Nat → Poly → Poly × Poly
   | 0, p => ([],p)
   | b+1, p =>
@@ -3102,7 +3102,7 @@ private def splitRoots : Nat → Poly → Poly × Poly
       (e::roots,u)
     else ([],p)
 
-/-- 1−Uv = Qr を保ち、一次因子を一つずつ Q に加える。 -/
+/-- Keep 1−Uv = Qr and add linear factors to Q one at a time. -/
 private def seed (p : Poly) : Monic × Poly :=
   let (xs,u) := splitRoots (topOdd p - 1) (reduce 1 p)
   let (q,v,_) := (xs.foldl (fun (q,v,r) e =>
@@ -3142,7 +3142,7 @@ private structure LiftState where
   factor : Monic
   inverse : Poly
 
-/-- k ビットから t ビットへ進める。逆元は補正分 σ = t−k ビットだけあればよい。 -/
+/-- Advance from k bits to t bits. The inverse needs only the correction σ = t−k bits. -/
 private def liftRound (inputs : List (Int × Nat)) (state : LiftState) (t : Nat) : LiftState :=
   let ⟨k,q,v⟩ := state
   let σ := t-k
@@ -3162,7 +3162,7 @@ private theorem round_degree (xs : List (Int × Nat)) (z : LiftState) (t : Nat) 
   rw [add,List.length_map]
   exact Nat.max_eq_left (Monic.remainder_exact ..).1
 
-/-- 係数は一度だけ降順に並べる。次数 0 では持ち上げ不要。 -/
+/-- Coefficients are put in descending order once. Degree 0 needs no lifting. -/
 def lift (p : Poly) (n : Nat) : Monic × Poly :=
   let (q,v) := seed p
   if q.degree = 0 then (q,v) else
@@ -3215,7 +3215,7 @@ theorem prepare_ok (w : Nat) (cs : Poly) (j : Nat) :
   rw [numerator_exact,clear_iff]
 end Factor
 
-/-- 既に compact 済みの係数で零を探す。任意の入力には solve を使う。 -/
+/-- Search for zeros in already compacted coefficients. Use solve for arbitrary input. -/
 def solveZero (w : Nat) (cs : List Int) : Option Nat :=
   let (n,p) := Factor.prepare w cs
   (build n (Factor.factor n p)).seek true n
@@ -3232,9 +3232,9 @@ theorem solve_correct (w : Nat) (want : Bool) (cs : List Int) :
 end PolynomialRoots
 
 namespace PolynomialRoots
-/-! ## 差分表
-先頭 n 個のサンプルから各段の先頭を取る。表の全段は保存しない。
-先頭 n 個の観測は、それ以後の差分が消えるという仮定なしで復元できる。
+/-! ## The difference table
+Take the head of each level from the first n samples. The full table is not stored.
+The first n observations are recovered without assuming that later differences vanish.
 -/
 def delta (f : Nat → Int) (j : Nat) := f (j+1) - f j
 def diff : Nat → (Nat → Int) → Nat → Int
@@ -3290,7 +3290,7 @@ theorem newton_step (a : Int) (cs : List Int) (x : Nat) :
     newton (a :: cs) (x+1) = newton (a :: cs) x + newton cs x := by
   simp [newton, series, choose, series_step, Int.add_assoc]
 
-/-- 範囲内の補間と、差分が消える場合の外挿を同じ帰納法で示す。 -/
+/-- Interpolation within range and extrapolation when differences vanish follow from the same induction. -/
 theorem interpolate (w n : Nat) (f : Nat → Int) (x : Nat) (ok : x < n ∨ Vanishes w n f) :
     W w ∣ newton (coeffs n f) x - f x := by
   induction n generalizing f x with
@@ -3319,9 +3319,9 @@ theorem funded_newton {w n B j : Nat} {f : Nat → Int} (h : Vanishes w n f) (lt
   · exact .inr (by rwa [Nat.min_eq_left e])
   · exact .inl (by omega)
 
-/-! ### すべて零の段で止める
-各段を法 2^w に戻す。打ち切った結果は、完全な差分表の先頭列から
-末尾の零を消したものに等しい。
+/-! ### Stopping at an all-zero level
+Each level is reduced mod 2^w. The truncated result equals the head column of the full
+difference table with trailing zeros removed.
 -/
 private def shortRows (w : Nat) : Nat → List Int → List Int
   | 0, _ | _, [] => []
@@ -3382,9 +3382,9 @@ theorem compactCoeffs_eq (w n : Nat) (f : Nat → Int) :
         have := Int.dvd_add (d j (by omega)) (prev (by omega))
         simpa [delta] using this
 
-/-! ## 有限予算と位相
-短い予算と非零探索では先頭を直接読む。零の外挿にだけ差分表と木を使う。
-どちらも「予算未満で最初」という同じ仕様を満たす。
+/-! ## Finite budgets and phases
+Short budgets and nonzero searches read the head directly. Only zero extrapolation uses the difference table and the tree.
+Both meet the same specification: the first one below the budget.
 -/
 def scanFrom (test : Nat → Bool) : Nat → Nat → Option Nat
   | _, 0 => none
@@ -3411,7 +3411,7 @@ theorem direct_correct (w : Nat) (want : Bool) (B : Nat) (f : Nat → Int) :
   intro i
   cases want <;> simp [Hit]
 
-/-- 先頭 n 項がすべて零なら全体が零になる列では、非零探索は n 項で十分。 -/
+/-- For a sequence that is all zero when its first n terms are, n terms suffice for a nonzero search. -/
 theorem nonzero_prefix {w n : Nat} {f : Nat → Int}
     (extend : (∀ j, j < n → W w ∣ f j) → ∀ j, W w ∣ f j) (B : Nat) :
     direct w false (min n B) f = direct w false B f := by
@@ -3488,10 +3488,10 @@ theorem horizon_exact {B s r j : Nat} (hr : r < s) : j < horizon B s r ↔ j*s+r
   split <;> omega
 def phase (f : Nat → Int) (s r j : Nat) := f (j*s+r)
 
-/-- 位相ごとの半開区間で最初の解を求め、元の時刻 j*s+r に戻して最小値を選ぶ。 -/
+/-- Find the first solution in each phase's half-open interval, map back to time j*s+r and take the least. -/
 def mergePhases (s B : Nat) (seek : Nat → Nat → Option Nat) :=
   select (fun r => (seek r (horizon B s r)).map (fun j => j*s+r)) (List.range (min s B))
-/-- n は係数の個数。s は正の刻み。外挿には Admitted w n s f が必要。 -/
+/-- n is the number of coefficients and s a positive stride. Extrapolation needs Admitted w n s f. -/
 def search (w : Nat) (want : Bool) (n s B : Nat) (f : Nat → Int) : Option Nat :=
   mergePhases s B fun r b => localFirst w want n b (phase f s r)
 def Admitted (w n s : Nat) (f : Nat → Int) : Prop := ∀ r, r < s → Vanishes w n (phase f s r)
@@ -3524,7 +3524,7 @@ theorem search_eq_direct {w n s : Nat} {f : Nat → Int} (pos : 0 < s)
     (ok : Admitted w n s f) (want : Bool) (B : Nat) : search w want n s B f = direct w want B f :=
   (search_correct pos ok want B).unique (direct_correct ..)
 
-/-- 係数または直接読むサンプルの個数。早期終了前の上限を数える。 -/
+/-- The number of coefficients or directly read samples; an upper bound before early exit. -/
 def count (B s n r : Nat) := min n (horizon B s r)
 private theorem count_horizon {B s n r : Nat} (hr : r < s) :
     count B s n r = horizon (min B (n*s)) s r := by
@@ -3554,9 +3554,9 @@ theorem coefficientTotal_exact (B s n : Nat) (pos : 0 < s) :
     Nat.min_eq_right (Nat.le_of_lt (Nat.mod_lt _ pos)), Nat.add_comm, Nat.mod_add_div]
 end PolynomialRoots
 namespace PolynomialRoots
-/-! ## 三次式を全入力で簡約できる条件
-Newton の四係数を定数ベクトルと入力座標ごとの列で表す。
-定数と各列の合同条件だけで、全状態に対する判定を行える。
+/-! ## When a cubic simplifies on every input
+Write the four Newton coefficients as a constant vector plus a column per input coordinate.
+Congruences of the constant and of each column alone decide every state.
 -/
 namespace Cubic
 structure Four where
@@ -3646,11 +3646,11 @@ theorem normalized {t : Nat} {p : Four} (h : gate t (W t) p = true) :
 end Cubic
 end PolynomialRoots
 
-/-! ## 付録 B. 次数列と演算精度に関する上界 -/
+/-! ## Appendix B. Bounds on degree sequences and arithmetic precision -/
 namespace PolynomialRoots
-/-! ## 次数で課金する処理の総量
-Plan のリストは訪問した正の次数を先行順に並べたもの。片枝は次数が
-下がったときに記録する。格納木の高さや零の葉はこの課金に含まない。
+/-! ## Total work charged by degree
+A Plan list holds the positive degrees visited, in preorder. A single branch is recorded
+when the degree drops. The height of the stored tree and zero leaves are not charged.
 -/
 namespace Budget
 
@@ -3770,9 +3770,9 @@ theorem forest_budget (ps : List (Nat × Nat)) (ok : ∀ p ∈ ps, p.2+1 ≤ 2*p
     omega
 end Budget
 end PolynomialRoots
-/-! ### 圧縮した木の大きさ
-非空の部分木に残った合同類の個数を割り当てる。二分岐の両側は必ず非空。
-葉数を入力次数から抑えるために、続いて係数の変換を調べる。
+/-! ### The size of the compacted tree
+Assign to each nonempty subtree the number of classes left in it. Both sides of a split are nonempty.
+Bounding the leaves by the input degree next requires examining the coefficient conversion.
 -/
 namespace PolynomialRoots.Compact
 open Budget
@@ -3825,17 +3825,17 @@ def degreeLimit (p : Poly) := max 1 ((trim p).length - 1)
 
 end PolynomialRoots.Compact
 
-/-! ### 入力次数から葉数を抑える
-1. 係数の割り切れ方に関する条件を定め、剰余、三次式の簡約、共通因子の除去を扱う。
-2. 法 2 での 0 と 1 の重複度の和が有効次数以下であることを示す。
-3. 各子の変数変換と複数桁の移動で、この上限が保たれることを示す。
-4. 残り精度に関する帰納法を grow に適用し、最後に初期の次数削減を扱う。
+/-! ### Bounding leaves by the input degree
+1. Set conditions on coefficient divisibility, and handle remainders, cubic simplification and common factors.
+2. Show the sum of the multiplicities of 0 and 1 mod 2 is at most the effective degree.
+3. Show each child's substitution and multi-digit moves keep this bound.
+4. Apply induction on the remaining precision to grow, and finally handle the initial degree reduction.
 -/
 namespace PolynomialRoots
 namespace Degree
 
-/-! 係数がすべて 2^k の倍数なら、次数 d を超える項はもう 1 桁余分に
-割り切れる。この形なら全係数が零の場合にも、共通因子を除く前にも使える。 -/
+/-! If every coefficient is a multiple of 2^k, terms above degree d are divisible by
+one more digit. In this form it applies even when all coefficients are zero and before removing a common factor. -/
 def coeff : Poly → Nat → Int
   | [], _ => 0
   | c :: _, 0 => c
@@ -3912,7 +3912,7 @@ theorem Limit.divideBy {p : Poly} {s n d : Nat} (h : Limit n d p)
   intro k hk all i hi
   exact (e i _).mpr (h (s+k) (by omega) (fun j => (e j k).mp (all j)) i hi)
 
-/-! 最初と最後の奇数係数。低次からの偶数の個数は原点での重複度。 -/
+/-! The first and last odd coefficients. The number of even ones from low degree is the multiplicity at the origin. -/
 def low : Poly → Nat
   | [] => 0
   | a::p => if a%2 = 1 then 0 else low p + 1
@@ -3995,8 +3995,8 @@ theorem sum_low (p : Poly) (h : 0 < topOdd p) :
       have := ih hp
       omega
 
-/-! 変数を 2^b 倍すると第 i 係数に 2^(bi) が掛かる。第 m 係数が
-奇数なら、それより高次の係数は第 m 係数より多くの 2 で割り切れる。 -/
+/-! Scaling the variable by 2^b multiplies the i-th coefficient by 2^(bi). If the m-th
+coefficient is odd, higher coefficients are divisible by more 2s than the m-th. -/
 theorem scaled {p q : Poly} {n b m : Nat} (hb : 0 < b)
     (odd : coeff p m % 2 = 1)
     (eq : ∀ i, W n ∣ coeff q i - W (i*b) * coeff p i) : Limit n m q := by
@@ -4083,7 +4083,7 @@ theorem inside_limit {n : Nat} {q : Poly} {j : Jump}
     (stair_odd p _ _ h.2) (fun i => by simpa using stretch_coeff n j.depth p 1 i)
   exact a.divideBy ((content_iff ..).mp (fits_content h)).2
 
-/-! 精度を固定した木の葉数。始点の合同類を変えても個数は変わらない。 -/
+/-! The leaf count of a tree at fixed precision. Changing the starting class does not change it. -/
 def count : Tree → Nat → Nat
   | .flat v, k => if k ≤ v then 1 else 0
   | .fork g l r, k => if k ≤ g then 1 else count l (k-g) + count r (k-g)
@@ -4169,7 +4169,7 @@ theorem simple_count {n : Nat} {p : Poly} {t : Tree} (e : simple n p = some t) :
   · cases e; simp [count,Jump.paid]
   · contradiction
 
-/-- 共通因子を除いた直後には、最高の奇数係数の位置が上限以下になる。 -/
+/-- Right after removing a common factor, the highest odd coefficient lies within the bound. -/
 theorem top_bound {n d : Nat} {p : Poly} (h : Limit (n+1) d p)
     (nog : ¬0 < content (n+1) p) : 0 < topOdd p ∧ topOdd p ≤ d+1 := by
   have pos : 0 < topOdd p := by
@@ -4184,7 +4184,7 @@ theorem top_bound {n d : Nat} {p : Poly} (h : Limit (n+1) d p)
     omega
   · omega
 
-/-- 帰納変数は残りの精度。消費しきった枝にも正の上限を引き継ぐ。 -/
+/-- The induction variable is the remaining precision. Exhausted branches still inherit a positive bound. -/
 theorem grow_bound (n : Nat) (p : Poly) (d : Nat) (hd : 0 < d) (hp : Limit n d p) :
     count (grow n p) n ≤ d := by
   induction n using Nat.strongRecOn generalizing p d with
@@ -4221,7 +4221,7 @@ theorem grow_bound (n : Nat) (p : Poly) (d : Nat) (hd : 0 < d) (hp : Limit n d p
           · exact Nat.le_of_lt_succ (Nat.lt_of_lt_of_le
               (branch_count n q pos (ih n (by omega))) le)
 
-/-! 末尾に零が並んでいても、モニック多項式での除算は次数を増やさない。 -/
+/-! Even with trailing zeros, division by a monic polynomial does not raise the degree. -/
 def Below (b : Nat) (p : Poly) := ∀ i, b ≤ i → coeff p i = 0
 
 theorem coeff_get (p : Poly) (i : Nat) : coeff p i = p[i]?.getD 0 := by
@@ -4297,7 +4297,7 @@ theorem initial (p : Poly) (n : Nat) : Limit n (Compact.degreeLimit p) (shorten 
 end Degree
 namespace Compact
 
-/-- 固定精度で得られる合同類の個数。定数式だけは 1 を上限に取る。 -/
+/-- The number of classes at fixed precision. Only constant expressions take 1 as the bound. -/
 theorem leaves_bound (n : Nat) (p : Poly) :
     (classes (index n p)).length ≤ degreeLimit p := by
   rw [index,Degree.count_collect,build]
@@ -4315,7 +4315,7 @@ end PolynomialRoots
 namespace PolynomialRoots.Compact
 open Budget
 
-/-- 辺の本数で測る高さ。空の木と葉だけの木はともに 0。 -/
+/-- Height measured in edges. The empty tree and a lone leaf both have 0. -/
 def Node.height : Node → Nat
   | .leaf _ => 0
   | .fork _ l r => max l.height r.height + 1
@@ -4338,9 +4338,9 @@ theorem height_linear (n : Nat) (p : Poly) :
     have := t.height_le
     omega
 
-/-! 根には入力次数の上限を、子にはそれぞれの葉数を割り当てる。
-空なら処理量も 0。ここでの work は次数列から決まる量であり、
-木を構築する全演算の実行時間や一時領域の大きさを表すものではない。 -/
+/-! The root gets the bound of the input degree, and each child its own leaf count.
+An empty tree does no work. This work is a quantity determined by the degree sequence;
+it does not represent the run time of all operations building the tree, or the size of temporary space. -/
 def weights (d : Nat) : Index → List Nat
   | none => []
   | some (.leaf _) => [d]
@@ -4719,9 +4719,9 @@ theorem total_little_o_linear (mul : MulModel) (weight : StageCosts)
 end BitCost
 
 
-/-! ## 付録 C. 穴あき Coset 分割による複合 Guard の直接探索と線形遷移の橋渡し
+/-! ## Appendix C. Direct search of compound guards over holed coset partitions, and the bridge to linear transitions
 
-既存の `Execution.lean` の末尾に追加して使う。標準 `Init` のみ、`sorry` なし。
+Uses only the standard `Init`, with no `sorry`.
 -/
 
 namespace PolynomialRoots
@@ -4730,7 +4730,7 @@ namespace CosetDiff
 instance (c : Coset) (x : Int) : Decidable (c.Contains x) :=
   inferInstanceAs (Decidable (W c.bits ∣ x - c.base))
 
-/-! ### 1. Coset のラミナ性・兄弟・LCA -/
+/-! ### Lamination, siblings and least common ancestors of cosets -/
 
 theorem pow_dvd_pow_le {k m : Nat} (h : W k ∣ W m) : k ≤ m := by
   by_cases le : k ≤ m
@@ -4741,7 +4741,7 @@ theorem pow_dvd_pow_le {k m : Nat} (h : W k ∣ W m) : k ≤ m := by
       (Int.mul_dvd_mul_iff_left (pow_ne m)).mp (by simpa [Int.mul_one] using h')
     omega
 
-/-- c ⊆ d の計算可能判定。 -/
+/-- A computable test for c ⊆ d. -/
 def sub (c d : Coset) : Bool :=
   decide (d.bits ≤ c.bits ∧ W d.bits ∣ c.base - d.base)
 
@@ -4764,7 +4764,7 @@ theorem sub_iff (c d : Coset) :
       simpa only [show c.base + W c.bits - d.base - (c.base - d.base) = W c.bits by omega] using diff
     exact ⟨pow_dvd_pow_le hd, hb⟩
 
-/-- c ∩ d = ∅ の計算可能判定。 -/
+/-- A computable test for c ∩ d = ∅. -/
 def disjoint (c d : Coset) : Bool :=
   decide (¬ W (min c.bits d.bits) ∣ c.base - d.base)
 
@@ -4786,7 +4786,7 @@ theorem disjoint_iff (c d : Coset) :
     · rw [Nat.min_eq_right (by omega)] at dmin
       exact h c.base ⟨by simp [Coset.Contains], dmin⟩
 
-/-- 2進 Coset はラミナ族（互いに素か、一方が他方を含む）。 -/
+/-- Dyadic cosets form a laminar family: disjoint, or one contains the other. -/
 theorem laminar (c d : Coset) :
     disjoint c d = true ∨ sub c d = true ∨ sub d c = true := by
   by_cases h : W (min c.bits d.bits) ∣ c.base - d.base
@@ -4799,7 +4799,7 @@ theorem laminar (c d : Coset) :
       exact .inr (.inr (by simp [sub, show c.bits ≤ d.bits by omega, h']))
   · exact .inl (by simp [disjoint, h])
 
-/-- 兄弟 Coset（0 < c.bits のとき、同じ親のもう片方の子）。 -/
+/-- The sibling coset: for 0 < c.bits, the other child of the same parent. -/
 def sibling (c : Coset) : Coset := ⟨c.base + W (c.bits - 1), c.bits⟩
 
 theorem sibling_spec {a b : Coset} (hbits : b.bits = a.bits + 1) (hsub : a.Contains b.base)
@@ -4832,7 +4832,7 @@ theorem sibling_spec {a b : Coset} (hbits : b.bits = a.bits + 1) (hsub : a.Conta
     have : 2 * ((t - r - 1) / 2) = t - r - 1 := by omega
     grind
 
-/-- 互いに素な b, c の LCA のビット幅。 -/
+/-- The bit width of the LCA of disjoint b and c. -/
 def lcaBits (b c : Coset) : Nat := (c.base - b.base).trailingZeros
 
 theorem lca_spec {a b c : Coset}
@@ -4911,7 +4911,7 @@ theorem lca_spec {a b c : Coset}
   · intro x ⟨h0, h1⟩
     exact ((hL1_sib x).mp h1).2 h0
 
-/-! ### 2. 正規化された穴あき Coset `Region` (A \ B) と最小到達時刻 -/
+/-! ### Normalized holed cosets `Region` (A \ B) and their least arrival time -/
 
 structure Region where
   outer : Coset
@@ -4923,13 +4923,13 @@ def Region.Contains (r : Region) (x : Int) : Prop :=
     | none => True
     | some h => ¬ h.Contains x
 
-/-- 「ちょうど半分引き」を禁止する正規化条件（外接 Coset の密度 > 1/2 を保証）。 -/
+/-- Normalization forbids removing exactly half, so the enclosing coset has density above 1/2. -/
 def Region.Valid (r : Region) : Prop :=
   match r.hole with
   | none => True
   | some h => r.outer.bits + 2 ≤ h.bits ∧ r.outer.Contains h.base
 
-/-- a \ b を正規化された穴あき Coset として構成する（前提：b ⊆ a）。 -/
+/-- Build a \ b as a normalized holed coset, given b ⊆ a. -/
 def Region.diff (a b : Coset) : Option Region :=
   if b.bits ≤ a.bits then none
   else if b.bits = a.bits + 1 then some ⟨sibling b, none⟩
@@ -4958,7 +4958,7 @@ theorem Region.diff_spec {a b : Coset} (hsub : sub b a = true) :
     · rw [ite_eq_right h1]
       exact ⟨⟨show a.bits + 2 ≤ b.bits by omega, hba.2⟩, fun _ => Iff.rfl⟩
 
-/-- 1 ステップのビット演算だけで出る最小到達時刻。 -/
+/-- The least arrival time, from bit operations in one step. -/
 def Region.delay (r : Region) (start : Int) : Nat :=
   let t := r.outer.delay start
   match r.hole with
@@ -5019,7 +5019,7 @@ theorem Region.delay_first {r : Region} (hv : r.Valid) (start : Int) :
         cases hj
         exact ⟨t, rfl, hle⟩
 
-/-! ### 3. 4点チェックによる「互いに素な正規化領域は穴に収まる」補題 -/
+/-! ### A four-point check: disjoint normalized regions fit in the hole -/
 
 private theorem pair_avoid_ge1 {a b : Coset} (h : a.bits + 1 ≤ b.bits) (j : Int) :
     ¬ (b.Contains (a.base + j * W a.bits) ∧ b.Contains (a.base + (j + 1) * W a.bits)) := by
@@ -5046,8 +5046,8 @@ private theorem quad_avoid_ge2 {a b : Coset} (h : a.bits + 2 ≤ b.bits)
   have h4 : (4 : Int) ∣ j₂ - j₁ := (Int.mul_dvd_mul_iff_left (pow_ne a.bits)).mp d'
   omega
 
-/-- 正規化された2つの領域 r₁, r₂ が互いに素で r₁.outer ⊆ r₂.outer なら、
-    r₁.outer は必ず r₂ の穴に丸ごと収まる。 -/
+/-- If normalized regions r₁ and r₂ are disjoint and r₁.outer ⊆ r₂.outer,
+    then r₁.outer lies entirely in the hole of r₂. -/
 theorem valid_disjoint_in_hole {r₁ r₂ : Region} (hv₁ : r₁.Valid)
     (hsub : sub r₁.outer r₂.outer = true)
     (hdisj : ∀ x, ¬ (r₁.Contains x ∧ r₂.Contains x)) :
@@ -5109,7 +5109,7 @@ theorem valid_disjoint_in_hole {r₁ r₂ : Region} (hv₁ : r₁.Valid)
             exact hdisj (x 3) ⟨h 3 (.inr rfl), hx₂ 3, by simpa [hh₂] using hnb3⟩
           · exact hdisj (x 2) ⟨h 2 (.inl rfl), hx₂ 2, by simpa [hh₂] using hb2⟩
 
-/-! ### 4. セル分割の更新・領域数 ≤ 3K − 1・真偽パターン数 ≤ K + 1 -/
+/-! ### Updating the cell partition: at most 3K − 1 regions and K + 1 truth patterns -/
 
 structure Cell where
   region : Region
@@ -5122,7 +5122,7 @@ private def optCell (m : Nat) : Option Region → List Cell
   | none => []
   | some r => [⟨r, m⟩]
 
-/-- 1 個の Coset (a, c) で既存セル u を分割し、真偽マスクを更新する。 -/
+/-- Split an existing cell u by one coset (a, c) and update the truth mask. -/
 def cutCell (a : Nat) (c : Coset) (u : Cell) : List Cell :=
   let r := u.region
   let m := u.mask
@@ -5165,7 +5165,7 @@ theorem cutCell_len_le (a : Nat) (c : Coset) (u : Cell) : (cutCell a c u).length
     simp only [List.length_append, List.length_cons, List.length_nil]
     grind [optCell_len]
 
-/-- 長さが 2 以上に増えるセルは、必ず c ⊂ r.outer かつ穴の外側にある。 -/
+/-- A cell that grows to length 2 or more always has c ⊂ r.outer and lies outside the hole. -/
 theorem cutCell_splits_only {a : Nat} {c : Coset} {u : Cell} (h : 1 < (cutCell a c u).length) :
     sub c u.region.outer = true ∧ (∀ b, u.region.hole = some b → sub c b = false) := by
   unfold cutCell at h
@@ -5189,7 +5189,7 @@ theorem cutCell_splits_only {a : Nat} {c : Coset} {u : Cell} (h : 1 < (cutCell a
       · rw [ite_eq_left ncb] at h; simp at h
       · exact Bool.eq_false_iff.mpr ncb
 
-/-- 互いに素な正規化セル列に対し、新しい Coset c で分割されるセルは高々 1 個。 -/
+/-- In a disjoint list of normalized cells, at most one cell is split by a new coset c. -/
 theorem at_most_one_split {cells : List Cell}
     (hval : ∀ u ∈ cells, u.region.Valid)
     (hdisj : ∀ i j (hi : i < cells.length) (hj : j < cells.length),
@@ -5259,9 +5259,9 @@ private theorem flatMap_length_le_add {α β : Type} (f : α → List β) (xs : 
         omega)
       omega
 
-/-! ### 5. 分割不変条件の保存と最終サイズ上界 -/
+/-! ### Preserving the partition invariant, and the final size bound -/
 
-/-- 時刻 x における全原子の真偽ビットマスク。 -/
+/-- The truth bitmask of all atoms at time x. -/
 def maskAt (cs : List (Nat × Coset)) (x : Int) : Nat :=
   cs.foldl (fun m p => if decide (W p.2.bits ∣ x - p.2.base) then setBit m p.1 else m) 0
 
@@ -5270,7 +5270,7 @@ theorem maskAt_snoc (cs : List (Nat × Coset)) (a : Nat) (c : Coset) (x : Int) :
       if c.Contains x then setBit (maskAt cs x) a else maskAt cs x := by
   simp [maskAt, List.foldl_append, Coset.Contains]
 
-/-- cells が Coset 列 cs の正確な分割であることの仕様。 -/
+/-- The specification that cells exactly partition the coset list cs. -/
 structure IsPartition (cs : List (Nat × Coset)) (cells : List Cell) : Prop where
   valid : ∀ u ∈ cells, u.region.Valid
   cover : ∀ x : Int, ∃ u ∈ cells, u.region.Contains x
@@ -5498,7 +5498,7 @@ private theorem cutCell_spec (a : Nat) (c : Coset) (u : Cell) (hvu : u.region.Va
                     exact ⟨v, by simp [hv], hxv⟩
               · obtain ⟨v, hv, hxv⟩ := optCell_cover hL_a u.mask hx.1 hL
                 exact ⟨v, by simp [hv], hxv⟩
-            · -- 右結合 p1 ++ (p2 ++ (p3 ++ p4)) の4断片はそれぞれ互いに素
+            · -- The four parts of the right-nested p1 ++ (p2 ++ (p3 ++ p4)) are pairwise disjoint
               intro i j hi hj hne x ⟨hxi, hxj⟩
               let p1 := optCell u.mask (Region.diff u.region.outer L)
               let p2 := optCell u.mask (Region.diff L0 b)
@@ -5687,9 +5687,9 @@ theorem buildPartition_spec (cs : List (Nat × Coset)) :
     simp only [List.length_cons, Nat.add_one_ne_zero, ite_false]
     omega
 
-/-! ### 6. 真偽パターン数 ≤ K + 1 の証明と畳み込み -/
+/-! ### At most K + 1 truth patterns, and folding -/
 
-/-- 包含関係 d ⊆ c のみで決まる祖先マスク。 -/
+/-- The ancestor mask, determined by inclusion d ⊆ c alone. -/
 def ancMask (cs : List (Nat × Coset)) (d : Coset) : Nat :=
   cs.foldl (fun m p => if sub d p.2 then setBit m p.1 else m) 0
 
@@ -5738,7 +5738,7 @@ private theorem foldl_congr_pred {α β : Type} (xs : List α) (f g : α → Boo
     simp only [List.foldl_cons, h x (by simp)]
     exact ih _ (fun y hy => h y (by simp [hy]))
 
-/-- 任意の時刻 x の真偽マスクは、0 またはある c* ∈ cs の祖先マスクに一致する。 -/
+/-- The truth mask at any time x is 0 or the ancestor mask of some c* ∈ cs. -/
 theorem maskAt_mem_anc (cs : List (Nat × Coset)) (x : Int) :
     maskAt cs x ∈ 0 :: cs.map (fun p => ancMask cs p.2) := by
   let hits := cs.filter (fun p => decide (W p.2.bits ∣ x - p.2.base))
@@ -5814,11 +5814,11 @@ private theorem nodup_length_le {xs sup : List Nat} (hnd : xs.Nodup)
     simp only [List.length_cons]
     omega
 
-/-- 全セルに対して Guard を評価し、成立する最小の到達時刻を直接返す。 -/
+/-- Evaluate the guard on every cell and return the least arrival time where it holds. -/
 def firstMatch (cells : List Cell) (guard : Nat → Bool) (start : Int) : Option Nat :=
   select (fun u => if guard u.mask then some (u.region.delay start) else none) cells
 
-/-- 構築後に同一真偽パターンの領域を最小到達時刻で畳み込む（エントリ数 ≤ K + 1）。 -/
+/-- After construction, fold regions with the same truth pattern by least arrival time (at most K + 1 entries). -/
 private def upsertMin (m d : Nat) : List (Nat × Nat) → List (Nat × Nat)
   | [] => [(m, d)]
   | (m', d') :: rest => if m = m' then (m', min d d') :: rest else (m', d') :: upsertMin m d rest
@@ -5880,7 +5880,7 @@ private theorem upsertMin_keys (m d : Nat) (acc : List (Nat × Nat)) :
         · exact hne rfl
         · exact hnd.1 hmem
 
-/-- 畳み込み後の Guard 評価は全セル評価と完全に一致する。 -/
+/-- Guard evaluation after folding agrees exactly with evaluation over all cells. -/
 theorem firstMatchCollapsed_eq (cells : List Cell) (guard : Nat → Bool) (start : Int) :
     firstMatchCollapsed (collapse cells start) guard = firstMatch cells guard start := by
   suffices ∀ (xs : List Cell) (acc : List (Nat × Nat)),
@@ -5899,7 +5899,7 @@ theorem firstMatchCollapsed_eq (cells : List Cell) (guard : Nat → Bool) (start
     simp only [firstMatch, select]
     rw [earlier_comm (if guard u.mask then some (u.region.delay start) else none), earlier_assoc]
 
-/-- 畳み込み後のエントリ数（＝異なる真偽パターン数）は無条件に K + 1 以下。 -/
+/-- After folding, the number of entries (distinct truth patterns) is at most K + 1, unconditionally. -/
 theorem collapse_length_le (cs : List (Nat × Coset)) (start : Int) :
     (collapse (buildPartition cs) start).length ≤ cs.length + 1 := by
   have hkeys : ∀ (xs : List Cell) (acc : List (Nat × Nat)),
@@ -5936,7 +5936,7 @@ theorem collapse_length_le (cs : List (Nat × Coset)) (start : Int) :
     rw [hp.exact u hu (0 + t) hhit]
     exact maskAt_mem_anc cs (0 + t)
 
-/-! ### 7. 複合 Guard の直接探索と既存 `Compact.index` / `Execution.Batch` との接続 -/
+/-! ### Direct search of compound guards, and the link to `Compact.index` and `Execution.Batch` -/
 
 theorem firstMatch_correct (cs : List (Nat × Coset)) (guard : Nat → Bool) (start : Int) :
     First (fun i => guard (maskAt cs (start + i)) = true)
@@ -5964,12 +5964,12 @@ theorem firstMatch_correct (cs : List (Nat × Coset)) (guard : Nat → Bool) (st
     refine ⟨u, hu, ?_, hxin⟩
     rwa [hp.exact u hu (start + i) hxin]
 
-/-- 原子述語列 [(w₀, p₀), (w₁, p₁), ...] から圧縮済み Coset 列を集める。 -/
+/-- Collect the compacted coset lists from atoms [(w₀, p₀), (w₁, p₁), ...]. -/
 def collectAtoms (atoms : List (Nat × Poly)) : List (Nat × Coset) :=
   (atoms.zipIdx 0).flatMap fun ((w, p), idx) =>
     (Compact.classes (Compact.index w p)).map (fun c => (idx, c))
 
-/-- 既存の `Compact.leaves_bound` より、全原子の Coset 総数 K は有効次数の和以下。 -/
+/-- By `Compact.leaves_bound`, the total number of cosets K over all atoms is at most the sum of effective degrees. -/
 theorem collectAtoms_length_le (atoms : List (Nat × Poly)) :
     (collectAtoms atoms).length ≤ (atoms.map (fun ap => Compact.degreeLimit ap.2)).sum := by
   unfold collectAtoms
@@ -5987,7 +5987,7 @@ theorem collectAtoms_length_le (atoms : List (Nat × Poly)) :
     have h2 := ih (k + 1)
     omega
 
-/-- 原子リストに対する時刻 x の真偽ビットマスク（仕様）。 -/
+/-- The truth bitmask at time x for a list of atoms (specification). -/
 def atomMask (atoms : List (Nat × Poly)) (x : Int) : Nat :=
   (atoms.zipIdx 0).foldl
     (fun m ((w, p), idx) => if decide (W w ∣ eval p x) then setBit m idx else m) 0
@@ -6044,7 +6044,7 @@ theorem maskAt_collectAtoms (atoms : List (Nat × Poly)) (x : Int) :
     rw [hdec]
     exact ih (k + 1) _
 
-/-- 最終定理：任意の原子述語列と複合 Guard に対する直接探索（畳み込み評価含む）の正当性と線形上界。 -/
+/-- Main theorem: direct search, including folded evaluation, is correct and linearly bounded for any atoms and compound guard. -/
 theorem guard_first_spec (atoms : List (Nat × Poly)) (guard : Nat → Bool) (start : Int) :
     let cs := collectAtoms atoms
     let cells := buildPartition cs
@@ -6063,7 +6063,7 @@ theorem guard_first_spec (atoms : List (Nat × Poly)) (guard : Nat → Bool) (st
   · have hlen := hpart.2
     split at hlen <;> omega
 
-/-- `Execution.Batch` の `choose` に直接渡せる安全区間長（二分探索 `probe` 不要）。 -/
+/-- A safe interval length that can be passed directly to the `choose` of `Execution.Batch`, without the binary search `probe`. -/
 def safeLength (atoms : List (Nat × Poly)) (guard : Nat → Bool) (start : Int) (B : Nat) : Nat :=
   let table := collapse (buildPartition (collectAtoms atoms)) start
   (clip B (firstMatchCollapsed table guard)).getD B
@@ -6076,16 +6076,16 @@ theorem guard_safe_length (atoms : List (Nat × Poly)) (guard : Nat → Bool) (s
 
 end CosetDiff
 
-/-! ### 8. ステップ 4–6 の橋渡し：Cayley–Hamilton 有限化と `Admitted` への接続 -/
+/-! ### Linear transitions: finite Cayley–Hamilton checks and the link to `Admitted` -/
 namespace LinearBridge
 
-/-- 遷移作用素 A の k 回反復。 -/
+/-- The k-th iterate of the transition operator A. -/
 def iterate {V : Type u} (A : V → V) : Nat → V → V
   | 0, v => v
   | k + 1, v => A (iterate A k v)
 
-/-- ステップ 4–5：次数 n の消去多項式 A^n = Σ_{j<n} c_j A^j（Cayley–Hamilton）があれば、
-    観測非干渉 H(A^k B u) ≡ 0 (mod 2^w) は k < n だけの有限検査で全 k ≥ 0 に拡張される。 -/
+/-- Given an annihilating polynomial A^n = Σ_{j<n} c_j A^j of degree n (Cayley–Hamilton),
+    observational non-interference H(A^k B u) ≡ 0 (mod 2^w) extends from the finite check k < n to all k ≥ 0. -/
 theorem observability_finite {V U : Type u} (w n : Nat)
     (A : V → V) (B : U → V) (H : V → Int) (coeff : Nat → Int)
     (hCH : ∀ (v : V) (k : Nat),
@@ -6116,8 +6116,8 @@ theorem observability_finite {V U : Type u} (w n : Nat)
       have hjlt : j < n := List.mem_range.mp hj
       exact Int.dvd_mul_of_dvd_right (ih (m + j) (by omega) u)
 
-/-- ステップ 6：周期 s の各位相で差分作用素 N = A^s - I の d 乗が
-    観測 H のもと mod 2^w で消えるなら、既存付録 A の `Admitted w d s` がそのまま成立する。 -/
+/-- If, for each phase of period s, the d-th power of the difference operator N = A^s - I
+    vanishes mod 2^w under the observation H, then `Admitted w d s` from Appendix A holds as is. -/
 theorem unipotent_admitted {V : Type u} (w d s : Nat)
     (subV : V → V → V) (A : V → V) (H : V → Int) (x₀ : V)
     (hHsub : ∀ x y, H (subV x y) = H x - H y)
