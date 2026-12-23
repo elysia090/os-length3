@@ -2046,6 +2046,23 @@ fn translations_follow_each_root_and_keep_a_shared_upper_half() {
     assert_eq!(s.translate(HIGH, READ, true).unwrap(), 0x1000);
     s.put(0x3000, &0x200083u64.to_le_bytes());
     assert_eq!(s.translate(HIGH, READ, true).unwrap(), 0x201000);
+    // A kept half was walked through the other root. A write to the
+    // active root's copy of the same entry retires it as well.
+    s.reload_root(0x4000);
+    s.reload_root(0x1000);
+    assert_eq!(s.translate(HIGH, READ, true).unwrap(), 0x201000);
+    s.reload_root(0x4000);
+    s.put(0x3000, &0x83u64.to_le_bytes());
+    s.put(0x1000 + 4088, &0x2023u64.to_le_bytes());
+    s.reload_root(0x1000);
+    assert_eq!(s.translate(HIGH, READ, true).unwrap(), 0x1000);
+    s.reload_root(0x4000);
+    assert_eq!(s.cached_page(HIGH, READ), Some(1));
+    s.put(0x4000 + 4088, &0x6023u64.to_le_bytes());
+    assert_eq!(s.translate(HIGH, READ, true).unwrap(), 0x201000);
+    s.reload_root(0x1000);
+    s.put(0x3000, &0x200083u64.to_le_bytes());
+    assert_eq!(s.translate(HIGH, READ, true).unwrap(), 0x201000);
     // Reloading the same root keeps the coherent cache whole.
     s.reload_root(0x1000);
     assert_eq!(s.cached_page(HIGH, READ), Some(0x201));

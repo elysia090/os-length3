@@ -633,7 +633,39 @@ pub(super) fn lookup() -> Bytes {
         b.memarg(0x29, 3, offset);
         b.local(CACHE);
         b.memarg(0x29, 3, 0);
-        b.0.extend([0x52, 0x0d, miss]); // generation or privilege changed
+        b.op(0x52);
+        b.0.extend([0x04, 0x40]); // generation or privilege changed
+        // An upper-half entry stamped since the last full flush, with the
+        // same privilege, is still live: renew it in place. Test the
+        // entry's own tag: the slot may hold another page's entry.
+        b.local(SLOT);
+        b.memarg(0x29, 3, offset + 8);
+        b.i64(63);
+        b.op(0x88);
+        b.op(0x50);
+        b.0.extend([0x0d, miss + 1]);
+        b.local(SLOT);
+        b.memarg(0x29, 3, offset);
+        b.local(CACHE);
+        b.memarg(0x29, 3, 0);
+        b.op(0x85);
+        b.i64(1);
+        b.op(0x83);
+        b.op(0xa7);
+        b.0.extend([0x0d, miss + 1]);
+        b.local(SLOT);
+        b.memarg(0x29, 3, offset);
+        b.i64(!1);
+        b.op(0x83);
+        b.local(CACHE);
+        b.memarg(0x29, 3, crate::mem::pages::UPPER_SINCE);
+        b.op(0x54);
+        b.0.extend([0x0d, miss + 1]);
+        b.local(SLOT);
+        b.local(CACHE);
+        b.memarg(0x29, 3, 0);
+        b.memarg(0x37, 3, offset);
+        b.op(0x0b);
         b.local(SLOT);
         b.memarg(0x29, 3, offset + 8);
         b.local(VA);

@@ -14,6 +14,13 @@
 
 static void fail(const char *what) { perror(what); exit(2); }
 
+// A step the solver cannot close: a data-dependent branch on a mixed state.
+static unsigned long mix(unsigned long x) {
+    x ^= x << 13; x ^= x >> 7; x ^= x << 17;
+    return x & 64 ? x + 3 : x - 1;
+}
+__attribute__((noinline)) static unsigned long step(unsigned long x) { return mix(x); }
+
 int main(int argc, char **argv) {
     if (argc != 3) return 2;
     const char *op = argv[1];
@@ -90,6 +97,16 @@ int main(int argc, char **argv) {
             if (m == MAP_FAILED) fail("mmap");
             munmap(m, 4096);
         }
+    } else if (!strcmp(op, "mix")) {
+        // Straight-line user code: the cost of a compiled body.
+        unsigned long x = 88172645463325252ul;
+        for (long i = 0; i < n; i++) x = mix(x);
+        sum = (long)x;
+    } else if (!strcmp(op, "calls")) {
+        // The same step through a call and a return.
+        unsigned long x = 88172645463325252ul;
+        for (long i = 0; i < n; i++) x = step(x);
+        sum = (long)x;
     } else {
         return 2;
     }

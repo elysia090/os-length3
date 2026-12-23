@@ -18,6 +18,7 @@ const ops = {
   getppid: [10000, 210000], read64: [10000, 210000], write64: [10000, 210000],
   pipe: [2000, 42000], pingpong: [100, 1100], fork: [20, 220], exec: [10, 60],
   open: [500, 5500], stat: [500, 5500], fault: [100, 2100], mmap: [200, 4200],
+  mix: [100000, 2100000], calls: [100000, 2100000],
 };
 const median = v => { const s = v.toSorted((a, b) => a - b); return (s[(s.length - 1) >> 1] + s[s.length >> 1]) / 2; };
 

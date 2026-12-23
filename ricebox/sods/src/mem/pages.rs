@@ -352,6 +352,8 @@ impl Translation {
 
 pub(crate) const LARGE_PAGE: usize = 2 << 20;
 pub(crate) const LARGE_SLOTS: usize = 64;
+/// Where generated lookups read the epoch of the last full flush.
+pub(crate) const UPPER_SINCE: u32 = (8 + (2 * SLOTS + LARGE_SLOTS) * 24) as u32;
 
 impl Translation {
     fn large(va: u64, access: u8) -> (usize, u64) {
@@ -446,6 +448,7 @@ const _: () = {
     assert!(offset_of!(Translation, tag) == 8 && offset_of!(Translation, base) == 16);
     assert!(LARGE_SLOTS.is_power_of_two() && LARGE_SLOTS <= 1 << (32 - LARGE_PAGE.ilog2()));
     assert!(offset_of!(Paged<()>, large) == 8 + 2 * SLOTS * 24);
+    assert!(offset_of!(Paged<()>, upper_since) == UPPER_SINCE as usize);
     assert!(offset_of!(Page, clean) == 9 && offset_of!(Page, aliases) == 24);
     assert!(size_of::<Page>() == 32 && offset_of!(Page, data) == 0);
     assert!(offset_of!(Page, table) == 4 && offset_of!(Page, code) == 8);

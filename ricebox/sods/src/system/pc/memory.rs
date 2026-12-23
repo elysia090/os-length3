@@ -90,11 +90,18 @@ impl Space {
         if half(old) != half(root) {
             self.flush_translations();
             self.code_epoch.advance();
-        } else if self.other_root.is_some_and(|saved| saved != root) {
-            self.flush_lower();
-            self.code_epoch.advance_lower();
         } else {
+            // The kept upper half was proved through the outgoing root.
+            // Watch the incoming copy, so a write there retires it too.
+            use crate::mem::{EXECUTE, ROOT, UPPER};
+            let page = &mut self.pages.state[root as usize / PAGE];
+            for offset in (PAGE / 2..PAGE).step_by(8) {
+                page.watch(offset, EXECUTE | UPPER | ROOT);
+            }
             self.flush_lower();
+            if self.other_root.is_some_and(|saved| saved != root) {
+                self.code_epoch.advance_lower();
+            }
         }
         self.other_root = Some(old);
         self.code_epoch.switch_root();
