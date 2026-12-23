@@ -459,7 +459,7 @@ impl<'a> RegisterLoop<'a> {
 
         // Only the condition observes flags here. The final producer stays in
         // Wasm locals until the branch either exits or takes a nonempty grant.
-        let condition_mask = condition_lanes(self.condition);
+        let condition_mask = crate::arch::x86::FlagTest::for_condition(self.condition).mask();
         last.emit(b, condition_mask);
         condition(b, self.condition);
         b.set(INDEX);

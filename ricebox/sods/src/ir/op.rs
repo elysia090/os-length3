@@ -105,6 +105,15 @@ impl Op {
         }
     }
 
+    /// The flags the operation reads.
+    pub(crate) fn read_flags(self) -> u64 {
+        match self {
+            Self::Branch { cc: Some(cc), .. } => crate::arch::x86::FlagTest::for_condition(cc).mask(),
+            Self::Arithmetic(Alu::Adc | Alu::Sbb, ..) => CF,
+            _ => 0,
+        }
+    }
+
     /// A run of identical copies has a closed form.
     pub(crate) fn repeatable(self) -> bool {
         matches!(self, Self::Arithmetic(..) | Self::Move(..) | Self::Nop | Self::Carry(_))

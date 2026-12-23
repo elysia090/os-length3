@@ -174,18 +174,6 @@ pub(super) fn publish_arithmetic(b: &mut Bytes, op: Alu, w: Width, live: u64) {
     }
 }
 
-pub(super) fn condition_lanes(cc: u8) -> u64 {
-    match cc >> 1 {
-        0 => OF,
-        1 => CF,
-        2 => ZF,
-        3 => CF | ZF,
-        4 => SF,
-        5 => PF,
-        6 => SF | OF,
-        _ => SF | OF | ZF,
-    }
-}
 pub(super) fn condition(b: &mut Bytes, cc: u8) {
     predicate(b, cc);
     if cc & 1 == 0 {
@@ -199,7 +187,7 @@ pub(super) fn predicate(b: &mut Bytes, cc: u8) {
         0..=5 => {
             b.local(FLAGS);
             b.op(0xa7);
-            b.i32(condition_lanes(cc) as i32);
+            b.i32(crate::arch::x86::FlagTest::for_condition(cc).mask() as i32);
             b.op(0x71);
             // Consumers use the predicate only as a Wasm condition.
         }
@@ -1203,20 +1191,18 @@ pub(super) fn guarded_operand(
 /// Undo one operation of a paid path. A possible fault or transfer
 /// exposes the complete input state before that instruction.
 pub(super) fn flags_before(ins: Instruction, live: u64) -> u64 {
-    use crate::ir::{arithmetic_flags_written, PRODUCT_FLAGS};
     if memory_operand(ins).is_some() || owner_effect(ins).is_some() {
         return ARITHMETIC;
     }
-    match ins {
-        Instruction::Branch(cc, _) | Instruction::Conditional(cc, ..) | Instruction::Set(cc, _) =>
-            live | condition_lanes(cc),
-        Instruction::Carry(_) => live & !CF,
-        Instruction::Alu(Alu::Adc | Alu::Sbb, ..) => CF,
-        Instruction::Alu(op, ..) => live & !arithmetic_flags_written(op),
-        Instruction::Multiply(..) => live & !PRODUCT_FLAGS,
-        Instruction::Nop | Instruction::Jump(_) | Instruction::Mov(..) | Instruction::Extend(..)
-        | Instruction::Lea(..) | Instruction::Shift(..) | Instruction::DoubleShift(..) => live,
-        _ => ARITHMETIC,
+    match crate::ir::Op::lower(ins) {
+        // A shift's emitted status keeps earlier producers live.
+        Some(crate::ir::Op::Shift(..)) => live,
+        Some(op) => live & !op.written_arithmetic_flags() | op.read_flags(),
+        None => match ins {
+            Instruction::Conditional(cc, ..) | Instruction::Set(cc, _) => live | crate::arch::x86::FlagTest::for_condition(cc).mask(),
+            Instruction::Extend(..) | Instruction::Shift(..) | Instruction::DoubleShift(..) => live,
+            _ => ARITHMETIC,
+        },
     }
 }
 
@@ -1326,21 +1312,14 @@ pub(super) fn emit_pure(b: &mut Bytes, o: &crate::jit::region::Operation, entry:
 }
 
 pub(super) fn emit_value(b: &mut Bytes, o: &crate::jit::region::Operation, entry: u64, live: u64) {
+    if let Some(op) = crate::ir::Op::lower(o.rule.instruction) {
+        return emit_op(b, op, o, entry, live);
+    }
+    // Memory operands and the forms outside `ir::Op`.
     match o.rule.instruction {
-        Instruction::Nop | Instruction::Branch(_, _) | Instruction::Jump(_) => {}
-        Instruction::Carry(on) => {
-            b.local(FLAGS);
-            b.i64(!CF);
-            b.op(0x83);
-            if on {
-                b.i64(CF);
-                b.op(0x84);
-            }
-            b.set(FLAGS);
-        }
         Instruction::Mov(w, Operand::Register(r), source) => {
             b.value(source, w);
-            if matches!(source, Operand::Memory(_)) { b.mask(w); }
+            b.mask(w);
             b.write_lane(r, w);
         }
         Instruction::Extend(w, source, signed, r, v) => {
@@ -1359,13 +1338,6 @@ pub(super) fn emit_value(b: &mut Bytes, o: &crate::jit::region::Operation, entry
             b.write_lane(r, w);
         }
         Instruction::Multiply(w, r, lhs, rhs) => bits::multiply(b, w, r, lhs, rhs, live),
-        Instruction::Exchange(w, Operand::Register(dst), Operand::Register(src)) => {
-            // Read both operands before the first write, including AH/AL aliases.
-            b.value(Operand::Register(src), w);
-            b.value(Operand::Register(dst), w);
-            b.write_lane(src, w);
-            b.write_lane(dst, w);
-        }
         Instruction::Shift(op, w, dst, count) => bits::shift(b, op, w, dst, count, None, live),
         Instruction::DoubleShift(right, w, dst, src, count) => {
             let op = if right { crate::arch::x86::decode::Shift::Right } else { crate::arch::x86::decode::Shift::Left };
@@ -1379,11 +1351,6 @@ pub(super) fn emit_value(b: &mut Bytes, o: &crate::jit::region::Operation, entry
             b.op(0xad);
             b.write(r, Width::Byte);
         }
-        Instruction::Lea(w, r, mut a) => {
-            a.segment = crate::arch::x86::decode::Segment::Flat;
-            b.address(a, o, entry);
-            b.write(r, w);
-        }
         Instruction::Alu(op, w, dst, src) => {
             let flags = live & crate::ir::arithmetic_flags_written(op);
             if flags != 0 {
@@ -1394,5 +1361,61 @@ pub(super) fn emit_value(b: &mut Bytes, o: &crate::jit::region::Operation, entry
             }
         }
         _ => unreachable!(),
+    }
+}
+
+/// A register-level operation: the vocabulary the interpreter and the
+/// loop solver read too.
+fn emit_op(b: &mut Bytes, op: crate::ir::Op, o: &crate::jit::region::Operation, entry: u64, live: u64) {
+    use crate::ir::Op;
+    let reg = Operand::Register;
+    match op {
+        Op::Nop | Op::Branch { .. } => {}
+        Op::Carry(on) => {
+            b.local(FLAGS);
+            b.i64(!CF);
+            b.op(0x83);
+            if on {
+                b.i64(CF);
+                b.op(0x84);
+            }
+            b.set(FLAGS);
+        }
+        Op::Move(w, r, v) => {
+            b.value(v.operand(), w);
+            b.write_lane(r, w);
+        }
+        Op::Address(w, r, mut a) => {
+            a.segment = crate::arch::x86::decode::Segment::Flat;
+            b.address(a, o, entry);
+            b.write(r, w);
+        }
+        Op::Arithmetic(alu, w, dst, src) => {
+            let flags = live & crate::ir::arithmetic_flags_written(alu);
+            if flags != 0 {
+                arithmetic(b, alu, w, reg(dst), src.operand(), flags);
+            } else if crate::ir::writes_destination(alu) {
+                alu_result(b, alu, w, reg(dst), src.operand(), false);
+                b.write_lane(dst, w);
+            }
+        }
+        Op::Product(w, r, lhs, rhs) => bits::multiply(b, w, r, lhs.operand(), rhs.operand(), live),
+        Op::Exchange(w, dst, src) => {
+            // Read both operands before the first write, including AH/AL aliases.
+            b.value(reg(src), w);
+            b.value(reg(dst), w);
+            b.write_lane(src, w);
+            b.write_lane(dst, w);
+        }
+        Op::Extend { width, from, signed, dst, src } => {
+            b.value(reg(src), from);
+            if signed {
+                b.sign_extend(from);
+            }
+            b.write(dst, width);
+        }
+        Op::Shift(kind, w, r, n) => bits::shift(b, kind, w, reg(r), Operand::Immediate(n.into()), None, live),
+        Op::ByteSwap(w, r) => xmm_loop::byte_swap(b, w, r),
+        Op::Jump(_) => unreachable!(),
     }
 }
