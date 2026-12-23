@@ -1,54 +1,74 @@
 // Operating system costs on Sods: boot to PID 1's first request, then
 // each operation of bench.c as the difference between two counts.
-// node linux/test/os-bench.mjs COMPILER KERNEL MANIFEST [RUNS] [OPS]
+// node linux/test/os-bench.mjs COMPILER KERNEL MANIFEST [RUNS] [OPS] [BEFORE]
+// OPS is a comma-separated list or "all". With BEFORE, a second compiler
+// boots its own machine in this process and every count runs on both,
+// alternating which goes first, so host noise affects both alike.
 import {readFile, readdir} from 'node:fs/promises';
 import assert from 'node:assert/strict';
 import {startMachine} from '../../src/index.mjs';
 
-const [compiler, kernel, manifest, runs = '5', only] = process.argv.slice(2);
+const [compiler, kernel, manifest, runs = '5', only = 'all', before] = process.argv.slice(2);
 const files = (await readdir(manifest)).sort();
 const rootfs = await Promise.all(files.map(name => readFile(manifest + '/' + name)));
-const [wasm, image] = await Promise.all([readFile(compiler), readFile(kernel)]);
+const image = await readFile(kernel);
 
 // Counts per operation: the difference is the measured work.
 const ops = {
-  getppid: [1000, 21000], read64: [1000, 21000], write64: [1000, 21000],
-  pipe: [1000, 11000], pingpong: [100, 1100], fork: [20, 220], exec: [10, 60],
+  getppid: [10000, 210000], read64: [10000, 210000], write64: [10000, 210000],
+  pipe: [2000, 42000], pingpong: [100, 1100], fork: [20, 220], exec: [10, 60],
   open: [500, 5500], stat: [500, 5500], fault: [100, 2100], mmap: [200, 4200],
 };
 const median = v => { const s = v.toSorted((a, b) => a - b); return (s[(s.length - 1) >> 1] + s[s.length >> 1]) / 2; };
 
-const start = performance.now();
-const cpu = await startMachine(wasm, {image, rootfs, ramBytes: 64 << 20, bootUnits: 400_000_000n});
-const boot = performance.now() - start;
-console.log(JSON.stringify({boot: {ms: +boot.toFixed(1), units: Number(cpu.work().units)}}));
-try {
+async function machine(path) {
+  const wasm = await readFile(path);
+  const start = performance.now();
+  const cpu = await startMachine(wasm, {image, rootfs, ramBytes: 64 << 20, bootUnits: 400_000_000n});
+  const boot = {ms: +(performance.now() - start).toFixed(1), units: Number(cpu.work().units)};
   const once = async (op, n) => {
-    const before = cpu.work().units, t = performance.now();
+    const units = cpu.work().units, t = performance.now();
     const r = await cpu.runBatch(['/usr/local/bin/sods-bench', op, String(n)], new Uint8Array(0), 20_000_000_000n);
     const ms = performance.now() - t;
     assert.deepEqual([r.exit, Buffer.from(r.stdout).toString().slice(0, 2), Buffer.from(r.stderr).toString()],
       [0, 'ok', ''], `${op} ${n}`);
-    return {ms, units: Number(cpu.work().units - before)};
+    return {ms, units: Number(cpu.work().units - units)};
   };
-  for (const [op, [low, high]] of Object.entries(ops)) {
-    if (only && !only.split(',').includes(op)) continue;
-    // Warm until a run compiles nothing new: the kernel paths an
-    // operation reaches are compiled over several requests.
+  // Warm until a run compiles nothing new: the kernel paths an
+  // operation reaches are compiled over several requests.
+  const warm = async (op, n) => {
     for (let i = 0; i < 40; i++) {
-      const before = cpu.resources().compilations;
-      await once(op, high);
-      if (cpu.resources().compilations === before) break;
+      const compiled = cpu.resources().compilations;
+      await once(op, n);
+      if (cpu.resources().compilations === compiled) break;
     }
-    const per = [], units = [];
+  };
+  return {cpu, boot, once, warm};
+}
+
+const machines = [await machine(compiler)];
+if (before) machines.push(await machine(before));
+console.log(JSON.stringify(before ? {boot: machines[0].boot, before: machines[1].boot} : {boot: machines[0].boot}));
+try {
+  for (const [op, [low, high]] of Object.entries(ops)) {
+    if (only !== 'all' && !only.split(',').includes(op)) continue;
+    for (const m of machines) await m.warm(op, high);
+    const per = machines.map(() => []), units = machines.map(() => []);
     for (let i = 0; i < Number(runs); i++) {
-      const [a, b] = i & 1 ? [await once(op, high), await once(op, low)].reverse() : [await once(op, low), await once(op, high)];
-      per.push((b.ms - a.ms) / (high - low) * 1000);
-      units.push((b.units - a.units) / (high - low));
+      const order = i & 1 ? [...machines.keys()].reverse() : [...machines.keys()];
+      for (const j of order) {
+        const m = machines[j];
+        let a, b;
+        if (i & 1) { b = await m.once(op, high); a = await m.once(op, low); }
+        else { a = await m.once(op, low); b = await m.once(op, high); }
+        per[j].push((b.ms - a.ms) / (high - low) * 1000);
+        units[j].push((b.units - a.units) / (high - low));
+      }
     }
-    console.log(JSON.stringify({op, us: +median(per).toFixed(3), min: +Math.min(...per).toFixed(3),
-      units: Math.round(median(units))}));
+    const row = {op, us: +median(per[0]).toFixed(3), min: +Math.min(...per[0]).toFixed(3), units: Math.round(median(units[0]))};
+    if (before) Object.assign(row, {beforeUs: +median(per[1]).toFixed(3), beforeMin: +Math.min(...per[1]).toFixed(3)});
+    console.log(JSON.stringify(row));
   }
 } finally {
-  cpu.discard();
+  for (const m of machines) m.cpu.discard();
 }

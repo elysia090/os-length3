@@ -33,6 +33,8 @@ pub(super) struct Control {
     pub(super) batch: Option<(usize, usize)>,
     probes: [ExecuteProbe; PROBES],
     other_root: Option<u64>,
+    // The upper half of the root that the upper generation describes.
+    upper: Option<Box<[u8]>>,
     pub cr: [u64; 9],
     pub efer: u64,
     pub user: bool,
@@ -48,6 +50,7 @@ impl Ram {
                 batch: None,
                 probes: [ExecuteProbe::default(); PROBES],
                 other_root: None,
+                upper: None,
                 cr,
                 efer: 0,
                 user: false,
@@ -85,8 +88,15 @@ impl Space {
         let root = value & ADDRESS;
         self.flush_translations();
         if old == root { return; }
-        if self.other_root.is_some_and(|saved| saved != root) {
+        if self.control.upper.is_none() {
+            self.control.upper = Some(self.pages.data(old as usize / PAGE)[PAGE / 2..].into());
+        }
+        let half = &self.pages.data(root as usize / PAGE)[PAGE / 2..];
+        if self.control.upper.as_deref() != Some(half) {
+            self.control.upper = Some(half.into());
             self.code_epoch.advance();
+        } else if self.other_root.is_some_and(|saved| saved != root) {
+            self.code_epoch.advance_lower();
         }
         self.other_root = Some(old);
         self.code_epoch.switch_root();
@@ -119,6 +129,10 @@ impl Space {
 }
 
 impl PageWalk for Control {
+    fn root(&self) -> Option<usize> {
+        usize::try_from((self.cr[3] & ADDRESS) / PAGE as u64).ok()
+    }
+    fn forget_upper(&mut self) { self.upper = None; }
     fn resolve(
         &self,
         pages: &mut Pages,
@@ -209,7 +223,8 @@ impl Control {
             // plan. Watch its entire walk, without setting guest A/D bits
             // or creating a committed translation.
             if commit || access & EXECUTE != 0 {
-                page.watch(offset, access);
+                let top = if shift == 39 { crate::mem::ROOT } else { 0 };
+                page.watch(offset, access | top | if va >> 47 != 0 { crate::mem::UPPER } else { 0 });
             }
             if commit {
                 let mask = if leaf && access & WRITE != 0 { 0x60 } else { 0x20 };
@@ -310,11 +325,16 @@ impl ExternalMemory for Ram {
             return Some(request.read(s.pages.data(src.unwrap()), dst.map(|i| s.pages.data(i))));
         }
         let to = dst.unwrap();
+        let span = request.span(request.destination.unwrap());
+        // A copy that rewrites walked entries with their own values, such
+        // as a new root receiving the shared upper half, changes nothing.
+        let watched = s.pages.state[to].watches().is_some();
+        let old = (watched && !s.pages.state[to].overlaps(span.start, span.len()))
+            .then(|| s.pages.data(to)[span.clone()].to_vec());
         let done = s.pages.transfer(request, to, src);
-        if s.pages.state[to].watches().is_some() {
+        if watched && old.as_deref() != Some(&s.pages.data(to)[span.clone()]) {
             // Apply the ordinary store notification once to the exact
             // committed interval, expiring all affected data translations.
-            let span = request.span(request.destination.unwrap());
             s.changed(to * PAGE + span.start, span.len());
         }
         Some(done)

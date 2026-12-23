@@ -372,6 +372,11 @@ pub(crate) trait PageWalk {
         access: u8,
         commit: bool,
     ) -> Result<(usize, bool), Fault>;
+    /// The physical page of the active top-level table, if any.
+    fn root(&self) -> Option<usize> { None }
+    /// The upper generation advanced: a copy of the upper half that the
+    /// old generation described no longer identifies the current one.
+    fn forget_upper(&mut self) {}
 }
 
 #[repr(C)]
@@ -517,12 +522,19 @@ impl<W: PageWalk + ?Sized> Paged<W> {
     #[inline]
     fn store(&mut self, at: usize, n: usize, put: impl FnOnce(&mut [u8])) {
         let offset = at % PAGE;
-        let bytes = self.pages.writable(at / PAGE);
-        put(&mut bytes[offset..offset + n]);
         let page = &self.pages.state[at / PAGE];
         if !page.code && page.watched == 0 {
+            put(&mut self.pages.writable(at / PAGE)[offset..offset + n]);
             return;
         }
+        // Rewriting a walked entry with its own value changes no
+        // translation: page-table copies of a shared half keep watches.
+        let mut old = [0u8; 16];
+        let same = n <= old.len() && !page.overlaps(offset, n);
+        if same { old[..n].copy_from_slice(&self.pages.data(at / PAGE)[offset..offset + n]); }
+        let bytes = self.pages.writable(at / PAGE);
+        put(&mut bytes[offset..offset + n]);
+        if same && bytes[offset..offset + n] == old[..n] { return; }
         self.changed(at, n);
     }
 
@@ -536,8 +548,16 @@ impl<W: PageWalk + ?Sized> Paged<W> {
         let changed_code = page.overlaps(offset, n);
         if touched != 0 || changed_code { self.pages.grants.revoke(); }
         if touched != 0 { self.epoch += 2; }
-        if changed_code || touched & EXECUTE != 0 {
+        // An executable entry walked only for lower-half addresses cannot
+        // change upper-half code; kernel proofs survive user unmapping.
+        // A top-level table other than the active root reaches the upper
+        // half only through a later CR3 load, which compares that half.
+        let inactive = touched & super::ROOT != 0 && self.control.root() != Some(at / PAGE);
+        if changed_code || !inactive && touched & (EXECUTE | super::UPPER) == EXECUTE | super::UPPER {
             self.code_epoch.advance();
+            self.control.forget_upper();
+        } else if touched & EXECUTE != 0 {
+            self.code_epoch.advance_lower();
         }
         if changed_code { page.invalidate_code(); }
     }

@@ -385,6 +385,50 @@ impl Bytes {
         self.load_at(w, 0);
     }
 
+    /// One grant check covers a run of pushes or pops. The hit arm stores
+    /// or loads every word and moves RSP once; a miss runs the originals.
+    pub(super) fn stack_run(
+        &mut self, plan: &Plan, ops: &[usize], lookup: u64, mut record: impl FnMut(&mut Self, usize),
+    ) {
+        let n = ops.len() as u64;
+        let pop = matches!(plan.operations[ops[0]].rule.instruction, Instruction::Pop(..));
+        let sp = REGS + 4;
+        self.0.extend([0x02, 0x40, 0x02, 0x40]); // done, owner
+        self.local(sp);
+        if !pop { self.i64(8 * n); self.op(0x7d); }
+        self.set(LOADED);
+        self.pointer(lookup, (8 * n) as i32, if pop { READ } else { WRITE }, Some(1));
+        self.set(PTR);
+        for (j, &i) in ops.iter().enumerate() {
+            let op = &plan.operations[i];
+            match op.rule.instruction {
+                Instruction::Push(_, src) => {
+                    self.local(PTR);
+                    self.value(src, Width::Qword);
+                    self.memarg(0x37, 0, (8 * (n - 1 - j as u64)) as u32);
+                }
+                Instruction::Pop(_, Operand::Register(r)) => {
+                    self.local(PTR);
+                    self.memarg(0x29, 0, 8 * j as u32);
+                    self.write(r, Width::Qword);
+                }
+                _ => unreachable!(),
+            }
+            record(self, i);
+        }
+        self.local(sp);
+        self.i64(8 * n);
+        self.op(if pop { 0x7c } else { 0x7d });
+        self.set(sp);
+        self.0.extend([0x0c, 1, 0x0b]);
+        self.forget_words();
+    }
+
+    /// A write pointer for the address in LOADED, or the owner arm.
+    pub(super) fn write_pointer(&mut self, lookup: u64, w: Width) {
+        self.pointer(lookup, (w.bits() / 8) as i32, WRITE, Some(1));
+    }
+
     pub(super) fn read_miss(&mut self) {
         self.0.extend([0x0c, 1, 0x0b]);
         self.forget_words();

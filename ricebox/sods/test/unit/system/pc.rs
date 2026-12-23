@@ -1670,6 +1670,63 @@ fn execution_grants_follow_the_root_and_privilege_until_a_watched_write() {
 }
 
 #[test]
+fn upper_half_proofs_survive_roots_that_share_the_kernel_half() {
+    let (_, ram) = paged(&[0x90]);
+    let upper = || ram.0.borrow().code_epoch.upper();
+    let before = upper();
+    // Three roots with the same (empty) upper half: only the lower
+    // generation moves when a third root replaces the reversible pair.
+    ram.0.borrow_mut().reload_root(0x4000);
+    ram.0.borrow_mut().reload_root(0x1000);
+    let lower = ram.epoch();
+    ram.0.borrow_mut().reload_root(0x5000);
+    assert_ne!(ram.epoch(), lower);
+    assert_eq!(upper(), before);
+    // A root whose upper half differs expires upper-half proofs.
+    ram.0.borrow_mut().put(0x6000 + 4088, &0x2003u64.to_le_bytes());
+    ram.0.borrow_mut().reload_root(0x6000);
+    assert_ne!(upper(), before);
+}
+
+#[test]
+fn rewriting_a_walked_entry_with_its_value_keeps_every_proof() {
+    let (_, ram) = paged(&[0x90]);
+    let pc = START as u64;
+    let (_, source) = ram.fetch(pc).unwrap();
+    let initial = ram.epoch();
+    // The walk has set the accessed bit; store exactly what is there.
+    let entry: [u8; 8] = std::array::from_fn(|i| ram.0.borrow().byte(0x1000 + i as u64).unwrap());
+    ram.0.borrow_mut().put(0x1000, &entry);
+    assert_eq!(ram.epoch(), initial);
+    assert!(ram.authorized(pc, source));
+    ram.0.borrow_mut().put(0x1000, &0x2007u64.to_le_bytes());
+    assert_ne!(ram.epoch(), initial);
+}
+
+#[test]
+fn an_inactive_top_level_table_cannot_expire_upper_half_code() {
+    let (_, ram) = paged(&[0x90]);
+    // Walk an upper-half address for execution through root 0x1000, then
+    // leave that root: its entries keep their watches.
+    ram.0.borrow_mut().put(0x1000 + 4088, &0x2003u64.to_le_bytes());
+    ram.0.borrow_mut().put(0x4000 + 4088, &0x2003u64.to_le_bytes());
+    let _ = ram.fetch(0xffff_ff80_0000_0000 | START as u64);
+    ram.0.borrow_mut().reload_root(0x4000);
+    let upper = ram.0.borrow().code_epoch.upper();
+    ram.0.borrow_mut().put(0x1000 + 4088, &0x9003u64.to_le_bytes());
+    assert_eq!(ram.0.borrow().code_epoch.upper(), upper);
+    // The same write to the active root does expire them.
+    let _ = ram.fetch(0xffff_ff80_0000_0000 | START as u64);
+    ram.0.borrow_mut().put(0x4000 + 4088, &0x9003u64.to_le_bytes());
+    let changed = ram.0.borrow().code_epoch.upper();
+    assert_ne!(changed, upper);
+    // Root 0x5000 still holds the half that the old generation described.
+    ram.0.borrow_mut().put(0x5000 + 4088, &0x2003u64.to_le_bytes());
+    ram.0.borrow_mut().reload_root(0x5000);
+    assert_ne!(ram.0.borrow().code_epoch.upper(), changed);
+}
+
+#[test]
 fn joined_branches_recheck_direction_and_stop_at_every_budget() {
     // test eax,eax / jz second / mov ebx,1 / jmp end / mov ebx,2 / jmp start
     let code = [0x85,0xc0, 0x74,7, 0xbb,1,0,0,0, 0xeb,5, 0xbb,2,0,0,0, 0xeb,0xee];

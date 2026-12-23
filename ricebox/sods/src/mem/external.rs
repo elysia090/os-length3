@@ -4,16 +4,24 @@ use super::*;
 
 /// An owner may share its live counter. No copied value or pointer into a
 /// borrowed page survives a call. Only the owner can advance the counter.
+/// The second counter is the generation of the upper (kernel) half alone.
 #[derive(Clone)]
-pub struct ExecutionClock(pub(super) Rc<Cell<u64>>);
+pub struct ExecutionClock(pub(super) Rc<Cell<u64>>, Rc<Cell<u64>>);
 
 impl ExecutionClock {
-    pub(crate) fn new() -> Self { Self(Rc::new(Cell::new(4))) }
+    pub(crate) fn new() -> Self { Self(Rc::new(Cell::new(4)), Rc::new(Cell::new(0))) }
     #[inline]
     pub(crate) fn get(&self) -> u64 { self.0.get() }
+    #[inline]
+    pub(crate) fn upper(&self) -> u64 { self.1.get() }
     // The low two bits identify privilege and one of two translation
     // roots. A watched write expires all four combinations at once.
-    pub(crate) fn advance(&self) { self.0.set(self.get() + 4); }
+    pub(crate) fn advance(&self) {
+        self.advance_lower();
+        self.1.set(self.1.get() + 1);
+    }
+    /// A new root whose upper half is unchanged keeps kernel proofs.
+    pub(crate) fn advance_lower(&self) { self.0.set(self.get() + 4); }
     pub(crate) fn switch_root(&self) { self.0.set(self.get() ^ 2); }
     pub(crate) fn set_user(&self, user: bool) {
         self.0.set((self.get() & !1) | u64::from(user));

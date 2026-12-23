@@ -374,7 +374,8 @@ impl Code {
         // A return to the same execution context can reuse its exact
         // successor. Only the owner of the clock knows which bits describe
         // reversible switches. All other changes retire the whole family.
-        let (generation, context) = memory.execution_identity(epochs.1);
+        let upper = self.base >= 0xffff_8000_0000_0000;
+        let (generation, context) = memory.execution_identity(epochs.1, upper);
         let stamp = (self.work.publication, (epochs.0, generation));
         if self.stamp.get() != stamp || self.ticket.get() == 0 {
             self.ticket.set(self.ticket.get().checked_add(4).expect("exhausted binding stamps"));

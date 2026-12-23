@@ -61,6 +61,10 @@ fn store_word(dst: &mut [u8], value: u64) {
 
 pub const READ: u8 = 1;
 pub const WRITE: u8 = 2;
+/// A watch mark only: the walk translated an upper-half address.
+pub(crate) const UPPER: u8 = 8;
+/// A watch mark only: the entry was read from a top-level table.
+pub(crate) const ROOT: u8 = 16;
 pub use crate::arch::x86::fetch::{EXECUTE, Fault};
 
 pub(crate) enum CommittedWrite {
@@ -342,8 +346,14 @@ impl Memory {
     // Only the shared clock guarantees that the low bits are reversible.
     // Keep an external owner's opaque epoch whole.
     #[inline]
-    pub(crate) fn execution_identity(&self, epoch: u64) -> (u64, u64) {
-        if self.execution_clock.is_some() { (epoch & !3, epoch & 3) } else { (epoch, 0) }
+    pub(crate) fn execution_identity(&self, epoch: u64, upper: bool) -> (u64, u64) {
+        match &self.execution_clock {
+            // Code wholly in the upper half sees the same translations under
+            // every root whose upper half matches; only privilege remains.
+            Some(clock) if upper => (clock.upper(), epoch & 1),
+            Some(_) => (epoch & !3, epoch & 3),
+            None => (epoch, 0),
+        }
     }
     #[inline]
     pub fn code_epoch(&self) -> u64 {

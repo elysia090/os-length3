@@ -87,7 +87,7 @@ impl Plan {
             imports.effect |= owner_effect(ins).is_some();
             imports.stack |= matches!(ins, Instruction::Push(Width::Qword, Operand::Memory(_))
                 | Instruction::Pop(Width::Qword, Operand::Memory(_)));
-            words |= paged && (read.is_some() || word_store(ins).is_some()
+            words |= paged && (read.is_some() || word_store(ins).is_some() || imports.stack
                 || matches!(ins, Instruction::Return(_)) || pushes_return_address(ins));
         }
         // A standalone module has no owner to settle element charges.
@@ -332,8 +332,14 @@ impl Plan {
                 let prefix = |len| Prefix { plan: self, done: &block[..len], offset };
                 let mut grouped = 0;
                 let mut replay = false;
+                // The end of a coalesced stack run; its miss arm replays it.
+                let mut stacked = 0;
                 for (k, &i) in block.iter().enumerate() {
                     if k < grouped { continue; }
+                    if stacked != 0 && k == stacked {
+                        b.op(0x0b);
+                        stacked = 0;
+                    }
                     let o = &self.operations[i];
                     if let Some(last) = copied {
                         let data = matches!(o.rule.instruction, Instruction::Mov(..) | Instruction::Extend(..));
@@ -348,6 +354,15 @@ impl Plan {
                         let end = if bound { block.len() } else { k + 1 };
                         prefix(k).fund(&mut b, o.pc, i, end, depth);
                     }
+                    if bound && copied.is_none() && stacked == 0 && let Some(f) = guard.lookup()
+                        && let Some(count) = stack_run(self, &block[k..block.len() - 1])
+                    {
+                        b.stack_run(self, &block[k..k + count], f, |b, j| {
+                            if let Some(d) = &deferred { d.record(b, j); }
+                        });
+                        stacked = k + count;
+                    }
+                    let depth = depth + u32::from(stacked != 0);
                     let check = |b: &mut Bytes, nested| prefix(k).require(b, o.pc, depth + nested);
                     let instruction = o.rule.instruction;
                     if bound && !replay && let Some(f) = guard.lookup()
@@ -399,6 +414,33 @@ impl Plan {
                             Instruction::Push(Width::Qword, Operand::Memory(a))
                             | Instruction::Pop(Width::Qword, Operand::Memory(a)) => {
                                 let pop = matches!(instruction, Instruction::Pop(_, _));
+                                let lookup = guard.lookup();
+                                if let Some(f) = lookup {
+                                    // Both words resolve through live grants
+                                    // before the store; a miss takes the owner.
+                                    let sp = REGS + 4;
+                                    if pop { b.local(sp); } else { b.address(a, o, self.entry); }
+                                    b.set(LOADED);
+                                    b.read_if(f, Width::Qword);
+                                    b.local(LOADED);
+                                    b.set(A);
+                                    if pop {
+                                        // The destination uses the new RSP.
+                                        b.local(sp); b.i64(8); b.op(0x7c); b.set(sp);
+                                        b.address(a, o, self.entry);
+                                        b.set(LOADED);
+                                        b.local(sp); b.i64(8); b.op(0x7d); b.set(sp);
+                                    } else {
+                                        b.local(sp); b.i64(8); b.op(0x7d); b.set(LOADED);
+                                    }
+                                    b.write_pointer(f, Width::Qword);
+                                    b.local(A);
+                                    b.memarg(0x37, 0, 0);
+                                    b.local(sp); b.i64(8); b.op(if pop { 0x7c } else { 0x7d }); b.set(sp);
+                                    b.i32(1);
+                                    b.set(INDEX);
+                                    b.read_miss();
+                                }
                                 b.local(REGS + 4);
                                 b.set(A); // old RSP, also the rollback value
                                 b.local(A);
@@ -420,14 +462,14 @@ impl Plan {
                                 } else {
                                     b.local(B);
                                 }
-                                if guard.lookup().is_some() { b.forget_words(); }
                                 b.op(0x10);
                                 b.u(u64::from(imports.read));
                                 b.op(0x22);
                                 b.u(INDEX.into());
-                                check(&mut b, 0);
+                                check(&mut b, u32::from(lookup.is_some()));
                                 b.local(B);
                                 b.set(REGS + 4);
+                                if lookup.is_some() { b.op(0x0b); }
                             }
                             Instruction::ByteSwap(w, r) => xmm_loop::byte_swap(&mut b, w, r),
                             Instruction::VectorLoad(..) | Instruction::VectorStore(..) => {
@@ -669,4 +711,18 @@ impl Plan {
         module.section(10, code);
         module.0
     }
+}
+
+/// Two or more adjacent pushes, or pops, of whole registers or immediates.
+/// RSP itself is excluded: its value would move inside the run.
+fn stack_run(plan: &Plan, ops: &[usize]) -> Option<usize> {
+    let kind = |i: usize| match plan.operations[i].rule.instruction {
+        Instruction::Push(Width::Qword, Operand::Register(r)) if r.index != 4 && !r.high => Some(false),
+        Instruction::Push(Width::Qword, Operand::Immediate(_)) => Some(false),
+        Instruction::Pop(Width::Qword, Operand::Register(r)) if r.index != 4 && !r.high => Some(true),
+        _ => None,
+    };
+    let first = kind(*ops.first()?)?;
+    let count = ops.iter().take_while(|&&i| kind(i) == Some(first)).count().min(crate::mem::PAGE / 8);
+    (count >= 2).then_some(count)
 }
