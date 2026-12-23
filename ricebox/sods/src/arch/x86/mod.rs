@@ -41,6 +41,20 @@ impl FlagTest {
         }
     }
 
+    /// The flags the condition reads.
+    pub(crate) fn mask(self) -> u64 {
+        match self {
+            Self::Overflow => OF,
+            Self::Borrow => CF,
+            Self::Zero => ZF,
+            Self::BorrowOrZero => CF | ZF,
+            Self::Sign => SF,
+            Self::Parity => PF,
+            Self::SignedLess => SF | OF,
+            Self::SignedLessOrZero => ZF | SF | OF,
+        }
+    }
+
     #[inline]
     fn reads(self, flags: u64) -> bool {
         match self {

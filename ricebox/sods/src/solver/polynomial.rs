@@ -85,13 +85,18 @@ impl Lap {
                     .collect::<Vec<_>>();
                 &projected
             };
-            let mut symbols = Symbols::new(path, state);
             let linear = independent::Gf2::of(path).map_or(0, |g| g.members.iter().fold(0, |m, &r| m | 1 << r));
-            symbols.isolated = linear | independent::Cyclic::of(path, linear).map_or(0, |c| c.members);
-            let inputs = path.iter().fold(0, |mask, s| mask | s.effect.registers()) & !symbols.written;
+            let symbols = |isolated| { let mut s = Symbols::new(path, state); s.isolated = isolated; s };
+            let first = symbols(linear);
+            let inputs = path.iter().fold(0, |mask, s| mask | s.effect.registers()) & !first.written;
             let constants = (0..16).filter(|i| inputs & (1 << i) != 0)
                 .map(|i| (i, state[i])).collect();
-            let model = Model::build(path, self.length, state, symbols, self.omit.is_empty(), self.dead.get());
+            let build = |s| Model::build(path, self.length, state, s, self.omit.is_empty(), self.dead.get());
+            // A group iterated to its cycle only where the forms do not close.
+            let model = build(first).or_else(|| {
+                let cyclic = independent::Cyclic::of(path, linear)?.members;
+                build(symbols(linear | cyclic))
+            });
             self.model.replace(Some(Binding { constants, model }));
         }
         Ref::map(self.model.borrow(), |slot| &slot.as_ref().unwrap().model)
@@ -317,9 +322,9 @@ impl Model {
     fn build(steps: &[Step], length: u32, state: &[u64; 16], mut symbols: Symbols, own: bool, dead: u16) -> Option<Self> {
         let head = steps.first()?.pc;
         let end = steps.last()?.end();
-        let group = independent::Gf2::of(steps).filter(|_| symbols.isolated != 0);
+        let group = independent::Gf2::of(steps).filter(|g| g.members.iter().all(|&r| symbols.isolated & 1 << r != 0));
         let linear = group.as_ref().map_or(0, |g| g.members.iter().fold(0, |m, &r| m | 1 << r));
-        let cyclic = independent::Cyclic::of(steps, linear).filter(|_| symbols.isolated != 0);
+        let cyclic = independent::Cyclic::of(steps, linear).filter(|c| symbols.isolated & c.members == c.members);
         let replay = cyclic.as_ref().map(|c| (c.members, c.steps.clone()));
         let independent = Independent::collect(steps, symbols.written, symbols.projected, group.clone(), cyclic)?;
         let mut outputs = Box::<paid_weights::Outputs>::default();

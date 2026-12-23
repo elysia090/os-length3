@@ -9,6 +9,7 @@ use crate::{
 };
 use Operand::{Immediate, Memory, Register as Reg};
 
+mod chase;
 mod scan;
 const CAPACITY: usize = 12;
 
@@ -620,6 +621,7 @@ impl Index {
 pub(crate) enum Lap {
     Words(Repeat),
     Scan(scan::Scan),
+    Chase(chase::Chase),
     /// The long arm, then the lap that leaves at the arm's entry.
     Registers { tapes: Box<[crate::solver::polynomial::Polynomial]>, long: bool },
 }
@@ -641,6 +643,9 @@ impl Lap {
         }
         if let Some(scan) = scan::Scan::at(plan, tail) {
             return Some(Self::Scan(scan));
+        }
+        if let Some(chase) = chase::Chase::at(plan, tail) {
+            return Some(Self::Chase(chase));
         }
         None
     }
@@ -669,6 +674,10 @@ impl Lap {
             Self::Scan(scan) => paged.then_some(Offer {
                 span: None, distance: Bound::Scan(scan.cost()), input: u16::MAX, output: u16::MAX, register_only: true,
             }),
+            // Local memory and plain pages are both read without effects.
+            Self::Chase(chase) => Some(Offer {
+                span: None, distance: Bound::Scan(chase.cost()), input: u16::MAX, output: u16::MAX, register_only: true,
+            }),
             Self::Registers { tapes, .. } => {
                 let mask = tapes.iter().fold(0, |m, t| m | t.operands());
                 let length = tapes.iter().map(|t| t.length).max().unwrap();
@@ -687,6 +696,7 @@ impl Lap {
         use crate::jit::region::Target::Inside;
         match self {
             Self::Scan(scan) => scan.apply(plan, cpu, memory, left),
+            Self::Chase(chase) => chase.apply(cpu, memory, left),
             Self::Registers { tapes, .. } => {
                 let decode = |pc| crate::exec::rules::decode_for_entry(memory, pc, &mut Default::default())
                     .ok().map(|w| (w.rule.instruction, w.rule.length));

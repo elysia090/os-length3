@@ -174,11 +174,7 @@ impl Gf2 {
         // Flags written inside the group are dead: replaced before a read.
         let mut stale = 0u64;
         for s in steps.iter().chain(steps) {
-            let reads = match s.effect {
-                Effect::Branch { cc: Some(cc), .. } => condition_flags(cc),
-                Effect::Arithmetic(Alu::Adc | Alu::Sbb, ..) | Effect::Carry(..) => CF,
-                _ => 0,
-            };
+            let reads = s.effect.read_flags();
             if reads & stale != 0 { return None; }
             let written = s.effect.written_arithmetic_flags();
             if s.effect.registers() & group != 0 { stale |= written; } else { stale &= !written; }
@@ -282,10 +278,6 @@ fn parity(a: &[u64], b: &[u64]) -> bool {
     a.iter().zip(b).fold(0, |p, (x, y)| p ^ (x & y).count_ones()) & 1 == 1
 }
 
-fn condition_flags(cc: u8) -> u64 {
-    use crate::arch::x86::{OF, PF, SF, ZF};
-    match cc >> 1 { 0 => OF, 1 => CF, 2 => ZF, 3 => CF | ZF, 4 => SF, 5 => PF, 6 => SF | OF, _ => ZF | SF | OF }
-}
 
 /// A whole lap of the group and its squarings, built once per model.
 pub(super) struct Gf2Lap {
@@ -318,6 +310,8 @@ pub(super) struct Cyclic {
     pub(super) steps: Vec<Effect>,
     // (input, laps) -> output of the last query.
     memo: std::cell::RefCell<Option<([u64; 16], u32, [u64; 16])>>,
+    // A search that found no cycle within the limit is not repeated.
+    open: std::cell::Cell<bool>,
 }
 
 impl Cyclic {
@@ -340,18 +334,19 @@ impl Cyclic {
                 | Alu::And | Alu::Or | Alu::Xor, ..));
         let touching: Vec<&Step> = steps.iter().filter(|s| s.effect.registers() & group != 0).collect();
         if touching.iter().any(|s| !register_op(s.effect) || s.count != 1) { return None; }
+        // A register stepped only by a constant has period 2^64 / gcd:
+        // no group holding one repeats within the limit.
+        let stepped = |r: u8| touching.iter().filter(|s| s.effect.registers() & (1 << r) != 0).all(|s| matches!(s.effect,
+            Effect::Arithmetic(Alu::Add | Alu::Sub | Alu::Inc | Alu::Dec, _, d, Value::Immediate(_)) if d.index == r));
+        if (0..16).any(|r| group & (1 << r) != 0 && stepped(r)) { return None; }
         let mut stale = 0u64;
         for s in steps.iter().chain(steps) {
-            let reads = match s.effect {
-                Effect::Branch { cc: Some(cc), .. } => condition_flags(cc),
-                Effect::Arithmetic(Alu::Adc | Alu::Sbb, ..) | Effect::Carry(..) => CF,
-                _ => 0,
-            };
+            let reads = s.effect.read_flags();
             if reads & stale != 0 { return None; }
             let written = s.effect.written_arithmetic_flags();
             if s.effect.registers() & group != 0 { stale |= written; } else { stale &= !written; }
         }
-        Some(Self { members: group, steps: touching.iter().map(|s| s.effect).collect(), memo: Default::default() })
+        Some(Self { members: group, steps: touching.iter().map(|s| s.effect).collect(), memo: Default::default(), open: Default::default() })
     }
 
     fn lap(&self, state: &mut [u64; 16]) {
@@ -369,6 +364,7 @@ impl Cyclic {
     pub(super) fn ready(&self, state: &[u64; 16], laps: u32) -> bool {
         let start = self.key(state);
         if let Some((s, n, _)) = *self.memo.borrow() && s == start && n == laps { return true; }
+        if self.open.get() { return false; }
         let mut out = start;
         if laps <= Self::LIMIT {
             for _ in 0..laps { self.lap(&mut out); }
@@ -379,7 +375,7 @@ impl Cyclic {
             self.lap(&mut hare);
             while self.key(&tortoise) != self.key(&hare) {
                 if power == lambda { tortoise = hare; power *= 2; lambda = 0; }
-                if power > Self::LIMIT { return false; }
+                if power > Self::LIMIT { self.open.set(true); return false; }
                 self.lap(&mut hare);
                 lambda += 1;
             }
@@ -390,7 +386,7 @@ impl Cyclic {
                 self.lap(&mut a);
                 self.lap(&mut b);
                 mu += 1;
-                if mu > Self::LIMIT { return false; }
+                if mu > Self::LIMIT { self.open.set(true); return false; }
             }
             out = a;
             for _ in 0..(laps - mu) % lambda { self.lap(&mut out); }

@@ -289,7 +289,9 @@ impl Draft {
         known: Option<(&RuleStore, u32)>,
         checked: bool,
     ) -> Option<Self> {
-        let first = normalize(instruction)?;
+        // A shift closes only in a GF(2) group, which the compiled lap
+        // owns; a span holding one would keep its loop interpreted.
+        let first = normalize(instruction).filter(|e| !matches!(e, Op::Shift(..)))?;
         if matches!(first, Op::Branch { .. } | Op::Jump(_)) {
             return None;
         }
@@ -310,7 +312,7 @@ impl Draft {
         while trace.body.len() < MAX_RUNS {
             let Some(witness) = seed.take().or_else(|| EntryDecode::read(memory, at, work).ok()) else { break };
             let record = witness.record();
-            let Some(effect) = normalize(record.rule.instruction) else { break };
+            let Some(effect) = normalize(record.rule.instruction).filter(|e| !matches!(e, Op::Shift(..))) else { break };
             let token = record.bytes.as_slice();
             let mut count = 1;
             let mut bytes = token;

@@ -272,3 +272,33 @@ fn a_contracting_square_settles_into_its_cycle() {
         e.cpu.registers[1] = 100_000;
     });
 }
+
+fn nodes(next: impl Fn(u64) -> u64, stride: u64, field: u64, count: u64) -> Vec<u8> {
+    let mut data = vec![0u8; 8192];
+    for k in 0..count {
+        let at = (k * stride + field) as usize;
+        data[at..at + 8].copy_from_slice(&next(k).to_le_bytes());
+    }
+    data
+}
+
+#[test]
+fn a_pointer_chase_into_a_cycle_skips_whole_periods() {
+    // h: mov (%rdi),%rdi; dec %ecx; jnz h. A tail of 10 nodes enters a ring of 40.
+    let data = nodes(|k| DATA + 8 * if k < 49 { k + 1 } else { 10 }, 8, 0, 50);
+    for n in [3u64, 45, 4000] {
+        agree_on(&[0x48, 0x8b, 0x3f, 0x48, 0xff, 0xc9, 0x75, 0xf8], &data, |e| {
+            e.cpu.registers[7] = DATA;
+            e.cpu.registers[1] = n;
+        });
+    }
+}
+
+#[test]
+fn a_list_walk_stops_at_its_null_link() {
+    // h: mov 8(%rdi),%rdi; inc %rax; test %rdi,%rdi; jnz h
+    let data = nodes(|k| if k < 299 { DATA + 16 * (k + 1) } else { 0 }, 16, 8, 300);
+    agree_on(&[0x48, 0x8b, 0x7f, 0x08, 0x48, 0xff, 0xc0, 0x48, 0x85, 0xff, 0x75, 0xf4], &data, |e| {
+        e.cpu.registers[7] = DATA;
+    });
+}
