@@ -1,7 +1,7 @@
 //! Sparse integer polynomials in the incoming registers, modulo 2^64.
 //! Each key holds the exponent of each register. Only reachable monomials
 //! become coordinates. An infinite closure never becomes a checked cut.
-use super::{InlineBuf, RegisterValue};
+use super::{InlineBuf, Value};
 
 pub(super) const CAPACITY: usize = 160;
 pub(super) type Key = [u8; 16];
@@ -39,10 +39,10 @@ impl Form {
     pub(super) fn variable(r: usize) -> Self {
         Self::single(variable(r), 1)
     }
-    pub(super) fn read(value: RegisterValue, state: &[Self; 16]) -> Self {
+    pub(super) fn read(value: Value, state: &[Self; 16]) -> Self {
         match value {
-            RegisterValue::Register(r) => state[usize::from(r.index)].clone(),
-            RegisterValue::Immediate(v) => Self::single(ONE, v),
+            Value::Register(r) => state[usize::from(r.index)].clone(),
+            Value::Immediate(v) => Self::single(ONE, v),
         }
     }
     pub(super) fn add(&mut self, key: Key, c: u64) {

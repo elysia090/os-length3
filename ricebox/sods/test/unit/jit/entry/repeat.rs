@@ -1,5 +1,5 @@
 use super::*;
-use crate::{arch::x86::{CF, effect::RegisterValue as Source}, arch::x86::decode::{Alu, Register}};
+use crate::{arch::x86::CF, ir::{Op, Value as Source}, arch::x86::decode::{Alu, Register}};
 
 #[test]
 fn periodic_byte_scan_stops_at_first_bad_or_partial_instruction() {
@@ -149,7 +149,7 @@ fn repeated_alu_matches_scalar_registers_and_flags_across_grant_cuts() {
                         _ => Source::Immediate(b),
                     },
                 };
-                let op = RegisterEffect::Arithmetic(alu, w, r, src);
+                let op = Op::Arithmetic(alu, w, r, src);
                 let mut reference = cpu.clone();
                 for count in [2, 3, 4, w.bits(), w.bits() + 1, w.bits() + 2, w.bits() + 3, 127, 255, 1023] {
                     for _ in 0..count { op.apply(&mut reference, 0); }
@@ -213,7 +213,7 @@ fn repeated_register_moves_preserve_each_architectural_slice() {
             actual.registers[3] = 0xfedc_ba98_7654_3210;
             actual.flags |= crate::arch::x86::ARITHMETIC;
             let mut expected = actual.clone();
-            let mov = RegisterEffect::Move(w, dst, Source::Register(src));
+            let mov = Op::Move(w, dst, Source::Register(src));
             for count in [2, 3, 17, 256] {
                 for _ in 0..count {
                     mov.apply(&mut expected, 0);

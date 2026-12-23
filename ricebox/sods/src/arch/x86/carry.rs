@@ -3,27 +3,27 @@
 use crate::{arch::x86::CF, arch::x86::decode::{Alu, Width}};
 
 #[derive(Clone, Copy)]
-pub(super) enum CarrySource {
+pub(crate) enum CarrySource {
     Destination,
     Invariant(u64),
 }
 
 #[derive(Clone, Copy)]
-pub(super) struct CarryWord {
-    pub(super) value: u64,
+pub(crate) struct CarryWord {
+    pub(crate) value: u64,
     carry: u64,
 }
 
 impl CarryWord {
-    pub(super) fn read(value: u64, flags: u64) -> Self {
+    pub(crate) fn read(value: u64, flags: u64) -> Self {
         Self { value, carry: flags & CF }
     }
 
-    pub(super) fn flags(self, flags: u64) -> u64 {
+    pub(crate) fn flags(self, flags: u64) -> u64 {
         (flags & !CF) | self.carry
     }
 
-    pub(super) fn advance(self, op: Alu, width: Width, source: CarrySource, count: u32) -> Self {
+    pub(crate) fn advance(self, op: Alu, width: Width, source: CarrySource, count: u32) -> Self {
         if count == 0 {
             return self;
         }

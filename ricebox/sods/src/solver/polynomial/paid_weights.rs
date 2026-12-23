@@ -1,7 +1,7 @@
 //! The cost of n laps is length*n minus the work omitted at proved joins.
 //! Without a join the saving is zero. Admission and restoration are shared.
 use super::{
-    Alu, Cpu, Form, ONE, ObservedForm, RegisterEffect, RegisterValue, Step, Symbols, Width,
+    Alu, Cpu, Form, ONE, ObservedForm, Op, Value, Step, Symbols, Width,
     independent::Bits,
     orbit::{Guard, Orbit},
     order_clock,
@@ -66,7 +66,7 @@ pub(super) struct Outputs {
 impl Outputs {
     pub(super) fn record(&mut self, i: usize, step: &Step, symbols: &Symbols, state: &[u64; 16]) {
         use crate::arch::x86::{CF, OF, ZF};
-        use RegisterEffect::*;
+        use crate::ir::Op::*;
         let mask = step.effect.written_arithmetic_flags();
         // A product changes CF/OF. INC/DEC leave CF. All remaining
         // status bits have the same producer as ZF in this vocabulary.
@@ -76,6 +76,13 @@ impl Outputs {
         let (w, r) = match step.effect {
             Address(w,r,_) | Move(w,r,_) | Product(w,r,..) => (w, r),
             Arithmetic(op,w,r,_) if super::writes_destination(op) => (w, r),
+            Exchange(w, a, b) => {
+                for r in [a, b] {
+                    let j = r.index as usize;
+                    self.words[j].push((step.ordinal, Word::Polynomial(w.mask(), symbols.forms[j].clone())));
+                }
+                return;
+            }
             _ => return,
         };
         let j = r.index as usize;
@@ -87,13 +94,13 @@ impl Outputs {
             Arithmetic(op, _, _, src) if symbols.projected & (1 << j) != 0 => {
                 let mut sum = match prior { Some(Word::Projected(s)) => *s, _ => Sum::INPUT };
                 let value = match src {
-                    RegisterValue::Immediate(x) => x,
-                    RegisterValue::Register(r) => state[r.index as usize],
+                    Value::Immediate(x) => x,
+                    Value::Register(r) => state[r.index as usize],
                 };
                 sum.append(op, w, value, step.count);
                 Word::Projected(sum)
             }
-            Arithmetic(op @ (Alu::And | Alu::Or | Alu::Xor), _, _, RegisterValue::Immediate(x)) => {
+            Arithmetic(op @ (Alu::And | Alu::Or | Alu::Xor), _, _, Value::Immediate(x)) => {
                 let mut map = match prior { Some(Word::Isolated(m)) => *m, _ => Bits::identity(w) };
                 map.append(op, w, x, step.count);
                 Word::Isolated(map)
@@ -171,7 +178,7 @@ impl Discount {
             return None;
         }
         let choose = &steps[steps.binary_search_by_key(fork, |s| s.ordinal).ok()?];
-        let RegisterEffect::Branch { displacement, .. } = choose.effect else {
+        let Op::Branch { displacement, .. } = choose.effect else {
             return None;
         };
         let join_pc = Cpu::branch_destination(choose.end(), displacement);
@@ -193,7 +200,7 @@ impl Discount {
                 outputs.record(i, step, &short, state);
             }
         }
-        let RegisterEffect::Branch { cc: Some(cc), .. } = latch.effect else {
+        let Op::Branch { cc: Some(cc), .. } = latch.effect else {
             return None;
         };
         if !assumptions.is_empty()

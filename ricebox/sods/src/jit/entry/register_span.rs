@@ -12,7 +12,7 @@ use crate::{
     solver::cut::{CheckedCut, Trace},
 };
 use crate::{
-    arch::x86::effect::RegisterEffect,
+    ir::Op,
     solver::polynomial::{Polynomial, normalize},
 };
 
@@ -290,7 +290,7 @@ impl Draft {
         checked: bool,
     ) -> Option<Self> {
         let first = normalize(instruction)?;
-        if matches!(first, RegisterEffect::Branch { .. } | RegisterEffect::Jump(_)) {
+        if matches!(first, Op::Branch { .. } | Op::Jump(_)) {
             return None;
         }
         if !checked && !first.repeatable() {
@@ -326,7 +326,7 @@ impl Draft {
             }
             if at == head {
                 if count > 1
-                    && let RegisterEffect::Arithmetic(_, w, dst, _) = effect
+                    && let Op::Arithmetic(_, w, dst, _) = effect
                 {
                     destination = Some((w, dst));
                 }
@@ -344,13 +344,13 @@ impl Draft {
             } else {
                 trace.body.push(WitnessedRun { first: witness, count: count as u32 });
             }
-            if matches!(effect, RegisterEffect::Arithmetic(_,w,dst,_) if destination == Some((w,dst))) {
+            if matches!(effect, Op::Arithmetic(_,w,dst,_) if destination == Some((w,dst))) {
                 prefix = (trace.body.len(), trace.bytes.len());
             } else {
                 destination = None;
             }
             match effect {
-                RegisterEffect::Branch { cc, displacement } => {
+                Op::Branch { cc, displacement } => {
                     let target = Cpu::branch_destination(at, displacement);
                     if target == head {
                         if !checked {
@@ -376,7 +376,7 @@ impl Draft {
                     }
                     branch = true;
                 }
-                RegisterEffect::Jump(_) => {
+                Op::Jump(_) => {
                     if closed.is_none() && branch && prefix.0 != 0 {
                         return Span::new(trace, true).map(Self::Other);
                     }

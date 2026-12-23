@@ -1,6 +1,6 @@
 //! Interpret the same register effects symbolically for every branch.
 use super::{
-    Alu, Divergence, FlagTest, Form, ONE, ObservedForm, OrderTest, Register, RegisterEffect, RegisterValue, Step,
+    Alu, Divergence, FlagTest, Form, ONE, ObservedForm, OrderTest, Register, Op, Value, Step,
     Width, ZF, forms,
 };
 
@@ -42,11 +42,15 @@ impl Symbols {
         // that does not fit gets its first lap executed by the CPU.
         for step in steps {
             match step.effect {
-                RegisterEffect::Address(w, d, _)
-                | RegisterEffect::Move(w, d, _)
-                | RegisterEffect::Product(w, d, ..) => s.width(d, w),
-                RegisterEffect::Arithmetic(op, w, d, _) if !matches!(op, Alu::Compare | Alu::Test) => {
+                Op::Address(w, d, _)
+                | Op::Move(w, d, _)
+                | Op::Product(w, d, ..) => s.width(d, w),
+                Op::Arithmetic(op, w, d, _) if !matches!(op, Alu::Compare | Alu::Test) => {
                     s.width(d, w)
+                }
+                Op::Exchange(w, a, b) => {
+                    s.width(a, w);
+                    s.width(b, w);
                 }
                 _ => {}
             }
@@ -63,7 +67,7 @@ impl Symbols {
             .filter(|s| !super::Independent::handles(s.effect))
             .fold(0, |bits, s| bits | s.effect.registers());
         for step in steps {
-            if let RegisterEffect::Arithmetic(Alu::And, w, r, v) = step.effect
+            if let Op::Arithmetic(Alu::And, w, r, v) = step.effect
                 && used & (1 << r.index) != 0
                 && let Some(c) = Form::read(v, &s.forms).constant()
             {
@@ -108,18 +112,18 @@ impl Symbols {
         if super::Independent::handles(step.effect) {
             // Its entire coordinate is restored by its own transfer.
             // No symbolic operand may read this value or the flags it sets.
-            if let RegisterEffect::Arithmetic(_, _, dst, _) = step.effect {
+            if let Op::Arithmetic(_, _, dst, _) = step.effect {
                 self.narrow &= !(1 << dst.index);
             }
             return Some(());
         }
-        let mut read = |w: Width, src: RegisterValue| {
-            if let RegisterValue::Register(r) = src {
+        let mut read = |w: Width, src: Value| {
+            if let Value::Register(r) = src {
                 self.read |= 1 << r.index;
             }
             let f = Form::read(src, &self.forms);
             if w == Width::Qword
-                && let RegisterValue::Register(r) = src
+                && let Value::Register(r) = src
                 && self.narrow & (1 << r.index) != 0
             {
                 let overflow = OrderTest { bias: 0, reverse: false, want_less: true };
@@ -129,10 +133,10 @@ impl Symbols {
             f
         };
         let (w, dst, result) = match step.effect {
-            RegisterEffect::Nop | RegisterEffect::Jump(_) => return Some(()),
-            RegisterEffect::Carry(_) => return None,
-            RegisterEffect::Address(w, dst, a) => {
-                let reg = |index| RegisterValue::Register(Register { index, high: false });
+            Op::Nop | Op::Jump(_) => return Some(()),
+            Op::Carry(_) => return None,
+            Op::Address(w, dst, a) => {
+                let reg = |index| Value::Register(Register { index, high: false });
                 let mut result = Form::single(ONE, a.displacement as i64 as u64);
                 if a.rip {
                     result.add(ONE, step.end());
@@ -144,13 +148,19 @@ impl Symbols {
                 }
                 (w, dst, result)
             }
-            RegisterEffect::Move(w, dst, src) => (w, dst, read(w, src)),
-            RegisterEffect::Product(w, dst, a, b) => (w, dst, read(w, a).multiply(&read(w, b))?),
-            RegisterEffect::Arithmetic(op, w, dst, src) => {
-                let mut lhs = read(w, RegisterValue::Register(dst));
+            Op::Exchange(w, a, b) => {
+                let (x, y) = (read(w, Value::Register(a)), read(w, Value::Register(b)));
+                self.forms[usize::from(b.index)] = x;
+                self.width(b, w);
+                (w, a, y)
+            }
+            Op::Move(w, dst, src) => (w, dst, read(w, src)),
+            Op::Product(w, dst, a, b) => (w, dst, read(w, a).multiply(&read(w, b))?),
+            Op::Arithmetic(op, w, dst, src) => {
+                let mut lhs = read(w, Value::Register(dst));
                 let mut rhs = read(w, src);
                 let prior = step.count - 1;
-                let same = matches!(src, RegisterValue::Register(r) if r == dst);
+                let same = matches!(src, Value::Register(r) if r == dst);
                 if prior != 0 {
                     match (op, same) {
                         (Alu::Compare | Alu::Test | Alu::And | Alu::Or, _) => {}
@@ -209,7 +219,8 @@ impl Symbols {
                 }
                 (w, dst, lhs)
             }
-            RegisterEffect::Branch { .. } => return Some(()),
+            Op::Branch { .. } => return Some(()),
+            Op::Extend { .. } | Op::Shift(..) | Op::ByteSwap(..) => return None,
         };
         if result.0.len() > forms::CAPACITY {
             return None;
@@ -222,11 +233,11 @@ impl Symbols {
     // Restrict a lossy coordinate to ring operations on itself and
     // comparisons with an invariant. Any escaping high bit rejects the lap.
     fn project(&mut self, step: &Step) -> Option<()> {
-        let RegisterEffect::Arithmetic(op, w, dst, src) = step.effect else { return None };
+        let Op::Arithmetic(op, w, dst, src) = step.effect else { return None };
         let reverse = self.projected & (1 << dst.index) == 0;
         let (reg, other) = if reverse {
-            let RegisterValue::Register(r) = src else { return None };
-            (r, RegisterValue::Register(dst))
+            let Value::Register(r) = src else { return None };
+            (r, Value::Register(dst))
         } else {
             (dst, src)
         };
@@ -235,7 +246,7 @@ impl Symbols {
         if mask >= w.mask() {
             return None;
         }
-        if let RegisterValue::Register(r) = other {
+        if let Value::Register(r) = other {
             if self.written & (1 << r.index) != 0 {
                 return None;
             }

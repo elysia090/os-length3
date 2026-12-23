@@ -4,6 +4,7 @@ pub mod arch;
 mod cache;
 pub mod exec;
 pub mod host;
+pub(crate) mod ir;
 pub mod jit;
 pub mod mem;
 pub(crate) mod solver;

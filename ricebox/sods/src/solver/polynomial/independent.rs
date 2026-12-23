@@ -1,7 +1,7 @@
 //! A coordinate disjoint from the guard and the other updates need not
 //! be polynomial. Close its own transfer under repetition. Never discard
 //! a dependency merely because the destination is absent from a guard.
-use super::{Alu, Cpu, Register, RegisterEffect as Effect, RegisterValue as Value, Step, Width};
+use super::{Alu, Cpu, Register, Op as Effect, Value, Step, Width};
 use crate::arch::x86::CF;
 
 /// An isolated bitwise prefix and a whole lap use the same affine bit map.

@@ -21,7 +21,7 @@ under [Gaps](#gaps).
 | 3 Unobservable disturbance | 3.1, 3.2 | `LinearBridge.observability_finite` | | exact, but a dead nonlinear register blocks the cut (G1) |
 | | 3.3–3.6 | `unipotent_admitted` | `nonzero_leaks_first_at_the_last_recurrence_word` (3.5) | |
 | 4 Transient, period, degree | 4.1, 4.3 | `horizon_exact` | `transient_hits_inside_at_and_after_the_boundary`, `every_period_and_every_short_horizon_match_the_oracle` | |
-| | 4.2, 4.4 | | `a_period_three_rotation_with_drift_skips_the_whole_budget` | LCG, reversal, `x = 3x` solved; a rotation spelled with `xchg` is linear (G2) |
+| | 4.2, 4.4 | | `a_period_three_rotation_with_drift_skips_the_whole_budget` | LCG, reversal, `x = 3x` and an `xchg` rotation solved |
 | | 4.5–4.7 | `loss_le`, `vanishing_prefix` | `nonzero_only_needs_the_recurrence_prefix`, `an_ungated_period_falls_back_to_direct_reads` | |
 | 5 2-adic roots | 5.1–5.9 | `first_root`, `height_bound`, `Compact.leaves_bound` | `test/unit/solver/coset.rs`: every family against evaluation; cosets plus splits below 2d | |
 | 6 Compound guards | 6.1–6.6 | `CosetDiff.insertCoset_partition`, `collapse_length_le` | no partition in Rust: atoms combine by first exit | |
@@ -38,9 +38,9 @@ under [Gaps](#gaps).
 
 - **G1** A register that is dead after the exit still has to close under
   the transition. Liveness at the exit block would admit 3.1, 3.2 and 8.2①.
-- **G2** The loop solver has its own reading of each instruction, and it
-  lacks some, such as `xchg`. One `ir` semantics shared by every tier
-  removes this class.
+- **G2** (closed) The loop solver read instructions on its own and
+  lacked `xchg`. Interpreter and solver now share `ir::Op`; the Wasm
+  emitter still reads decoded instructions.
 - **G3** A lap with a rare arm, such as an output every 2^k laps, is not
   cut between events. The arm's guard is a coset, so the cost should be
   E · polylog(N), not N.

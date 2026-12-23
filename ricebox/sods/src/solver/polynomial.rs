@@ -4,9 +4,10 @@ use super::{
     observation::{Event, Grant, Window},
 };
 use crate::{
+    ir::{Op, Value, writes_destination},
     arch::x86::{
         Cpu, FlagTest, ZF,
-        effect::{RegisterEffect, RegisterValue, writes_destination},
+
     },
     support::inline_storage::InlineBuf,
     exec::rules::EntryDecode,
@@ -144,7 +145,7 @@ impl Polynomial {
                 break;
             }
             let edge = match effect {
-                RegisterEffect::Branch { cc: Some(_), .. } => {
+                Op::Branch { cc: Some(_), .. } => {
                     let dest = steps.last()?.destination()?;
                     let Inside(j) = op.taken else { return None };
                     if dest < pc || dest > branch.pc || plan.operations.get(j as usize)?.pc != dest {
@@ -152,7 +153,7 @@ impl Polynomial {
                     }
                     op.fallthrough
                 }
-                RegisterEffect::Branch { .. } | RegisterEffect::Jump(_) => return None,
+                Op::Branch { .. } | Op::Jump(_) => return None,
                 _ => op.taken,
             };
             let Inside(j) = edge else { return None };
@@ -191,9 +192,9 @@ impl Polynomial {
                 step.live = end - step.ordinal;
             }
             match step.effect {
-                RegisterEffect::Branch { .. }
-                | RegisterEffect::Jump(_)
-                | RegisterEffect::Arithmetic(Alu::Adc | Alu::Sbb, ..) => kill = None,
+                Op::Branch { .. }
+                | Op::Jump(_)
+                | Op::Arithmetic(Alu::Adc | Alu::Sbb, ..) => kill = None,
                 e if e.written_arithmetic_flags() == crate::arch::x86::ARITHMETIC => kill = Some(step.ordinal + 1),
                 _ => {}
             }
@@ -279,17 +280,17 @@ impl Model {
             symbols.apply(step, &mut claims)?;
             outputs.record(i, step, &symbols, state);
             straight &= claims.is_empty()
-                && !matches!(step.effect, RegisterEffect::Branch { .. } | RegisterEffect::Jump(_));
+                && !matches!(step.effect, Op::Branch { .. } | Op::Jump(_));
             if straight && symbols.killed_flags == crate::arch::x86::ARITHMETIC {
                 flags_after = flags_after.min(step.ordinal + 1);
             }
-            if let RegisterEffect::Jump(r) = step.effect {
+            if let Op::Jump(r) = step.effect {
                 if step.ordinal != length - 1 || symbols.written & (1 << r.index) != 0 {
                     return None;
                 }
                 // The live indirect target is checked before each grant
                 // and before executing this instruction.
-            } else if let RegisterEffect::Branch { cc, displacement } = step.effect {
+            } else if let Op::Branch { cc, displacement } = step.effect {
                 let target = Cpu::branch_destination(step.end(), displacement);
                 if target == step.end() && step.ordinal != length - 1 {
                     continue;
@@ -427,12 +428,12 @@ pub(crate) struct Step {
     pub count: u32,
     pub pc: u64,
     pub length: u8,
-    effect: RegisterEffect,
+    effect: Op,
     live: u32,
 }
 impl Step {
     fn destination(&self) -> Option<u64> {
-        let RegisterEffect::Branch { displacement, .. } = self.effect else { return None };
+        let Op::Branch { displacement, .. } = self.effect else { return None };
         Some(Cpu::branch_destination(self.end(), displacement))
     }
     pub(super) fn decode(w: &EntryDecode, ordinal: u32, count: u32) -> Option<Self> {
@@ -457,7 +458,7 @@ impl Step {
         if n == 1
             && self.live != 0
             && budget >= self.live
-            && let RegisterEffect::Arithmetic(op, w, dst, src) = self.effect
+            && let Op::Arithmetic(op, w, dst, src) = self.effect
         {
             if writes_destination(op) {
                 let a = cpu.read(dst, w);
@@ -470,37 +471,38 @@ impl Step {
         }
     }
     pub(crate) fn indirect(&self) -> Option<Register> {
-        if let RegisterEffect::Jump(r) = self.effect { Some(r) } else { None }
+        if let Op::Jump(r) = self.effect { Some(r) } else { None }
     }
 }
 
 fn low_word(r: Register) -> bool {
     !r.high && r.index < 16
 }
-fn plain(value: RegisterValue) -> bool {
+fn plain(value: Value) -> bool {
     match value {
-        RegisterValue::Register(r) => low_word(r),
-        RegisterValue::Immediate(_) => true,
+        Value::Register(r) => low_word(r),
+        Value::Immediate(_) => true,
     }
 }
 
-pub(crate) fn normalize(instruction: Instruction) -> Option<RegisterEffect> {
-    let effect = RegisterEffect::from_decoded(instruction)?;
+pub(crate) fn normalize(instruction: Instruction) -> Option<Op> {
+    let effect = Op::lower(instruction)?;
     let modeled = match effect {
-        RegisterEffect::Nop => true,
-        RegisterEffect::Jump(r) => low_word(r),
-        RegisterEffect::Address(Width::Qword | Width::Dword, dst, a) => {
+        Op::Nop => true,
+        Op::Jump(r) => low_word(r),
+        Op::Address(Width::Qword | Width::Dword, dst, a) => {
             low_word(dst)
                 && !a.narrow
                 && a.base.is_none_or(|r| r < 16)
                 && a.index.is_none_or(|r| r < 16)
                 && a.scale <= 3
         }
-        RegisterEffect::Move(Width::Qword | Width::Dword, dst, src) => low_word(dst) && plain(src),
-        RegisterEffect::Arithmetic(_, Width::Qword | Width::Dword, dst, src) => low_word(dst) && plain(src),
-        RegisterEffect::Product(Width::Qword | Width::Dword, dst, a, b) => low_word(dst) && plain(a) && plain(b),
-        RegisterEffect::Branch { cc: None, .. } => true,
-        RegisterEffect::Branch { cc: Some(cc), .. } => {
+        Op::Move(Width::Qword | Width::Dword, dst, src) => low_word(dst) && plain(src),
+        Op::Arithmetic(_, Width::Qword | Width::Dword, dst, src) => low_word(dst) && plain(src),
+        Op::Product(Width::Qword | Width::Dword, dst, a, b) => low_word(dst) && plain(a) && plain(b),
+        Op::Exchange(Width::Qword | Width::Dword, a, b) => low_word(a) && low_word(b),
+        Op::Branch { cc: None, .. } => true,
+        Op::Branch { cc: Some(cc), .. } => {
             let flags = FlagTest::for_condition(cc);
             cc < 16
                 && (matches!(flags, FlagTest::Zero | FlagTest::Sign)

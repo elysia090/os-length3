@@ -7,7 +7,7 @@ use crate::arch::x86::decode::{BitOp, Shift};
 /// word. For 64 bits a wrapped result cannot divide back to the original
 /// operand. Exclude both trapping divisors before using Wasm div_s.
 pub(super) fn multiply(b: &mut Bytes, w: Width, r: Register, lhs: Operand, rhs: Operand, live: u64) {
-    use crate::arch::x86::effect::PRODUCT_FLAGS;
+    use crate::ir::PRODUCT_FLAGS;
     if live & PRODUCT_FLAGS == 0 {
         b.value(lhs, w);
         b.value(rhs, w);

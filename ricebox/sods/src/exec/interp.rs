@@ -3,7 +3,7 @@ use crate::{
     mem::index::SpanIndex,
     arch::x86::{Cpu, packed},
     mem::Memory,
-    arch::x86::effect::{RegisterEffect, RegisterValue, writes_destination},
+    ir::writes_destination,
     exec::{Engine, Environment, Io, Stop},
     arch::x86::decode::{Address, Alu, BitOp, Instruction, Mmx, Operand, Register, StringOp, Width},
 };
@@ -902,13 +902,10 @@ impl Core<'_> {
                 }
                 self.cpu.flags = flags;
             }
-            Instruction::Exchange(w, Operand::Register(dst), Operand::Register(src))
-            | Instruction::ExchangeAdd(w, Operand::Register(dst), src) => {
+            Instruction::ExchangeAdd(w, Operand::Register(dst), src) => {
                 let old = self.cpu.read(dst, w);
                 let from = self.cpu.read(src, w);
-                let result = if matches!(instruction, Instruction::ExchangeAdd(..)) {
-                    self.cpu.arithmetic(Alu::Add, w, old, from)
-                } else { from };
+                let result = self.cpu.arithmetic(Alu::Add, w, old, from);
                 // When both operands alias, the destination wins.
                 self.cpu.write(src, w, old);
                 self.cpu.write(dst, w, result);
@@ -949,13 +946,9 @@ impl Core<'_> {
                 self.write(dst, Width::Byte, next, u64::from(self.cpu.condition(cc)))?
             }
             Instruction::Multiply(w, r, a, b) => {
-                if let (Some(a), Some(b)) = (RegisterValue::register_or_immediate(a), RegisterValue::register_or_immediate(b)) {
-                    RegisterEffect::Product(w, r, a, b).apply(self.cpu, next);
-                } else {
-                    let a = self.read(a, w, next)?;
-                    let b = self.read(b, w, next)?;
-                    self.cpu.write_signed_product(r, w, a, b);
-                }
+                let a = self.read(a, w, next)?;
+                let b = self.read(b, w, next)?;
+                self.cpu.write_signed_product(r, w, a, b);
             }
             Instruction::WideMultiply(signed, w, src) => {
                 let b = self.read(src, w, next)?;

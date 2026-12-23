@@ -3,7 +3,8 @@
 //! serializing the same records and compiling one Wasm body per operation.
 
 use crate::{
-    arch::x86::{Cpu, effect::RegisterEffect},
+    arch::x86::Cpu,
+    ir::Op,
     cache::preparation_records::RuleRecord,
     mem::{EXECUTE, Memory},
     jit::region::{Exit, ExitKind, Operation, Target},
@@ -13,12 +14,12 @@ use crate::{
 
 // Only effects with no change of control and an exact repetition law
 // can be grouped on this straight-line prefix.
-fn lower(ins: Instruction) -> Option<RegisterEffect> {
-    let effect = RegisterEffect::from_decoded(ins)?;
+fn lower(ins: Instruction) -> Option<Op> {
+    let effect = Op::lower(ins)?;
     match effect {
-        RegisterEffect::Address(_, _, Address { rip: true, base: None, index: None, narrow: false, .. })
-        | RegisterEffect::Nop | RegisterEffect::Carry(_)
-        | RegisterEffect::Arithmetic(..) | RegisterEffect::Move(..) => Some(effect),
+        Op::Address(_, _, Address { rip: true, base: None, index: None, narrow: false, .. })
+        | Op::Nop | Op::Carry(_)
+        | Op::Arithmetic(..) | Op::Move(..) => Some(effect),
         _ => None,
     }
 }
@@ -29,7 +30,7 @@ struct Run {
     at: u16,
     width: u8,
     count: u16,
-    op: Option<RegisterEffect>,
+    op: Option<Op>,
 }
 
 /// The first two instructions already match. Grow a completely verified

@@ -502,7 +502,7 @@ impl Bytes {
             self.load_word(w);
             match ins {
                 Instruction::Alu(op, _, dst, _) =>
-                    arithmetic(self, op, w, dst, src, crate::arch::x86::effect::arithmetic_flags_written(op)),
+                    arithmetic(self, op, w, dst, src, crate::ir::arithmetic_flags_written(op)),
                 Instruction::BitTest(op, _, dst, _) => bits::test(self, op, w, dst, src),
                 Instruction::Shift(op, _, dst, _) => bits::shift(self, op, w, dst, src, None, ARITHMETIC),
                 _ => unreachable!(),

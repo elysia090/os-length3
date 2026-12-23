@@ -41,7 +41,7 @@ pub(super) fn arithmetic(b: &mut Bytes, op: Alu, w: Width, dst: Operand, src: Op
     alu_result(b, op, w, dst, src, true);
     b.set(RESULT);
     publish_arithmetic(b, op, w, live);
-    if let Operand::Register(r) = dst && crate::arch::x86::effect::writes_destination(op) {
+    if let Operand::Register(r) = dst && crate::ir::writes_destination(op) {
         b.local(RESULT);
         b.write_lane(r, w);
     }
@@ -274,7 +274,7 @@ pub(crate) fn word_store(i: Instruction) -> Option<(Width, Address, Operand)> {
         VectorLow(false, 0..=15, Mem(a)) => (Width::Qword, a, Imm(0)),
         VectorScalar(false, w @ (Width::Dword | Width::Qword), 0..=15, Mem(a)) => (w, a, Imm(0)),
         BitTest(op, w, Mem(a), src @ (Reg(_) | Imm(_))) if op != BitOp::Test => (w, a, src),
-        Alu(op, w, Mem(a), src @ (Reg(_) | Imm(_))) if crate::arch::x86::effect::writes_destination(op) =>
+        Alu(op, w, Mem(a), src @ (Reg(_) | Imm(_))) if crate::ir::writes_destination(op) =>
             (w, a, src),
         Push(w @ Width::Qword, src @ (Reg(_) | Imm(_))) => (w, stack_address(-8), src),
         PushFlags(w @ Width::Qword) => (w, stack_address(-8), Imm(0)),
@@ -1203,7 +1203,7 @@ pub(super) fn guarded_operand(
 /// Undo one operation of a paid path. A possible fault or transfer
 /// exposes the complete input state before that instruction.
 pub(super) fn flags_before(ins: Instruction, live: u64) -> u64 {
-    use crate::arch::x86::effect::{arithmetic_flags_written, PRODUCT_FLAGS};
+    use crate::ir::{arithmetic_flags_written, PRODUCT_FLAGS};
     if memory_operand(ins).is_some() || owner_effect(ins).is_some() {
         return ARITHMETIC;
     }
@@ -1250,7 +1250,7 @@ impl BranchFlags {
         let Instruction::Branch(cc, _) = tail.rule.instruction else { return None };
         let ins = plan.operations[producer].rule.instruction;
         let Instruction::Alu(op, width, ..) = ins else { return None };
-        let written = crate::arch::x86::effect::arithmetic_flags_written(op);
+        let written = crate::ir::arithmetic_flags_written(op);
         if written == 0 || owner_effect(ins).is_some() { return None; }
         if !Self::supports(op, cc) { return None; }
         let pos = labels.rank[branch] as usize;
@@ -1385,10 +1385,10 @@ pub(super) fn emit_value(b: &mut Bytes, o: &crate::jit::region::Operation, entry
             b.write(r, w);
         }
         Instruction::Alu(op, w, dst, src) => {
-            let flags = live & crate::arch::x86::effect::arithmetic_flags_written(op);
+            let flags = live & crate::ir::arithmetic_flags_written(op);
             if flags != 0 {
                 arithmetic(b, op, w, dst, src, flags);
-            } else if let Operand::Register(dst) = dst && crate::arch::x86::effect::writes_destination(op) {
+            } else if let Operand::Register(dst) = dst && crate::ir::writes_destination(op) {
                 alu_result(b, op, w, Operand::Register(dst), src, false);
                 b.write_lane(dst, w);
             }

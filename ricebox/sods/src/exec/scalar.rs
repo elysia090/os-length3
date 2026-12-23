@@ -3,7 +3,7 @@
 //! is a slice iterator, including when execution starts with a single rule.
 use super::{Engine, EntryProofState, Io, NodeId, Stop};
 use crate::{
-    arch::x86::{effect::RegisterEffect, step::{Family, Step}},
+    arch::x86::step::{Family, Step},
     jit::region::Stamp,
     exec::rules::Rule,
 };
@@ -103,7 +103,7 @@ impl Engine {
                         Ok(dest) => debug_assert_eq!(dest, next),
                     }
                 }
-                action => action.apply_register(&mut self.cpu),
+                action => action.apply_register(&mut self.cpu, row.next()),
             }
         }
         let row = steps.last().unwrap();
@@ -126,32 +126,14 @@ impl Step {
             }
             Step::Decoded(Family::Boundary, _) => return None,
             Step::Decoded(family, ref decoded) => core.apply_decoded(family, decoded, next).map(|pc| (pc, false)),
-            _ => { self.apply_register(core.cpu); Ok((next, false)) }
+            Step::Register(_) => { self.apply_register(core.cpu, next); Ok((next, false)) }
         })
     }
 
     #[inline(always)]
-    pub(crate) fn apply_register(self, cpu: &mut crate::arch::x86::Cpu) {
-        match self {
-            Step::Nop => {}
-            Step::Carry(on) => {
-                RegisterEffect::Carry(on).apply(cpu, 0);
-            }
-            Step::ByteSwap(w, r) => {
-                let bytes = cpu.read(r, w).swap_bytes();
-                cpu.write(r, w, bytes >> (64 - w.bits()));
-            }
-            Step::Move(w, dst, v) => {
-                RegisterEffect::Move(w, dst, v).apply(cpu, 0);
-            }
-            Step::Arithmetic(op, w, dst, v) => {
-                RegisterEffect::Arithmetic(op, w, dst, v).apply(cpu, 0);
-            }
-            Step::Address(w, dst, a, next) => {
-                RegisterEffect::Address(w, dst, a).apply(cpu, next);
-            }
-            _ => unreachable!(),
-        }
+    pub(crate) fn apply_register(self, cpu: &mut crate::arch::x86::Cpu, next: u64) {
+        let Step::Register(op) = self else { unreachable!() };
+        op.apply(cpu, next);
     }
 }
 

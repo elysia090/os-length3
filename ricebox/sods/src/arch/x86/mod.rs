@@ -1,11 +1,11 @@
 //! Architectural state and defined integer flags, independent of execution tier.
 use crate::arch::x86::decode::{Alu, Register, Shift, Width};
-mod carry;
+pub(crate) mod carry;
 pub mod decode;
 pub(crate) mod fetch;
 pub(crate) mod step;
 pub(crate) mod packed;
-pub(crate) mod effect;
+pub(crate) mod lower;
 // Scalar floating-point helpers apply the guest MXCSR rounding rules.
 pub(crate) mod scalar;
 
@@ -160,7 +160,7 @@ impl Cpu {
             }
             Alu::Not => unreachable!(),
         };
-        let written = effect::arithmetic_flags_written(op);
+        let written = crate::ir::arithmetic_flags_written(op);
         let flags = (u64::from(cf) * CF)
             | (u64::from(of) * OF)
             | (u64::from(af) * AF)
@@ -182,8 +182,8 @@ impl Cpu {
         let low = product as u64;
         let high = (product >> bits) as u64 & w.mask();
         let overflow = if signed { product as i128 != sign(low) } else { high != 0 };
-        let flags = (incoming & !effect::PRODUCT_FLAGS)
-            | if overflow { effect::PRODUCT_FLAGS } else { 0 };
+        let flags = (incoming & !crate::ir::PRODUCT_FLAGS)
+            | if overflow { crate::ir::PRODUCT_FLAGS } else { 0 };
         (low, high, flags)
     }
 
