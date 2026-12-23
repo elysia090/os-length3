@@ -3,7 +3,7 @@
 //! continues while condition cc holds. Equality is a dyadic coset, an
 //! unsigned order is a floor sum. No lap is scanned, and wrapping words
 //! get the same exact answer as monotone ones.
-use super::{coset, order_clock};
+use super::order_clock;
 
 /// The least k < count whose comparison fails cc, or None if every
 /// lap in the window continues. Conditions other than the unsigned and
@@ -23,9 +23,27 @@ pub(crate) fn first_exit(cc: u8, lhs: [u64; 2], rhs: [u64; 2], width: u32, count
         // JE leaves at the first difference: an affine word is zero
         // everywhere iff its value and slope are both zero.
         4 => if diff[0] != 0 { Some(0) } else { (diff[1] != 0 && count > 1).then_some(1) },
-        5 => coset::first_root(&diff, width, 0, count - 1),
+        5 => affine_root(diff, width).filter(|&k| k < count),
         _ => None,
     }
+}
+
+/// The least k with d0 + k*d1 = 0 modulo 2^w. A linear word has one coset
+/// of roots, so this is the coset engine's answer in closed form.
+fn affine_root([d0, d1]: [u64; 2], width: u32) -> Option<u64> {
+    if d0 == 0 {
+        return Some(0);
+    }
+    let v = d1.trailing_zeros();
+    if v >= width || d0.trailing_zeros() < v {
+        return None;
+    }
+    let (odd, mut inverse) = (d1 >> v, d1 >> v);
+    for _ in 0..6 {
+        inverse = inverse.wrapping_mul(2u64.wrapping_sub(odd.wrapping_mul(inverse)));
+    }
+    let k = (d0.wrapping_neg() >> v).wrapping_mul(inverse);
+    Some(if width - v >= 64 { k } else { k & ((1u64 << (width - v)) - 1) })
 }
 
 /// Laps a DEC/JNZ latch runs from a counter of `count` before its DEC,
@@ -77,6 +95,20 @@ mod tests {
     }
 
     #[test]
+    fn the_closed_form_root_agrees_with_the_coset_engine() {
+        for width in [8, 32, 64] {
+            for d0 in [0u64, 1, 2, 6, 0x80, 0xff, 1 << 31, u64::MAX] {
+                for d1 in [0u64, 1, 2, 3, 4, 12, 0x81, u64::MAX, 1 << 40] {
+                    let m = u64::MAX >> (64 - width);
+                    let (a, b) = (d0 & m, d1 & m);
+                    assert_eq!(affine_root([a, b], width), super::super::coset::first_root(&[a, b], width, 0, u64::MAX),
+                        "{a:#x} {b:#x} w{width}");
+                }
+            }
+        }
+    }
+
+    #[test]
     fn countdowns_stop_at_zero_or_the_limit() {
         for (count, width, limit, laps) in [
             (1, 64, 9, 1), (5, 64, 9, 5), (12, 64, 9, 9), (0, 64, 9, 9),
@@ -96,3 +128,5 @@ mod tests {
         assert_eq!(first_exit(5, [1, 2], [0, 0], 64, u64::from(u32::MAX)), None);
     }
 }
+
+

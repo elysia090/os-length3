@@ -114,14 +114,20 @@ impl Update {
         (1..=64).contains(&delta.unsigned_abs()).then_some(Self { at, reg, width, delta, flags })
     }
 
-    // Lap j updates the register before comparing it, so the comparison of
-    // lap k + 1 sees start + (k + 1) * delta. Include the exiting lap.
-    fn limit(self, start: u64, bound: u64, cc: u8, reverse: bool, width: Width) -> Option<u64> {
-        let delta = self.delta as u64;
-        let varying = [start.wrapping_add(delta), delta];
-        let (lhs, rhs) = if reverse { ([bound, 0], varying) } else { (varying, [bound, 0]) };
-        let bits = (width.mask().count_ones()).max(8);
-        crate::solver::exit::first_exit(cc, lhs, rhs, bits, u64::from(u32::MAX)).map(|k| k + 1)
+    // Size one batch, not the exit: the real final comparison decides the
+    // branch. An approaching word can change a strict order only on reaching
+    // or crossing the threshold, so stop the batch at that lap. A larger
+    // exact count makes page-limited transfers refuse and is slower.
+    fn limit(self, start: u64, bound: u64, cc: u8, reverse: bool) -> Option<u64> {
+        let descending = self.delta < 0;
+        let step = self.delta.unsigned_abs();
+        let dist = if descending { start.checked_sub(bound)? } else { bound.checked_sub(start)? };
+        match cc {
+            5 if dist % step == 0 => Some(dist / step),
+            2 | 7 if (cc == 7) == (descending ^ reverse) => Some(dist.div_ceil(step)),
+            3 | 6 if (cc == 3) == (descending ^ reverse) => Some((dist / step).saturating_add(1)),
+            _ => None,
+        }
     }
 }
 
@@ -645,7 +651,7 @@ impl Repeat {
             Limit::Compare { width, varying, bound, reverse } => {
                 let bound = value(bound, width);
                 if let Some(u) = varying {
-                    let n = u.limit(cpu.read(u.reg, width), bound, self.cc, reverse, width)?;
+                    let n = u.limit(cpu.read(u.reg, width), bound, self.cc, reverse)?;
                     count = u64::from(count).min(n) as u32;
                 }
                 Flags::Compare { width, varying: varying.map(|u| u.reg), bound, reverse }
@@ -756,3 +762,4 @@ impl Stream<'_> {
         }
     }
 }
+
