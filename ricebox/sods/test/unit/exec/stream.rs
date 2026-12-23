@@ -250,3 +250,25 @@ fn agree_exit(code: &[u8], tail: usize, setup: impl Fn(&mut Engine)) {
     }
     assert!(reached, "no grant reached the exit");
 }
+
+#[test]
+fn an_xorshift_feedback_advances_as_one_bit_matrix() {
+    // h: mov %rax,%rdx; shl $13,%rdx; xor %rdx,%rax; mov %rax,%rdx; shr $7,%rdx;
+    //    xor %rdx,%rax; rol $9,%eax; dec %rcx; jnz h
+    let code = [0x48, 0x89, 0xc2, 0x48, 0xc1, 0xe2, 0x0d, 0x48, 0x31, 0xd0, 0x48, 0x89, 0xc2, 0x48, 0xc1, 0xea, 0x07,
+        0x48, 0x31, 0xd0, 0xc1, 0xc0, 0x09, 0x48, 0xff, 0xc9, 0x75, 0xe4];
+    agree(&code, |e| {
+        e.cpu.registers[0] = 88172645463325252;
+        e.cpu.registers[1] = 5000;
+    });
+}
+
+#[test]
+fn a_contracting_square_settles_into_its_cycle() {
+    // h: imul %rax,%rax; add $7,%rax; dec %rcx; jnz h
+    let code = [0x48, 0x0f, 0xaf, 0xc0, 0x48, 0x83, 0xc0, 0x07, 0x48, 0xff, 0xc9, 0x75, 0xf3];
+    agree(&code, |e| {
+        e.cpu.registers[0] = 3;
+        e.cpu.registers[1] = 100_000;
+    });
+}

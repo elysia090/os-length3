@@ -24,6 +24,8 @@ pub(super) struct Symbols {
     // A producer that preserves CF can certify signed comparisons only.
     last_order: Option<([Form; 2], bool)>,
     pub(super) killed_flags: u64,
+    // Registers of a GF(2) group, restored by their own transfer.
+    pub(super) isolated: u16,
 }
 impl Symbols {
     pub(super) fn new(steps: &[Step], state: &[u64; 16]) -> Self {
@@ -40,6 +42,7 @@ impl Symbols {
             zero_only: false,
             last_order: None,
             killed_flags: 0,
+            isolated: 0,
         };
         // Include values crossing the backedge. A full-width live input
         // that does not fit gets its first lap executed by the CPU.
@@ -100,6 +103,8 @@ impl Symbols {
         self.narrow = (self.narrow & !bit) | if width == Width::Dword { bit } else { 0 };
     }
     pub(super) fn apply(&mut self, step: &Step, claims: &mut Vec<(u32, ObservedForm)>) -> Option<()> {
+        // A GF(2) group has its own transfer; its flags are never read.
+        if step.effect.registers() & self.isolated != 0 { return Some(()); }
         let written = step.effect.written_arithmetic_flags();
         self.killed_flags |= written;
         if written & ZF != 0 {

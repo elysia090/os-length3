@@ -49,6 +49,8 @@ impl Sum {
 }
 
 enum Word {
+    Linear(Box<super::independent::Gf2>),
+    Replay(std::rc::Rc<Vec<Op>>),
     Polynomial(u64, Form),
     Projected(Sum),
     Isolated(Bits),
@@ -61,6 +63,11 @@ enum Word {
 pub(super) struct Outputs {
     words: [Vec<(u32, Word)>; 16],
     flags: [Vec<usize>; 3],
+    // The prefix map of a GF(2) group, advanced step by step.
+    pub(super) group: Option<super::independent::Gf2>,
+    // The steps of an eventually periodic group, replayed for a prefix.
+    pub(super) cyclic: Option<(u16, Vec<Op>)>,
+    replayed: usize,
 }
 
 impl Outputs {
@@ -72,6 +79,21 @@ impl Outputs {
         // status bits have the same producer as ZF in this vocabulary.
         for (writers, bit) in self.flags.iter_mut().zip([CF, OF, ZF]) {
             if mask & bit != 0 { writers.push(i); }
+        }
+        if let Some(g) = &mut self.group && step.effect.registers() & g.members.iter().fold(0u16, |m, &r| m | 1 << r) != 0 {
+            g.step(step.effect);
+            if let Move(_, r, _) | Shift(_, _, r, _) | Arithmetic(_, _, r, _) = step.effect {
+                self.words[r.index as usize].push((step.ordinal, Word::Linear(Box::new(g.clone()))));
+            }
+            return;
+        }
+        if let Some((members, steps)) = &self.cyclic && step.effect.registers() & members != 0 {
+            self.replayed += 1;
+            let prefix = std::rc::Rc::new(steps[..self.replayed].to_vec());
+            if let Address(_, r, _) | Move(_, r, _) | Product(_, r, ..) | Shift(_, _, r, _) | Arithmetic(_, _, r, _) = step.effect {
+                self.words[r.index as usize].push((step.ordinal, Word::Replay(prefix)));
+            }
+            return;
         }
         let (w, r) = match step.effect {
             Address(w,r,_) | Move(w,r,_) | Product(w,r,..) => (w, r),
@@ -120,6 +142,13 @@ impl Outputs {
                     Word::Polynomial(mask, form) => form.value(input) & mask,
                     Word::Projected(sum) => sum.value(input[i]),
                     Word::Isolated(map) => map.apply(input[i], 1),
+                    Word::Linear(g) => g.value(i, input),
+                    Word::Replay(steps) => {
+                        let mut cpu = Cpu::default();
+                        cpu.registers = *input;
+                        for &e in steps.iter() { e.apply(&mut cpu, 0); }
+                        cpu.registers[i]
+                    }
                 };
             }
         }

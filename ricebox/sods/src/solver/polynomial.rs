@@ -85,7 +85,9 @@ impl Lap {
                     .collect::<Vec<_>>();
                 &projected
             };
-            let symbols = Symbols::new(path, state);
+            let mut symbols = Symbols::new(path, state);
+            let linear = independent::Gf2::of(path).map_or(0, |g| g.members.iter().fold(0, |m, &r| m | 1 << r));
+            symbols.isolated = linear | independent::Cyclic::of(path, linear).map_or(0, |c| c.members);
             let inputs = path.iter().fold(0, |mask, s| mask | s.effect.registers()) & !symbols.written;
             let constants = (0..16).filter(|i| inputs & (1 << i) != 0)
                 .map(|i| (i, state[i])).collect();
@@ -315,8 +317,14 @@ impl Model {
     fn build(steps: &[Step], length: u32, state: &[u64; 16], mut symbols: Symbols, own: bool, dead: u16) -> Option<Self> {
         let head = steps.first()?.pc;
         let end = steps.last()?.end();
-        let independent = Independent::collect(steps, symbols.written, symbols.projected)?;
+        let group = independent::Gf2::of(steps).filter(|_| symbols.isolated != 0);
+        let linear = group.as_ref().map_or(0, |g| g.members.iter().fold(0, |m, &r| m | 1 << r));
+        let cyclic = independent::Cyclic::of(steps, linear).filter(|_| symbols.isolated != 0);
+        let replay = cyclic.as_ref().map(|c| (c.members, c.steps.clone()));
+        let independent = Independent::collect(steps, symbols.written, symbols.projected, group.clone(), cyclic)?;
         let mut outputs = Box::<paid_weights::Outputs>::default();
+        outputs.group = group;
+        outputs.cyclic = replay;
         let mut flags_after = u32::MAX;
         let mut straight = independent.is_empty();
         let mut claims = Vec::new();
@@ -438,6 +446,7 @@ impl Model {
             };
             if rank > 0 {
                 let k = rank - 1;
+                if !self.independent.iter().all(|p| p.ready(cpu, k as u32)) { return Ok((0, false, None)); }
                 cpu.registers = self.orbit.advance(&cpu.registers, x, k);
                 if k > 0 {
                     for part in &self.independent { part.advance(cpu, k as u32); }
@@ -462,6 +471,7 @@ impl Model {
         if paid == 0 || paid > u64::from(budget) {
             return Err(CutRefusal::Meaning);
         }
+        if !self.independent.iter().all(|p| p.ready(cpu, rank as u32)) { return Ok((0, false, None)); }
         cpu.registers = self.orbit.advance(&cpu.registers, x, rank);
         for part in &self.independent {
             part.advance(cpu, rank as u32);
@@ -584,6 +594,8 @@ pub(crate) fn normalize(instruction: Instruction) -> Option<Op> {
         Op::Arithmetic(_, Width::Qword | Width::Dword, dst, src) => low_word(dst) && plain(src),
         Op::Product(Width::Qword | Width::Dword, dst, a, b) => low_word(dst) && plain(a) && plain(b),
         Op::Exchange(Width::Qword | Width::Dword, a, b) => low_word(a) && low_word(b),
+        // Only a GF(2) group gives a shift meaning; Symbols refuses it alone.
+        Op::Shift(_, Width::Qword | Width::Dword, dst, _) => low_word(dst),
         Op::Branch { cc: None, .. } => true,
         Op::Branch { cc: Some(cc), .. } => {
             let flags = FlagTest::for_condition(cc);
