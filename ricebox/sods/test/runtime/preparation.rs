@@ -1,16 +1,16 @@
 use sods::{
-    memory::index::{ByteSource, RelImage, SpanIndex},
-    execution::loop_observation::HotLoops,
-    memory::{EXECUTE, Memory, READ, WRITE},
-    execution::instruction_rules::{DecodeError, RuleStore, Work},
-    execution::runtime::{Engine, Io, Stop},
+    mem::index::{ByteSource, RelImage, SpanIndex},
+    exec::profile::HotLoops,
+    mem::{EXECUTE, Memory, READ, WRITE},
+    exec::rules::{DecodeError, RuleStore, Work},
+    exec::{Engine, Io, Stop},
 };
 fn page(
     m: &mut Memory,
     index: &mut SpanIndex,
     address: u64,
     data: &[u8],
-) -> sods::memory::FrameHandle {
+) -> sods::mem::FrameHandle {
     let f = m.new_frame(data);
     m.map(address, f, READ | WRITE | EXECUTE, index).unwrap();
     f
@@ -209,7 +209,7 @@ fn self_modification_invalidates_before_next_run() {
     assert_eq!(e.invalidation_work().invalidated, 1);
 }
 
-fn engine_page(e: &mut Engine, address: u64, data: &[u8]) -> sods::memory::FrameHandle {
+fn engine_page(e: &mut Engine, address: u64, data: &[u8]) -> sods::mem::FrameHandle {
     let frame = e.new_frame(data);
     e.map(address, frame, READ | WRITE | EXECUTE).unwrap();
     frame

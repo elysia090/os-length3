@@ -1,22 +1,22 @@
 //! Owned program-image construction and the standalone raw Wasm process entry.
 use super::{CONTEXT, Transport};
 use crate::{
-    process::elf::Image,
-    process::{elf_source, launch_input::Program},
-    program::Builder,
-    execution::runtime::{Engine, Stop},
-    compiler::wasm::entry::{Binding, Object},
+    system::linux::elf::Image,
+    system::linux::{elf_source, launch_input::Program},
+    host::Builder,
+    exec::{Engine, Stop},
+    jit::entry::{Binding, Object},
 };
 use std::cell::{Cell, RefCell};
 
 thread_local! {
     static BUILDER: RefCell<Option<Builder>> = const { RefCell::new(None) };
-    static ORIGIN_BUFFER: RefCell<[u8; crate::program::origin::WINDOW as usize]> = const { RefCell::new([0; crate::program::origin::WINDOW as usize]) };
+    static ORIGIN_BUFFER: RefCell<[u8; crate::host::origin::WINDOW as usize]> = const { RefCell::new([0; crate::host::origin::WINDOW as usize]) };
     static ENTRY: RefCell<Vec<u8>> = const { RefCell::new(Vec::new()) };
     static ENTRY_WORK: Cell<[u32;7]> = const { Cell::new([0;7]) };
     static OUTPUT: RefCell<Vec<u8>> = const { RefCell::new(Vec::new()) };
     static STRINGS: RefCell<Vec<u8>> = RefCell::new(vec![0]);
-    static ADDRESSES: RefCell<crate::memory::AddressView> = RefCell::new(Default::default());
+    static ADDRESSES: RefCell<crate::mem::AddressView> = RefCell::new(Default::default());
     static ADDRESS_HOOK: std::cell::Cell<Option<u32>> = const { std::cell::Cell::new(None) };
     static PAUSED: Cell<Option<Flight>> = const { Cell::new(None) };
     static SERVICE_HOOK: Cell<Option<(u64, u32)>> = const { Cell::new(None) };
@@ -139,7 +139,7 @@ pub extern "C" fn sods_compiler() -> u32 {
 /// not arbitrary compiler build identities. The tag alone never authorizes it.
 #[unsafe(no_mangle)]
 pub extern "C" fn sods_program_contract() -> u32 {
-    crate::program::origin::CONTRACT
+    crate::host::origin::CONTRACT
 }
 /// Version of the owner-local complement-carry operation. It has no shared
 /// rule or receipt tag. A cooperating Image checks this before reading a root.

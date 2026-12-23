@@ -69,12 +69,12 @@ interactive /init witness.
 
 ## What the run exercises
 
-The kernel and ordinary processes share [the scalar executor](../../src/execution/interpreter.rs).
+The kernel and ordinary processes share [the scalar executor](../../src/exec/interp.rs).
 Segment checks read a selector with the caller's privileges and consult
 the GDT as supervisor. VERR and VERW only publish ZF after a successful
 operand access. The guest CPU advertises the x86-64 baseline including
 MMX. Packed addition, unsigned byte minimum and maximum use the same
-[integer lanes](../../src/cpu/packed.rs) for MMX and XMM.
+[integer lanes](../../src/arch/x86/packed.rs) for MMX and XMM.
 The [instruction index](../../src/ownership.md#instruction-fetch) grows
 on demand as the kernel decompresses the archive and crosses address
 windows during exec and system calls.
@@ -150,7 +150,7 @@ procfs setup. A fresh nonce identifies complete output lines reporting
 stopped after the status. Echoed commands cannot pass these checks.
 
 The manifest, authentication and serial checks derive from the repository's
-[earlier fixture at 19704dfd](https://github.com/elysia090/os-length3/tree/19704dfdc19f414476c1a7536b19df43d053082b/ricebox/sods/test/machine/debian).
+[earlier fixture at 19704dfd](https://github.com/elysia090/os-length3/tree/19704dfdc19f414476c1a7536b19df43d053082b/ricebox/sods/test/system/pc/debian).
 The current reference uses QEMU TCG. It does not require KVM.
 
 ## Direct boot
@@ -186,7 +186,7 @@ make check-debian-direct DEBIAN_INPUTS="$work/boot" DEBIAN_SERIAL="$work/direct.
 
 [Preparation](prepare.py) converts the authenticated cpio archive to an
 uncompressed EROFS image once. The host creates no guest device nodes.
-The [loader](../../src/machine/boot.rs) maps static ELF64 PT_LOAD segments
+The [loader](../../src/system/pc/boot.rs) maps static ELF64 PT_LOAD segments
 at increasing physical addresses, leaves BSS zero, sets up identity paging
 and enters startup_64 with RSI pointing to boot_params. A fresh 32-byte
 SETUP_RNG_SEED is supplied by the probe. Linux maps the separate 71,737,344

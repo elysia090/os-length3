@@ -1,12 +1,12 @@
-//! Shared x86 execution for local processes, delegated processes and guest kernels.
+//! x86-64 execution in WebAssembly. See ARCHITECTURE.md.
 #[cfg(target_arch = "wasm32")]
 mod abi;
-mod catalog;
-pub mod compiler;
-pub mod cpu;
-pub mod execution;
-pub mod machine;
-pub mod memory;
-pub mod process;
-pub mod program;
+pub mod arch;
+mod cache;
+pub mod exec;
+pub mod host;
+pub mod jit;
+pub mod mem;
+pub(crate) mod solver;
 mod support;
+pub mod system;

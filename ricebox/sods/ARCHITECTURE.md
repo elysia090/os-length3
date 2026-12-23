@@ -6,7 +6,7 @@ tiers and one mathematical core. Everything else is an adapter.
 ```
  host (TypeScript sdk) ── abi ── system (linux | pc) ── implements traits of ──┐
                                                                                │
- exec: Engine.run(grant) ──► interp ──► jit ──► loop                           │
+ exec: Engine.run(grant) ──► interp ──► jit ──► solver                         │
           │                    │         │        │                            │
           └──── ir (one semantics over three domains) ◄── arch/x86 (decode, lower)
           └──── mem (Mmu trait, soft TLB, physical frames, journal) ◄──────────┘
@@ -24,7 +24,7 @@ tiers and one mathematical core. Everything else is an adapter.
 3. `exec` spends a grant of work units. Each step selects the fastest
    valid tier at the current PC: a solved loop, a compiled block or the
    interpreter. It stops at the first device deadline, fault or effect.
-4. `loop` implements [`proof/Execution.lean`](proof/Execution.lean).
+4. `solver` implements [`proof/Execution.lean`](proof/Execution.lean).
    A loop is a transition on a state vector with guards. Guards become
    polynomials in the lap number, and their roots become dyadic cosets.
    The first exit is found without running laps, and the state jumps
@@ -37,7 +37,7 @@ tiers and one mathematical core. Everything else is an adapter.
 - `arch` depends on nothing. `ir` depends on `arch` types only.
 - `mem` defines `Mmu` and owns physical frames. It does not know x86
   paging. Paging is a `system::pc` implementation of `Mmu`.
-- `exec`, `jit` and `loop` depend on `ir`, `mem` and the `System`
+- `exec`, `jit` and `solver` depend on `ir`, `mem` and the `System`
   trait. They never name Linux, devices or Wasm exports.
 - `system` depends on the core traits. The core never depends on it.
 - `abi` is the only module that sees both `system` and Wasm exports.
@@ -82,7 +82,7 @@ src/
     module.rs                400  Wasm encoder: types, imports, tables, code
     link.rs                  300  function table, direct chaining, return stack in Wasm
     dispatch.rs              250  in-Wasm PC → function cache; no host call on a hit
-  loop/                            proof/Execution.lean as code
+  solver/                          proof/Execution.lean as code
     observe.rs               300  lap state vector and its transition
     linear.rs                350  A over Z/2^w: transient, period, degree; A^n by doubling
     guard.rs                 200  Newton rows g(A^s − I)^i → polynomial guards
@@ -110,8 +110,9 @@ src/
       devices.rs             450  PIC, PIT, RTC, CMOS, serial, ports
   abi/                             Wasm exports, thin
     exports.rs               400  sods_* functions and marshalling
-    host.rs                  150  imported callbacks
-    program.rs               300  native host program contract
+    imports.rs               150  imported callbacks
+  host/                            native runner of the compiled Wasm
+    program.rs               300  program contract checked from the native side
   sdk/                      1700  TypeScript host API
   build/                     350  compiler and package build
 ```
@@ -130,7 +131,7 @@ in its first doc comment.
 | Compilation is repeated | `exec/profile` promotes once per region. `cache` keys code by content, so a new process reuses it. |
 | Rollback invalidates everything | `mem/journal` undoes written pages only. Code is dropped only by a write watch on its own page. |
 | The interpreter decodes each instruction each time | `exec/interp` caches decoded blocks. Decoding happens once per block and epoch. |
-| Each loop shape needs its own recognizer | `loop` solves any loop whose observed state is linear with polynomial guards in O(log n). Memory effects are affine ranges. |
+| Each loop shape needs its own recognizer | `solver` solves any loop whose observed state is linear with polynomial guards in O(log n). Memory effects are affine ranges. |
 
 ## Correctness contract
 

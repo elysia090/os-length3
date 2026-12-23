@@ -94,17 +94,17 @@ Let \(Q_k\) be the monic degree-\(q\) factor selected by the two root multiplici
 3. Keep an inverse \(V\) from the previous round, valid to \(k_{\rm valid}\) bits under its quotient and modulus. Both are unchanged at that precision by the previous correction, so the seed remains valid after reduction by the current \(Q_k\). If \(\sigma>k_{\rm valid}\), update once to precision \(\sigma\) by \(V\gets V(2-\widetilde U_kV)\). The error is squared. The invariant \(k_{\rm valid}\le k\le2k_{\rm valid}\), initially \(k=k_{\rm valid}=1\), guarantees the required precision. A nonfinal round leaves \(V\) valid to \(\sigma=k\) for the next round. The final round omits the update entirely when \(\sigma\le k_{\rm valid}\).
 4. Set \(\Delta Q=(R_k/2^k)V\bmod (Q_k,2^\sigma)\) and \(Q_{k+\sigma}=Q_k+2^k\Delta Q\). This cancels the remainder modulo \(2^{k+\sigma}\), since \(2^{2k}\) vanishes at that precision. The leading coefficient stays monic. The quotient stays odd at every integer, so none of the integer roots change.
 
-The smaller inverse and correction operations each cost \(O(q^2)\). The round does not invert in the new quotient at the end, which would require another high-degree sweep or extra information about the full quotient. With \(q\le u\), fixed \(n\) and guard count, \(d=O(w)\), and precision \(O(w)\), the general factor lift costs \(O(w\log(w+1))\) wide-word operations. At geometrically increasing precisions it costs \(O(w\,\mathsf M(w))\) bit operations, provided \(\mathsf M(b)/b\) is nondecreasing and operands are restricted to the current precision. The completed round precisions have sum less than three times the final precision: the exact doublings before the last round sum to less than twice its starting precision, and the final precision is charged once. The fixed-degree root solve adds \(O(\log(w+1))\) wide-word operations; state reconstruction adds \(O(1+\log(N+1))\) wide-word operations where \(N\) is the number of skipped laps. [The coset engine](src/execution/loop_cut/polynomial/coset.rs) implements the fixed 64-bit case by parity splitting and Newton lifting.
+The smaller inverse and correction operations each cost \(O(q^2)\). The round does not invert in the new quotient at the end, which would require another high-degree sweep or extra information about the full quotient. With \(q\le u\), fixed \(n\) and guard count, \(d=O(w)\), and precision \(O(w)\), the general factor lift costs \(O(w\log(w+1))\) wide-word operations. At geometrically increasing precisions it costs \(O(w\,\mathsf M(w))\) bit operations, provided \(\mathsf M(b)/b\) is nondecreasing and operands are restricted to the current precision. The completed round precisions have sum less than three times the final precision: the exact doublings before the last round sum to less than twice its starting precision, and the final precision is charged once. The fixed-degree root solve adds \(O(\log(w+1))\) wide-word operations; state reconstruction adds \(O(1+\log(N+1))\) wide-word operations where \(N\) is the number of skipped laps. [The coset engine](src/solver/coset.rs) implements the fixed 64-bit case by parity splitting and Newton lifting.
 
 ### Fixed-width execution
 
-Every [checked register loop](src/execution/loop_cut/polynomial.rs) has one tape.
+Every [checked register loop](src/solver/polynomial.rs) has one tape.
 Each lap has a transition and its own list of observations. Exact repetitions share the
 decoder witness and PC map. A run may be cut at any instruction.
-[Verification](src/execution/loop_cut/cut.rs) compares each run to its encoding
+[Verification](src/solver/cut.rs) compares each run to its encoding
 and checks every executable source page before it grants authority.
 
-[Symbolic execution](src/execution/loop_cut/polynomial/symbols.rs) records each
+[Symbolic execution](src/solver/polynomial/symbols.rs) records each
 condition at its actual position within the lap. A register with no writes
 in the selected lap acts as a scalar. On each arrival the model checks those
 inputs and rebuilds its equations if they changed. Failed reconstruction
@@ -120,7 +120,7 @@ of arm rebinds every read-only parameter before any more skipping. In
 particular, the two subtractions in Euclid's algorithm use different
 invariant operands. The cost bound applies per silent interval.
 
-The [basis](src/execution/loop_cut/polynomial/forms.rs) starts with the registers
+The [basis](src/solver/polynomial/forms.rs) starts with the registers
 to restore and the monomials used by the observations. For each coordinate
 M, substitute the lap updates into M and add the missing monomials.
 At closure each substituted expression is a row of a matrix A. By induction
@@ -149,7 +149,7 @@ preserves equality and both orders against the original width-aligned
 constant. Sign-only guards on projected tapes are excluded. Every partial
 lap still executes the real flag producers.
 
-For a row g, [the orbit](src/execution/loop_cut/polynomial/orbit.rs) looks
+For a row g, [the orbit](src/solver/polynomial/orbit.rs) looks
 once, when the lap is admitted, for a transient t, a period s <= 8 and a
 degree d <= 32 with g A^t (A^s - I)^d = 0. Transients 0, 1, 64 and 64m
 are tried: the nilpotent part of A modulo 2 dies within m laps, and every
@@ -164,20 +164,20 @@ answer of the other guards. A scheduler hint never reads.
 Equality uses at most 32 Newton coefficients. Multiplying by d! gives an
 integer polynomial P in the power basis whose zeros modulo
 2^(64 + v2(d!)) (at most 90 bits) are exactly the funded zeros.
-[The coset engine](src/execution/loop_cut/polynomial/coset.rs) splits on
+[The coset engine](src/solver/coset.rs) splits on
 the parity of a root, lifts a simple root by Newton doubling and divides
 out the content after each substitution X -> a + 2X. Each leaf is a
 coset base + 2^bits Z, and the first funded rank is the least element at
 or after the window start. No rank is scanned.
-Affine order uses two coefficients per operand and [floor sums](src/execution/loop_cut/polynomial/order_clock.rs).
-A [proved join](src/execution/loop_cut/polynomial/paid_weights.rs) contributes a
+Affine order uses two coefficients per operand and [floor sums](src/solver/order_clock.rs).
+A [proved join](src/solver/polynomial/paid_weights.rs) contributes a
 cost correction and a commuting register displacement. Its price for n
 laps is L*n - gap*hits(n). With no such join the gap is zero. The same
 prefix selection and state reconstruction apply in both cases.
 
-The [same executor](src/execution/runtime/checked_cut.rs) handles the
+The [same executor](src/exec/checked_cut.rs) handles the
 ordinary and checked tapes. A grouped operation uses its last real operands
-to produce the flags. An [independent bit update](src/execution/loop_cut/polynomial/independent.rs)
+to produce the flags. An [independent bit update](src/solver/polynomial/independent.rs)
 has the form `(x & keep) XOR flip`. Overwritten bits stabilize in one step
 and toggled bits cancel in pairs. A carry chain can advance independently
 only when no other operation writes CF and its source is invariant or the
@@ -249,7 +249,7 @@ do not constitute a refinement proof of Rust or Wasm.
 ### Following observed control flow
 
 An instruction has a PC, a decoded rule and a handle to its executable
-dependencies. [Following an edge](src/compiler/region.rs) requires that
+dependencies. [Following an edge](src/jit/region.rs) requires that
 the actual next PC equals the target PC, the handle is still live and
 the target belongs to the current mapping epoch. Changing the decode mode discards
 all windows. Switching windows keeps observations of each address range
@@ -271,7 +271,7 @@ walk of \(N\) instructions can still require \(\Theta(N)\) steps.
 
 ### Materializing a generated prefix
 
-The [general emitter](src/compiler/wasm/mod.rs) keeps the original index
+The [general emitter](src/jit/mod.rs) keeps the original index
 of every operation. A label can change its placement, but the effect
 callback and any cursor still name that index. Every incoming branch,
 nonadjacent continuation or external entry starts a block. An internal
@@ -297,7 +297,7 @@ selectors. A suffix call uses an indexed lookup and the original binding.
 No plan is built for that suffix. This bound excludes overlapping plans
 with different entry requirements and re-emission after invalidation.
 
-The [observed walk](src/compiler/region.rs) stops at an already callable
+The [observed walk](src/jit/region.rs) stops at an already callable
 successor, including a block inside another plan. It records a handoff.
 If \(q\) fresh prefixes of lengths \(p_i\) reach one live, callable
 suffix of length \(s\), they need \(\sum_i p_i\) new operations and
@@ -315,7 +315,7 @@ and at most 15 source bytes per instruction, the walk still takes linear
 work in the reached subgraph plus the cost of permission probes.
 
 Within a device grant, induct on successful
-[transfers](src/compiler/wasm/frame.rs). Before each transfer, the CPU
+[transfers](src/jit/frame.rs). Before each transfer, the CPU
 holds the committed registers, flags and actual destination. The caller
 has paid exactly the prefix removed from the remaining grant. The next
 binding receives that remainder and the predecessor's last paid PC. If
@@ -324,7 +324,7 @@ paid edge. A fault, a failed read guard or an exhausted grant cannot
 initiate a transfer. Linked execution and protected starts keep their
 owner checks.
 
-The [owner](src/execution/compiled_code/mod.rs) lends its active and
+The [owner](src/exec/blocks/mod.rs) lends its active and
 parked windows for the duration of the call. A cached transfer requires
 the full PC and a ticket covering code publication and both executable
 epochs. A miss resolves the actual binding and checks its permissions.
@@ -450,7 +450,7 @@ observation. A non-forward edge can use the same reasoning only after
 checking that the next traversal is funded. Otherwise it publishes the
 flags needed by the short continuation.
 
-For a bound region, a [deferred status](src/compiler/wasm/deferred.rs)
+For a bound region, a [deferred status](src/jit/deferred.rs)
 consists of an operation class, width, both inputs and the result.
 An empty tag means that the ordinary live flag bits already suffice.
 Otherwise interpreting the tag with the existing arithmetic emitter
@@ -511,7 +511,7 @@ Two different starts in the same bytes can represent different rules.
 Write `h` for the receipt of a start. It keeps the exact offset, length
 and rule. Its lifetime key is a slot and generation. A uniform translation
 key contains the virtual page, physical frame and source generation.
-The [index](src/memory/index/mod.rs) interns the latter only for an
+The [index](src/mem/index/mod.rs) interns the latter only for an
 instruction contained in a single committed fetch. Crossing a page keeps
 the ordered runs of the instruction.
 
@@ -557,7 +557,7 @@ Guest effects and first-time decoding have their own costs.
 
 ### Preserving a device deadline
 
-The [dispatcher](src/execution/runtime/mod.rs) starts with caller credit
+The [dispatcher](src/exec/mod.rs) starts with caller credit
 `b` and an allowed interval `g`. Its floor `f = b - g` is the credit
 reserved beyond the deadline. After `k` paid operations the same interval
 has `(b - k) - f = g - k` units left. A new instruction fetch, call or
@@ -573,9 +573,9 @@ The dispatch hint grants no access to any operation or memory.
 
 Let `i` be the first authorized start, `g > 0` the remaining grant and
 `j` the last start of the verified fallthrough. The [scalar
-loop](src/execution/runtime/scalar.rs) takes the inclusive slice ending at
+loop](src/exec/scalar.rs) takes the inclusive slice ending at
 `b = min(j, i + g - 1, i + OBSERVED_LIMIT)`. Without a current proof it uses `b = i`. An
-unplaced instruction is represented by a singleton. A [row](src/cpu/step.rs)
+unplaced instruction is represented by a singleton. A [row](src/arch/x86/step.rs)
 holds only facts from its own placement. The decoder remains responsible
 for instruction length, register widths and the classification of control
 transfers. Relative branch destinations and the next PC for LEA use the
@@ -623,7 +623,7 @@ before another transfer can consume it. A waiting root can reach its
 doubled threshold on this same accounting. A root with
 an outstanding or declined offer cannot earn another offer this way.
 This scheduling
-decision cannot change the grant or authorize a fetch. The [cut tests](test/unit/machine.rs) compare the full CPU,
+decision cannot change the grant or authorize a fetch. The [cut tests](test/unit/system/pc.rs) compare the full CPU,
 a data word and both counters to single-step execution.
 
 Binding one row takes constant work with amortized O(1) vector insertion.
@@ -641,7 +641,7 @@ cost and observations.
 
 ### Ordered memory effects
 
-A [transfer](src/memory/repeated.rs) describes \(n\) whole groups of
+A [transfer](src/mem/repeated.rs) describes \(n\) whole groups of
 \(q\) words, each \(b\) bytes, with \(1\le q,b\le 8\). The stride is
 \(w=qb\) or \(-w\). The owner intersects the paid prefix with both page
 bounds and the logical reservations. Both operands resolve before the
@@ -658,7 +658,7 @@ and one word at a time for alternating operations. In either case the
 last stored group contains the last observed load values, even when the
 original source was overwritten. Total byte work can be \(\Theta(nw)\).
 
-Both executors use the [same REP transfer](src/execution/interpreter.rs).
+Both executors use the [same REP transfer](src/exec/interp.rs).
 A zero count costs one unit, accesses no operand and retires once.
 Otherwise each completed element costs one unit, including a single
 element between two page boundaries. A refused first element changes
@@ -667,7 +667,7 @@ indices. A fault in a repeated comparison restores the original flags.
 
 Let `n` be the paid units and `r` be one on completion and zero on
 a partial transfer. The generated prefix already charges `r` for this
-operation. The [frame](src/compiler/wasm/frame.rs) subtracts `n - r`
+operation. The [frame](src/jit/frame.rs) subtracts `n - r`
 from the credit and accumulates the same amount as unretired work.
 Thus the dispatcher charges the actual units and retires exactly the
 completed instructions across all transfers. A partial REP keeps its
@@ -677,7 +677,7 @@ credit and the executable epochs still match. The number of owner
 probes scales with the number of fragments, plus a possible refusal.
 The actual copy or comparison still costs up to the bytes touched.
 
-For an ordinary [loop](src/execution/runtime/stream.rs)
+For an ordinary [loop](src/exec/stream.rs)
 of \(L\) instructions, at most \(\lfloor G/L\rfloor\) laps fit before
 the next device or budget boundary. Each induction register changes
 once per lap by a constant. For effective address \(B+2^s I+c\) the
@@ -723,7 +723,7 @@ a committed translation of ordinary RAM can participate. A write to
 code, a watched page or an absent translation leaves the next operation
 live. Scans stop at the first matching or mismatching word.
 
-For a [generated copy](src/compiler/wasm/words.rs) let `k` be the
+For a [generated copy](src/jit/words.rs) let `k` be the
 number of extra laps covered by the counter, the reserved turns and
 the remaining room on both pages. Both first groups must already fit.
 The copy includes `k + 1` groups. The final stored group contains the

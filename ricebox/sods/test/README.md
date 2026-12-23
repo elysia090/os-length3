@@ -49,35 +49,35 @@ The [runtime suite](runtime/wasm.test.ts) includes the eight programs.
 `make check` runs the [checked loop tests](runtime/verified-cut.test.ts),
 including live scheduling hints, the long coupled recurrence, every entry
 position of a quadratic threshold and re-entry with changed register values.
-[Checked-cut tests](../src/execution/runtime/checked_cut.rs) also exercise
+[Checked-cut tests](../src/exec/checked_cut.rs) also exercise
 both subtraction arms at every start, rebind the read-only operands and
 compare masked order with the real instruction flags.
-[Memory tests](unit/machine.rs) use grants of one as the reference for
+[Memory tests](unit/system/pc.rs) use grants of one as the reference for
 larger grants split at every boundary on local pages and translated RAM.
 They check ordered overlap, partial REP retirement, interrupt deadlines,
 page-table aliases and the first inaccessible scan element. They also
 compare a data-dependent branch and join, a three-word alternating copy,
 a staged backward copy, a repeated fill and two-source comparisons.
 A rejected stream must stop at the first unsupported operation and
-become eligible again when its code changes. [Graph tests](unit/compiler/region.rs)
+become eligible again when its code changes. [Graph tests](unit/jit/region.rs)
 exercise out-of-order splits, successor replacement and epoch reuse.
-[Scalar tests](unit/memory/scalar.rs) cover translation collisions,
+[Scalar tests](unit/mem/scalar.rs) cover translation collisions,
 permission changes, remaps and overlapping executable aliases. They
 compare individual notifications with an interval store and check the
-number of lines visited. [Index tests](unit/memory/index.rs) fill the
+number of lines visited. [Index tests](unit/mem/index.rs) fill the
 clock with recent hits, repeatedly bind overlapping plans and remove
 dependencies from either ring by mapping or physical writes. They also pin
-all but one slot and exercise sparse mapping IDs. [Machine tests](unit/machine.rs) distinguish permission probes from
+all but one slot and exercise sparse mapping IDs. [Machine tests](unit/system/pc.rs) distinguish permission probes from
 committed fetches and check page boundaries and changed versions.
-The [overlap tests](unit/memory/repeated.rs) vary direction, group size,
+The [overlap tests](unit/mem/repeated.rs) vary direction, group size,
 element size and alias distance against a direct read/write reference.
 
-The [orbit tests](../src/execution/loop_cut/polynomial/orbit/tests.rs) compare
+The [orbit tests](../src/solver/polynomial/orbit/tests.rs) compare
 every answer with a direct lap-by-lap oracle: transients hit before, at and
 after their end, periods one to six with budgets shorter than one period,
 a nonzero word that first leaks at the last Cayley-Hamilton position, and
 an LFSR whose period exceeds every gate. The
-[coset tests](../src/execution/loop_cut/polynomial/coset.rs) check all
+[coset tests](../src/solver/coset.rs) check all
 small-width rows exhaustively and random 64-bit Newton rows against Pascal
 addition.
 
@@ -87,7 +87,7 @@ addition.
   serial bytes and process isolation without external images. One guest
   builds its own tables and crosses from protected entry to a 64-bit
   user syscall and a protection fault. The same test checks the UART
-  and saved exception frame at two grant sizes. [Rust tests](unit/machine.rs)
+  and saved exception frame at two grant sizes. [Rust tests](unit/system/pc.rs)
   cover paging, exception entry, timers, privilege changes and graph capacity.
 - [Debian installer](debian/README.md) authenticates the stock kernel and
   initramfs, then drives the same public SDK. Run `make diagnose-debian

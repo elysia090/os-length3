@@ -1,4 +1,4 @@
-use sods::memory::index::{ByteSource, SpanIndex};
+use sods::mem::index::{ByteSource, SpanIndex};
 use std::{
     alloc::{GlobalAlloc, Layout, System},
     cell::Cell,

@@ -1,6 +1,6 @@
 //! Synchronous Wasm boundary. The embedding transports bytes; it does not decode,
 //! execute instructions, implement syscalls or decide instruction retirement.
-use crate::execution::runtime::{Engine, Stop};
+use crate::exec::{Engine, Stop};
 use std::cell::RefCell;
 mod mapped;
 mod machine;
@@ -441,11 +441,11 @@ pub extern "C" fn sods_private_recipe_retention() -> u32 {
 /// No template can enter a root before the adapter opts this owner in.
 #[unsafe(no_mangle)]
 pub extern "C" fn sods_template_contract() -> u32 {
-    crate::compiler::wasm::template::CONTRACT
+    crate::jit::template::CONTRACT
 }
 #[unsafe(no_mangle)]
 pub extern "C" fn sods_enable_templates(contract: u32) -> u32 {
-    if contract != crate::compiler::wasm::template::CONTRACT {
+    if contract != crate::jit::template::CONTRACT {
         return 0;
     }
     CONTEXT.with_borrow_mut(|c| u32::from(c.engine.as_mut().is_some_and(Engine::enable_templates)))
@@ -516,7 +516,7 @@ pub extern "C" fn sods_catalog_request(field: u32) -> u64 {
 pub extern "C" fn sods_catalog_commit(owner: u64, token: u64, total: u32) -> u32 {
     CONTEXT.with_borrow_mut(|c| {
         if owner != c.owner
-            || c.input.len() > crate::catalog::TRANSFER
+            || c.input.len() > crate::cache::TRANSFER
             || !program::commit_allowed(c, owner, token)
             || c.engine
                 .as_ref()

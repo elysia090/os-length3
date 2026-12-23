@@ -1,6 +1,6 @@
 # One CPU, one grant, one owner of OS effects
 
-[Engine::run](execution/runtime/mod.rs) has a single work counter and a
+[Engine::run](exec/mod.rs) has a single work counter and a
 single retirement rule. A launch supplies the initial registers, memory
 authority and one environment. A compiled rule and a scalar step have
 the same observable boundary. A failed instruction leaves its PC at
@@ -8,7 +8,7 @@ the fault. A partial string operation can consume units without retiring.
 
 | Environment | Input and memory | Action at SYSCALL |
 |---|---|---|
-| Local | ELF and Sods mappings | The embedded [process](process/syscalls.rs) handles its supported calls. |
+| Local | ELF and Sods mappings | The embedded [process](system/linux/syscalls.rs) handles its supported calls. |
 | Delegated | ELF or explicit external memory grants | A pending call and its ticket are returned to the external OS. Only its matching reply resumes the task. |
 | Guest | Kernel handoff, guest physical pages and CPU-controlled translation | Enter the guest handler using architectural state. No process service or callback can satisfy a guest syscall. |
 
@@ -26,7 +26,7 @@ space must never confer privileges on an ELF or a delegated task.
 ## Instruction fetch
 
 The decode key is a mode and a byte string. An executable placement also
-needs a full address, a live generation in the [span index](memory/index/mod.rs)
+needs a full address, a live generation in the [span index](mem/index/mod.rs)
 and rights to all of its source bytes. All windows and pinned leases
 share 65,536 generation slots. One 16-byte placement stores the slot,
 generation, decoded rule ID and the exact slice of that slot. Starts at
@@ -98,7 +98,7 @@ The current window and up to seven parked windows each pair a placement table
 with a bounded control-flow graph.
 The graph keeps two vectors indexed by start ID. One stores observation
 and dependency records. The other stores the PC, length, flags and
-[scalar action](cpu/step.rs) together. A row holds a ready register
+[scalar action](arch/x86/step.rs) together. A row holds a ready register
 operation, a resolved direct branch or the decoded instruction and
 its execution family. Each operand has one representation. The planner
 can recover the original displacement by subtracting the wrapping
@@ -163,7 +163,7 @@ The fetch stamp combines the epoch **before** fetching with the slot
 revision **after** placement. If the fetch itself changed the epoch, only
 the fetched instruction may run on that evidence. A memory effect can
 revoke a later instruction even when the immediate successor remains
-live. The [scalar loop](execution/runtime/scalar.rs) abandons the rest of
+live. The [scalar loop](exec/scalar.rs) abandons the rest of
 the slice on the first such change. Only system, host and string operations
 need the whole engine. They always end a slice.
 
@@ -199,7 +199,7 @@ An active entry proof, another arm or an entry due for review ends the
 slice on the branch. Forward transfers still update active loop exits.
 Backedges keep their normal observation and scheduling point.
 
-The [loop observer](execution/loop_observation/exits.rs) remembers each
+The [loop observer](exec/profile/exits.rs) remembers each
 saved interval and its entry ticket. A streak survives if all subsequent
 destinations lie inside that interval. For the header, keep increasing
 pairs of endpoint and earliest surviving ticket. Use complemented values
@@ -226,7 +226,7 @@ must establish it. Failure hands off at the reached PC. A permission probe
 alone cannot authorize an instruction. Arrival work and promotion checks
 still run for real entrants, even on a shared placement.
 
-The [general Wasm emitter](compiler/wasm/mod.rs) gives each basic
+The [general Wasm emitter](jit/mod.rs) gives each basic
 block a label. A forward edge branches to it directly. Backward edges
 use the loop selector. In a self-contained observed region the same
 table can enter a block from another binding or from ordinary dispatch.
@@ -273,7 +273,7 @@ Binding an entry also resets its admission count. A live binding takes
 priority over ordinary admission. If the binding is lost, fresh arrivals
 can pay for a new bridge even when no loop returns to the entry.
 
-[Generated code](execution/compiled_code/mod.rs) tracks two independent
+[Generated code](exec/blocks/mod.rs) tracks two independent
 changes. Binding marks each participating slot in the span index. Removing
 a marked slot advances the placement epoch. Ordinary churn of other slots
 does not disturb a plan. A mark may outlive a plan until the slot is
@@ -316,7 +316,7 @@ requested permissions. Mapping, protecting, unmapping or installing an
 extent clears the slots. The cache holds frame and mapping IDs. Reads
 still see the latest bytes, and writes still notify executable aliases.
 
-The machine and the engine borrow [one physical store](memory/pages.rs).
+The machine and the engine borrow [one physical store](mem/pages.rs).
 A first write commits one 64 KiB bank of sixteen frames. Unwritten
 banks read as zero. Pack the committed banks in arrival order inside
 stable spans. A bank maps directly to a span and its starting frame.
@@ -337,7 +337,7 @@ within one frame preserves the instruction's ordering on overlap.
 
 A word access compares the page, access class and mapping epoch in the
 same translation cache used for byte access and fetch. A miss calls the
-[owner's page walk](machine/memory.rs). Only a committed access fills
+[owner's page walk](system/pc/memory.rs). Only a committed access fills
 a slot. Probes leave guest accessed and dirty bits unchanged. No borrowed
 address escapes a read or write. The store checks for code and page-table watches before
 updating their metadata. A split read visits both pages in order. A split store
@@ -368,7 +368,7 @@ flags together. A required write must succeed before the new flags are
 visible. Comparisons and tests have no destination write.
 
 A single memory operation uses the owner's normal read or write.
-For a pair, [the interpreter](execution/interpreter.rs) checks both
+For a pair, [the interpreter](exec/interp.rs) checks both
 permissions in instruction order before materializing the first external
 access. This includes read-modify-write, stack transfers, indirect calls
 and the two memory operands of a string element. A refusal leaves the
@@ -376,7 +376,7 @@ instruction at its original PC and counts one attempted unit.
 
 ## Authority for a repeated access
 
-A [request](memory/repeated.rs) carries no reusable memory permission.
+A [request](mem/repeated.rs) carries no reusable memory permission.
 Both addresses are limited to one page, and the count is bounded by the
 current CPU grant and the next device edge. Each owner decides while it
 holds the memory. Failure leaves the original instruction to perform its
@@ -386,7 +386,7 @@ ordinary access checks and deliver any fault.
   A store requires a complete account of destination aliases and no code
   subscribers. On a shared physical page the order of loads and stores
   distinguishes a staged group from alternating word copies.
-- [Guest RAM](machine/memory.rs) first walks both translations without
+- [Guest RAM](system/pc/memory.rs) first walks both translations without
   updating accessed or dirty bits. Neither endpoint can alias either
   walk. It excludes executable destinations and walks whose accessed or
   dirty bit updates could change code. On other pages, writes stop before
@@ -402,7 +402,7 @@ ordinary access checks and deliver any fault.
 
 ## Committed word translations
 
-The [ordinary memory owner](memory/pages.rs) keeps 1,024 primary and
+The [ordinary memory owner](mem/pages.rs) keeps 1,024 primary and
 1,024 displaced 4 KiB translations, plus 64 translations of 2 MiB each.
 Together the three arrays occupy 49.5 KiB per paged owner on wasm32.
 A key includes the full virtual page, access class and translation epoch.
@@ -417,7 +417,7 @@ A large hit combines the aligned physical base with the low 21 virtual
 bits. This saves a walk without joining 512 small translations. Each
 4 KiB frame retains its own backing, snapshot and code watches.
 
-During a synchronous call the [emitted lookup](compiler/wasm/words.rs)
+During a synchronous call the [emitted lookup](jit/words.rs)
 can read the primary and large tables, the page directory and the execution
 clock. It checks the primary entry first. Both hits select the physical
 4 KiB frame. Cross-page operations still follow the owner's fault order.
@@ -425,7 +425,7 @@ A page invalidation revokes the covering large translation for each
 access class. A watched page table write invalidates all affected slices
 through the shared epoch.
 
-A successful execute probe in [guest RAM](machine/memory.rs) watches
+A successful execute probe in [guest RAM](system/pc/memory.rs) watches
 every page-table entry in its translation. RAM can answer another probe
 for the same virtual page in the same execution epoch with the saved
 frame. It recomputes the offset and compares the live frame version on

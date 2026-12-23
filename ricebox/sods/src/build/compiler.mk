@@ -14,7 +14,7 @@ test-fixtures: sdk-source
 	"$(NODE)" "$(ROOT)test/runtime/emit-fixtures.ts" "$(ROOT)"
 build: sdk-source
 	RUSTFLAGS="-C link-arg=--export-table -C link-arg=--growable-table -C link-arg=--export=sods_lengths" "$(CARGO)" build --manifest-path "$(ROOT)Cargo.toml" --frozen --offline --release --target wasm32-unknown-unknown --target-dir "$(BUILD)"
-	"$(RUSTC)" --edition=2024 --crate-name sods_directory --crate-type=cdylib --target wasm32-unknown-unknown -C opt-level=z -C lto=fat -C panic=abort -C strip=symbols -C link-arg=-zstack-size=32768 "src/catalog/index.rs" -o "$(BUILD)/catalog-index.wasm"
+	"$(RUSTC)" --edition=2024 --crate-name sods_directory --crate-type=cdylib --target wasm32-unknown-unknown -C opt-level=z -C lto=fat -C panic=abort -C strip=symbols -C link-arg=-zstack-size=32768 "src/cache/index.rs" -o "$(BUILD)/catalog-index.wasm"
 	"$(NODE)" "$(ROOT)src/build/compiler.ts" "$(RAW)" "$(WASM)" "$(BUILD)/catalog-index.wasm"
 # Keep the fixture path in the shell: spaces in BUILD must not become
 # separate Make targets. Concurrent generators publish only complete files.

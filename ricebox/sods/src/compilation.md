@@ -15,7 +15,7 @@ directly if all its executable bytes fit in one page. This path needs no
 separate entry module. After a syscall completes, the owner can prepare
 another such sequence from the actual continuation PC.
 
-The [resident prefix](compiler/wasm/entry/resident.rs) groups consecutive instructions
+The [resident prefix](jit/entry/resident.rs) groups consecutive instructions
 only when their bytes match. Each grant rechecks the executable bytes and
 starts at a real instruction boundary. A budget can end inside a group.
 Repeated register moves and independent overwrites need only the final
@@ -29,7 +29,7 @@ separately.
 Direct starts with the same owner and no initial entry packet. Outside
 the prefix, the ordinary CPU reaches the next instruction before
 considering preparation. Repeated register operations can form a
-[span](compiler/wasm/entry/register_span.rs) at that PC. A countdown continues
+[span](jit/entry/register_span.rs) at that PC. A countdown continues
 inside that span after a taken direct or indirect jump to its verified
 header. A uniform ADC or SBB body can compose whole laps when its source
 is invariant and the loop preserves carry between laps. Other supported
@@ -38,7 +38,7 @@ can stop at every instruction. Real loads, syscalls, output and faults
 still use the current owner.
 
 For a reusable Image or Fixed input, the
-[entry graph](compiler/wasm/entry/mod.rs) visits up to 4,096 starts in the placed
+[entry graph](jit/entry/mod.rs) visits up to 4,096 starts in the placed
 image and produces a relocatable object. Sequential successors and both
 direct branch destinations are queued independently, even inside another
 instruction. An unsupported destination does not fault an untaken path.
@@ -57,11 +57,11 @@ bindings; the ordinary SDK and bare root enable their own initial code.
 
 ## Dynamic compilation work
 
-The [graph](compiler/region.rs) visits up to 512 observed starts per
+The [graph](jit/region.rs) visits up to 512 observed starts per
 ordinary local region. It admits only live, reached successors. The
 portable format keeps its own 128-operation limit. An observed register
 lap has one dependency per start and can use the whole 65,536-slot
-window. Its [cursor](compiler/wasm/register_block.rs) selects a group of
+window. Its [cursor](jit/register_block.rs) selects a group of
 256 starts, then the exact start within that group. The grant can cover
 many laps. The number of starts limits code size. Dynamic retirement depends on the grant.
 
@@ -97,7 +97,7 @@ of work. Count each distinct start once and add two for a guarded
 load or a store. A control transfer through the stack or an indirect
 operand gets three extra units for the access and target check. Both
 observed arms contribute. This heuristic scans at most ten operations.
-The [emitter](compiler/wasm/mod.rs) charges only actual execution.
+The [emitter](jit/mod.rs) charges only actual execution.
 A loop offer also records its header as requested. Continuing without
 binding cannot trigger a second offer for the same header as a bridge.
 A prefix below the dispatch threshold may lack a static successor.
@@ -118,7 +118,7 @@ even while another branch arm is pending. Each such transfer
 uses the same visited marks and the same plan limit as a direct edge.
 A repeated destination can close a cycle without duplicating its code.
 A return can also be a checked entry in an open plan.
-The [CPU](execution/interpreter.rs) reads a memory target using the old
+The [CPU](exec/interp.rs) reads a memory target using the old
 stack pointer and checks the two accesses of an indirect call in order.
 Both tiers commit the stack pointer and PC together after success.
 After success the actual target must match the captured successor and the
@@ -126,7 +126,7 @@ epochs must still agree to stay inside the grant. A mismatch resumes at
 the actual PC. A linked caller's origin hint can also be lost at this
 point. No instruction fetch or stack read is skipped by this prediction.
 
-The [frame](compiler/wasm/frame.rs) follows the actual emitted local
+The [frame](jit/frame.rs) follows the actual emitted local
 accesses. Each local read or write sets one bit during emission. Composition
 unions these masks. A call loads only the union of read and written guest
 registers, then stores only the written subset. A write-only destination
@@ -153,7 +153,7 @@ and tail-calls its own selector. A mismatch follows the actual target.
 A cut discards the predictions. Nesting is bounded to 32 pending labels.
 Fault delivery and asynchronous interrupts remain machine boundaries.
 
-The [general emitter](compiler/wasm/mod.rs) keeps observation order for
+The [general emitter](jit/mod.rs) keeps observation order for
 callbacks and resumes. An iterative reverse postorder traversal schedules
 the reachable blocks in linear time. Acyclic joins follow their arms,
 including the continuations of inlined calls.
@@ -190,7 +190,7 @@ each use. An accepted transfer spends its actual cost and retains the
 largest funded part of the original reservation. A partially funded
 last lap publishes the exact reached operation.
 
-A page-bounded copy includes the final funded group. The [emitter](compiler/wasm/words.rs)
+A page-bounded copy includes the final funded group. The [emitter](jit/words.rs)
 recovers its load results from the committed bytes and keeps the
 original induction updates and branch. Earlier laps update the
 registers by their combined deltas. An unbound transfer also earns
@@ -209,9 +209,9 @@ new traversal must first be affordable. An outstanding recipe is always
 materialized before the generated call returns.
 
 A short grant names its first unexecuted head in the [call
-frame](execution/compiled_code/mod.rs). The owner restores the corresponding
+frame](exec/blocks/mod.rs). The owner restores the corresponding
 PC even if the preceding edge spent the last unit. With credit left, it
-uses the [ordinary actions](execution/runtime/scalar.rs) on the same validated
+uses the [ordinary actions](exec/scalar.rs) on the same validated
 operations, selecting each conditional arm from live flags. It stops at
 a system boundary, a fault, a change of generation or a different destination.
 This costs one indexed lookup and no new search for the path. Work performed
@@ -229,7 +229,7 @@ exits and short grants can still force one check per traversal. Guest
 effects and their authorization retain their own costs.
 
 Extensions, moves and flag consumers use local values. The [bit
-emitter](compiler/wasm/bits.rs) handles register shifts, rotates, bit
+emitter](jit/bits.rs) handles register shifts, rotates, bit
 tests and updates, scans and population counts. It masks the shift count to
 five or six bits and writes the same subregister and arithmetic flags
 as the scalar step. For a bit string in memory, a signed register index
@@ -248,7 +248,7 @@ possible remainder. The emitter handles zero and minus one before
 division, including the minimum signed integer times minus one.
 
 A region can import `engine.effect` for stores, stack transfers, repeated
-strings, double shifts, wide products and division. The [owner](execution/compiled_code/mod.rs)
+strings, double shifts, wide products and division. The [owner](exec/blocks/mod.rs)
 uses the bound operation and the ordinary memory or arithmetic semantics.
 Memory XCHG, XADD and CMPXCHG use the same checked exchange as a scalar
 step. Even a failed comparison requires write permission and writes back
@@ -275,11 +275,11 @@ the actual target and updated stack pointer in locals. The owner supplies
 the same pair on a miss. Both arms check the predicted destination.
 
 An observed REP can continue to the next operation in the same region.
-The [ordinary transfer](execution/interpreter.rs) receives all remaining
+The [ordinary transfer](exec/interp.rs) receives all remaining
 credit, including the slot reserved for REP. It checks both operands
 at every page cut and can accept a one-element fragment. Only completion
 retires the instruction. A partial transfer resumes at the same PC.
-The [frame](compiler/wasm/frame.rs) keeps a prepaid suffix only when the
+The [frame](jit/frame.rs) keeps a prepaid suffix only when the
 remaining credit covers it. Masking and restoring interrupts within an
 already checked grant preserves its deadline. Enabling interrupts in a
 grant begun with IF clear returns to the owner for a fresh check.

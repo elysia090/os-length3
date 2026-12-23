@@ -1,0 +1,81 @@
+//! The first lap at which affine words leave a loop. Lap k compares
+//! lhs + k*dl with rhs + k*dr modulo 2^w, as CMP lhs, rhs, and the loop
+//! continues while condition cc holds. Equality is a dyadic coset, an
+//! unsigned order is a floor sum. No lap is scanned, and wrapping words
+//! get the same exact answer as monotone ones.
+use super::{coset, order_clock};
+
+/// The least k < count whose comparison fails cc, or None if every
+/// lap in the window continues. Conditions other than the unsigned and
+/// equality tests (2..=7) are not answered.
+pub(crate) fn first_exit(cc: u8, lhs: [u64; 2], rhs: [u64; 2], width: u32, count: u64) -> Option<u64> {
+    if count == 0 { return None; }
+    let mask = u64::MAX >> (64 - width);
+    let (l, r) = (lhs.map(|x| x & mask), rhs.map(|x| x & mask));
+    let diff = [l[0].wrapping_sub(r[0]) & mask, l[1].wrapping_sub(r[1]) & mask];
+    let order = |a, b, want_less| order_clock::first_in_word(a, b, count, want_less, width);
+    match cc {
+        // JB, JAE: CF is lhs < rhs. JBE, JA: CF|ZF is rhs >= lhs reversed.
+        2 => order(l, r, false),
+        3 => order(l, r, true),
+        6 => order(r, l, true),
+        7 => order(r, l, false),
+        // JE leaves at the first difference: an affine word is zero
+        // everywhere iff its value and slope are both zero.
+        4 => if diff[0] != 0 { Some(0) } else { (diff[1] != 0 && count > 1).then_some(1) },
+        5 => coset::first_root(&diff, width, 0, count - 1),
+        _ => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::arch::x86::Cpu;
+    use crate::arch::x86::decode::{Alu, Width};
+
+    fn direct(cc: u8, lhs: [u64; 2], rhs: [u64; 2], width: Width, count: u64) -> Option<u64> {
+        let m = width.mask();
+        (0..count).find(|&k| {
+            let a = lhs[0].wrapping_add(k.wrapping_mul(lhs[1])) & m;
+            let b = rhs[0].wrapping_add(k.wrapping_mul(rhs[1])) & m;
+            let (_, flags) = Cpu::arithmetic_result(0, Alu::Compare, width, a, b);
+            !Cpu { flags, ..Cpu::default() }.condition(cc)
+        })
+    }
+
+    #[test]
+    fn every_condition_matches_the_flags_including_wraps() {
+        let words = [0, 1, 2, 7, 0x7fff_ffff, 0x8000_0000, 0xffff_fffe, 0xffff_ffff, 1 << 40, u64::MAX - 3];
+        let slopes = [0, 1, 3, u64::MAX, u64::MAX - 1, 0x1_0000_0001];
+        for width in [Width::Dword, Width::Qword] {
+            let bits = if width == Width::Dword { 32 } else { 64 };
+            for cc in 2..=7 {
+                for &a in &words {
+                    for &da in &slopes {
+                        for &b in &words[..6] {
+                            for &db in &[0, 1] {
+                                let count = 40;
+                                assert_eq!(
+                                    first_exit(cc, [a, da], [b, db], bits, count),
+                                    direct(cc, [a, da], [b, db], width, count),
+                                    "cc={cc} a={a:#x} da={da:#x} b={b:#x} db={db} w={bits}"
+                                );
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_distant_exit_is_found_without_scanning() {
+        // Counting up by 3 to 3 * 10^9 under JNE, and past it under JB.
+        let n = 1_000_000_000u64;
+        assert_eq!(first_exit(5, [3, 3], [3 * n, 0], 64, u64::from(u32::MAX)), Some(n - 1));
+        assert_eq!(first_exit(2, [3, 3], [3 * n + 1, 0], 64, u64::from(u32::MAX)), Some(n));
+        // A step that never hits the bound exactly wraps first.
+        assert_eq!(first_exit(5, [1, 2], [0, 0], 64, u64::from(u32::MAX)), None);
+    }
+}

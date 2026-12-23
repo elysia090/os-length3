@@ -11,7 +11,7 @@ pub extern "C" fn sods_linux(kernel: u32, ramdisk: u32, ram: u32) -> u32 {
 pub extern "C" fn sods_linux_boot(
     kernel: u32, ramdisk: u32, ram: u32, size: u32, kind: u32, seed_len: u32,
 ) -> u32 {
-    use crate::machine::MemoryImage;
+    use crate::system::pc::MemoryImage;
     if super::program::active() || super::acknowledged_locked() {
         return 0;
     }

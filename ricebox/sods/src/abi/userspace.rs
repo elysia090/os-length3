@@ -1,8 +1,8 @@
 //! A suspended syscall is a one-shot owner-bound capability. The external OS
 //! receives registers and checked byte copies, never the engine's native pointers.
 use super::CONTEXT;
-use crate::memory::{READ, WRITE};
-use crate::execution::runtime::{Engine, Stop};
+use crate::mem::{READ, WRITE};
+use crate::exec::{Engine, Stop};
 fn current(engine: &Engine, ticket: u64) -> bool {
     engine.call_ticket() == Some(ticket)
 }
