@@ -12,6 +12,7 @@ use std::cell::RefCell;
 
 type Row = Vec<u64>;
 const TERMS: usize = 32;
+const ORDER_TERMS: usize = 5;
 const PERIODS: u64 = 8;
 
 #[cfg(test)]
@@ -234,7 +235,7 @@ impl Guard {
         for _ in 0..phase.period {
             if k > hi || best.is_some_and(|b| k >= b) { break; }
             let count = (hi - k) / phase.period + 1;
-            if let Some(j) = phase.solve(self.test, &v, count) {
+            if let Some(j) = phase.solve(self.test, &v, count).ok()? {
                 let rank = k + j * phase.period;
                 best = Some(best.map_or(rank, |b| b.min(rank)));
             }
@@ -282,7 +283,8 @@ impl Test {
     fn terms(self) -> usize {
         match self {
             Self::Zero(_) => TERMS,
-            Self::Order(_) => 2,
+            // Affine words count by lattice sums; polynomial ones by pieces.
+            Self::Order(_) => ORDER_TERMS,
         }
     }
 }
@@ -315,7 +317,8 @@ impl Phase {
         None
     }
 
-    fn solve(&self, test: Test, x: &[u64], count: u64) -> Option<u64> {
+    /// Err: only a direct read decides this window.
+    fn solve(&self, test: Test, x: &[u64], count: u64) -> Result<Option<u64>, ()> {
         let c = &self.clocks[0];
         match test {
             Test::Zero(_) => {
@@ -324,9 +327,15 @@ impl Phase {
                 for (out, row) in terms[..n].iter_mut().zip(&c.rows) {
                     *out = observe(row, x);
                 }
-                coset::first_in_phase(&terms[..n], count - 1)
+                Ok(coset::first_in_phase(&terms[..n], count - 1))
             }
-            Test::Order(test) => test.first(c.word(x, count), self.clocks[1].word(x, count), count),
+            Test::Order(test) if self.clocks.iter().all(|c| c.rows.len() <= 2) => {
+                Ok(test.first(c.word(x, count), self.clocks[1].word(x, count), count))
+            }
+            Test::Order(test) => {
+                let row = |c: &Clock| c.rows.iter().map(|r| observe(r, x)).collect::<Vec<_>>();
+                test.first_polynomial(row(c), row(&self.clocks[1]), count)
+            }
         }
     }
 }

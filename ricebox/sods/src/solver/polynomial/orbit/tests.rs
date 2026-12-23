@@ -361,11 +361,11 @@ fn less(a: Form, b: Form) -> ObservedForm {
 }
 
 #[test]
-fn a_quadratic_order_is_read_directly_and_respects_every_window() {
+fn a_quadratic_order_is_solved_by_monotone_pieces_in_every_window() {
     let mut forms = std::array::from_fn(Form::variable);
     forms[0].add(ONE, 1);
     let square = Form::variable(0).multiply(&Form::variable(0)).unwrap();
-    for n in [1u64, 3, 70, 2_003] {
+    for n in [1u64, 3, 70, 2_003, 1 << 30] {
         let limit = Form::single(ONE, n * n - 1);
         let claims = [(0, less(square.clone(), Form::default())), (1, less(limit, square.clone()))];
         let orbit = Orbit::verify(&forms, 0, &claims).unwrap();
@@ -376,7 +376,9 @@ fn a_quadratic_order_is_read_directly_and_respects_every_window() {
                 let budget = (2 * n + 2 - u64::from(start)).wrapping_add_signed(offset);
                 let grant = Grant { length: 2, start, budget };
                 let expected = (offset >= 0).then_some(Event { lap: n, position: 1 });
+                VISITS.with(|v| v.set(0));
                 assert_eq!(orbit.first(x, grant).unwrap(), expected);
+                assert_eq!(VISITS.with(|v| v.get()), 0, "no lap is read directly");
             }
         }
     }

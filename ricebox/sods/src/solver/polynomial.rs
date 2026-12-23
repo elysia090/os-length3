@@ -582,6 +582,17 @@ impl OrderTest {
         (lhs, rhs)
     }
 
+    fn first_polynomial(self, mut lhs: Vec<u64>, mut rhs: Vec<u64>, count: u64) -> Result<Option<u64>, ()> {
+        if self.reverse {
+            std::mem::swap(&mut lhs, &mut rhs);
+        }
+        // XOR of the top bit adds 2^63 to every value: the constant term.
+        for w in [&mut lhs, &mut rhs] {
+            if let Some(c) = w.first_mut() { *c ^= self.bias; }
+        }
+        order_clock::first_polynomial(&lhs, &rhs, count, self.want_less)
+    }
+
     fn first(self, lhs: [u64; 2], rhs: [u64; 2], count: u64) -> Option<u64> {
         let (lhs, rhs) = self.words(lhs, rhs);
         order_clock::first(lhs, rhs, count, self.want_less)
