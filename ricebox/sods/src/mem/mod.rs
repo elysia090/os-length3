@@ -65,6 +65,16 @@ pub const WRITE: u8 = 2;
 pub(crate) const UPPER: u8 = 8;
 /// A watch mark only: the entry was read from a top-level table.
 pub(crate) const ROOT: u8 = 16;
+/// A watch mark only: the entry was read below the top level.
+pub(crate) const NESTED: u8 = 32;
+
+/// The part of a watch mark that a store can still matter to. An
+/// upper-half entry read only as a top-level entry of a table other than
+/// the active root reaches no current translation or proof: every root
+/// load compares the incoming upper half and watches it again.
+pub(crate) fn live_mark(mark: u8, active_root: bool) -> u8 {
+    if !active_root && mark & (ROOT | UPPER | NESTED) == ROOT | UPPER { 0 } else { mark }
+}
 pub use crate::arch::x86::fetch::{EXECUTE, Fault};
 
 pub(crate) enum CommittedWrite {

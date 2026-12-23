@@ -227,7 +227,7 @@ impl Control {
             // plan. Watch its entire walk, without setting guest A/D bits
             // or creating a committed translation.
             if commit || access & EXECUTE != 0 {
-                let top = if shift == 39 { crate::mem::ROOT } else { 0 };
+                let top = if shift == 39 { crate::mem::ROOT } else { crate::mem::NESTED };
                 page.watch(offset, access | top | if va >> 47 != 0 { crate::mem::UPPER } else { 0 });
             }
             if commit {
@@ -272,10 +272,12 @@ impl ExternalMemory for Ram {
             let Some(a) = a else { return Some(None) };
             let i = s.cached_page(a, kind)?;
             let page = &s.pages.state[i];
+            let active = s.control.root() == Some(i);
             let clear = match page.watches() {
                 None => true,
                 Some(masks) => kind == READ || endpoints.iter().flatten().all(|&x| {
-                    [39, 30, 21, 12].iter().all(|shift| masks[(x >> shift) as usize & 511] == 0)
+                    [39, 30, 21, 12].iter()
+                        .all(|shift| crate::mem::live_mark(masks[(x >> shift) as usize & 511], active) == 0)
                 }),
             };
             (clear && (kind != WRITE || !page.code)).then_some(Some(i))
@@ -298,6 +300,7 @@ impl ExternalMemory for Ram {
             (src, dst)
         };
         if access == WRITE {
+            let active = s.control.root() == dst;
             let page = &s.pages.state[dst?];
             if page.code {
                 return None;
@@ -309,7 +312,7 @@ impl ExternalMemory for Ram {
                 let span = request.span(request.destination?);
                 let start = span.start / 8;
                 let entries = &masks[start..=(span.end - 1) / 8];
-                let watched = |m: &u8| m & EXECUTE != 0;
+                let watched = |m: &u8| crate::mem::live_mark(*m, active) & EXECUTE != 0;
                 let room = if request.backward {
                     entries
                         .iter()

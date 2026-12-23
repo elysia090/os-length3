@@ -105,10 +105,10 @@ fn empty_table_can_be_reused_and_the_next_walk_revokes_writes() {
     page.watch(8, WRITE);
     page.watch(PAGE - 8, EXECUTE);
     assert_eq!(page.watched, 3);
-    assert_eq!(page.consume(7, 2), READ | WRITE | EXECUTE);
+    assert_eq!(page.consume(7, 2, false), READ | WRITE | EXECUTE);
     assert_eq!(page.watched, 1);
-    assert_eq!(page.consume(7, 2), 0);
-    assert_eq!(page.consume(PAGE - 1, 1), EXECUTE);
+    assert_eq!(page.consume(7, 2, false), 0);
+    assert_eq!(page.consume(PAGE - 1, 1, false), EXECUTE);
     assert!(page.watches().is_none());
     assert!(page.table.is_some());
     pages.grants.read[0] = Grant { base: 0, bias: 42, pfn: 0 };

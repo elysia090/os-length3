@@ -1752,6 +1752,49 @@ fn an_inactive_top_level_table_cannot_expire_upper_half_code() {
 }
 
 #[test]
+fn another_roots_kernel_half_neither_stops_a_copy_nor_expires_anything() {
+    use crate::mem::{Progress, Transfer};
+    let (_, ram) = paged(&[0x90]);
+    // Execute through root 0x1000, then switch to 0x4000 with the same
+    // halves. Entry 511 of 0x1000 keeps its top-level execute watch.
+    for root in [0x1000, 0x4000] {
+        ram.0.borrow_mut().put(root, &0x2003u64.to_le_bytes());
+        ram.0.borrow_mut().put(root + 4088, &0x2003u64.to_le_bytes());
+    }
+    let _ = ram.fetch(0xffff_ff80_0000_0000 | START as u64);
+    ram.0.borrow_mut().reload_root(0x4000);
+    ram.read_word(0x4ff0, 8).unwrap();
+    ram.write(0x1ff0, &[0; 8]).unwrap();
+    let clock = &ram.0.borrow().code_epoch.clone();
+    let (lower, upper, epoch) = (clock.get(), clock.upper(), ram.epoch());
+    // Copying the active kernel half over it runs past the watched entry.
+    let copy = Transfer::new(Some(0x4ff0), Some(0x1ff0), 8, false, 2);
+    assert_eq!(ram.transfer(copy), Some(Progress { count: 2, last: 0x2003, ..Progress::default() }));
+    // Neither does a different value expire a proof or a translation.
+    ram.write(0x1ff8, &0x9003u64.to_le_bytes()).unwrap();
+    assert_eq!((clock.get(), clock.upper(), ram.epoch()), (lower, upper, epoch));
+    // The next load of that root compares its half and expires the code.
+    ram.0.borrow_mut().reload_root(0x1000);
+    assert_ne!(clock.upper(), upper);
+}
+
+#[test]
+fn a_former_top_level_entry_walked_below_the_active_root_still_expires_code() {
+    let (_, ram) = paged(&[0x90]);
+    ram.0.borrow_mut().put(0x1000 + 4088, &0x2003u64.to_le_bytes());
+    let _ = ram.fetch(0xffff_ff80_0000_0000 | START as u64);
+    // Root 0x4000 uses the former root as its upper directory pointer
+    // table, so the same entry 511 is now read one level down.
+    ram.0.borrow_mut().put(0x4000, &0x2003u64.to_le_bytes());
+    ram.0.borrow_mut().put(0x4000 + 4088, &0x1003u64.to_le_bytes());
+    ram.0.borrow_mut().reload_root(0x4000);
+    let _ = ram.fetch(0xffff_ffff_c000_0000);
+    let upper = ram.0.borrow().code_epoch.upper();
+    ram.0.borrow_mut().put(0x1000 + 4088, &0x9003u64.to_le_bytes());
+    assert_ne!(ram.0.borrow().code_epoch.upper(), upper);
+}
+
+#[test]
 fn joined_branches_recheck_direction_and_stop_at_every_budget() {
     // test eax,eax / jz second / mov ebx,1 / jmp end / mov ebx,2 / jmp start
     let code = [0x85,0xc0, 0x74,7, 0xbb,1,0,0,0, 0xeb,5, 0xbb,2,0,0,0, 0xeb,0xee];

@@ -51,12 +51,12 @@ impl Page {
         if self.watched == 0 { None } else { self.table.as_deref() }
     }
 
-    fn consume(&mut self, offset: usize, n: usize) -> u8 {
+    fn consume(&mut self, offset: usize, n: usize, active_root: bool) -> u8 {
         let Some(table) = &mut self.table else { return 0 };
         let mut touched = 0;
         for entry in &mut table[offset / 8..=(offset + n - 1) / 8] {
             self.watched -= u16::from(*entry != 0);
-            touched |= std::mem::take(entry);
+            touched |= super::live_mark(std::mem::take(entry), active_root);
         }
         touched
     }
@@ -557,18 +557,18 @@ impl<W: PageWalk + ?Sized> Paged<W> {
 
     #[inline(never)]
     pub(crate) fn changed(&mut self, at: usize, n: usize) {
+        let active = self.control.root() == Some(at / PAGE);
         let page = &mut self.pages.state[at / PAGE];
         let offset = at % PAGE;
         // A write consumes only the watches it overlaps. Reusing a
         // former table as a data buffer cannot invalidate every store.
-        let touched = page.consume(offset, n);
+        // The upper half of a top-level table other than the active root
+        // is reached only through a later CR3 load, which compares it.
+        let touched = page.consume(offset, n, active);
         let changed_code = page.overlaps(offset, n);
         // An entry walked only for lower-half addresses cannot change an
         // upper-half translation; kernel proofs survive user unmapping.
-        // A top-level table other than the active root reaches the upper
-        // half only through a later CR3 load, which compares that half.
-        let inactive = touched & super::ROOT != 0 && self.control.root() != Some(at / PAGE);
-        let upper = !inactive && touched & super::UPPER != 0;
+        let upper = touched & super::UPPER != 0;
         if touched != 0 && !upper { self.flush_lower(); }
         else if touched != 0 { self.flush_translations(); }
         else if changed_code { self.pages.grants.revoke(); }
