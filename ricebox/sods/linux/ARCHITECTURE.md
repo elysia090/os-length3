@@ -183,41 +183,55 @@ process and alternates them on every count, so host noise affects both
 alike.
 
 Median microseconds per operation, interleaved in one process on the
-same host (Node 22, tinyconfig 6.12 kernel, 64 MiB RAM):
+same host (Node 22, tinyconfig 6.12 kernel, 64 MiB RAM), with the
+fastest run in parentheses:
 
 | Operation | Instructions | Before | After |
 |---|---:|---:|---:|
-| getppid | 201 | 1.20 | 0.91 |
-| 64-byte read | 375 | 3.14 | 2.68 |
-| 64-byte write | 332 | 2.29 | 1.83 |
-| pipe write and read | 1,689 | 18.4 | 17.1 |
-| pipe round trip | 6,163 | 175 | 98 |
-| fork, exit, wait | 137,851 | 2,188 | 2,187 |
-| fork, exec, wait | 611,618 | 27,129 | 28,208 |
-| open and close | 5,370 | 60.3 | 52.0 |
-| stat | 2,474 | 24.6 | 21.4 |
-| first touch | 2,906 | 19.5 | 26.3 |
-| mmap and munmap | 8,021 | 136 | 136 |
-| mix | 16 | 0.012 | 0.011 |
-| calls | 19 | 0.026 | 0.024 |
+| getppid | 201 | 0.95 (0.82) | 0.63 (0.47) |
+| 64-byte read | 375 | 2.34 (2.17) | 1.85 (1.68) |
+| 64-byte write | 332 | 1.88 (1.75) | 1.42 (1.31) |
+| pipe write and read | 1,689 | 15.6 (12.9) | 14.7 (11.2) |
+| pipe round trip | 6,163 | 177 (61) | 68 (42) |
+| fork, exit, wait | 137,851 | 2,835 (2,020) | 2,221 (1,636) |
+| fork, exec, wait | 611,618 | 14,716 (13,191) | 12,043 (11,559) |
+| open and close | 5,370 | 31.6 (29.6) | 29.8 (27.3) |
+| stat | 2,474 | 14.7 (12.5) | 12.6 (10.8) |
+| first touch | 2,906 | 16.7 (12.6) | 13.9 (9.2) |
+| mmap and munmap | 8,021 | 92 (70) | 83 (68) |
+| mix | 16 | 0.008 | 0.008 |
+| calls | 19 | 0.020 | 0.021 |
 
-"Before" is the tree before the kernel-half generation; "After" keeps
-kernel proofs and translations across address spaces. Spreads between
-runs reach 30% on a shared host; only the round trip and getppid move
-beyond them.
+"Before" is the tree before kernel proofs and translations were kept
+across address spaces. "After" also lets dormant watches of other roots
+go and copies through cached translations without a walk. Medians
+spread by up to 30% between runs on a shared host; `cpu` in the
+output, the process CPU time, is steadier.
 
 What the counts show: a compiled user body runs at about one
 nanosecond per instruction (`mix`), and a call that stays inside one
-region costs about ten more (`calls`). Kernel paths instead enter a
-region every 13 to 20 instructions: per fork, 1,176 nested calls, as
-many return re-entries and 2,995 tail transfers. The cost per entry
-grows with the size of the regions involved, from about 100 ns for
-getppid to about 450 ns for fork, while a hot entry measured alone
-takes 20 to 55 ns. A kernel region compiles to tens of kilobytes of
-machine code and is entered a few times per operation, so instruction
-cache misses and late tier-up dominate: a lower V8 tier-up budget alone
-takes mmap from 162 to 112 microseconds. Owner calls are secondary,
-about 824 effects and 39 reads per fork.
+region costs about ten more (`calls`). Kernel code costs about ten
+nanoseconds per instruction. Per fork, about 45% of the time is region
+code spread over hundreds of kernel functions, no one above 4%. Engine
+dispatch between regions takes about 18%, page walks and other memory
+owner work about 13%, and compilation, instantiation and garbage
+collection about 10%. Page-table scans such as copy_page_range retire
+many instructions but little time once compiled. Forcing every region
+to the optimizing tier is slower than V8's default tiering, and
+forcing the baseline tier is twice as slow, so the tier is no longer
+the limit.
+
+Recycled page-table frames were the largest avoidable cost. Each root
+load watches the incoming kernel half for execution, and a freed root
+kept those watches. pgd_alloc and clear_page then wrote over them, so
+every executable entry stopped the bulk transfer and went back through
+the interpreter, 640 elements per fork, each also expiring user code.
+An upper-half entry read only at the top level of a table that is not
+the active root cannot reach any current translation or proof, because
+the next load of that root compares its half; such writes now cost
+nothing. Interpreter dispatches per fork fell to 36. Transfers whose
+translations are cached also skip the page walk unless the destination
+page holds an entry of either endpoint's walk.
 
 ```sh
 mkdir -p "$build/bench/usr/local/bin"
