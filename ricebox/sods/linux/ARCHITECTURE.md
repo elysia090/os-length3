@@ -172,10 +172,52 @@ the difference from the previous line.
 of 64 bytes through one pipe, a one-byte round trip between two
 processes, fork with exit and wait, fork with exec of /usr/bin/true and
 wait, open with close, stat, the first touch of an anonymous page, and
-mmap with munmap. [os-bench.mjs](test/os-bench.mjs) reports boot to the
-first request, then warms each operation until a request compiles
-nothing new and takes the difference between two counts, so process
-start and exit are excluded.
+mmap with munmap. Two user-mode operations separate compiled bodies
+from transfers: `mix` is a data-dependent step the solver cannot close,
+and `calls` runs the same step through a call and a return.
+[os-bench.mjs](test/os-bench.mjs) reports boot to the first request,
+then warms each operation until a request compiles nothing new and
+takes the difference between two counts, so process start and exit are
+excluded. Given a second compiler, it boots both machines in one
+process and alternates them on every count, so host noise affects both
+alike.
+
+Median microseconds per operation, interleaved in one process on the
+same host (Node 22, tinyconfig 6.12 kernel, 64 MiB RAM):
+
+| Operation | Instructions | Before | After |
+|---|---:|---:|---:|
+| getppid | 201 | 1.20 | 0.91 |
+| 64-byte read | 375 | 3.14 | 2.68 |
+| 64-byte write | 332 | 2.29 | 1.83 |
+| pipe write and read | 1,689 | 18.4 | 17.1 |
+| pipe round trip | 6,163 | 175 | 98 |
+| fork, exit, wait | 137,851 | 2,188 | 2,187 |
+| fork, exec, wait | 611,618 | 27,129 | 28,208 |
+| open and close | 5,370 | 60.3 | 52.0 |
+| stat | 2,474 | 24.6 | 21.4 |
+| first touch | 2,906 | 19.5 | 26.3 |
+| mmap and munmap | 8,021 | 136 | 136 |
+| mix | 16 | 0.012 | 0.011 |
+| calls | 19 | 0.026 | 0.024 |
+
+"Before" is the tree before the kernel-half generation; "After" keeps
+kernel proofs and translations across address spaces. Spreads between
+runs reach 30% on a shared host; only the round trip and getppid move
+beyond them.
+
+What the counts show: a compiled user body runs at about one
+nanosecond per instruction (`mix`), and a call that stays inside one
+region costs about ten more (`calls`). Kernel paths instead enter a
+region every 13 to 20 instructions: per fork, 1,176 nested calls, as
+many return re-entries and 2,995 tail transfers. The cost per entry
+grows with the size of the regions involved, from about 100 ns for
+getppid to about 450 ns for fork, while a hot entry measured alone
+takes 20 to 55 ns. A kernel region compiles to tens of kilobytes of
+machine code and is entered a few times per operation, so instruction
+cache misses and late tier-up dominate: a lower V8 tier-up budget alone
+takes mmap from 162 to 112 microseconds. Owner calls are secondary,
+about 824 effects and 39 reads per fork.
 
 ```sh
 mkdir -p "$build/bench/usr/local/bin"
