@@ -6,6 +6,8 @@ pub mod region;
 pub(crate) mod witness;
 pub(crate) mod byte_copy;
 pub(crate) mod word_loop;
+mod kernel;
+pub(crate) use kernel::SpanKernel;
 pub(crate) mod fp_tape;
 pub(crate) mod entry;
 mod bits;
@@ -1586,14 +1588,6 @@ fn emit_value(b: &mut Bytes, o: &crate::jit::region::Operation, entry: u64, live
         _ => unreachable!(),
     }
 }
-/// Exactly one span operation is authorized by a bound plan. Its shape
-/// selects the meaning of the existing stack import, never a guest operand.
-#[derive(Clone, Copy)]
-pub(crate) enum SpanKernel {
-    ByteCopy(byte_copy::ByteCopy),
-    Words(word_loop::WordLoop),
-    FloatTape(fp_tape::Shape),
-}
 
 pub(crate) fn owner_local_instruction(instruction: Instruction) -> bool {
     xmm_loop::decode(instruction).is_some() || fp_tape::Step::decode_scalar(instruction).is_some()
@@ -1629,30 +1623,6 @@ impl Plan {
             || word_loop::WordLoop::copy(&self.operations).is_some()
     }
 
-    pub(crate) fn span_kernel(&self, direct_loops: bool) -> Option<SpanKernel> {
-        // A fold runs as a kernel only for an owner that opted into direct loops.
-        if let Some(shape) = word_loop::WordLoop::recognize(&self.operations)
-            && (direct_loops || shape.destination().is_some())
-        {
-            return Some(SpanKernel::Words(shape));
-        }
-        if let Some(copy) = byte_copy::ByteCopy::from_operations(&self.operations) {
-            return Some(SpanKernel::ByteCopy(copy));
-        }
-        // Neither ordinary memory nor general register plans pay for the
-        // owner-private tape. Packed countdowns already support SIMD even
-        // without the opt-in FP admission used by a direct SDK owner.
-        if self.starts_vector_tape() {
-            return fp_tape::Shape::recognize(&self.operations)
-                .filter(|shape| if shape.floating {
-                    direct_loops
-                } else {
-                    self.entry == self.operations[0].pc
-                })
-                .map(SpanKernel::FloatTape);
-        }
-        None
-    }
     #[cfg(test)]
     pub fn compile(&self) -> Option<Vec<u8>> {
         self.compile_with_loops(false, false)
@@ -1664,12 +1634,7 @@ impl Plan {
         &self, direct_loops: bool, allow_cursor: bool, paged: bool, heads: Option<&mut Vec<Head>>,
     ) -> Option<Vec<u8>> {
         if let Some(kernel) = self.span_kernel(direct_loops) {
-            return Some(match kernel {
-                SpanKernel::ByteCopy(_) => byte_copy::ByteCopy::module(),
-                SpanKernel::Words(_) => byte_copy::ByteCopy::span_module(true),
-                SpanKernel::FloatTape(shape) => shape.vector_module(&self.operations)
-                    .unwrap_or_else(|| byte_copy::ByteCopy::span_module(true)),
-            });
+            return Some(kernel.module(&self.operations));
         }
         self.compile_region(direct_loops, allow_cursor, paged, heads)
     }
