@@ -15,23 +15,21 @@ listed under [Open](#open).
 
 | Area | Lean | Rust tests | Runtime |
 |---|---|---|---|
-| Execution and skipping | `runBatched_eq`, `target_correct` | `exec` paid accounting, orbit budget windows | budget cuts in `test/runtime`; a lap with a system call every 2^k laps is exact but linear |
-| Closure of the transition | `Formula.execute_eq` | `products_close_at_the_degree_the_lap_requires` | affine, cubic and cross terms solved; an order on a quadratic is read lap by lap; divergent and XOR feedback fall back, no slower than plain compiled code |
-| Unobservable disturbance | `LinearBridge.observability_finite`, `unipotent_admitted` | `nonzero_leaks_first_at_the_last_recurrence_word` | exact, but a dead nonlinear register blocks the cut |
+| Execution and skipping | `runBatched_eq`, `target_correct` | `exec` paid accounting, orbit budget windows; `test/unit/exec/stream.rs`: an arm entry as the short lap's exit | a fixed number of outputs or system calls over 2^20–2^26 laps costs the same: about 2 µs per event |
+| Closure of the transition | `Formula.execute_eq` | `products_close_at_the_degree_the_lap_requires`, `a_quadratic_order_is_solved_by_monotone_pieces_in_every_window`, `polynomial_words_match_a_direct_walk` | affine, cubic and cross terms, an order on a quadratic, xorshift feedback (a GF(2) matrix) and x = x·x + c (a 2-adic contraction, found as a cycle) solved |
+| Unobservable disturbance | `LinearBridge.observability_finite`, `unipotent_admitted` | `nonzero_leaks_first_at_the_last_recurrence_word`, `a_register_dead_after_the_exit_need_not_close`, `a_difference_closes_while_its_terms_do_not` | a register dead at the exit and a disturbance that cancels in the guard are solved: the orbit closes the span of what is observed |
 | Transient, period, degree | `horizon_exact`, `loss_le`, `vanishing_prefix` | `transient_hits_inside_at_and_after_the_boundary`, `every_period_and_every_short_horizon_match_the_oracle`, `a_period_three_rotation_with_drift_skips_the_whole_budget`, `nonzero_only_needs_the_recurrence_prefix`, `an_ungated_period_falls_back_to_direct_reads` | LCG, reversal, `x = 3x` and an `xchg` rotation solved |
 | 2-adic roots | `first_root`, `height_bound`, `Compact.leaves_bound` | `test/unit/solver/coset.rs`: every family against evaluation; cosets plus splits below 2d | |
 | Compound guards | `CosetDiff.insertCoset_partition`, `collapse_length_le`, `firstMatchCollapsed_eq` | atoms combine by first exit; no partition is built | OR, AND, `jl` (SF ≠ OF), `jbe` (CF ∨ ZF), `test` against a low mask, and an unknown memory predicate solved |
 | Memory operators | none | `test/unit/exec/stream.rs`: folds, compare, search and rotated scan against the interpreter at every budget | fill, byte copy, LZ77 copy, strlen, memcmp, byte sum and Horner hash run as page transfers at 1.8–2.9 ns/byte |
-| Restoration and hybrid | | orbit restoration and budget tests | restored state exact at every size; a register-only rare arm is solved |
+| Restoration and hybrid | | orbit restoration and budget tests | restored state exact at every size; warp, step, warp is solved between its arms |
 | Complexity | `total_little_o_linear`, `liftWork_le_three` | | 2^28 laps in under a millisecond; pointer chase and hash chains no slower than plain compiled code |
 
 ## Open
 
-- **Dead registers.** A register that is dead after the exit still has
-  to close under the transition. Liveness at the exit block would admit
-  the unobserved nonlinear and cancelling disturbance cases.
-- **Rare events.** A lap whose rare arm makes a system call or breaks
-  closure (warp, step, warp) is not cut between events. The arm's guard
-  is a coset, so the cost should be E · polylog(N), not N.
-- **Emitter.** Interpreter and solver share `ir::Op`; the Wasm emitter
-  still reads decoded instructions.
+- **Pointer chase.** A load whose address is the previous load runs
+  lap by lap at about 18 ns, one paged read each. Over memory the lap
+  does not write, the chase is a cycle group like x·x + c, once the
+  solver may read invariant memory.
+- **Emitter.** Interpreter and solver share `ir::Op`; the Wasm
+  emitter still reads decoded instructions.
