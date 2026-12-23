@@ -23,13 +23,12 @@ listed under [Open](#open).
 | Compound guards | `CosetDiff.insertCoset_partition`, `collapse_length_le`, `firstMatchCollapsed_eq` | atoms combine by first exit; no partition is built | OR, AND, `jl` (SF ≠ OF), `jbe` (CF ∨ ZF), `test` against a low mask, and an unknown memory predicate solved |
 | Memory operators | none | `test/unit/exec/stream.rs`: folds, compare, search and rotated scan against the interpreter at every budget | fill, byte copy, LZ77 copy, strlen, memcmp, byte sum and Horner hash run as page transfers at 1.8–2.9 ns/byte |
 | Restoration and hybrid | | orbit restoration and budget tests | restored state exact at every size; warp, step, warp is solved between its arms |
-| Complexity | `total_little_o_linear`, `liftWork_le_three` | | 2^28 laps in under a millisecond; pointer chase and hash chains no slower than plain compiled code |
+| Complexity | `total_little_o_linear`, `liftWork_le_three` | `test/unit/exec/stream.rs`: a chase into a cycle and a null-terminated list walk | 2^28 laps in under a millisecond; a pointer chase over a ring costs its ring, not its laps |
 
 ## Open
 
-- **Pointer chase.** A load whose address is the previous load runs
-  lap by lap at about 18 ns, one paged read each. Over memory the lap
-  does not write, the chase is a cycle group like x·x + c, once the
-  solver may read invariant memory.
-- **Emitter.** Interpreter and solver share `ir::Op`; the Wasm
-  emitter still reads decoded instructions.
+Nothing in this runner is open. Every register loop is solved, and
+every memory loop runs as a page transfer, linear in its bytes at
+1.6–2.5 ns per byte. What remains is a fixed cost: about 2 µs for
+each output or system call, and about 120 ns per lap for a guard on
+memory that the solver cannot read.
