@@ -30,11 +30,6 @@ fn dot(row: &[u64], x: &[u64]) -> u64 {
     row.iter().zip(x).fold(0u64, |sum, (&a, &b)| sum.wrapping_add(a.wrapping_mul(b)))
 }
 
-pub(super) enum Search {
-    Known(Option<Event>),
-    NeedsWalk,
-}
-
 pub(super) struct Orbit {
     keys: Vec<Key>,
     pub(super) inputs: RefCell<Row>,
@@ -132,15 +127,12 @@ impl Orbit {
 
     #[cfg(test)]
     pub(super) fn first(&self, x: &[u64], grant: Grant) -> Result<Option<Event>, CutRefusal> {
-        match self.search(x, grant, true)? {
-            Search::Known(hit) => Ok(hit),
-            Search::NeedsWalk => unreachable!(),
-        }
+        self.search(x, grant)
     }
 
     /// Exact guards answer at once. The rest are read together, lap by
-    /// lap, up to the earliest exact answer. A scheduler hint never reads.
-    pub(super) fn search(&self, x: &[u64], grant: Grant, walk: bool) -> Result<Search, CutRefusal> {
+    /// lap, up to the earliest exact answer.
+    pub(super) fn search(&self, x: &[u64], grant: Grant) -> Result<Option<Event>, CutRefusal> {
         let mut direct = Vec::new();
         let first = grant.earliest(self.guards.iter().map(|g| (g.position, g)), |g, window| {
             g.first(self, x, window).unwrap_or_else(|| {
@@ -149,10 +141,7 @@ impl Orbit {
             })
         })?;
         if direct.is_empty() {
-            return Ok(Search::Known(first));
-        }
-        if !walk {
-            return Ok(Search::NeedsWalk);
+            return Ok(first);
         }
         let lo = direct.iter().map(|(_, w)| w.lo).min().unwrap();
         let hi = direct.iter().map(|(_, w)| w.hi).max().unwrap().min(first.map_or(u64::MAX, |e| e.lap));
@@ -167,11 +156,11 @@ impl Orbit {
                 .map(|(g, _)| Event { lap, position: g.position })
                 .min();
             if let Some(e) = hit {
-                return Ok(Search::Known(Some(first.map_or(e, |prior| prior.min(e)))));
+                return Ok(Some(first.map_or(e, |prior| prior.min(e))));
             }
             self.step.advance(&mut v, &mut tmp);
         }
-        Ok(Search::Known(first))
+        Ok(first)
     }
 
     fn at(&self, x: &[u64], lap: u64) -> Row {

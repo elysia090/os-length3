@@ -40,11 +40,11 @@ test('a full ENDBR64 retires once with the same observable state as a four-byte 
   }
 });
 
-test('only the selected three-byte prefix fetches the missing fourth byte at a page end', async () => {
+test('the 0F 1E hint space fetches its missing ModRM byte at a page end', async () => {
   for (const [bytes, expectedCode] of [
     [[0xf3, 0x0f, 0x1e], 2],
-    [[0x0f, 0x1e], 3],
-    [[0xf3, 0xf3, 0x0f, 0x1e], 3],
+    [[0x0f, 0x1e], 2],
+    [[0xf3, 0xf3, 0x0f, 0x1e], 2],
   ]) {
     const input = await assemble(`jmp landing
       .balign 4096, 0x90

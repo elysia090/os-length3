@@ -125,12 +125,19 @@ test("ENDBR64 is one four-byte no-op when CET is disabled", async () => {
   assert.deepEqual(codeSection(landed.bytes),codeSection(control.bytes));
 });
 
-test("ENDBR64 admission is exact, not a general NOP or CET profile", async () => {
-  // Some neighbors are legal x86. This deliberately promises just F3 0F 1E FA.
+test("the 0F 1E hint space is a NOP with a complete ModRM operand", async () => {
+  // ENDBR32/64 and RDSSPD/Q have no effect without CET, which is never
+  // enabled. Ubuntu glibc executes RDSSPQ on its shadow-stack paths.
   for (const encoding of [
+    "0xf3,0x0f,0x1e,0xfa",       // ENDBR64
     "0xf3,0x0f,0x1e,0xfb",       // ENDBR32
     "0x0f,0x1e,0xfa",           // no mandatory F3
-    "0xf3,0xf3,0x0f,0x1e,0xfa", // repeated prefix
+    "0xf3,0x48,0x0f,0x1e,0xc8", // RDSSPQ %rax
+    "0x0f,0x1e,0x44,0x00,0x00", // memory form, never accessed
+  ]) {
+    assert.equal((await compare(assemble(guest(".byte "+encoding+"\n"+end)))).status, 37);
+  }
+  for (const encoding of [
     "0xf0,0xf3,0x0f,0x1e,0xfa", // LOCK
     "0xf3,0x90",                // PAUSE, not REP over any NOP
   ]) {

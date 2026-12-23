@@ -350,10 +350,6 @@ fn unresolved_orders_walk_together_and_stop_at_the_first_position() {
     let absent = ObservedForm::Order(test, Box::new([square.clone(), Form::default()]));
     let early = ObservedForm::Order(test, Box::new([Form::default(), square]));
     let orbit = Orbit::verify(&forms, 0, &[(0, absent), (1, early)]).unwrap();
-    let mut inputs = [0; forms::CAPACITY];
-    let x = orbit.pack(&[0; 16], &mut inputs);
-    let grant = Grant { length: 2, start: 0, budget: 2_000_000 };
-    assert!(matches!(orbit.search(x, grant, false), Ok(Search::NeedsWalk)));
     READS.set(0);
     assert_eq!(query(&orbit, &[0; 16], 2, 0, 2_000_000), Some(Event { lap: 1, position: 1 }));
     assert!(READS.get() < 20);
@@ -380,8 +376,6 @@ fn a_quadratic_order_is_read_directly_and_respects_every_window() {
                 let budget = (2 * n + 2 - u64::from(start)).wrapping_add_signed(offset);
                 let grant = Grant { length: 2, start, budget };
                 let expected = (offset >= 0).then_some(Event { lap: n, position: 1 });
-                // Quadratic order has no exact certificate: a hint never reads.
-                assert!(matches!(orbit.search(x, grant, false), Ok(Search::NeedsWalk)));
                 assert_eq!(orbit.first(x, grant).unwrap(), expected);
             }
         }

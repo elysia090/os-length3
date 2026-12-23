@@ -56,7 +56,7 @@ fn run(
                 if plan.laps.len() > 1 && (budget - result.paid) / lap.length < 2 { continue; }
                 let binding = lap.model(&plan.steps, &shadow.registers);
                 let Some(model) = binding.as_ref() else { continue };
-                let (paid, returned, _) = model.skip(&plan.steps, &mut shadow, budget - result.paid, true)?;
+                let (paid, returned, _) = model.skip(&plan.steps, &mut shadow, budget - result.paid)?;
                 if paid == 0 { continue; }
                 result.paid += paid;
                 result.returned |= returned;

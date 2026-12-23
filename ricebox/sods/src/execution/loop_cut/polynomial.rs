@@ -14,9 +14,8 @@ use crate::{
 };
 use std::cell::{Cell, Ref, RefCell};
 mod forms;
-mod coset;
+use super::{coset, order_clock};
 mod orbit;
-mod order_clock;
 mod paid_weights;
 use forms::{Form, ONE};
 use orbit::{Orbit, Test};
@@ -172,8 +171,7 @@ impl Polynomial {
         let binding = self.laps[0].model(&self.steps, &cpu.registers);
         let model = binding.as_ref()?;
         model.outputs.as_ref()?;
-        // Never pre-walk a disputed interval before executing its body.
-        let (paid, _, last) = model.skip(&self.steps, cpu, budget, false).ok()?;
+        let (paid, _, last) = model.skip(&self.steps, cpu, budget).ok()?;
         Some((paid, last?))
     }
 
@@ -243,7 +241,7 @@ impl Model {
         let mut inputs = self.orbit.inputs.borrow_mut();
         let x = self.orbit.pack(&cpu.registers, &mut inputs);
         let price = paid_weights::Price::new(self.length, limit, self.discount.as_ref(), &self.orbit, x);
-        let Ok(Some(span)) = self.interval(x, &price, limit, false) else { return 0 };
+        let Ok(Some(span)) = self.interval(x, &price, limit) else { return 0 };
         if span.laps < 2 && self.discount.is_none() {
             return 0;
         }
@@ -335,16 +333,13 @@ impl Model {
         x: &[u64],
         price: &paid_weights::Price,
         budget: u32,
-        walk: bool,
     ) -> Result<Option<Interval>, CutRefusal> {
         let funded = price.complete(budget);
         let residue = u64::from(budget) - price.paid(funded);
         // A verified join leaves only the terminal guard. A strict
         // residue cannot reach it, even on the short arm.
         let grant = Grant { length: self.length, start: 0, budget: funded * u64::from(self.length) + residue };
-        let orbit::Search::Known(first) = self.orbit.search(x, grant, walk)? else {
-            return Ok(None);
-        };
+        let first = self.orbit.search(x, grant)?;
         let Some(e) = first else { return Ok(Some(Interval { laps: funded, units: budget, observed: false })); };
         let units = if self.discount.is_some() {
             debug_assert_eq!(e.position + 1, self.length);
@@ -358,7 +353,7 @@ impl Model {
 
     /// Return a paid prefix and whether it followed a return to the head.
     pub(crate) fn skip(
-        &self, steps: &[Step], cpu: &mut Cpu, budget: u32, walk: bool,
+        &self, steps: &[Step], cpu: &mut Cpu, budget: u32,
     ) -> Result<(u32, bool, Option<u64>), CutRefusal> {
         let mut buffer = self.orbit.inputs.borrow_mut();
         let x = self.orbit.pack(&cpu.registers, &mut buffer);
@@ -369,7 +364,7 @@ impl Model {
         {
             quote.span
         } else {
-            self.interval(x, &price, budget, walk)?.ok_or(CutRefusal::Meaning)?
+            self.interval(x, &price, budget)?.ok_or(CutRefusal::Meaning)?
         };
         let mut rank = span.laps;
         if let Some(long) = &self.outputs {

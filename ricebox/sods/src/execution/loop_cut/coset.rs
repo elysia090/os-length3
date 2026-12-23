@@ -9,7 +9,7 @@
 
 /// A coset base + 2^bits Z with 0 <= base < 2^bits.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) struct Coset {
+pub(crate) struct Coset {
     pub base: u128,
     pub bits: u32,
 }
@@ -22,11 +22,11 @@ impl Coset {
 }
 
 /// Every phase supplies one Newton row, independent of the loop spelling.
-pub(super) fn first_in_phase(row: &[u64], hi: u64) -> Option<u64> {
+pub(crate) fn first_in_phase(row: &[u64], hi: u64) -> Option<u64> {
     first_root(row, 64, 0, hi)
 }
 
-fn first_root(row: &[u64], w: u32, lo: u64, hi: u64) -> Option<u64> {
+pub(crate) fn first_root(row: &[u64], w: u32, lo: u64, hi: u64) -> Option<u64> {
     if lo > hi { return None; }
     let (p, bits) = power_basis(row, w);
     let mut roots = Vec::new();
