@@ -76,6 +76,8 @@ pub(super) struct Prefix {
     runs: Vec<Run>,
 }
 impl Prefix {
+    pub(super) fn entry(&self) -> u64 { self.entry }
+
     #[inline(never)]
     pub(super) fn discover(
         memory: &Memory, entry: u64, allow_open: bool,

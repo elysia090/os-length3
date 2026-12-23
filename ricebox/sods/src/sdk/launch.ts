@@ -11,6 +11,7 @@ type Source =
 interface OutputObservation { write: OutputSink; take(): boolean }
 
 const hostTurnMilliseconds = 4;
+const host = globalThis as {setImmediate?: (task: () => void) => unknown};
 
 /** Run a fresh process, preserving its grant across compilation stops. */
 export async function runProcess(
@@ -81,8 +82,11 @@ export async function runProcess(
   }
 
   // A real task turn lets the owner deliver messages between guest writes.
+  // Node's check phase follows its poll phase, so port messages arrive
+  // first; a MessageEvent there would load a fetch stack on first use.
   function yieldToHost() {
     return new Promise<void>(resolve => {
+      if (host.setImmediate) { host.setImmediate(resolve); return; }
       channel ??= new MessageChannel();
       channel.port1.onmessage = () => resolve();
       channel.port2.postMessage(null);

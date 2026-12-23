@@ -530,6 +530,11 @@ pub(crate) struct Binding {
     overlap: Overlap,
     resident: Option<resident::Prefix>,
     continuation: Option<Continuation>,
+    // The last continuation prefix. A loop around a syscall resumes at the
+    // same entry each time; its bytes are proved again on every run.
+    recent: Option<resident::Prefix>,
+    // An entry with no prefix. Leaving a continuation out is always exact.
+    barren: Option<u64>,
     entries: Vec<(u64, RuleRecord)>,
     exits: Vec<RuleRecord>,
     ranges: Vec<(u64, Vec<u8>)>,
@@ -758,7 +763,9 @@ impl Binding {
                 || matches!(&self.continuation, Some(Continuation::Ready(p)) if p.ends_at(at))
                 || self.frontier.binary_search(&next).is_ok())
         {
-            self.continuation = Some(Continuation::Pending(next));
+            if let Some(Continuation::Ready(p)) = self.continuation.replace(Continuation::Pending(next)) {
+                self.recent = Some(p);
+            }
         }
     }
 
@@ -768,14 +775,21 @@ impl Binding {
     ) -> Option<u32> {
         if matches!(self.continuation, Some(Continuation::Pending(pc)) if pc == cpu.pc) {
             self.continuation = None;
-            if let Some((prefix, _, measured)) = resident::Prefix::discover(memory, cpu.pc, false) {
-                work.fetched += measured.fetched;
-                work.decoded += measured.decoded;
-                work.rule_hits += measured.rule_hits;
-                // The certified prefix retires nothing at its boundary.
-                // Resolve the final syscall only if execution actually reaches it;
-                // there is no reason to re-import its rule during this grant.
+            if let Some(prefix) = self.recent.take_if(|p| p.entry() == cpu.pc) {
                 self.continuation = Some(Continuation::Ready(prefix));
+            } else if self.barren != Some(cpu.pc) {
+                match resident::Prefix::discover(memory, cpu.pc, false) {
+                    Some((prefix, _, measured)) => {
+                        work.fetched += measured.fetched;
+                        work.decoded += measured.decoded;
+                        work.rule_hits += measured.rule_hits;
+                        // The certified prefix retires nothing at its boundary.
+                        // Resolve the final syscall only if execution actually
+                        // reaches it; this grant need not re-import its rule.
+                        self.continuation = Some(Continuation::Ready(prefix));
+                    }
+                    None => self.barren = Some(cpu.pc),
+                }
             }
         }
         match self.continuation.as_ref()? {

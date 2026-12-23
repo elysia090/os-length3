@@ -28,7 +28,12 @@ pub(crate) struct Chase {
     length: u32,
     // Registers stepped by a constant and read by nothing else.
     counters: Box<[(u8, Width, u64)]>,
-    counter: u16,
+    // Steps that are counter steps, by position.
+    counting: u64,
+    // Registers the other steps write: the state that can repeat.
+    chased: Box<[u8]>,
+    // The period last found; a hint for the next search.
+    cycle: std::cell::Cell<u64>,
     guard: Guard,
     cc: u8,
     exit: u64,
@@ -51,7 +56,7 @@ impl Chase {
         while at != tail {
             length += 1;
             let op = ops.get(at)?;
-            if steps.len() >= 32 { return None; }
+            if steps.len() >= 64 { return None; }
             let next = op.pc.wrapping_add(op.rule.length.into());
             match op.rule.instruction {
                 I::Mov(w @ (Width::Dword | Width::Qword), Operand::Register(r), Operand::Memory(a))
@@ -113,36 +118,53 @@ impl Chase {
                 && crate::arch::x86::FlagTest::for_condition(cc).mask() & !op.written_arithmetic_flags() == 0 => Guard::State,
             _ => return None,
         };
+        let counting = steps.iter().enumerate().fold(0u64, |m, (i, s)| match *s {
+            Step::Op(Op::Arithmetic(_, _, r, _), _) if counter & (1 << r.index) != 0 => m | 1 << i,
+            _ => m,
+        });
+        let written = steps.iter().fold(0u16, |m, s| m | match *s {
+            Step::Load(_, r, ..) => 1 << r,
+            Step::Op(op, _) => op.registers(),
+        }) & !counter;
+        let chased = (0..16).filter(|r| written & (1 << r) != 0).collect();
         Some(Self {
-            steps: steps.into(), length, counters: counters.into(), counter, guard, cc,
+            steps: steps.into(), length, counters: counters.into(), counting, chased, cycle: Default::default(), guard, cc,
             exit: ops[tail].pc.wrapping_add(ops[tail].rule.length.into()), head: ops[head as usize].pc, tail: ops[tail].pc,
         })
     }
 
-    fn lap(&self, cpu: &mut Cpu, read: &impl Fn(u64, usize) -> Option<u64>) -> Option<()> {
-        for s in self.steps.iter() {
+    /// One lap. A fast lap leaves out the counter steps, applied in bulk
+    /// later; their flags never reach the guard.
+    fn lap(&self, cpu: &mut Cpu, read: &impl Fn(u64, usize) -> Option<u64>, fast: bool) -> Option<()> {
+        for (i, s) in self.steps.iter().enumerate() {
             match *s {
                 Step::Load(w, r, a, next) => {
                     let va = cpu.address_with_stack(a, next, None);
                     let v = read(va, if w == Width::Qword { 8 } else { 4 })?;
                     cpu.write(crate::arch::x86::decode::Register { index: r, high: false }, w, v);
                 }
+                Step::Op(_, _) if fast && self.counting & (1 << i) != 0 => {}
                 Step::Op(op, next) => { op.apply(cpu, next); }
             }
         }
         Some(())
     }
 
-    /// A lap only changes registers and flags; a failed read undoes it.
-    fn lap_or_restore(&self, cpu: &mut Cpu, read: &impl Fn(u64, usize) -> Option<u64>) -> bool {
-        let (registers, flags) = (cpu.registers, cpu.flags);
-        if self.lap(cpu, read).is_some() { return true; }
-        (cpu.registers, cpu.flags) = (registers, flags);
-        false
+    fn key(&self, cpu: &Cpu) -> [u64; 16] {
+        let mut key = [0; 16];
+        for (k, &r) in key.iter_mut().zip(self.chased.iter()) { *k = cpu.registers[usize::from(r)]; }
+        key
     }
 
-    fn key(&self, cpu: &Cpu) -> [u64; 16] {
-        std::array::from_fn(|i| if self.counter & (1 << i) != 0 { 0 } else { cpu.registers[i] })
+    fn same(&self, key: &[u64; 16], cpu: &Cpu) -> bool {
+        self.chased.iter().zip(key).all(|(&r, &v)| cpu.registers[usize::from(r)] == v)
+    }
+
+    fn step_counters(&self, cpu: &mut Cpu, laps: u64) {
+        for &(r, w, d) in self.counters.iter() {
+            let v = cpu.registers[usize::from(r)].wrapping_add(laps.wrapping_mul(d));
+            cpu.write(crate::arch::x86::decode::Register { index: r, high: false }, w, v);
+        }
     }
 
     /// Laps until the counter's step yields zero, the exiting one included.
@@ -152,6 +174,47 @@ impl Chase {
         let v = cpu.registers[usize::from(r)] & w.mask();
         let k = if d & w.mask() == 1 { v.wrapping_neg() & w.mask() } else { v };
         if k == 0 { w.mask().wrapping_add(1).max(1) } else { k }
+    }
+
+    /// Run `laps` laps, all but the last fast. Err holds the laps that
+    /// completed before a read failed.
+    fn run(&self, cpu: &Cpu, read: &impl Fn(u64, usize) -> Option<u64>, laps: u64) -> Result<(u64, bool, Cpu), u64> {
+        let mut sim = cpu.clone();
+        let mut left = laps - 1;
+        let (mut done, mut skipped) = (0u64, 0u64);
+        // A state guard is read every lap; it held through a whole period,
+        // so it holds forever once the state repeats.
+        let state = matches!(self.guard, Guard::State);
+        let skip = |left: &mut u64, lambda: u64| { let s = *left - *left % lambda; *left -= s; s };
+        // Brent's search, first trying the period of an earlier call. Memory
+        // may have changed since, so the period is checked, never assumed.
+        let (mut power, mut lambda, mut tortoise, mut open) = (self.cycle.get().max(1), 0u64, self.key(&sim), true);
+        while left > 0 {
+            if self.lap(&mut sim, read, true).is_none() { return Err(done + skipped); }
+            left -= 1;
+            done += 1;
+            if state && !sim.condition(self.cc) {
+                // No earlier lap exits, so the run bounded by this one is
+                // exact: its last lap runs with its counter steps.
+                return self.run(cpu, read, done + skipped);
+            }
+            if open {
+                lambda += 1;
+                if self.same(&tortoise, &sim) {
+                    open = false;
+                    self.cycle.set(lambda);
+                    skipped += skip(&mut left, lambda);
+                } else if lambda == power {
+                    tortoise = self.key(&sim);
+                    power *= 2;
+                    lambda = 0;
+                }
+            }
+        }
+        self.step_counters(&mut sim, done + skipped);
+        if self.lap(&mut sim, read, false).is_none() { return Err(done + skipped); }
+        let exited = !sim.condition(self.cc);
+        Ok((done + skipped + 1, exited, sim))
     }
 
     pub(super) fn apply(&self, cpu: &mut Cpu, memory: &Memory, left: u32) -> Option<(u32, u64, u64)> {
@@ -172,44 +235,15 @@ impl Chase {
                 None => memory.read(va, n).ok(),
             }
         };
-        let ram = &read;
-        let mut sim = cpu.clone();
-        let ram = &ram;
-        let mut done = 0u64;
-        let (mut power, mut lambda) = (1u64, 0u64);
-        let mut tortoise = self.key(&sim);
-        let mut exited = false;
-        while done < laps {
-            if !self.lap_or_restore(&mut sim, ram) { break; }
-            done += 1;
-            if !sim.condition(self.cc) { exited = true; break; }
-            if done == laps { break; }
-            lambda += 1;
-            let key = self.key(&sim);
-            if key == tortoise {
-                // Periodic from here with period lambda; a state guard
-                // held through a whole period, so it holds forever.
-                let mut rest = (laps - done) % lambda;
-                if rest == 0 { rest = lambda; }
-                let skipped = laps - done - rest;
-                for &(r, w, d) in self.counters.iter() {
-                    let i = usize::from(r);
-                    let v = sim.registers[i].wrapping_add(skipped.wrapping_mul(d));
-                    sim.write(crate::arch::x86::decode::Register { index: r, high: false }, w, v);
-                }
-                done += skipped;
-                for _ in 0..rest {
-                    if !self.lap_or_restore(&mut sim, ram) { break; }
-                    done += 1;
-                    if !sim.condition(self.cc) { exited = true; break; }
-                }
-                break;
-            }
-            if lambda == power { tortoise = key; power *= 2; lambda = 0; }
-        }
-        if done == 0 { return None; }
+        let (done, exited, sim) = match self.run(cpu, &read, laps) {
+            Ok(r) => r,
+            // Replay exactly the laps before the failed read.
+            Err(0) => return None,
+            Err(good) => self.run(cpu, &read, good).ok()?,
+        };
         let paid = u32::try_from(done * u64::from(self.cost())).ok()?;
-        *cpu = sim;
+        let mut sim = sim;
+        std::mem::swap(cpu, &mut sim);
         let next = if exited { self.exit } else { self.head };
         cpu.pc = next;
         Some((paid, self.tail, next))

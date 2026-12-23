@@ -92,9 +92,14 @@ test('adaptive work grants debit preparation handoffs until a real task turn',as
     };
     return channel;
   });
+  // Node takes its task turn through setImmediate; a browser through a port.
+  const NativeImmediate=globalThis.setImmediate;
+  const immediateHook=t.mock.method(globalThis,'setImmediate',(task: () => void)=>{
+    ++turns;remaining=undefined;return NativeImmediate(task);
+  });
   try {
     assert.equal(await run(image,()=>assert.fail('unexpected output'),{randomBytes:new Uint8Array(16)}),37);
-  } finally {instanceHook.mock.restore();channelHook.mock.restore();}
+  } finally {instanceHook.mock.restore();channelHook.mock.restore();immediateHook.mock.restore();}
   assert.ok(turns>=1);assert.ok(runs.filter(r=>r.code===6&&r.used>0).length>=2);
   assert.ok(continued>0 || turns>1,'a residual grant is used or a real task turn intervenes');
   assert.ok(new Set(runs.map(r=>r.budget)).size>1,'the SDK does not apply one fixed work quantum');

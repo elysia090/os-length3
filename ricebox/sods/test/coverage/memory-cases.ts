@@ -34,4 +34,11 @@ export const cases: Case[] = [
   {name: 'memory: horner-feedback', sizes: [1 << 12, 1 << 16, 1 << 20, 1 << 22],
    code: n => ['lea buf(%rip),%rsi', 'mov $' + n + ',%ecx', 'xor %edx,%edx',
      'h: movzbl (%rsi),%eax', 'imul $31,%rdx,%rdx', 'add %rax,%rdx', 'inc %rsi', 'dec %ecx', 'jnz h', 'mov %edx,%eax', ...exit, ...data(n)]},
+  {name: 'memory: store-affine', sizes: [1 << 9, 1 << 13, 1 << 17, 1 << 19],
+   code: n => ['lea buf(%rip),%rdi', 'mov $' + n + ',%ecx', 'mov $7,%eax',
+     'h: mov %rax,(%rdi)', 'add $8,%rdi', 'add $3,%rax', 'dec %ecx', 'jnz h', 'mov buf+80(%rip),%rax', ...exit, ...data(8 * n)]},
+  {name: 'memory: rep-stosb', sizes: [1 << 12, 1 << 16, 1 << 20, 1 << 22],
+   code: n => ['lea buf(%rip),%rdi', 'mov $' + n + ',%ecx', 'mov $9,%al', 'rep stosb', 'movzbl buf+' + (n - 1) + '(%rip),%eax', ...exit, ...data(n)]},
+  {name: 'memory: rep-movsb', sizes: [1 << 12, 1 << 16, 1 << 20, 1 << 22],
+   code: n => ['lea buf(%rip),%rsi', 'movb $3,' + (n - 1) + '(%rsi)', 'lea out(%rip),%rdi', 'mov $' + n + ',%ecx', 'rep movsb', 'movzbl out+' + (n - 1) + '(%rip),%eax', ...exit, ...data(n)]},
 ];
