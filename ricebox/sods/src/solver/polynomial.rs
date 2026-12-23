@@ -80,7 +80,7 @@ impl Lap {
             let inputs = path.iter().fold(0, |mask, s| mask | s.effect.registers()) & !symbols.written;
             let constants = (0..16).filter(|i| inputs & (1 << i) != 0)
                 .map(|i| (i, state[i])).collect();
-            let model = Model::build(path, self.length, state, symbols);
+            let model = Model::build(path, self.length, state, symbols, self.omit.is_empty());
             self.model.replace(Some(Binding { constants, model }));
         }
         Ref::map(self.model.borrow(), |slot| &slot.as_ref().unwrap().model)
@@ -121,10 +121,12 @@ impl Polynomial {
         Some(Self::new(steps, laps))
     }
 
-    /// The binding already owns these decoded starts. Walk the long arm
-    /// in guest order, irrespective of the emitter's label order. A join
-    /// must land on this same tape. No missing arm can confer authority.
-    pub(crate) fn from_return(plan: &crate::jit::region::Plan, tail: usize) -> Option<Self> {
+    /// The binding already owns these decoded starts. Walk one arm in
+    /// guest order, irrespective of the emitter's label order: the long
+    /// arm, or with `short` the forward edge past every arm, which turns
+    /// the arm's entry into an exit. A join must land on this same tape.
+    /// No missing arm can confer authority.
+    pub(crate) fn from_return(plan: &crate::jit::region::Plan, tail: usize, short: bool) -> Option<Self> {
         use crate::jit::region::Target::Inside;
         let branch = plan.operations.get(tail)?;
         let Inside(mut at) = branch.taken else { return None };
@@ -132,9 +134,16 @@ impl Polynomial {
         if head >= branch.pc { return None; }
         let mut pc = head;
         let mut steps = Vec::new();
+        let mut skipped = false;
         loop {
             let op = plan.operations.get(at as usize)?;
-            if op.pc != pc || pc > branch.pc || op.rule.length == 0 { return None; }
+            if op.pc < pc || pc > branch.pc || op.rule.length == 0 { return None; }
+            if op.pc != pc {
+                // Only a taken forward branch skips bytes.
+                let last: &Step = steps.last()?;
+                if !short || last.destination()? != op.pc { return None; }
+                pc = op.pc;
+            }
             let length = op.rule.length;
             let effect = normalize(op.rule.instruction)?;
             let ordinal = steps.len() as u32;
@@ -151,7 +160,12 @@ impl Polynomial {
                     if dest < pc || dest > branch.pc || plan.operations.get(j as usize)?.pc != dest {
                         return None;
                     }
-                    op.fallthrough
+                    if short && dest > pc {
+                        skipped = true;
+                        op.taken
+                    } else {
+                        op.fallthrough
+                    }
                 }
                 Op::Branch { .. } | Op::Jump(_) => return None,
                 _ => op.taken,
@@ -159,6 +173,7 @@ impl Polynomial {
             let Inside(j) = edge else { return None };
             at = j;
         }
+        if short && !skipped { return None; }
         Some(Self::ordinary(steps, true))
     }
 
@@ -267,7 +282,9 @@ struct Offer {
 }
 
 impl Model {
-    fn build(steps: &[Step], length: u32, state: &[u64; 16], mut symbols: Symbols) -> Option<Self> {
+    // `own`: the path is the tape itself, so a partial lap can be replayed
+    // from it even across a skipped arm.
+    fn build(steps: &[Step], length: u32, state: &[u64; 16], mut symbols: Symbols, own: bool) -> Option<Self> {
         let head = steps.first()?.pc;
         let end = steps.last()?.end();
         let independent = Independent::collect(steps, symbols.written, symbols.projected)?;
@@ -276,6 +293,7 @@ impl Model {
         let mut straight = independent.is_empty();
         let mut claims = Vec::new();
         let mut contiguous = true;
+        let mut skips = false;
         for (i, step) in steps.iter().enumerate() {
             symbols.apply(step, &mut claims)?;
             outputs.record(i, step, &symbols, state);
@@ -300,7 +318,12 @@ impl Model {
                 if !taken && (cc.is_none() || successor != step.end() || target == head) {
                     return None;
                 }
-                contiguous &= !taken || successor == head;
+                // A taken forward edge lands on the next step of this tape.
+                if own && taken && successor != head && successor > step.pc {
+                    skips = true;
+                } else {
+                    contiguous &= !taken || successor == head;
+                }
                 if (head..end).contains(&target) && !is_start(steps, target) {
                     return None;
                 }
@@ -313,7 +336,7 @@ impl Model {
         }
         symbols.restore_constants();
         let mut orbit = Orbit::project(&symbols.forms, symbols.narrow, symbols.output_masks()?, &claims)?;
-        let discount = if contiguous && independent.is_empty() && symbols.projected == 0 {
+        let discount = if contiguous && !skips && independent.is_empty() && symbols.projected == 0 {
             Discount::verify(steps, &claims, &symbols, &mut orbit, state)
         } else {
             None

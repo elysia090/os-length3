@@ -28,18 +28,30 @@ fn engine(code: &[u8], data: &[u8]) -> Engine {
 
 /// The plan of a loop whose last instruction branches back to the first.
 fn plan(e: &Engine, code: &[u8]) -> Plan {
-    let mut operations = Vec::new();
-    let mut pc = CODE;
+    use crate::arch::x86::decode::Instruction::{Branch, Jump};
     let end = CODE + code.len() as u64;
+    let mut rules = Vec::new();
+    let mut pc = CODE;
     while pc < end {
         let rule = crate::exec::rules::decode_for_entry(&e.memory, pc, &mut Default::default()).unwrap().rule;
-        let next = pc + u64::from(rule.length);
-        let i = operations.len() as u32;
-        let exit = Outside(Exit { pc: next, kind: ExitKind::Cold });
-        let taken = if next == end { Inside(0) } else { Inside(i + 1) };
-        operations.push(Operation { pc, rule, taken, fallthrough: exit });
-        pc = next;
+        rules.push((pc, rule));
+        pc += u64::from(rule.length);
     }
+    let at = |pc: u64| match rules.iter().position(|r| r.0 == pc) {
+        Some(i) => Inside(i as u32),
+        None => Outside(Exit { pc, kind: ExitKind::Cold }),
+    };
+    let operations = rules.iter().map(|&(pc, rule)| {
+        let next = pc + u64::from(rule.length);
+        let (taken, fallthrough) = match rule.instruction {
+            Branch(_, d) | Jump(d) => {
+                let target = next.wrapping_add_signed(d as i64);
+                (at(target), at(next))
+            }
+            _ => (if next == end { Inside(0) } else { at(next) }, Outside(Exit { pc: next, kind: ExitKind::Cold })),
+        };
+        Operation { pc, rule, taken, fallthrough }
+    }).collect();
     Plan { entry: CODE, operations, dependencies: vec![], handoffs: 0 }
 }
 
@@ -58,7 +70,8 @@ fn agree_on(code: &[u8], data: &[u8], setup: impl Fn(&mut Engine)) {
     e.cpu.pc = CODE;
     setup(&mut e);
     // One lap by the interpreter: the latch offers only after a taken edge.
-    while e.work.retired < u64::from(cost) { e.run(1, &mut NoProcessIo); }
+    e.run(1, &mut NoProcessIo);
+    while e.cpu.pc != CODE { e.run(1, &mut NoProcessIo); }
     let start = (e.cpu.clone(), e.work.retired);
     let refused = std::cell::Cell::new(0);
     for budget in [cost, 2 * cost, 7 * cost, 100 * cost, 1000 * cost, 5000 * cost] {
@@ -67,7 +80,6 @@ fn agree_on(code: &[u8], data: &[u8], setup: impl Fn(&mut Engine)) {
         let mut cpu = start.0.clone();
         let Some((paid, _, next)) = lap.apply(&p, tail, &mut cpu, &mut e.memory, &mut e.index, false, budget, 0)
             else { refused.set(refused.get() + 1); continue };
-        assert_eq!(paid % cost, 0, "budget {budget}");
         let goal = oracle.work.retired + u64::from(paid);
         while oracle.work.retired < goal {
             match oracle.run(1, &mut NoProcessIo) {
@@ -147,4 +159,23 @@ fn a_rotated_string_length_runs_to_the_byte_before_its_end() {
     let mut data = vec![1u8; 8192];
     data[1500] = 0;
     agree_on(&code, &data, |e| e.cpu.registers[7] = DATA);
+}
+
+#[test]
+fn a_nonlinear_arm_every_sixteen_laps_is_an_exit_of_the_short_lap() {
+    // h: add $7,%rax; test $15,%ecx; jnz s; imul %rax,%rbx; s: dec %rcx; jnz h
+    let code = [0x48, 0x83, 0xc0, 0x07, 0xf7, 0xc1, 0x0f, 0x00, 0x00, 0x00, 0x75, 0x04,
+        0x48, 0x0f, 0xaf, 0xd8, 0x48, 0xff, 0xc9, 0x75, 0xeb];
+    agree(&code, |e| {
+        e.cpu.registers[1] = 1000;
+        e.cpu.registers[3] = 3;
+    });
+}
+
+#[test]
+fn a_system_call_every_sixteen_laps_is_an_exit_of_the_short_lap() {
+    // h: add $5,%rax; test $15,%ecx; jnz s; syscall; s: dec %rcx; jnz h
+    let code = [0x48, 0x83, 0xc0, 0x05, 0xf7, 0xc1, 0x0f, 0x00, 0x00, 0x00, 0x75, 0x02,
+        0x0f, 0x05, 0x48, 0xff, 0xc9, 0x75, 0xed];
+    agree(&code, |e| e.cpu.registers[1] = 1000);
 }

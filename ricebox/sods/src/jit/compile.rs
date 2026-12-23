@@ -107,6 +107,9 @@ impl Plan {
                 if matches!(op.rule.instruction, Instruction::Branch(..) | Instruction::Jump(_))
                     && let Some(lap) = crate::exec::stream::Lap::at(self, i)
                     && let Some(offer) = lap.offer(paged)
+                    // A lap that only exits at its arm does not replace a
+                    // load the whole region can keep invariant.
+                    && !(lap.exits_at_arm() && direct_loops && scoped_read::one_site(self).is_some())
                 {
                     offers.push((i, offer));
                 }

@@ -29,6 +29,19 @@ pub(crate) fn first_in_phase(row: &[u64], hi: u64) -> Option<u64> {
 pub(crate) fn first_root(row: &[u64], w: u32, lo: u64, hi: u64) -> Option<u64> {
     if lo > hi { return None; }
     let (p, bits) = power_basis(row, w);
+    if p.len() <= 2 {
+        // a X + b = 0 mod 2^bits is one coset, or none, or all ranks.
+        let (b, a) = (p.first().copied().unwrap_or(0), p.get(1).copied().unwrap_or(0));
+        let v = a.trailing_zeros().min(bits);
+        if b & mask(v) != 0 { return None; }
+        let w = bits - v;
+        let odd = a >> v.min(127);
+        let mut inverse = 1u128;
+        for _ in 0..7 { inverse = inverse.wrapping_mul(2u128.wrapping_sub(odd.wrapping_mul(inverse))); }
+        let base = (b >> v.min(127)).wrapping_neg().wrapping_mul(inverse) & mask(w);
+        let x = Coset { base, bits: w }.first_from(lo.into());
+        return (x <= u128::from(hi)).then_some(x as u64);
+    }
     let mut roots = Vec::new();
     roots_of(p, bits, &mut roots);
     roots.iter().map(|c| c.first_from(lo.into())).filter(|&x| x <= u128::from(hi)).min().map(|x| x as u64)

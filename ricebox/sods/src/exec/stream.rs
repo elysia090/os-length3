@@ -620,7 +620,8 @@ impl Index {
 pub(crate) enum Lap {
     Words(Repeat),
     Scan(scan::Scan),
-    Registers(crate::solver::polynomial::Polynomial),
+    /// The long arm, then the lap that leaves at the arm's entry.
+    Registers { tapes: Box<[crate::solver::polynomial::Polynomial]>, long: bool },
 }
 
 impl Lap {
@@ -631,13 +632,22 @@ impl Lap {
             return Some(Self::Words(words));
         }
         if matches!(edge.rule.instruction, Instruction::Jump(_)) { return None; }
-        if let Some(tape) = crate::solver::polynomial::Polynomial::from_return(plan, tail) {
-            return Some(Self::Registers(tape));
+        use crate::solver::polynomial::Polynomial;
+        let long = Polynomial::from_return(plan, tail, false);
+        let has_long = long.is_some();
+        let tapes: Box<[_]> = long.into_iter().chain(Polynomial::from_return(plan, tail, true)).collect();
+        if !tapes.is_empty() {
+            return Some(Self::Registers { tapes, long: has_long });
         }
         if let Some(scan) = scan::Scan::at(plan, tail) {
             return Some(Self::Scan(scan));
         }
         None
+    }
+
+    /// Only the lap that leaves where an arm begins was proved.
+    pub(crate) fn exits_at_arm(&self) -> bool {
+        matches!(self, Self::Registers { long: false, .. })
     }
 
     pub(crate) fn offer(&self, paged: bool) -> Option<Offer> {
@@ -651,9 +661,10 @@ impl Lap {
             Self::Scan(scan) => paged.then_some(Offer {
                 span: None, distance: Bound::Scan(scan.cost()), input: u16::MAX, output: u16::MAX, register_only: true,
             }),
-            Self::Registers(tape) => {
-                let mask = tape.operands();
-                Some(Offer { span: None, distance: Bound::Scan(tape.length), input: mask, output: mask, register_only: true })
+            Self::Registers { tapes, .. } => {
+                let mask = tapes.iter().fold(0, |m, t| m | t.operands());
+                let length = tapes.iter().map(|t| t.length).max().unwrap();
+                Some(Offer { span: None, distance: Bound::Scan(length), input: mask, output: mask, register_only: true })
             }
         }
     }
@@ -668,8 +679,8 @@ impl Lap {
         use crate::jit::region::Target::Inside;
         match self {
             Self::Scan(scan) => scan.apply(plan, cpu, memory, left),
-            Self::Registers(tape) => {
-                let (paid, last) = tape.prefix(cpu, left)?;
+            Self::Registers { tapes, .. } => {
+                let (paid, last) = tapes.iter().find_map(|t| t.prefix(cpu, left))?;
                 Some((paid, last, cpu.pc))
             }
             Self::Words(words) => {

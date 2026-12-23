@@ -1746,14 +1746,25 @@ fn check_paid_arms(branch: u8) {
         assert_eq!(cpu.registers, engine.cpu.registers);
         assert_eq!(cpu.flags, engine.cpu.flags);
     }
-    let mut cpu = start;
+    let mut cpu = start.clone();
     let n = 1 << 24;
     cpu.registers[1] = n;
     assert_eq!(lap.apply(&plan, 6, &mut cpu, &mut engine.memory, &mut engine.index, false, u32::MAX, 0),
         Some(((7 * n) as u32, entry + 23, end)));
     assert_eq!((cpu.registers[1], cpu.registers[9], cpu.registers[13]), (0, 7*n/2, 11*n/2));
+    // Without the long arm the lap leaves at its entry, and every paid
+    // prefix agrees with the interpreter.
     plan.operations[3].fallthrough = exit;
-    assert!(Lap::at(&plan, 6).is_none());
+    let lap = Lap::at(&plan, 6).unwrap();
+    for budget in 1..=42 {
+        let mut cpu = start.clone();
+        let Some((paid, _, next)) = lap.apply(&plan, 6, &mut cpu, &mut engine.memory, &mut engine.index, false, budget, 0)
+            else { continue };
+        let mut expected = paged(&bytes).0;
+        expected.cpu = start.clone();
+        for _ in 0..paid { assert_eq!(expected.run(1, &mut NoProcessIo), Stop::Budget); }
+        assert_eq!((cpu.registers, next), (expected.cpu.registers, expected.cpu.pc), "budget {budget}");
+    }
 }
 
 
