@@ -11,7 +11,8 @@ NATIVE_TESTS = $(filter-out test/browser-worker.test.mjs,$(sort $(wildcard test/
 .PHONY: check-proof diagnose-debian check-debian check-debian-direct
 check-proof:
 	cd proof && lake --no-cache --wfail build
-	cd proof && lake env lean -DwarningAsError=true --run ../test/proof.lean
+	cd proof && lake env lean -DwarningAsError=true ../test/proof.lean
+	cd proof && lake env lean --run ExecutionLinear.lean 7 8
 
 diagnose-debian: compiler
 	@test -n "$(DEBIAN_INPUTS)" || { echo 'Set DEBIAN_INPUTS to the verified installer directory' >&2; exit 2; }

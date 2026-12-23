@@ -518,8 +518,8 @@ the ordered runs of the instruction.
 For a region `A` let `G(A)` be its lifetime keys and `P(A)` its translation
 keys. Composition takes union in each component. This has the empty pair
 as identity and is associative and idempotent. At a fixed owner state,
-[`cover_iff`](proof/DyadicRoots.lean) gives the same validity condition
-for any enumeration with exactly the union's members. In particular the
+any enumeration with exactly the union's members gives the same validity
+condition, because each obligation is a membership test. In particular the
 same key appearing twice creates one obligation. Order-sensitive owners
 retain their ordered visits. A probe cannot establish a committed fetch.
 
@@ -542,14 +542,12 @@ interior branch selects the linked PC. Taking another arm ends the
 slice on that branch. Indirect edges compare the computed PC outside
 the slice.
 
-The operational counterpart [`Prefix.join`](proof/DyadicRoots.lean)
-combines a paid prefix starting at `x` with one that starts in its final
-state under the residual grant. Applying `restart_at_paid_cut` yields
-their concatenation. The final state belongs to the second prefix,
-charges and retirements add, and effects concatenate in order.
-`Cut.before_assoc` shows that rebracketing preserves these observations.
-These lemmas concern the abstract obligations and cuts. The Rust checks
-that construct their inputs are tested separately.
+The operational counterpart is
+[`Execution.runBatched_eq`](proof/ExecutionLinear.lean): a paid prefix
+followed by the run from its final state under the residual grant equals
+the run of the whole grant. The final state belongs to the second
+prefix, charges and retirements add, and effects concatenate in order.
+The Rust checks that construct the inputs are tested separately.
 
 Constructing a new plan still reads its d starts. A retained cover with
 p page keys and s generation keys needs O(p + s) checks at publication.
@@ -843,12 +841,13 @@ For an additional periodicity check, for \(d\ge1\) and \(w\ge1\), let \(H=w+\lfl
 
 ## Mechanically checked lemmas
 
-[DyadicRoots.lean](proof/DyadicRoots.lean) uses Lean 4.37.0 and only the
-implicit `Init` import. Copy this file alone to check it. In the source
-tree the second command also runs the [independent cases](test/proof.lean).
+[ExecutionLinear.lean](proof/ExecutionLinear.lean) uses Lean 4.37.0 and
+only the implicit `Init` import. Copy this file alone to check it. In the
+source tree the second command also checks the
+[independent cases](test/proof.lean) and runs the model's own example.
 
 ```sh
-lean -DwarningAsError=true proof/DyadicRoots.lean
+lean -DwarningAsError=true proof/ExecutionLinear.lean
 make check-proof
 ```
 
@@ -857,24 +856,21 @@ statement to look for and its scope.
 
 | Start at | What the theorem checks |
 |---|---|
-| `Dyadic.Machine.step`, `Machine.runFast_eq` | Compilation of supported local patterns into a cut agrees with ordinary execution for any budget. |
-| `exec_eq`, `Projection.quotient_all_cuts` | Generic steps and their projected observations preserve the funded result. |
-| `Orbit.CH.cayley_hamilton`, `Orbit.testPhase_iff`, `Orbit.lift_degree_cap` | Recurrences, the finite difference criterion, and the degree after a stride change. |
-| `build_correct`, `solve_correct`, `Orbit.Words.first_correct` | Root sets, the first match and the application to word updates. |
-| `DyadicFloorSum.exact`, `SodsMovingWord.Comparison.count_exact` | Euclidean floor sums and comparison counts, including sign bias and operand reversal. |
-| `QuietPrefix.borrow` | Both modular-difference tests are equivalent to unsigned order. |
-| `QuietPrefix.equalFuture`, `QuietPrefix.equalPhases`, `QuietPrefix.quietOrder` | Recurrences extend equal samples in each phase and interleaving covers every rank. The three bounds on integer lifts imply in-range operands and a quiet comparison. |
-| `QuietPrefix.visits_le` | A one-entry cache retaining longer prefixes pays at most the largest extension plus one bounded charge per request. |
-| `Budget.charged_nodes_upper`, `BitCost.total_little_o_linear` | Tree charges and the sublinear bit bound under the specified stage, width and multiplication hypotheses. |
+| `Execution.runBatched_eq`, `Execution.target_correct` | Skipping an interval that continues agrees with stepping for any budget. |
+| `Execution.Formula.execute_eq` | A guard formula decided on an interval gives the same stop as stepping. |
+| `PolynomialRoots.first_root`, `height_bound` | The first lap at which a word polynomial vanishes modulo \(2^w\), and the tree height. |
+| `PolynomialRoots.Compact.leaves_bound`, `storage_linear`, `height_linear`, `degree_work` | A compressed root set has at most d classes, 2d−1 nodes and height d−1. |
+| `PolynomialRoots.CosetDiff.insertCoset_partition`, `collapse_length_le`, `firstMatchCollapsed_eq` | Punctured cosets partition several guards exactly, with at most K+1 distinct truth patterns. |
+| `PolynomialRoots.LinearBridge.observability_finite`, `unipotent_admitted` | A linear transition with \((A^s-I)^d\) vanishing on the observation gives polynomial guards. |
+| `PolynomialRoots.Budget.charged_nodes_upper`, `BitCost.total_little_o_linear` | Tree charges and the sublinear bit bound under the specified stage, width and multiplication hypotheses. |
 
 The cost theorem takes explicit stage bounds as inputs. The derivation
 above explains where they apply. The probability calculation, the Rust
 implementation of the prefix cache, cycle detection and the link between
 x86, Wasm and the abstract step are outside the formal statements.
 
-This is a replacement for the former module API. It uses a common step
-and cut model. The old specialized lemmas about weighted joins, bounded
-byte streams and sparse forms are not separately re-proved here. Their
+The model uses a common step and cut. Weighted joins, bounded byte
+streams and sparse forms are not separately proved here. Their
 runtime checks still belong to the [execution suite](test/README.md).
 The product uses fixed 64-bit words even when a theorem quantifies over
 arbitrary precision.

@@ -1,8 +1,8 @@
 name = "sods-proof"
-defaultTargets = ["DyadicRoots"]
+defaultTargets = ["ExecutionLinear"]
 
 [leanOptions]
 warningAsError = true
 
 [[lean_lib]]
-name = "DyadicRoots"
+name = "ExecutionLinear"
