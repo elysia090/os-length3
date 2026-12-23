@@ -340,8 +340,10 @@ export async function startMachine(compiler: CompilerInput, options: LinuxBoot) 
   if (rootfs !== undefined && (initrd !== undefined || memoryImage !== undefined))
     throw new TypeError('rootfs already supplies the boot image');
   const ramBytes = options.ramBytes ?? (batch ? 32 : 512) * 1024 * 1024;
+  // Fixed kernel and mmap placement lets every process of a batch reuse the
+  // same compiled code for the same shared libraries.
   const commandLine = options.commandLine ?? (batch
-    ? 'root=sods rootfstype=erofs_ram ro init=/init nokaslr quiet lpj=3054546 random.trust_bootloader=on panic=-1'
+    ? 'root=sods rootfstype=erofs_ram ro init=/init nokaslr norandmaps quiet lpj=3054546 random.trust_bootloader=on panic=-1'
     : '');
   if (!Number.isSafeInteger(ramBytes) || ramBytes < 2097152 ||
       ramBytes > 1073741824 || ramBytes % 4096) throw new RangeError('physical RAM size');
