@@ -1,0 +1,654 @@
+//! A plan becomes one module: a span kernel, or a region of blocks with
+//! exact exits for every finite budget.
+use super::*;
+use crate::{
+    arch::x86::ARITHMETIC,
+    jit::region::{Head, Plan, Target},
+    arch::x86::decode::{Instruction, Operand, Register, Width},
+};
+
+pub(crate) fn owner_local_instruction(instruction: Instruction) -> bool {
+    xmm_loop::decode(instruction).is_some() || fp_tape::Step::decode_scalar(instruction).is_some()
+}
+
+impl Plan {
+    // Estimate the work saved by an open grant. A memory operation
+    // includes an address and a checked access. Never bill this estimate
+    // to the guest. Only plans shorter than the threshold need a scan.
+    pub(crate) fn worth_dispatch(&self) -> bool {
+        const MIN_WORK: usize = 11;
+        self.operations.len() >= MIN_WORK || self.operations.iter().map(|o| {
+            let op = o.rule.instruction;
+            // A control transfer also resolves and checks the actual target.
+            match owner_effect(op) {
+                Some(Effect::StackControl | Effect::Control | Effect::Repeat) => 4,
+                Some(Effect::Store(..) | Effect::Vector(_)) => 3,
+                _ if memory_operand(op).is_some() => 3,
+                _ => 1,
+            }
+        }).sum::<usize>() >= MIN_WORK
+    }
+
+    pub(super) fn starts_vector_tape(&self) -> bool {
+        self.operations.iter()
+            .find(|op| !matches!(op.rule.instruction, Instruction::Nop))
+            .is_some_and(|op| owner_local_instruction(op.rule.instruction))
+    }
+
+    pub(crate) fn owner_local(&self) -> bool {
+        self.starts_vector_tape() && (xmm_loop::closed(&self.operations)
+            || fp_tape::Shape::recognize(&self.operations).is_some())
+            || word_loop::WordLoop::copy(&self.operations).is_some()
+    }
+
+    #[cfg(test)]
+    pub fn compile(&self) -> Option<Vec<u8>> {
+        self.compile_with_loops(false, false)
+    }
+    pub(crate) fn compile_with_loops(&self, direct_loops: bool, allow_cursor: bool) -> Option<Vec<u8>> {
+        self.compile_for(direct_loops, allow_cursor, false, None)
+    }
+    pub(crate) fn compile_for(
+        &self, direct_loops: bool, allow_cursor: bool, paged: bool, heads: Option<&mut Vec<Head>>,
+    ) -> Option<Vec<u8>> {
+        if let Some(kernel) = self.span_kernel(direct_loops) {
+            return Some(kernel.module(&self.operations));
+        }
+        self.compile_region(direct_loops, allow_cursor, paged, heads)
+    }
+
+    // Span kernels return their own module without entering the region emitter.
+    #[inline(never)]
+    pub(super) fn compile_region(
+        &self, direct_loops: bool, allow_cursor: bool, paged: bool, heads: Option<&mut Vec<Head>>,
+    ) -> Option<Vec<u8>> {
+        let n = self.operations.len();
+        if n == 0 {
+            return None;
+        }
+        let local = self.owner_local();
+        if local {
+            if self.entry != self.operations[0].pc || !xmm_loop::closed(&self.operations) {
+                return None;
+            }
+        } else if self.operations.iter().any(|o| !region_instruction(o.rule.instruction))
+        {
+            return None;
+        }
+        let mut imports = Imports::default();
+        let mut words = false;
+        let mut repeats = false;
+        for o in &self.operations {
+            let ins = o.rule.instruction;
+            let read = memory_operand(ins);
+            if matches!(ins, Instruction::Syscall | Instruction::System(crate::arch::x86::decode::System::Breakpoint)) && (!paged || heads.is_none()) { return None; }
+            repeats |= matches!(ins, Instruction::String { .. });
+            imports.read |= read.is_some();
+            imports.effect |= owner_effect(ins).is_some();
+            imports.stack |= matches!(ins, Instruction::Push(Width::Qword, Operand::Memory(_))
+                | Instruction::Pop(Width::Qword, Operand::Memory(_)));
+            words |= paged && (read.is_some() || word_store(ins).is_some()
+                || matches!(ins, Instruction::Return(_)) || pushes_return_address(ins));
+        }
+        // A standalone module has no owner to settle element charges.
+        if repeats && heads.is_none() { return None; }
+        imports.tail = paged && heads.is_some();
+        let (block, latch) = if local {
+            (None, None)
+        } else {
+            register_block::RegisterLoop::select(self)
+        };
+        // Select one paid edge per latch before scheduling blocks. A
+        // standalone module has no owner to validate or apply a summary.
+        let mut offers = Vec::new();
+        if heads.is_some() && !local && block.is_none() && latch.is_none()
+            && n <= crate::jit::region::OBSERVED_LIMIT {
+            for (i, op) in self.operations.iter().enumerate() {
+                if matches!(op.rule.instruction, Instruction::Branch(..))
+                    && let Some(lap) = crate::exec::stream::Lap::at(self, i)
+                    && let Some(offer) = lap.offer(paged)
+                {
+                    offers.push((i, offer));
+                }
+            }
+        }
+        let spans = offers.iter().any(|(_, offer)| offer.span.is_some());
+        let registers = offers.iter().any(|(_, offer)| offer.register_only);
+        imports.effect |= !offers.is_empty();
+        let guard = if words {
+            // run follows the imports, then the module-local word lookup.
+            ReadGuard::Paged(imports.count() + u64::from(imports.tail) + 1)
+        } else if direct_loops && !local && !imports.effect {
+            scoped_read::one_site(self).map_or(ReadGuard::Ordinary, ReadGuard::Invariant)
+        } else {
+            ReadGuard::Ordinary
+        };
+        let auxiliary = !matches!(guard, ReadGuard::Ordinary);
+        // Only a proved register lap can exceed a bounded graph walk.
+
+        if n > crate::exec::Engine::SPAN_CAPACITY
+            || (n > crate::jit::region::OBSERVED_LIMIT && block.is_none() && latch.is_none())
+        {
+            return None;
+        }
+        // Schedule by the proved control flow. Read authorization stays
+        // with each guarded operand in the current owner.
+        let dag = if offers.is_empty() && !local && block.is_none() && latch.is_none() {
+            direct_dag::Dag::recognize(self)
+        } else {
+            None
+        };
+        // An authorized cursor can start at a validated operation index.
+        let cursor = allow_cursor && self.has_backedge();
+
+        let projection = if imports.tail && guard.lookup().is_some() && self.returns_to_entry() {
+            words::Projection::new(self)
+        } else { None };
+        let cyclic = projection.as_ref().is_some_and(words::Projection::cyclic);
+        let mut windows = if imports.tail && guard.lookup().is_some() && block.is_none()
+            && dag.is_none() && latch.is_none() && projection.is_none() {
+            words::Windows::plan(self, words::ANCHOR + 2)
+        } else { words::Windows::default() };
+        let cyclic_region = imports.tail && projection.is_none();
+        if cyclic_region {
+            windows.tag_base = words::ANCHOR + 3 + u32::from(windows.locals())
+                + u32::from(registers) + 3 * u32::from(spans);
+        } else {
+            windows.dynamic = 0;
+        }
+        let mut b = Bytes::from(Vec::with_capacity(256));
+        b.u(5 + u64::from(windows.dynamic != 0) + u64::from(spans) + u64::from(auxiliary) + u64::from(guard.lookup().is_some())
+            + u64::from(imports.tail) + u64::from(registers));
+        b.u(17);
+        b.byte(0x7e);
+        b.u(1);
+        b.byte(0x7f);
+        b.u(7);
+        b.byte(0x7e);
+        b.u(4);
+        b.byte(0x7f);
+        b.u(1);
+        b.byte(0x7e);
+        if auxiliary {
+            if guard.lookup().is_some() {
+                // Word pointer, grant slot, owner grants and optional cycle anchor.
+                b.0.extend([3, 0x7f, u8::from(cyclic), 0x7e]);
+            } else {
+                b.0.extend([1, 0x7f]);
+            }
+        }
+        if imports.tail {
+            // Tail-transfer flag, status tag, live range pointers and turns.
+            b.0.extend([2 + u8::from(cyclic) + windows.locals() + u8::from(cyclic_region), 0x7f]);
+        }
+        // Do not repeatedly ask a failed register proof inside one
+        // activation. The next grant starts with fresh operands.
+        let retry = if registers {
+            b.0.extend([1, 0x7f]);
+            let first = if words { words::ANCHOR } else { LAST + 1 };
+            first + if imports.tail { 2 + u32::from(windows.locals()) + u32::from(cyclic_region) } else { 0 }
+        } else { 0 };
+        // Scratch for a page-bounded transfer only lives inside its block.
+        let span_locals = words::ANCHOR + 2 + u32::from(windows.locals())
+            + u32::from(cyclic_region) + u32::from(registers);
+        if spans { b.0.extend([3, 0x7f]); }
+        if windows.dynamic != 0 { b.0.extend([windows.dynamic.count_ones() as u8, 0x7e]); }
+        if block.is_some() || latch.is_some() || dag.is_some() {
+            // A zero grant has no effect: return before reading even a valid frame.
+            b.local(1);
+            b.op(0x45);
+            b.op(0x04);
+            b.byte(0x40);
+            b.i32(0);
+            b.op(0x0f);
+            b.op(0x0b);
+        }
+        // The binding owns the operation ordinals and can complete the
+        // actual short path. A standalone export has to materialize
+        // every possible cut itself, including before its first read.
+        let bound = heads.is_some();
+        // Entry labels must be independent of earlier reads and resume state.
+        let heads = heads.filter(|_| !cursor && !local && block.is_none() && latch.is_none()
+            && dag.is_none() && !matches!(guard, ReadGuard::Invariant(..)));
+        let mut header = b;
+        if guard.lookup().is_some() { words::enter(&mut header); }
+        let mut b = Bytes::from(Vec::with_capacity(256));
+        b.1.projected = projection.is_some();
+        if imports.tail {
+            b.1.cyclic = cyclic;
+            b.1.windows = windows;
+            let flag = if guard.lookup().is_some() {
+                words::ANCHOR + 2 * u32::from(cyclic)
+            } else { LAST + 1 };
+            b.1.tail = Some((flag, imports.count()));
+        }
+        if cursor {
+            // The owner supplies (entry-relative displacement, op index)
+            // once. After these loads SCRATCH is free for guarded reads.
+            b.local(START);
+            b.local(SCRATCH);
+            b.op(0x35); // i64.load32_u
+            b.u(2);
+            b.u(4);
+            b.op(0x7d);
+            b.set(START);
+            b.local(SCRATCH);
+            b.op(0x28);
+            b.u(2);
+            b.u(0);
+        } else if heads.is_some() {
+            // PC is the actual destination. Relative offsets use the
+            // original base, also for a block located below that base.
+            b.local(0);
+            b.op(0x29);
+            b.u(3);
+            b.u(crate::exec::blocks::frame_offset::LAST_PC.into());
+            b.set(START);
+            b.local(SCRATCH);
+            b.op(0x28);
+            b.u(2);
+            b.u(0);
+        } else {
+            b.i32(0);
+        }
+        b.set(INDEX);
+        if repeats {
+            // A partial REP can consume the entire tail without retiring
+            // its first operation. Keep the last real edge of the chain.
+            b.local(0);
+            b.memarg(0x29, 3, crate::exec::blocks::frame_offset::PRIOR);
+            b.set(LAST);
+        }
+        if let Some(block) = block {
+            // A register lap can only finish on an edge or with an empty
+            // grant. The common transfer checks the remaining budget.
+            block.emit(&mut b, cursor);
+            b.transfer();
+        } else if let Some(dag) = dag {
+            dag.emit(&mut b, self, guard, cursor);
+        } else if let Some(latch) = latch {
+            latch.emit(&mut b, cursor);
+            b.transfer();
+        } else {
+            let bound_labels = heads.is_some();
+            let labels = Labels::new(self, cursor, heads, b.1.projected);
+            let mut demand = vec![ARITHMETIC; n];
+            // A forward successor is paid, so only the bits it observes
+            // can be live here. Every other edge may expose all flags.
+            let mut inputs = vec![ARITHMETIC; labels.starts.len() - 1];
+            if bound {
+                for (pos, range) in labels.starts.windows(2).enumerate().rev() {
+                    let block = &labels.order[range[0]..range[1]];
+                    let tail = &self.operations[*block.last().unwrap()];
+                    let outgoing = |target| match target {
+                        Target::Inside(j) if labels.reserve != 0 && labels.rank[j as usize] > pos as u32 =>
+                            inputs[labels.rank[j as usize] as usize],
+                        _ => ARITHMETIC,
+                    };
+                    let mut live = outgoing(tail.taken);
+                    if tail.has_two_targets() { live |= outgoing(tail.fallthrough); }
+                    for &i in block.iter().rev() {
+                        demand[i] = live;
+                        live = flags_before(self.operations[i].rule.instruction, live);
+                    }
+                    inputs[pos] = live;
+                }
+            }
+            let deferred = if bound_labels && projection.is_none() && guard.lookup().is_some()
+                && let Some((flag, _)) = b.1.tail {
+                Some(deferred::Status::analyze(self, &labels, &demand, flag + 1))
+            } else { None };
+            if labels.stride != 0 && let Some((flag, _)) = b.1.tail {
+                debug_assert!(cyclic_region);
+                let turns = flag + 2 + u32::from(windows.locals());
+                b.1.batch = Some(Batch { turns, bound: labels.reserve, stride: labels.stride });
+            }
+            labels.enter(&mut b);
+            for (pos, range) in labels.starts.windows(2).enumerate() {
+                b.op(0x0b);
+                if labels.repeats[pos] { b.0.extend([0x03, 0x40]); }
+                let depth = labels.depth(pos);
+                let block = &labels.order[range[0]..range[1]];
+                let tail = *block.last().unwrap();
+                let mut offer = offers.binary_search_by_key(&tail, |&(index, _)| index).ok()
+                    .map(|i| &offers[i].1);
+                // A failed range check leaves the original operations
+                // intact. Success returns the last committed group.
+                let copied = if let Some(batch) = b.1.batch
+                    && let Some(o) = offer && let Some(span) = &o.span
+                    && span.cost as usize == block.len()
+                    && matches!(self.operations[tail].taken, Target::Inside(j) if j as usize == block[0])
+                {
+                    let last = b.copy_laps(batch, o, span, span_locals, self, block);
+                    offer = None;
+                    Some(last)
+                } else { None };
+                let delayed = matches!(block, [.., i, _] if deferred.as_ref().is_some_and(|d| d.delayed(*i)));
+                let pending = BranchFlags::select(self, block, &labels, &inputs, delayed);
+                let offset = if labels.reserve == 0 { 0 } else { range[0] };
+                let prefix = |len| Prefix { plan: self, done: &block[..len], offset };
+                let mut grouped = 0;
+                let mut replay = false;
+                for (k, &i) in block.iter().enumerate() {
+                    if k < grouped { continue; }
+                    let o = &self.operations[i];
+                    if let Some(last) = copied {
+                        let data = matches!(o.rule.instruction, Instruction::Mov(..) | Instruction::Extend(..));
+                        if data && !replay {
+                            b.local(last);
+                            b.0.extend([0x45, 0x04, 0x40]);
+                        } else if !data && replay { b.op(0x0b); }
+                        replay = data;
+                    }
+                    let depth = depth + u32::from(replay);
+                    if labels.reserve == 0 && (k == 0 || !bound) {
+                        let end = if bound { block.len() } else { k + 1 };
+                        prefix(k).fund(&mut b, o.pc, i, end, depth);
+                    }
+                    let check = |b: &mut Bytes, nested| prefix(k).require(b, o.pc, depth + nested);
+                    let instruction = o.rule.instruction;
+                    if bound && !replay && let Some(f) = guard.lookup()
+                        && let Some(end) = b.read_fields(prefix(k), block, depth, f)
+                    {
+                        grouped = end;
+                        continue;
+                    }
+                    if let Some((a, w)) = memory_operand(instruction) {
+                        guarded_operand(
+                            &mut b,
+                            a,
+                            w,
+                            o,
+                            self.entry,
+                            guard.at(i),
+                            check,
+                        );
+                    }
+                    let effect = owner_effect(instruction);
+                    let checked = effect.is_some_and(Effect::checked) || matches!(instruction,
+                        Instruction::Push(_, Operand::Memory(_)) | Instruction::Pop(_, Operand::Memory(_)));
+                    let call = bound_labels.then(|| labels.caller(o, self)).flatten();
+                    if call.is_some() {
+                        // A privilege transition changes the ticket during the effect.
+                        b.local(0);
+                        b.memarg(0x29, 3, crate::exec::blocks::frame_offset::TICKET);
+                        b.set(CARRY);
+                    }
+                    if let Some(effect) = effect {
+                        let import = u64::from(imports.read) + u64::from(imports.stack);
+                        let bound = if labels.reserve == 0 { block.len() } else { labels.longest[pos] };
+                        effect.emit(&mut b, prefix(k), i, bound - k - 1, import, depth, guard.lookup());
+                    } else {
+                        match instruction {
+                            Instruction::Pop(Width::Qword, Operand::Register(_)) | Instruction::Leave(Width::Qword) => {
+                                // Both instructions commit RSP only after a successful read.
+                                let (base, r) = match instruction {
+                                    Instruction::Pop(_, Operand::Register(r)) => (4, r),
+                                    _ => (5, Register { index: 5, high: false }),
+                                };
+                                b.local(REGS + base);
+                                b.i64(8);
+                                b.op(0x7c);
+                                b.set(REGS + 4);
+                                b.local(LOADED); // POP RSP commits the popped value last.
+                                b.write(r, Width::Qword);
+                            }
+                            Instruction::Push(Width::Qword, Operand::Memory(a))
+                            | Instruction::Pop(Width::Qword, Operand::Memory(a)) => {
+                                let pop = matches!(instruction, Instruction::Pop(_, _));
+                                b.local(REGS + 4);
+                                b.set(A); // old RSP, also the rollback value
+                                b.local(A);
+                                b.i64(8);
+                                b.op(if pop { 0x7c } else { 0x7d });
+                                b.set(B);
+                                b.local(0); // owner-local call frame
+                                if pop {
+                                    b.local(A);
+                                } else {
+                                    b.address(a, o, self.entry);
+                                }
+                                if pop {
+                                    b.local(B);
+                                    b.set(REGS + 4); // effective address uses new RSP
+                                    b.address(a, o, self.entry);
+                                    b.local(A);
+                                    b.set(REGS + 4); // no architectural effect before success
+                                } else {
+                                    b.local(B);
+                                }
+                                if guard.lookup().is_some() { b.forget_words(); }
+                                b.op(0x10);
+                                b.u(u64::from(imports.read));
+                                b.op(0x22);
+                                b.u(INDEX.into());
+                                check(&mut b, 0);
+                                b.local(B);
+                                b.set(REGS + 4);
+                            }
+                            Instruction::ByteSwap(w, r) => xmm_loop::byte_swap(&mut b, w, r),
+                            Instruction::VectorLoad(..) | Instruction::VectorStore(..) => {
+                                let (dst, src) = instruction.vector_copy()?;
+                                xmm_loop::copy(&mut b, dst, src);
+                            }
+                            Instruction::VectorMask(r, v) => xmm_loop::mask(&mut b, r, v),
+                            Instruction::VectorLow(..) | Instruction::VectorScalar(..) => xmm_loop::scalar(&mut b, instruction),
+                            Instruction::VectorBinary(op @ (crate::arch::x86::decode::VectorOp::UnpackLow(_) | crate::arch::x86::decode::VectorOp::UnpackHigh(_)), dst, Operand::Register(src)) =>
+                                xmm_loop::unpack(&mut b, op, dst, src.index),
+                            Instruction::VectorBinary(..) => xmm_loop::binary(instruction)?.emit(&mut b),
+                            Instruction::ExtendHigh(w) => {
+                                b.local(REGS);
+                                b.sign_extend(w);
+                                b.i64(63);
+                                b.op(0x87);
+                                b.write(Register { index: 2, high: false }, w);
+                            }
+                            Instruction::VectorShuffle(..) | Instruction::SignedIntToDouble(..) => {
+                                xmm_loop::decode(instruction)?.emit(&mut b);
+                            }
+                            Instruction::Alu(op, w, dst, src) if deferred.as_ref().is_some_and(|d| d.delayed(i))
+                                || pending.is_some() && k + 2 == block.len() =>
+                                arithmetic(&mut b, op, w, dst, src, 0),
+                            _ => emit_value(&mut b, o, self.entry, demand[i]),
+                        }
+                    }
+                    if let Some(d) = &deferred { d.record(&mut b, i); }
+                    if checked {
+                        b.local(INDEX);
+                        b.i32(1);
+                        b.op(0x47); // effect committed and ended the grant
+                        b.op(0x04);
+                        b.byte(0x40);
+                        if labels.reserve == 0 { prefix(k + 1).commit(&mut b); }
+                        if matches!(effect, Some(Effect::StackControl))
+                            || matches!(instruction, Instruction::Syscall | Instruction::System(crate::arch::x86::decode::System::Breakpoint | crate::arch::x86::decode::System::InterruptReturn | crate::arch::x86::decode::System::Sysret))
+                        {
+                            if !matches!(effect, Some(Effect::StackControl)) {
+                                b.local(0);
+                                b.memarg(0x29, 3, crate::exec::blocks::frame_offset::NEXT);
+                                b.set(PC);
+                            }
+                            if !matches!(instruction, Instruction::Call(_)) && o.has_two_targets()
+                                && let Target::Inside(j) = o.fallthrough {
+                                // Only an ordinary destination mismatch (2)
+                                // can stay inside this already funded plan.
+                                b.local(INDEX);
+                                b.i32(2);
+                                b.op(0x46);
+                                b.local(PC);
+                                b.location(self.operations[j as usize].pc, self.entry);
+                                b.op(0x51);
+                                b.op(0x71);
+                                b.0.extend([0x04, 0x40]);
+                                labels.edge(&mut b, pos, o.fallthrough, prefix(k + 1), 2);
+                                b.op(0x0b);
+                            }
+                            if labels.reserve != 0 { prefix(k + 1).commit(&mut b); }
+                            b.control_transfer(instruction, call, self.entry);
+                            b.op(0x0c);
+                            b.u(u64::from(depth) + 2);
+                        } else {
+                            if labels.reserve != 0 { prefix(k + 1).commit(&mut b); }
+                            b.transfer();
+                            let pc = o.pc.wrapping_add(o.rule.length as u64);
+                            b.exit(pc, self.entry, depth + 1);
+                        }
+                        b.op(0x0b);
+                    }
+                }
+                let end = prefix(block.len());
+                if labels.reserve == 0 { end.commit(&mut b); }
+                let o = &self.operations[*block.last().unwrap()];
+                if let Instruction::Branch(cc, _) = o.rule.instruction {
+                    if let Some(flags) = pending { flags.emit(&mut b, cc, delayed); }
+                    else { predicate(&mut b, cc); }
+                    b.op(0x04);
+                    b.byte(0x40);
+                    if let Some(projection) = &projection { projection.emit(&mut b); }
+                    if projection.is_none() && let Some(offer) = offer {
+                        let bias = if labels.reserve == 0 { 0 } else { range[1] };
+                        // A guest backedge can run forward in a rotated trace.
+                        // Only restart() funds the next path. A forward edge
+                        // must keep its existing reservation through the call.
+                        let suffix = match o.taken {
+                            Target::Inside(j) if labels.rank[j as usize] > pos as u32 => labels.reserve,
+                            _ => 0,
+                        };
+                        frame::repeat(&mut b, tail, bias, suffix, imports.count() - 1, offer, retry, depth, |b| {
+                            predicate(b, cc);
+                            b.0.extend([0x45, 0x04, 0x40]);
+                            // A final branch can spend the original forward
+                            // reservation. Re-enter with the actual credit.
+                            if labels.reserve != 0 && let Target::Inside(j) = o.fallthrough {
+                                labels.restart(b, j, end, depth + 4, 4);
+                            } else {
+                                labels.edge(b, pos, o.fallthrough, end, 4);
+                            }
+                            b.op(0x0b);
+                        });
+                    }
+                    labels.edge(&mut b, pos, o.taken, end, 1);
+                    b.op(0x0b);
+                    labels.edge(&mut b, pos, o.fallthrough, end, 0);
+                } else {
+                    labels.edge(&mut b, pos, o.taken, end, 0);
+                }
+                if labels.repeats[pos] { b.op(0x0b); }
+            }
+            b.op(0x0b);
+            b.op(0x00); // invalid dispatch is never a guest side exit
+            b.op(0x0b);
+            b.op(0x0b);
+            if b.1.batch.is_some() {
+                b.credit();
+                b.set(LEFT);
+            }
+            if let Some(d) = deferred { d.finish(&mut b); }
+        }
+        frame::emit(&mut header, &mut b);
+        Some(Self::module_bytes(header, b, imports, guard, cursor))
+    }
+
+    pub(super) fn module_bytes(header: Bytes, b: Bytes, imports: Imports, guard: ReadGuard, cursor: bool) -> Vec<u8> {
+        let helpers = imports.count();
+        let Imports { read: reads_memory, stack: stack_memory, effect: effects, tail } = imports;
+        let function = helpers + u64::from(tail);
+        let lookup = guard.lookup().is_some();
+        let mut module = Bytes::from(b"\0asm\x01\0\0\0".to_vec());
+        if matches!(guard, ReadGuard::Invariant(_)) {
+            let mut marker = Bytes::default();
+            marker.name("sods.scoped-read.v1");
+            module.section(0, marker);
+        }
+        let mut ty = Bytes::default();
+        ty.u(1 + helpers + u64::from(lookup));
+        ty.byte(0x60);
+        ty.u(2);
+        ty.byte(0x7f);
+        ty.byte(0x7f);
+        ty.u(1);
+        ty.byte(0x7f);
+        const WORD: [u8; 8] = [0x60, 4, 0x7f, 0x7e, 0x7f, 0x7f, 1, 0x7f];
+        if reads_memory { ty.0.extend(WORD); }
+        if stack_memory {
+            ty.byte(0x60);
+            ty.u(3);
+            ty.byte(0x7f);
+            ty.byte(0x7e);
+            ty.byte(0x7e);
+            ty.u(1);
+            ty.byte(0x7f);
+        }
+        if effects {
+            // (frame, operation, lhs, rhs, flags) -> disposition
+            ty.0.extend([0x60, 5, 0x7f, 0x7f, 0x7e, 0x7e, 0x7e, 1, 0x7f]);
+        }
+        if lookup {
+            ty.0.extend([0x60, 5, 0x7f, 0x7e, 0x7f, 0x7f, 0x7f, 1, 0x7f]);
+        }
+        module.section(1, ty);
+        let mut imports = Bytes::default();
+        imports.u(1 + function + u64::from(tail));
+        imports.name("engine");
+        imports.name("memory");
+        imports.byte(2);
+        imports.byte(0);
+        imports.u(0);
+        if reads_memory {
+            imports.name("engine");
+            imports.name("read");
+            imports.byte(0);
+            imports.u(1);
+        }
+        if stack_memory {
+            imports.name("engine");
+            imports.name("stack");
+            imports.byte(0);
+            imports.u(1 + u64::from(reads_memory));
+        }
+        if effects {
+            imports.name("engine");
+            imports.name("effect");
+            imports.byte(0);
+            imports.u(helpers);
+        }
+        if tail {
+            imports.name("engine");
+            imports.name("target");
+            imports.byte(0);
+            imports.u(0);
+            imports.name("engine");
+            imports.name("table");
+            imports.0.extend([1, 0x70, 0, 0]);
+        }
+        module.section(2, imports);
+        let mut functions = Bytes::default();
+        functions.u(1 + u64::from(lookup));
+        functions.u(0);
+        if lookup { functions.u(1 + helpers); }
+        module.section(3, functions);
+        let mut exports = Bytes::default();
+        exports.u(1 + u64::from(cursor));
+        exports.name("run");
+        exports.byte(0);
+        exports.u(function);
+        if cursor {
+            exports.name("resume");
+            exports.byte(0);
+            exports.u(function);
+        }
+        module.section(7, exports);
+        let mut code = Bytes::default();
+        code.u(1 + u64::from(lookup));
+        code.u((header.0.len() + b.0.len()) as u64);
+        code.0.extend(header.0);
+        code.0.extend(b.0);
+        if lookup {
+            let body = words::lookup();
+            code.u(body.0.len() as u64);
+            code.0.extend(body.0);
+        }
+        module.section(10, code);
+        module.0
+    }
+}

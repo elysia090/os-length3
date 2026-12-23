@@ -1,0 +1,1398 @@
+//! x86 semantics as Wasm instructions: arithmetic and flags, conditions,
+//! addresses, effects, prepaid batches and the labels of a region's blocks.
+use super::*;
+use crate::{
+    arch::x86::{AF, ARITHMETIC, CF, OF, PF, SF, ZF},
+    jit::region::{Head, Plan, Target},
+    arch::x86::decode::{Address, Alu, BitOp, Instruction, Operand, Register, Width},
+};
+
+/// Complete DEC/JNZ laps for an independent Dword or Qword counter.
+/// For q = LEFT / cost, c - 1 <u q iff 1 <= c <= q. A zero counter
+/// denotes 2^width laps, beyond every possible u32 grant.
+pub(super) fn countdown_trips(b: &mut Bytes, counter: u32, width: Width, cost: i32) -> u32 {
+    // Pure GPR operations need neither the read slot nor its scratch
+    // pointer. Preserve INDEX for the exact dispatch of a short tail.
+    const TRIPS: u32 = LOADED;
+    b.local(counter);
+    if width == Width::Dword {
+        b.op(0xa7);
+        b.op(0xad);
+    }
+    b.op(0x22); // local.tee A = c
+    b.u(A.into());
+    b.local(LEFT);
+    b.i32(cost);
+    b.op(0x6e); // i32.div_u
+    b.op(0xad);
+    b.op(0x22); // local.tee TRIPS = q
+    b.u(TRIPS.into());
+    b.local(A);
+    b.i64(1);
+    b.op(0x7d);
+    b.local(TRIPS);
+    b.op(0x54);
+    b.op(0x1b); // select c or q
+    b.set(TRIPS);
+    TRIPS
+}
+
+pub(super) fn arithmetic(b: &mut Bytes, op: Alu, w: Width, dst: Operand, src: Operand, live: u64) {
+    alu_result(b, op, w, dst, src, true);
+    b.set(RESULT);
+    publish_arithmetic(b, op, w, live);
+    if let Operand::Register(r) = dst && crate::arch::x86::effect::writes_destination(op) {
+        b.local(RESULT);
+        b.write_lane(r, w);
+    }
+}
+pub(super) fn alu_result(b: &mut Bytes, op: Alu, w: Width, dst: Operand, src: Operand, retain: bool) {
+    // Logical status depends on the result alone. Pure destinations
+    // with no status consumer can stay on the Wasm operand stack.
+    let inputs = retain && !matches!(op, Alu::Test | Alu::And | Alu::Or | Alu::Xor | Alu::Not);
+    let capture = |b: &mut Bytes, slot: u32| {
+        if !inputs { return; }
+        b.op(0x22); // local.tee
+        b.u(slot.into());
+    };
+    if op == Alu::Neg { b.i64(0); } else { b.value(dst, w); }
+    capture(b, A);
+    match op {
+        Alu::Neg => b.value(dst, w),
+        Alu::Not => b.i64(w.mask()),
+        _ => b.value(src, w),
+    }
+    capture(b, B);
+    b.op(match op {
+        Alu::Add | Alu::Adc | Alu::Inc => 0x7c,
+        Alu::Sub | Alu::Sbb | Alu::Compare | Alu::Dec | Alu::Neg => 0x7d,
+        Alu::And | Alu::Test => 0x83,
+        Alu::Or => 0x84,
+        Alu::Xor | Alu::Not => 0x85,
+    });
+    if matches!(op, Alu::Adc | Alu::Sbb) {
+        b.local(FLAGS);
+        b.i64(CF);
+        b.op(0x83);
+        capture(b, CARRY);
+        b.op(if op == Alu::Adc { 0x7c } else { 0x7d });
+    }
+    b.mask(w);
+}
+/// Publish only the demanded status lanes. Logical operations use RESULT.
+/// Arithmetic also retains A, B and the carry input for ADC/SBB.
+/// Bits outside the mask, including the carry preserved by INC/DEC, stay intact.
+pub(super) fn publish_arithmetic(b: &mut Bytes, op: Alu, w: Width, live: u64) {
+    if live != 0 {
+        b.local(FLAGS);
+        b.i64(!live);
+        b.op(0x83);
+        let sub = matches!(op, Alu::Sub | Alu::Sbb | Alu::Compare | Alu::Dec | Alu::Neg);
+        let logical = matches!(op, Alu::And | Alu::Or | Alu::Xor | Alu::Test);
+        if !logical {
+            b.flag(live & CF, |b| {
+                if sub {
+                    b.local(A);
+                    b.local(B);
+                    b.op(0x54);
+                } else {
+                    b.local(RESULT);
+                    b.local(A);
+                    b.op(0x54);
+                }
+                if matches!(op, Alu::Adc | Alu::Sbb) {
+                    b.local(if sub { A } else { RESULT });
+                    b.local(if sub { B } else { A });
+                    b.op(0x51);
+                    b.local(CARRY);
+                    b.op(0xa7);
+                    b.op(0x71);
+                    b.op(0x72);
+                }
+                b.op(0xad);
+            });
+            b.flag(live & OF, |b| {
+                b.local(A);
+                b.local(B);
+                b.op(0x85);
+                if !sub {
+                    b.i64(u64::MAX);
+                    b.op(0x85);
+                }
+                b.local(A);
+                b.local(RESULT);
+                b.op(0x85);
+                b.op(0x83);
+                // Move just the sign bit to the overflow lane.
+                b.i64(u64::from(w.bits().abs_diff(12)));
+                b.op(if w == Width::Byte { 0x86 } else { 0x88 });
+                b.i64(OF);
+                b.op(0x83);
+            });
+            b.flag(live & AF, |b| {
+                b.local(A);
+                b.local(B);
+                b.op(0x85);
+                b.local(RESULT);
+                b.op(0x85);
+                b.i64(16);
+                b.op(0x83);
+            });
+        }
+        b.flag(live & ZF, |b| {
+            b.local(RESULT);
+            b.op(0x50);
+            b.op(0xad);
+            b.i64(6);
+            b.op(0x86);
+        });
+        b.flag(live & SF, |b| {
+            b.local(RESULT);
+            if w != Width::Byte {
+                b.i64((w.bits() - 8) as u64);
+                b.op(0x88);
+            }
+            b.i64(SF);
+            b.op(0x83);
+        });
+        b.flag(live & PF, |b| {
+            b.local(RESULT);
+            b.op(0xa7);
+            if w != Width::Byte {
+                b.i32(255);
+                b.op(0x71);
+            }
+            b.op(0x69);
+            b.i32(1);
+            b.op(0x71);
+            b.op(0x45);
+            b.op(0xad);
+            b.i64(2);
+            b.op(0x86);
+        });
+        b.set(FLAGS);
+    }
+}
+
+pub(super) fn condition_lanes(cc: u8) -> u64 {
+    match cc >> 1 {
+        0 => OF,
+        1 => CF,
+        2 => ZF,
+        3 => CF | ZF,
+        4 => SF,
+        5 => PF,
+        6 => SF | OF,
+        _ => SF | OF | ZF,
+    }
+}
+pub(super) fn condition(b: &mut Bytes, cc: u8) {
+    predicate(b, cc);
+    if cc & 1 == 0 {
+        b.op(0x45);
+        b.op(0x45);
+    }
+}
+
+pub(super) fn predicate(b: &mut Bytes, cc: u8) {
+    match cc >> 1 {
+        0..=5 => {
+            b.local(FLAGS);
+            b.op(0xa7);
+            b.i32(condition_lanes(cc) as i32);
+            b.op(0x71);
+            // Consumers use the predicate only as a Wasm condition.
+        }
+        _ => {
+            b.local(FLAGS);
+            b.i64(7);
+            b.op(0x88);
+            b.local(FLAGS);
+            b.i64(11);
+            b.op(0x88);
+            b.op(0x85);
+            b.i64(1);
+            b.op(0x83);
+            b.op(0xa7);
+            if cc >> 1 == 7 {
+                b.local(FLAGS);
+                b.op(0xa7);
+                b.i32(ZF as i32);
+                b.op(0x71);
+                b.op(0x72);
+            }
+        }
+    }
+    if cc & 1 != 0 {
+        b.op(0x45);
+    }
+}
+
+pub fn supported(i: Instruction) -> bool {
+    match i {
+        Instruction::Nop
+        | Instruction::Carry(_)
+        | Instruction::Branch(_, _)
+        | Instruction::Jump(_)
+        | Instruction::Lea(_, _, _) => true,
+        Instruction::Push(Width::Qword, Operand::Memory(_))
+        | Instruction::Pop(Width::Qword, Operand::Memory(_)) => true,
+        Instruction::Mov(_, Operand::Register(_), _) => true,
+        Instruction::Alu(op, _, Operand::Register(_), _) if op != Alu::Not => true,
+        _ => false,
+    }
+}
+pub(super) fn stack_address(displacement: i32) -> Address {
+    Address {
+        base: Some(4), index: None, scale: 0, displacement, rip: false,
+        segment: crate::arch::x86::decode::Segment::Flat, narrow: false,
+    }
+}
+
+/// The instruction determines its two inputs and where to commit the
+/// result. Selection and emission share this one description. Each memory
+/// source still goes through the normal read guard.
+#[derive(Clone, Copy)]
+pub(super) enum Effect {
+    Register(Width, Register, Operand, Operand),
+    Store(Width, Address, Operand),
+    StackControl,
+    Repeat,
+    Control,
+    Vector(Address),
+}
+
+/// One word, one effective address and one source. The same description
+/// is used for selection, a committed page hit and an owner miss.
+pub(crate) fn word_store(i: Instruction) -> Option<(Width, Address, Operand)> {
+    use Instruction::*;
+    use Operand::{Immediate as Imm, Memory as Mem, Register as Reg};
+    Some(match i {
+        Mov(w, Mem(a), src @ (Reg(_) | Imm(_)))
+        | Shift(_, w, Mem(a), src @ (Reg(_) | Imm(_))) => (w, a, src),
+        Set(_, Mem(a)) => (Width::Byte, a, Imm(0)),
+        VectorLow(false, 0..=15, Mem(a)) => (Width::Qword, a, Imm(0)),
+        VectorScalar(false, w @ (Width::Dword | Width::Qword), 0..=15, Mem(a)) => (w, a, Imm(0)),
+        BitTest(op, w, Mem(a), src @ (Reg(_) | Imm(_))) if op != BitOp::Test => (w, a, src),
+        Alu(op, w, Mem(a), src @ (Reg(_) | Imm(_))) if crate::arch::x86::effect::writes_destination(op) =>
+            (w, a, src),
+        Push(w @ Width::Qword, src @ (Reg(_) | Imm(_))) => (w, stack_address(-8), src),
+        PushFlags(w @ Width::Qword) => (w, stack_address(-8), Imm(0)),
+        _ => return None,
+    })
+}
+
+pub(super) fn owner_effect(i: Instruction) -> Option<Effect> {
+    use Instruction::*;
+    use Operand::{Memory as Mem, Register as Reg};
+    Some(match i {
+        Call(_) | Return(_) | Indirect(..) => Effect::StackControl,
+        String { repeat: 1.., .. } => Effect::Repeat,
+        Syscall | System(crate::arch::x86::decode::System::ReadSegment(_, _, Reg(_)) | crate::arch::x86::decode::System::PopFlags(_)
+            | crate::arch::x86::decode::System::Interrupt(_) | crate::arch::x86::decode::System::Tsc
+            | crate::arch::x86::decode::System::VerifySegment(_, Reg(_) | Mem(_)) | crate::arch::x86::decode::System::Sysret
+            | crate::arch::x86::decode::System::Breakpoint | crate::arch::x86::decode::System::InterruptReturn | crate::arch::x86::decode::System::SwapGs
+            | crate::arch::x86::decode::System::CpuId | crate::arch::x86::decode::System::Msr(_)
+            | crate::arch::x86::decode::System::Invalidate(_) | crate::arch::x86::decode::System::Control(_, 3, _)) => Effect::Control,
+        Exchange(w, Mem(a), Reg(src)) | ExchangeAdd(w, Mem(a), src)
+        | CompareExchange(w, Mem(a), src) => Effect::Store(w, a, Reg(src)),
+        Divide(_, w, src) | WideMultiply(_, w, src) => {
+            let ax = Register { index: 0, high: false };
+            Effect::Register(w, ax, Reg(ax), src)
+        }
+        _ => {
+            if let Some(a) = i.vector_address() { return Some(Effect::Vector(a)); }
+            let (w, a, src) = word_store(i)?;
+            Effect::Store(w, a, src)
+        }
+    })
+}
+
+pub(super) fn pushes_return_address(i: Instruction) -> bool {
+    matches!(i, Instruction::Call(_) | Instruction::Indirect(true, Operand::Register(_)))
+}
+
+pub(super) fn single_word(i: Instruction) -> bool {
+    pushes_return_address(i) || matches!(i, Instruction::Return(_)) || word_store(i).is_some()
+}
+
+impl Effect {
+    pub(super) fn checked(self) -> bool { !matches!(self, Effect::Register(..)) }
+
+    pub(super) fn emit(
+        self, b: &mut Bytes, prefix: Prefix<'_>, i: usize, suffix: usize,
+        import: u64, depth: u32, lookup: Option<u64>,
+    ) {
+        let plan = prefix.plan;
+        let o = &plan.operations[i];
+        let instruction = o.rule.instruction;
+        let divide = matches!(instruction, Instruction::Divide(..));
+        let guarded = lookup.filter(|_| single_word(instruction));
+        let mut window = None;
+        if let Some(f) = guarded {
+            match self {
+                Effect::StackControl => b.stack_hit(f, plan, i),
+                Effect::Store(w, a, src) => {
+                    window = b.1.windows.store(a, w, instruction);
+                    if window.is_none() {
+                        b.address(a, o, plan.entry);
+                        b.set(LOADED);
+                    }
+                    b.store_hit(f, window, w, src, instruction);
+                }
+                Effect::Register(..) | Effect::Control | Effect::Repeat | Effect::Vector(_) => unreachable!(),
+            }
+        }
+        if lookup.is_some() && self.checked() { b.forget_words(); }
+        if matches!(self, Effect::Repeat) {
+            return frame::string(b, prefix, i, suffix, import, depth);
+        }
+        b.local(0);
+        b.i32(i as i32);
+        match self {
+            Effect::Repeat => unreachable!(),
+            Effect::Register(w, _, a, src) => {
+                b.value(a, if divide && w == Width::Byte { Width::Word } else { w });
+                b.value(src, w);
+            }
+            Effect::Vector(a) => {
+                b.address(a, o, plan.entry);
+                b.i64(0);
+            }
+            Effect::Control => {
+                use crate::arch::x86::decode::System;
+                if matches!(instruction, Instruction::System(System::Sysret | System::InterruptReturn)) {
+                    // The returning context may unmask interrupts. Give
+                    // the owner the exact credit after this instruction.
+                    b.local(0);
+                    b.credit();
+                    b.i32((prefix.offset + prefix.done.len() + 1) as i32);
+                    b.op(0x6b);
+                    b.memarg(0x36, 2, crate::exec::blocks::frame_offset::DST);
+                }
+                match instruction {
+                    Instruction::System(System::VerifySegment(_, selector)) => b.value(selector, Width::Word),
+                    Instruction::Syscall => b.location(o.pc.wrapping_add(u64::from(o.rule.length)), plan.entry),
+                    Instruction::System(System::CpuId) => b.local(REGS),
+                    Instruction::System(System::Msr(_) | System::Sysret) => b.local(REGS + 1),
+                    Instruction::System(System::Invalidate(a)) => b.address(a, o, plan.entry),
+                    Instruction::System(System::Control(_, _, r)) => b.local(REGS + u32::from(r)),
+                    Instruction::System(System::Tsc | System::Interrupt(true)) => {
+                        // What remains after this instruction, including
+                        // its exact position inside the prepaid block.
+                        b.credit();
+                        b.i32((prefix.offset + prefix.done.len() + 1) as i32);
+                        b.op(0x6b);
+                        b.op(0xad);
+                    }
+                    _ => b.local(REGS + 4),
+                }
+                if matches!(instruction, Instruction::System(System::Breakpoint)) {
+                    b.location(o.pc.wrapping_add(u64::from(o.rule.length)), plan.entry);
+                } else if matches!(instruction, Instruction::System(System::Sysret)) {
+                    b.local(REGS + 11);
+                } else if matches!(instruction, Instruction::System(System::Msr(true))) {
+                    b.local(REGS + 2);
+                    b.i64(32);
+                    b.op(0x86);
+                    b.local(REGS);
+                    b.mask(Width::Dword);
+                    b.op(0x84);
+                } else {
+                    b.i64(0);
+                }
+            }
+            Effect::StackControl => {
+                b.local(REGS + 4);
+                match instruction {
+                    Instruction::Indirect(_, Operand::Memory(a)) =>
+                        b.address(a, o, plan.entry),
+                    Instruction::Indirect(_, src) => b.value(src, Width::Qword),
+                    _ => b.i64(0),
+                }
+            }
+            Effect::Store(w, a, src) => {
+                // The ordinary scratch word carries the extra input into
+                // CMPXCHG and the previous memory value out of all exchanges.
+                if matches!(instruction, Instruction::CompareExchange(..)) {
+                    b.local(SCRATCH);
+                    b.local(REGS);
+                    b.mask(w);
+                    b.op(0x37);
+                    b.u(3);
+                    b.u(0);
+                }
+                if guarded.is_some() && window.is_none() { b.local(LOADED); }
+                else { b.address(a, o, plan.entry); }
+                b.store_input(instruction, src, w);
+            }
+        }
+        // DIV leaves flags untouched and uses the third input for DX.
+        b.local(if divide { REGS + 2 } else { FLAGS });
+        b.op(0x10);
+        b.u(import);
+        let stack = matches!(self, Effect::StackControl) && guarded.is_some();
+        if guarded.is_some() && !stack { b.op(0x0b); }
+        if self.checked() || divide {
+            if self.checked() {
+                b.op(0x22); // preserve disposition until retirement
+                b.u(INDEX.into());
+            }
+            prefix.require(b, o.pc, depth + u32::from(stack));
+        } else {
+            b.op(0x1a);
+        }
+        if matches!(self, Effect::Vector(_)) { return; }
+        if let Effect::Register(w, r, ..) = self {
+            let wide = divide || matches!(instruction, Instruction::WideMultiply(..));
+            b.write_scratch(r, if wide && w == Width::Byte { Width::Word } else { w });
+            if wide && w != Width::Byte {
+                b.local(0);
+                b.op(0x29);
+                b.u(3);
+                b.u(crate::exec::blocks::frame_offset::NEXT.into());
+                b.write(Register { index: 2, high: false }, w);
+            }
+        } else {
+            if matches!(instruction, Instruction::Syscall) {
+                b.write_scratch(Register { index: 1, high: false }, Width::Qword);
+                b.local(FLAGS);
+                b.i64(!0x10000);
+                b.op(0x83);
+                b.set(REGS + 11);
+            }
+            if let Instruction::System(control) = instruction {
+                use crate::arch::x86::decode::System;
+                match control {
+                    System::ReadSegment(_, w, Operand::Register(r)) => b.write_scratch(r, w),
+                    System::Control(false, _, index) =>
+                        b.write_scratch(Register { index, high: false }, Width::Qword),
+                    System::CpuId => for i in 0..4 {
+                        b.load(i * 8);
+                        b.set(REGS + i);
+                    },
+                    System::Msr(false) | System::Tsc => {
+                        b.write_scratch(Register { index: 0, high: false }, Width::Dword);
+                        b.local(SCRATCH);
+                        b.memarg(0x35, 2, 4);
+                        b.set(REGS + 2);
+                    }
+                    System::PopFlags(_) | System::Breakpoint | System::InterruptReturn => b.write_scratch(Register { index: 4, high: false }, Width::Qword),
+                    _ => {}
+                }
+            }
+            if matches!(self, Effect::StackControl) {
+                b.write_scratch(Register { index: 4, high: false }, Width::Qword);
+                b.local(0);
+                b.memarg(0x29, 3, crate::exec::blocks::frame_offset::NEXT);
+                b.set(PC);
+                if stack { b.op(0x0b); }
+                return;
+            }
+            if matches!(instruction, Instruction::Push(..) | Instruction::PushFlags(_)) {
+                b.local(REGS + 4);
+                b.i64(8);
+                b.op(0x7d);
+                b.set(REGS + 4);
+            }
+        }
+        if !divide && !matches!(instruction, Instruction::Mov(..) | Instruction::VectorScalar(..) | Instruction::VectorLow(..) | Instruction::Set(..) | Instruction::Push(..) | Instruction::PushFlags(_)) {
+            b.load(frame::FLAG_OFFSET);
+            b.set(FLAGS);
+        }
+        match instruction {
+            Instruction::Exchange(w, _, Operand::Register(r)) | Instruction::ExchangeAdd(w, _, r) =>
+                b.write_scratch(r, w),
+            Instruction::CompareExchange(w, ..) => {
+                condition(b, 5); // NZ updates the accumulator only on failure.
+                b.op(0x04);
+                b.byte(0x40);
+                b.write_scratch(Register { index: 0, high: false }, w);
+                b.op(0x0b);
+            }
+            _ => {}
+        }
+    }
+}
+
+/// Linked entry objects have a smaller, read-only import contract.
+pub(crate) fn region_instruction(i: Instruction) -> bool {
+    use Instruction::*;
+    use Operand::{Register as Reg, Memory as Mem, Immediate as Imm};
+    supported(i) || owner_effect(i).is_some() || xmm_loop::binary(i).is_some()
+        || i.vector_copy().is_some()
+        // The CPU leaves a 16-bit count above 16 undefined. Only
+        // the immediate form can rule this out when building a plan.
+        || matches!(i, DoubleShift(_, Width::Dword | Width::Qword, Reg(_), _, Reg(_) | Imm(_)))
+        || matches!(i, DoubleShift(_, Width::Word, Reg(_), _, Imm(n)) if n & 31 <= 16)
+        || matches!(i, VectorMask(_, 0..=15) | ByteSwap(Width::Dword | Width::Qword, _)
+            | VectorScalar(_, Width::Dword | Width::Qword, 0..=15, Reg(_))
+            | VectorLow(true, 0..=15, Mem(_)) | VectorLow(_, 0..=15, Reg(Register { index: 0..=15, high: false }))
+            | VectorScalar(true, Width::Dword | Width::Qword, 0..=15, Mem(_))
+            | VectorShuffle(0, 0..=15, 0..=15, _)
+            | VectorBinary(crate::arch::x86::decode::VectorOp::UnpackLow(1|2|4|8) | crate::arch::x86::decode::VectorOp::UnpackHigh(1|2|4|8),
+                0..=15, Reg(Register { index: 0..=15, high: false }))
+            | ExtendHigh(Width::Word | Width::Dword | Width::Qword))
+        || matches!(i, Multiply(_, _, a, b) if !matches!((a, b), (Mem(_), Mem(_))))
+        || matches!(i,
+        Extend(..) | Conditional(..) | Set(_, Reg(_)) | Pop(Width::Qword, Reg(_)) | Leave(Width::Qword)
+        | Exchange(_, Reg(_), Reg(_))
+        | Shift(_, _, Reg(_), Reg(_) | Imm(_)) | BitTest(BitOp::Test, _, Mem(_), Reg(_) | Imm(_))
+        | BitTest(_, _, Reg(_), Reg(_) | Imm(_))
+        | BitScan(..) | PopCount(..)
+        | Alu(crate::arch::x86::decode::Alu::Not, _, Reg(_), _)
+        | Alu(crate::arch::x86::decode::Alu::Compare | crate::arch::x86::decode::Alu::Test, _, Mem(_), Reg(_) | Imm(_))
+    )
+}
+
+/// No load, store or stack effect. LEA itself does not dereference memory.
+pub(crate) fn register_only(i: Instruction) -> bool {
+    supported(i)
+        && !matches!(i, Instruction::Push(..) | Instruction::Pop(..))
+        && memory_operand(i).is_none()
+}
+/// Keep instructions added to live observed plans out of portable recipes.
+pub(crate) fn observed_only(i: Instruction) -> bool {
+    use Instruction::*;
+    matches!(i, Exchange(_, Operand::Register(_), _) | Shift(_, _, Operand::Memory(_), _)
+        | DoubleShift(_, _, _, _, Operand::Register(_))
+        | String { .. } | Syscall | System(_) | Leave(_) | VectorScalar(..) | VectorLow(..) | VectorShuffle(..) | ExtendHigh(..) | ByteSwap(..) | VectorLoad(..) | VectorStore(..)
+        | VectorHalf(..) | VectorBinary(..) | VectorMask(..))
+}
+
+/// Portable records keep their previous terminal-return contract.
+pub(crate) fn supported_at(i: Instruction, terminal: bool) -> bool {
+    match i {
+        Instruction::Return(_) => terminal,
+        Instruction::Call(_) | Instruction::Indirect(..) => false,
+        _ => !observed_only(i) && region_instruction(i),
+    }
+}
+pub(super) fn memory_operand(i: Instruction) -> Option<(crate::arch::x86::decode::Address, Width)> {
+    match i {
+        Instruction::System(crate::arch::x86::decode::System::VerifySegment(_, Operand::Memory(a))) => Some((a, Width::Word)),
+        Instruction::Pop(w @ Width::Qword, Operand::Register(_)) => Some((stack_address(0), w)),
+        Instruction::VectorLow(true, _, Operand::Memory(a)) => Some((a, Width::Qword)),
+        Instruction::Leave(w @ Width::Qword) => Some((Address { base: Some(5), ..stack_address(0) }, w)),
+        Instruction::BitTest(BitOp::Test, w, Operand::Memory(a), _)
+        | Instruction::VectorScalar(true, w, _, Operand::Memory(a))
+        | Instruction::BitScan(_, w, _, Operand::Memory(a))
+        | Instruction::PopCount(w, _, Operand::Memory(a))
+        | Instruction::Divide(_, w, Operand::Memory(a))
+        | Instruction::WideMultiply(_, w, Operand::Memory(a))
+        | Instruction::Multiply(w, _, Operand::Memory(a), _)
+        | Instruction::Multiply(w, _, _, Operand::Memory(a))
+        | Instruction::Extend(_, w, _, _, Operand::Memory(a))
+        | Instruction::Conditional(_, w, _, Operand::Memory(a))
+        | Instruction::Alu(Alu::Compare | Alu::Test, w, Operand::Memory(a), _)
+        | Instruction::Mov(w, _, Operand::Memory(a))
+        | Instruction::Alu(_, w, _, Operand::Memory(a)) => Some((a, w)),
+        _ => None,
+    }
+}
+impl Bytes {
+    pub(super) fn location(&mut self, pc: u64, entry: u64) {
+        self.local(START);
+        if pc != entry {
+            self.i64(pc.wrapping_sub(entry));
+            self.op(0x7c);
+        }
+    }
+    pub(super) fn address(&mut self, a: Address, o: &crate::jit::region::Operation, entry: u64) {
+        // Fold instruction-relative constants once. Emit a sum only
+        // for the nonempty terms of the effective address.
+        let displacement = a.displacement as i64 as u64;
+        if a.rip {
+            self.location(o.pc.wrapping_add(o.rule.length.into()).wrapping_add(displacement), entry);
+        } else if let Some(r) = a.base {
+            self.local(REGS + r as u32);
+        }
+        let base = a.rip || a.base.is_some();
+        if let Some(r) = a.index {
+            self.local(REGS + r as u32);
+            if a.scale != 0 {
+                self.i64(a.scale as u64);
+                self.op(0x86);
+            }
+            if base { self.op(0x7c); }
+        }
+        if !a.rip {
+            if !base && a.index.is_none() {
+                self.i64(displacement);
+            } else if displacement != 0 {
+                self.i64(displacement);
+                self.op(0x7c);
+            }
+        }
+        // Register bit indices address a signed bit string. Round down
+        // to the containing word before address-size wrap and FS/GS.
+        // An immediate only selects a bit in the addressed word.
+        if let Instruction::BitTest(_, w, _, src @ Operand::Register(_)) = o.rule.instruction {
+            self.value(src, w);
+            self.sign_extend(w);
+            self.i64(3);
+            self.op(0x87); // signed bit offset -> byte offset
+            self.i64(!(u64::from(w.bits() / 8) - 1));
+            self.op(0x83);
+            self.op(0x7c);
+        }
+        if a.narrow {
+            self.i64(u32::MAX as u64);
+            self.op(0x83);
+        }
+        if a.segment != crate::arch::x86::decode::Segment::Flat {
+            self.load(if a.segment == crate::arch::x86::decode::Segment::Fs { 144 } else { 152 });
+            self.op(0x7c);
+        }
+    }
+    // Only an actual outgoing edge may use the next binding. Faults,
+    // prefix cuts and committed changes to the owner leave this unset.
+    pub(super) fn transfer(&mut self) {
+        if let Some((flag, _)) = self.1.tail {
+            self.i32(frame::TAIL);
+            self.set(flag);
+        }
+    }
+    pub(super) fn exit(&mut self, pc: u64, entry: u64, depth: u32) {
+        self.location(pc, entry);
+        self.set(PC);
+        self.op(0x0c);
+        self.u(u64::from(depth) + 1);
+    }
+}
+
+/// One division reserves a run of arbitrary forward paths. Every return
+/// closes one path, including a return to an inner loop. The first backward
+/// span in layout supplies a reference stride, never a bound on the path.
+/// At position p the remaining credit is LEFT + turns * stride - p (mod 2^32).
+#[derive(Clone, Copy)]
+pub(super) struct Batch {
+    pub(super) turns: u32,
+    pub(super) bound: usize,
+    pub(super) stride: usize,
+}
+
+impl Batch {
+    pub(super) fn reserve(self, b: &mut Bytes, short: bool) {
+        // A renewal can have less than the global bound, but the exact
+        // bound from the destination has already been checked.
+        b.local(LEFT);
+        b.local(LEFT);
+        b.i32(self.bound as i32);
+        b.op(0x6e); // div_u
+        b.op(0x22);
+        b.u(self.turns.into());
+        if short {
+            b.op(0x45);
+            b.0.extend([0x04, 0x40]);
+            b.i32(1);
+            b.set(self.turns);
+            b.op(0x0b);
+            b.local(self.turns);
+        }
+        self.prepay(b);
+    }
+
+    // A transfer can run across many prepaid paths. Keep the current
+    // path plus as many of the original future paths as still fit.
+    // INDEX is free once the actual debit has been subtracted.
+    pub(super) fn retain(self, b: &mut Bytes, bias: usize) {
+        b.local(LEFT);
+        b.local(self.turns);
+        b.local(LEFT);
+        b.i32(bias as i32);
+        b.op(0x6b);
+        b.i32(self.bound as i32);
+        b.op(0x6e);
+        b.i32(1);
+        b.0.extend([0x6a, 0x22]); // 1 + floor(remaining / bound)
+        b.u(INDEX.into());
+        b.local(self.turns);
+        b.local(INDEX);
+        b.0.extend([0x49, 0x1b, 0x22]); // min_u, tee turns
+        b.u(self.turns.into());
+        self.prepay(b);
+    }
+
+    // Operand stack contains the biased credit and path count.
+    pub(super) fn prepay(self, b: &mut Bytes) {
+        b.i32(self.stride as i32);
+        b.0.extend([0x6c, 0x6b]); // prepay the reference spans
+        b.set(LEFT);
+    }
+}
+
+impl Bytes {
+    pub(super) fn credit(&mut self) {
+        self.local(LEFT);
+        if let Some(batch) = self.1.batch {
+            self.local(batch.turns);
+            self.i32(batch.stride as i32);
+            self.0.extend([0x6c, 0x6a]);
+        }
+    }
+}
+
+/// Consecutive instructions are paid by position. Only skips and returns
+/// adjust LEFT. An exit removes its position, then settles unused spans
+/// once at the common materialization point.
+#[derive(Clone, Copy)]
+pub(super) struct Prefix<'a> {
+    pub(super) plan: &'a Plan,
+    pub(super) done: &'a [usize],
+    pub(super) offset: usize,
+}
+
+impl Prefix<'_> {
+    pub(super) fn mark(self, b: &mut Bytes) {
+        if let Some(&last) = self.done.last() {
+            b.location(self.plan.operations[last].pc, self.plan.entry);
+            b.set(LAST);
+        }
+    }
+
+    // Before the first instruction only a fault can expose LAST.
+    pub(super) fn observes_last(self, j: usize) -> bool {
+        let first = self.plan.operations[j].rule.instruction;
+        memory_operand(first).is_some() || owner_effect(first).is_some()
+            || matches!(first, Instruction::Push(..) | Instruction::Pop(..))
+    }
+
+    pub(super) fn skip(b: &mut Bytes, count: i32) {
+        if count != 0 {
+            b.local(LEFT);
+            b.i32(count);
+            b.op(0x6a);
+            b.set(LEFT);
+        }
+    }
+
+    pub(super) fn commit(self, b: &mut Bytes) {
+        self.mark(b);
+        let count = self.offset + self.done.len();
+        if count != 0 {
+            b.local(LEFT);
+            b.i32(count as i32);
+            b.op(0x6b);
+            b.set(LEFT);
+        }
+    }
+
+    /// The preceding prefix is funded, so a single additional operation
+    /// can fail only at equality. A longer grant names its first operation
+    /// for the binding to finish if the budget falls inside the block.
+    pub(super) fn fund(self, b: &mut Bytes, pc: u64, ordinal: usize, end: usize, depth: u32) {
+        b.local(LEFT);
+        if end == self.done.len() + 1 {
+            b.i32(self.done.len() as i32);
+            b.op(0x46); // i32.eq
+            self.reject_if(b, pc, depth);
+        } else {
+            b.i32(end as i32);
+            b.op(0x49); // i32.lt_u
+            b.op(0x04);
+            b.byte(0x40);
+            b.local(0);
+            b.i32(ordinal as i32 + 1);
+            b.op(0x3b); // i32.store16
+            b.u(1);
+            b.u(crate::exec::blocks::frame_offset::SHORT.into());
+            self.commit(b);
+            b.exit(pc, self.plan.entry, depth + 1);
+            b.op(0x0b);
+        }
+    }
+
+    pub(super) fn reject_if(self, b: &mut Bytes, pc: u64, depth: u32) {
+        b.op(0x04);
+        b.byte(0x40);
+        self.commit(b);
+        b.exit(pc, self.plan.entry, depth + 1);
+        b.op(0x0b);
+    }
+
+    pub(super) fn require(self, b: &mut Bytes, pc: u64, depth: u32) {
+        b.op(0x45);
+        self.reject_if(b, pc, depth);
+    }
+}
+
+/// Operation ordinals are the stable ABI for callbacks and resumes. Layout
+/// is private to this function. Schedule the graph in reverse postorder. Each edge
+/// is visited a constant number of times, including at joins and cycles.
+pub(super) struct Labels {
+    pub(super) order: Vec<usize>,
+    pub(super) starts: Vec<usize>,
+    pub(super) rank: Vec<u32>,
+    pub(super) selectors: Vec<u32>,
+    pub(super) table_len: u32,
+    pub(super) repeats: Vec<bool>,
+    // A transparent, single-operation predecessor can share the loop
+    // label of its only successor. Alternate entries remain callable.
+    pub(super) rotated: Vec<bool>,
+    // Zero for exports that have no binding to finish a short grant.
+    pub(super) reserve: usize,
+    pub(super) longest: Vec<usize>,
+    pub(super) stride: usize,
+}
+
+impl crate::jit::region::Operation {
+    pub(super) fn has_two_targets(&self) -> bool {
+        matches!(self.rule.instruction, Instruction::Branch(..))
+            || matches!(self.rule.instruction, Instruction::Call(_) | Instruction::Return(_) | Instruction::Indirect(..))
+                && matches!(self.fallthrough, Target::Inside(_))
+    }
+}
+
+impl Labels {
+    pub(super) fn new(plan: &Plan, cursor: bool, heads: Option<&mut Vec<Head>>, projected: bool) -> Self {
+        let n = plan.operations.len();
+        let successors = |i: usize| {
+            let op = &plan.operations[i];
+            let branch = op.has_two_targets();
+            [op.taken, op.fallthrough].into_iter().take(if branch { 2 } else { 1 })
+                .filter_map(|t| if let Target::Inside(j) = t { Some(j as usize) } else { None })
+        };
+        // Discovery order interleaves sibling paths. Reverse postorder
+        // makes every acyclic join a forward br, including the return
+        // from an inlined call to its continuation. No recursive walk.
+        let mut head = vec![cursor; n];
+        let mut order = Vec::with_capacity(n);
+        let mut rank = vec![u32::MAX; n];
+        let mut stack = Vec::new();
+        for root in 0..n {
+            if rank[root] != u32::MAX { continue; }
+            head[root] = true;
+            let first = order.len();
+            stack.push((root, false));
+            while let Some((i, done)) = stack.pop() {
+                if done {
+                    order.push(i);
+                } else if rank[i] == u32::MAX {
+                    rank[i] = 0;
+                    stack.push((i, true));
+                    stack.extend(successors(i).map(|j| (j, false)));
+                }
+            }
+            order[first..].reverse();
+        }
+        for (pos, &i) in order.iter().enumerate() { rank[i] = pos as u32; }
+        // A linear run has no alternate entry. A grant may cover many
+        // such runs. Cursor ordinals are externally reachable entries too.
+        for i in 0..n {
+            // Every dynamic decision ends a linear run, even when
+            // a successor happens to be next in layout order.
+            let branch = matches!(plan.operations[i].rule.instruction,
+                Instruction::Branch(..) | Instruction::Return(_) | Instruction::Indirect(..)
+                | Instruction::Call(_) | Instruction::Syscall | Instruction::System(crate::arch::x86::decode::System::Breakpoint));
+            for j in successors(i) {
+                head[j] |= branch || rank[j] != rank[i] + 1;
+            }
+        }
+        let mut starts = Vec::new();
+        for (pos, &i) in order.iter().enumerate() {
+            if head[i] { starts.push(pos); }
+            rank[i] = starts.len() as u32 - 1;
+        }
+        starts.push(n);
+        let mut selectors = vec![u32::MAX; n];
+        selectors[0] = 0;
+        for block in starts.windows(2) {
+            let i = order[block[1] - 1];
+            for j in successors(i) {
+                if rank[j] <= rank[i] { selectors[j] = 0; }
+            }
+        }
+        // The selector identifies a real block head in operation order.
+        // The table recovers its layout rank. A packed entry also holds
+        // its instruction offset, which may differ from both indices.
+        // A one-block cycle has exactly the same funding rule as a
+        // branching one. A projection already owns its complete lap price.
+        let fused = heads.is_some() && !projected && (starts.len() > 2 || plan.returns_to_entry());
+        if let Some(heads) = heads {
+            for (i, &start) in head.iter().enumerate() {
+                if start {
+                    selectors[i] = 0;
+                    heads.push(Head { ordinal: i as u16, offset: starts[rank[i] as usize] as u16 });
+                }
+            }
+        }
+        let mut count = 0;
+        for slot in &mut selectors {
+            if cursor || *slot == 0 {
+                *slot = count;
+                count += 1;
+            }
+        }
+        let table_len = if cursor || count > 1 { count } else { 0 };
+        let rotated: Vec<_> = starts.windows(2).map(|r| {
+            if !fused || r[0] == 0 { return false; }
+            let head = &plan.operations[order[r[0] - 1]];
+            let ins = head.rule.instruction;
+            matches!(head.taken, Target::Inside(k) if k as usize == order[r[0]]) && matches!(ins,
+                Instruction::Nop | Instruction::Jump(_)
+                | Instruction::Mov(Width::Dword | Width::Qword, Operand::Register(_),
+                    Operand::Register(_) | Operand::Immediate(_))
+                | Instruction::Extend(Width::Dword | Width::Qword, _, _, _, Operand::Register(_))
+                | Instruction::Lea(Width::Dword | Width::Qword, ..))
+        }).collect();
+        let repeats = starts.windows(2).enumerate().map(|(pos, range)| {
+            let last = order[range[1] - 1];
+            table_len != 0 && successors(last).any(|j| rank[j] == pos as u32
+                || (rotated[pos] && j == order[range[0] - 1]))
+        }).collect();
+        // Compute forward bounds and the first closing span together.
+        // Descending order leaves the earliest closing block in stride.
+        let mut stride = 0;
+        let mut reserve = 0;
+        let mut longest = Vec::new();
+        if fused {
+            longest.resize(starts.len() - 1, 0);
+            for (i, r) in starts.windows(2).enumerate().rev() {
+                let tail = order[r[1] - 1];
+                let mut rest = 0;
+                for j in successors(tail) {
+                    let next = rank[j] as usize;
+                    if next > i { rest = rest.max(longest[next]); }
+                    else { stride = r[1] - starts[next]; }
+                }
+                longest[i] = r[1] - r[0] + rest;
+                reserve = reserve.max(longest[i]);
+            }
+        }
+        Self { order, starts, rank, selectors, table_len, repeats, rotated, reserve, longest, stride }
+    }
+
+    pub(super) fn enter(&self, b: &mut Bytes) {
+        b.op(0x02);
+        b.byte(0x40); // materialization exit
+        // Only an external entry has a packed selector. A return
+        // inside the batch already knows both its offset and bound.
+        if self.reserve != 0 {
+            // Packed entry (layout offset, selector). No memory lookup
+            // on entry or on a backedge. Only the short exit needs a PC.
+            b.local(LEFT);
+            b.i32(self.reserve as i32);
+            b.0.extend([0x49, 0x04, 0x40]); // i32.lt_u, if
+            b.local(0);
+            b.local(INDEX);
+            b.i32(1);
+            b.op(0x6a);
+            b.memarg(0x3b, 1, crate::exec::blocks::frame_offset::SHORT);
+            b.0.extend([0x0c, 1, 0x0b]); // materialization exit
+            if let Some(batch) = b.1.batch { batch.reserve(b, false); }
+            b.local(LEFT);
+            b.local(INDEX);
+            b.i32(16);
+            b.0.extend([0x76, 0x6a]); // i32.shr_u, i32.add
+            b.set(LEFT);
+            b.local(INDEX);
+            b.i32(0xffff);
+            b.op(0x71);
+            b.set(INDEX);
+        }
+        b.0.extend([0x03, 0x40]); // funded variable-length traversals
+        b.op(0x02);
+        b.byte(0x40); // reject an invalid selector
+        for _ in 1..self.starts.len() {
+            b.op(0x02);
+            b.byte(0x40);
+        }
+        if self.table_len != 0 {
+            // The first operation has no earlier predecessor. Its
+            // selector and layout rank are both zero, even for cursors.
+            if self.table_len > 1 {
+                b.local(INDEX);
+                b.0.extend([0x45, 0x0d, 0]); // common entry
+            }
+            b.local(INDEX);
+            b.op(0x0e);
+            b.u(u64::from(self.table_len));
+            for (i, &slot) in self.selectors.iter().enumerate() {
+                if slot != u32::MAX {
+                    b.u(self.rank[i].into());
+                }
+            }
+            b.u((self.starts.len() - 1) as u64);
+        }
+    }
+
+    // After the current label closes, the enclosing blocks are the
+    // remaining labels, the invalid-selector trap, the loop and the exit.
+    pub(super) fn depth(&self, i: usize) -> u32 {
+        (self.starts.len() - 1 - i) as u32 + u32::from(self.repeats[i])
+    }
+
+    pub(super) fn edge(&self, b: &mut Bytes, i: usize, target: Target, prefix: Prefix<'_>, nested: u32) {
+        let depth = self.depth(i) + nested;
+        let entry = prefix.plan.entry;
+        if self.reserve != 0 {
+            if let Target::Inside(j) = target {
+                if self.rank[j as usize] > i as u32 {
+                    let to = self.starts[self.rank[j as usize] as usize];
+                    Prefix::skip(b, (to - self.starts[i + 1]) as i32);
+                    if prefix.observes_last(j as usize) { prefix.mark(b); }
+                }
+            } else {
+                prefix.commit(b);
+            }
+        }
+        match target {
+            Target::Outside(e) => { b.transfer(); b.exit(e.pc, entry, depth); }
+            Target::Inside(j) if self.rank[j as usize] > i as u32 => {
+                // A taken branch must also leave the condition's if.
+                let skip = self.rank[j as usize] - i as u32 - 1;
+                if skip + nested != 0 {
+                    b.op(0x0c);
+                    b.u(u64::from(skip + nested + u32::from(self.repeats[i])));
+                }
+            }
+            Target::Inside(j) => {
+                self.restart(b, j, prefix, depth, nested);
+            }
+        }
+    }
+
+    pub(super) fn restart(&self, b: &mut Bytes, j: u32, prefix: Prefix<'_>, depth: u32, nested: u32) {
+        let j = j as usize;
+        let rank = self.rank[j] as usize;
+        if self.reserve != 0 {
+            let offset = self.starts[rank] as i32;
+            let start = Prefix { done: &[], offset: 0, ..prefix };
+            let renew = |b: &mut Bytes, depth| {
+                start.fund(b, prefix.plan.operations[j].pc, self.selectors[j] as usize, self.longest[rank], depth);
+                if let Some(batch) = b.1.batch { batch.reserve(b, true); }
+                Prefix::skip(b, offset);
+            };
+            if let Some(batch) = b.1.batch {
+                let end = (prefix.offset + prefix.done.len()) as i32;
+                Prefix::skip(b, batch.stride as i32 + offset - end);
+                let observe = prefix.observes_last(j);
+                if observe { prefix.mark(b); }
+                b.local(batch.turns);
+                b.i32(1);
+                b.0.extend([0x6b, 0x22]); // last prepaid traversal?
+                b.u(batch.turns.into());
+                b.0.extend([0x45, 0x04, 0x40]);
+                if !observe { prefix.mark(b); }
+                Prefix::skip(b, -offset);
+                renew(b, depth + 1);
+                b.op(0x0b);
+            } else {
+                prefix.commit(b);
+                renew(b, depth);
+            }
+        }
+        // A self-edge returns directly to its body. Other heads share
+        // one selector without reloading the frame or unpacking a cursor.
+        let this = self.rank[*prefix.done.last().unwrap()] as usize;
+        // The same reservation covers the transparent prefix. Execute it
+        // only after funding, so a cut before it retains the original PC.
+        let first = self.starts[this];
+        let rotated = self.rotated[this] && self.order[first - 1] == j;
+        if rotated {
+            let op = &prefix.plan.operations[j];
+            emit_value(b, op, prefix.plan.entry, 0);
+            if prefix.observes_last(self.order[first]) {
+                b.location(op.pc, prefix.plan.entry);
+                b.set(LAST);
+            }
+        }
+        if self.repeats[this] && (rank == this || rotated) {
+            b.op(0x0c);
+            b.u(nested.into());
+        } else {
+            if self.table_len != 0 {
+                b.i32(self.selectors[j] as i32);
+                b.set(INDEX);
+            }
+            b.op(0x0c);
+            b.u(depth.into());
+        }
+    }
+}
+
+pub(super) fn pure_or_guarded(i: Instruction) -> bool {
+    supported(i) && !matches!(i, Instruction::Push(..) | Instruction::Pop(..))
+}
+/// A read can reuse one stable value or an owner's committed address.
+/// Both privileges end when the current call returns.
+#[derive(Clone, Copy, Default)]
+pub(super) enum ReadGuard {
+    #[default]
+    Ordinary,
+    Invariant(usize),
+    Paged(u64),
+}
+
+impl ReadGuard {
+    pub(super) fn at(self, i: usize) -> Self {
+        match self {
+            Self::Invariant(site) if site != i => Self::Ordinary,
+            _ => self,
+        }
+    }
+    pub(super) fn lookup(self) -> Option<u64> {
+        if let Self::Paged(f) = self { Some(f) } else { None }
+    }
+}
+
+#[derive(Default)]
+pub(super) struct Imports {
+    pub(super) read: bool,
+    pub(super) stack: bool,
+    pub(super) effect: bool,
+    pub(super) tail: bool,
+}
+
+impl Imports {
+    pub(super) fn count(&self) -> u64 {
+        u64::from(self.read) + u64::from(self.stack) + u64::from(self.effect)
+    }
+}
+
+pub(super) fn guarded_operand(
+    b: &mut Bytes,
+    a: crate::arch::x86::decode::Address,
+    w: Width,
+    o: &crate::jit::region::Operation,
+    entry: u64,
+    guard: ReadGuard,
+    check: impl FnOnce(&mut Bytes, u32),
+) {
+    let once = matches!(guard, ReadGuard::Invariant(_));
+    let lookup = guard.lookup();
+    if once {
+        b.local(scoped_read::VALID);
+        b.op(0x45);
+        b.op(0x04);
+        b.byte(0x40);
+    }
+    let window = b.1.windows.read.and_then(|win| win.offset(a, w));
+    if let Some(f) = lookup {
+        if let Some((win, disp)) = window {
+            win.begin(b, disp, w, f);
+        } else {
+            b.address(a, o, entry);
+            b.set(LOADED);
+            b.read_window(f, a, w);
+        }
+        b.read_miss();
+    }
+    b.local(MEMORY);
+    if lookup.is_some() && window.is_none() { b.local(LOADED); } else { b.address(a, o, entry); }
+    b.i32((w.bits() / 8) as i32);
+    b.local(SCRATCH);
+    b.op(0x10);
+    b.u(0);
+    if once { b.op(0x22); b.u(scoped_read::VALID.into()); }
+    check(b, u32::from(once || lookup.is_some()));
+    b.local(SCRATCH);
+    b.op(0x29);
+    b.u(3);
+    b.u(0);
+    b.set(LOADED);
+    if once {
+        b.local(scoped_read::VALID);
+        b.i32(2);
+        b.op(0x46);
+        b.set(scoped_read::VALID);
+    }
+    if once || lookup.is_some() { b.op(0x0b); }
+}
+/// Undo one operation of a paid path. A possible fault or transfer
+/// exposes the complete input state before that instruction.
+pub(super) fn flags_before(ins: Instruction, live: u64) -> u64 {
+    use crate::arch::x86::effect::{arithmetic_flags_written, PRODUCT_FLAGS};
+    if memory_operand(ins).is_some() || owner_effect(ins).is_some() {
+        return ARITHMETIC;
+    }
+    match ins {
+        Instruction::Branch(cc, _) | Instruction::Conditional(cc, ..) | Instruction::Set(cc, _) =>
+            live | condition_lanes(cc),
+        Instruction::Carry(_) => live & !CF,
+        Instruction::Alu(Alu::Adc | Alu::Sbb, ..) => CF,
+        Instruction::Alu(op, ..) => live & !arithmetic_flags_written(op),
+        Instruction::Multiply(..) => live & !PRODUCT_FLAGS,
+        Instruction::Nop | Instruction::Jump(_) | Instruction::Mov(..) | Instruction::Extend(..)
+        | Instruction::Lea(..) | Instruction::Shift(..) | Instruction::DoubleShift(..) => live,
+        _ => ARITHMETIC,
+    }
+}
+
+/// The ALU inputs and result remain in their locals through a following
+/// conditional transfer. If the chosen successor overwrites every produced
+/// flag before observation, only an underfunded grant can expose them.
+pub(super) struct BranchFlags {
+    pub(super) op: Alu,
+    pub(super) width: Width,
+    pub(super) written: u64,
+    pub(super) publish: [Publish; 2],
+    pub(super) offset: usize,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Publish {
+    Always,
+    Short(usize),
+    Never,
+}
+
+impl BranchFlags {
+    pub(super) fn supports(op: Alu, cc: u8) -> bool {
+        matches!(cc, 4 | 5) || matches!(cc, 2 | 3 | 6 | 7 | 12..=15)
+            && matches!(op, Alu::Compare | Alu::Sub)
+    }
+
+    pub(super) fn select(plan: &Plan, block: &[usize], labels: &Labels, inputs: &[u64], delayed: bool) -> Option<Self> {
+        let [.., producer, branch] = *block else { return None };
+        let tail = &plan.operations[branch];
+        let Instruction::Branch(cc, _) = tail.rule.instruction else { return None };
+        let ins = plan.operations[producer].rule.instruction;
+        let Instruction::Alu(op, width, ..) = ins else { return None };
+        let written = crate::arch::x86::effect::arithmetic_flags_written(op);
+        if written == 0 || owner_effect(ins).is_some() { return None; }
+        if !Self::supports(op, cc) { return None; }
+        let pos = labels.rank[branch] as usize;
+        let offset = if labels.reserve == 0 { 0 } else { labels.starts[pos + 1] };
+        let publish = [tail.taken, tail.fallthrough].map(|edge| {
+            let Target::Inside(i) = edge else { return Publish::Always };
+            let j = labels.rank[i as usize] as usize;
+            if inputs[j] & written != 0 { return Publish::Always; }
+            if labels.reserve == 0 {
+                Publish::Short(labels.starts[j + 1] - labels.starts[j])
+            } else if j > pos {
+                Publish::Never
+            } else {
+                Publish::Short(labels.longest[j])
+            }
+        });
+        (delayed || publish != [Publish::Always; 2]).then_some(Self { op, width, written, publish, offset })
+    }
+
+    pub(super) fn emit(self, b: &mut Bytes, cc: u8, delayed: bool) {
+        if matches!(cc, 4 | 5) {
+            b.local(RESULT);
+            b.op(0x50);
+            if cc == 5 { b.op(0x45); }
+        } else {
+            for input in [A, B] {
+                b.local(input);
+                if cc >= 12 { b.sign_extend(self.width); }
+            }
+            b.op(match cc {
+                2 => 0x54, 3 => 0x5a, 6 => 0x58, 7 => 0x56,
+                12 => 0x53, 13 => 0x59, 14 => 0x57, 15 => 0x55,
+                _ => unreachable!(),
+            });
+        }
+        if delayed || self.publish == [Publish::Never; 2] { return; }
+        b.set(INDEX);
+        match self.publish {
+            [Publish::Always, Publish::Never] => b.local(INDEX),
+            [Publish::Never, Publish::Always] => { b.local(INDEX); b.op(0x45); }
+            [taken, other] => {
+                // The current branch consumed at least one instruction.
+                // Once unbiased, remaining credit is strictly below u32::MAX.
+                let limit = |p| match p {
+                    Publish::Short(n) => n as i32,
+                    Publish::Always => -1,
+                    Publish::Never => 0,
+                };
+                b.credit();
+                if self.offset != 0 {
+                    b.i32(self.offset as i32);
+                    b.op(0x6b);
+                }
+                b.i32(limit(taken));
+                if taken != other {
+                    b.i32(limit(other));
+                    b.local(INDEX);
+                    b.op(0x1b);
+                }
+                b.op(0x49); // i32.lt_u
+            }
+        }
+        b.op(0x04);
+        b.byte(0x40);
+        publish_arithmetic(b, self.op, self.width, self.written);
+        b.op(0x0b);
+        b.local(INDEX);
+    }
+}
+
+pub(super) fn emit_pure(b: &mut Bytes, o: &crate::jit::region::Operation, entry: u64) {
+    emit_value(b, o, entry, ARITHMETIC)
+}
+
+pub(super) fn emit_value(b: &mut Bytes, o: &crate::jit::region::Operation, entry: u64, live: u64) {
+    match o.rule.instruction {
+        Instruction::Nop | Instruction::Branch(_, _) | Instruction::Jump(_) => {}
+        Instruction::Carry(on) => {
+            b.local(FLAGS);
+            b.i64(!CF);
+            b.op(0x83);
+            if on {
+                b.i64(CF);
+                b.op(0x84);
+            }
+            b.set(FLAGS);
+        }
+        Instruction::Mov(w, Operand::Register(r), source) => {
+            b.value(source, w);
+            if matches!(source, Operand::Memory(_)) { b.mask(w); }
+            b.write_lane(r, w);
+        }
+        Instruction::Extend(w, source, signed, r, v) => {
+            b.value(v, source);
+            if signed {
+                b.sign_extend(source);
+            }
+            b.write(r, w);
+        }
+        Instruction::Conditional(cc, w, r, v) => {
+            b.value(v, w);
+            b.value(Operand::Register(r), w);
+            predicate(b, cc);
+            b.op(0x1b);
+            if matches!(v, Operand::Memory(_)) { b.mask(w); }
+            b.write_lane(r, w);
+        }
+        Instruction::Multiply(w, r, lhs, rhs) => bits::multiply(b, w, r, lhs, rhs, live),
+        Instruction::Exchange(w, Operand::Register(dst), Operand::Register(src)) => {
+            // Read both operands before the first write, including AH/AL aliases.
+            b.value(Operand::Register(src), w);
+            b.value(Operand::Register(dst), w);
+            b.write_lane(src, w);
+            b.write_lane(dst, w);
+        }
+        Instruction::Shift(op, w, dst, count) => bits::shift(b, op, w, dst, count, None, live),
+        Instruction::DoubleShift(right, w, dst, src, count) => {
+            let op = if right { crate::arch::x86::decode::Shift::Right } else { crate::arch::x86::decode::Shift::Left };
+            bits::shift(b, op, w, dst, count, Some(src), live);
+        }
+        Instruction::BitTest(op, w, dst, src) => bits::test(b, op, w, dst, src),
+        Instruction::BitScan(back, w, r, src) => bits::scan(b, Some(back), w, r, src),
+        Instruction::PopCount(w, r, src) => bits::scan(b, None, w, r, src),
+        Instruction::Set(cc, Operand::Register(r)) => {
+            condition(b, cc);
+            b.op(0xad);
+            b.write(r, Width::Byte);
+        }
+        Instruction::Lea(w, r, mut a) => {
+            a.segment = crate::arch::x86::decode::Segment::Flat;
+            b.address(a, o, entry);
+            b.write(r, w);
+        }
+        Instruction::Alu(op, w, dst, src) => {
+            let flags = live & crate::arch::x86::effect::arithmetic_flags_written(op);
+            if flags != 0 {
+                arithmetic(b, op, w, dst, src, flags);
+            } else if let Operand::Register(dst) = dst && crate::arch::x86::effect::writes_destination(op) {
+                alu_result(b, op, w, Operand::Register(dst), src, false);
+                b.write_lane(dst, w);
+            }
+        }
+        _ => unreachable!(),
+    }
+}
