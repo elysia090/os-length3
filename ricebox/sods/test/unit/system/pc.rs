@@ -587,7 +587,7 @@ fn streams_match_single_steps_at_every_split() {
                     for _ in 0..cost { assert_eq!(actual.run(1, &mut NoProcessIo), Stop::Budget); }
                     assert_eq!(actual.cpu.pc, plan.entry);
                     let run = Repeat::at(&plan, cost as usize - 1).unwrap();
-                    let closed = run.run(&mut actual.cpu, &mut actual.memory, limit, 0x88);
+                    let closed = run.run(&mut actual.cpu, &mut actual.memory, &mut actual.index, false, limit, 0x88);
                     assert_eq!(closed, Some((limit, (limit % cost) as usize)), "{code:x?} limit={limit}");
                     let (cpu, _, _, bytes) = snapshot(&actual);
                     let expected = &states[(cost + limit) as usize];
@@ -1741,7 +1741,7 @@ fn check_paid_arms(branch: u8) {
         let last = engine.cpu.pc;
         assert_eq!(engine.run(1, &mut NoProcessIo), Stop::Budget);
         let mut cpu = start.clone();
-        let cut = lap.apply(&plan, 6, &mut cpu, &mut engine.memory, paid, 0);
+        let cut = lap.apply(&plan, 6, &mut cpu, &mut engine.memory, &mut engine.index, false, paid, 0);
         assert_eq!(cut, Some((paid, last, engine.cpu.pc)));
         assert_eq!(cpu.registers, engine.cpu.registers);
         assert_eq!(cpu.flags, engine.cpu.flags);
@@ -1749,7 +1749,7 @@ fn check_paid_arms(branch: u8) {
     let mut cpu = start;
     let n = 1 << 24;
     cpu.registers[1] = n;
-    assert_eq!(lap.apply(&plan, 6, &mut cpu, &mut engine.memory, u32::MAX, 0),
+    assert_eq!(lap.apply(&plan, 6, &mut cpu, &mut engine.memory, &mut engine.index, false, u32::MAX, 0),
         Some(((7 * n) as u32, entry + 23, end)));
     assert_eq!((cpu.registers[1], cpu.registers[9], cpu.registers[13]), (0, 7*n/2, 11*n/2));
     plan.operations[3].fallthrough = exit;
@@ -1793,14 +1793,14 @@ fn projected_and_disjoint_words_recover_the_last_lap_and_every_partial_grant() {
             let last = e.cpu.pc;
             assert_eq!(e.run(1,&mut NoProcessIo), Stop::Budget);
             let mut cpu = start.clone();
-            let got = lap.apply(&plan,3,&mut cpu,&mut e.memory,budget,0);
+            let got = lap.apply(&plan, 3, &mut cpu, &mut e.memory, &mut e.index, false,budget,0);
             assert_eq!(got, Some((budget, last, e.cpu.pc)), "op {op:x} budget {budget}");
             assert_eq!(cpu.registers, e.cpu.registers, "op {op:x} budget {budget}");
             assert_eq!(cpu.flags, e.cpu.flags, "op {op:x} budget {budget}");
         }
         let mut cpu = start;
         cpu.registers[1] = 1 << 28;
-        assert_eq!(lap.apply(&plan,3,&mut cpu,&mut e.memory,u32::MAX,0),
+        assert_eq!(lap.apply(&plan, 3, &mut cpu, &mut e.memory, &mut e.index, false,u32::MAX,0),
             Some((1 << 30, entry+11, end)));
     }
 }
@@ -1849,7 +1849,7 @@ fn a_frozen_stream_rechecks_live_origins_and_fill_words_before_any_effect() {
             e.cpu.registers[6] = source;
             e.cpu.registers[7] = if fill { dest } else { source + 1 + u64::from(!valid) };
             let before = e.cpu.clone();
-            let result = frozen.apply(&plan, 0, &mut e.cpu, &mut e.memory, 2 * cost, 0);
+            let result = frozen.apply(&plan, 0, &mut e.cpu, &mut e.memory, &mut e.index, false, 2 * cost, 0);
             if valid {
                 assert_eq!(result, Some((2 * cost, plan.operations[0].pc, end)));
                 assert_eq!(e.read_memory(dest, 8).unwrap(), if fill { seed } else { seed & 0xffff_ffff });

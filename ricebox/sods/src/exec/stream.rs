@@ -403,9 +403,11 @@ impl Body {
             if let Reg(r) = bound { input_mask |= bit(r); }
             Limit::Compare { width, varying, bound, reverse }
         } else {
-            let mut writers = updates.iter().filter(|u| u.flags.is_some());
-            let u = *writers.next()?;
-            if writers.next().is_some() || u.delta >= 0 { return None; }
+            // The last flag writer decides the branch. An earlier writer
+            // is dead when the last one replaces every flag it wrote.
+            let written = |u: &Update| u.flags.map_or(0, |(op, _)| crate::ir::arithmetic_flags_written(op));
+            let u = *updates.iter().filter(|u| u.flags.is_some()).max_by_key(|u| u.at)?;
+            if updates.iter().any(|v| written(v) & !written(&u) != 0) || u.delta >= 0 { return None; }
             if !matches!((u.flags?.0, cc), (Alu::Sub, 3 | 5) | (Alu::Dec, 5)) { return None; }
             Limit::Update(u)
         };
@@ -525,13 +527,12 @@ impl Lap {
 
     pub(crate) fn offer(&self, paged: bool) -> Option<Offer> {
         match self {
-            Self::Words(words) => {
-                if !paged { return None; }
-                Some(Offer {
-                    span: words.copy(), distance: words.distance(), input: words.input_mask,
-                    output: words.output_mask, register_only: false,
-                })
-            }
+            // Process memory runs the same transfer through its owner. The
+            // inline span copy reads paged memory only.
+            Self::Words(words) => Some(Offer {
+                span: if paged { words.copy() } else { None }, distance: words.distance(),
+                input: words.input_mask, output: words.output_mask, register_only: false,
+            }),
             Self::Scan(scan) => paged.then_some(Offer {
                 span: None, distance: Bound::Scan(scan.cost()), input: u16::MAX, output: u16::MAX, register_only: true,
             }),
@@ -546,7 +547,8 @@ impl Lap {
     /// A refusal leaves all live operands available to the same edge.
     pub(crate) fn apply(
         &self, plan: &crate::jit::region::Plan, tail: usize, cpu: &mut Cpu,
-        memory: &mut super::Memory, left: u32, previous: u64,
+        memory: &mut super::Memory, index: &mut crate::mem::index::SpanIndex, static_process: bool,
+        left: u32, previous: u64,
     ) -> Option<(u32, u64, u64)> {
         use crate::jit::region::Target::Inside;
         match self {
@@ -557,7 +559,7 @@ impl Lap {
             }
             Self::Words(words) => {
                 debug_assert_eq!(words.cuts[0].ordinal as usize, tail);
-                let (paid, part) = words.run(cpu, memory, left, previous)?;
+                let (paid, part) = words.run(cpu, memory, index, static_process, left, previous)?;
                 let last = &plan.operations[words.cuts[part].ordinal as usize];
                 let next = if part == 0 && cpu.condition(words.cc) {
                     let Inside(j) = last.taken else { unreachable!() };
@@ -679,7 +681,8 @@ impl Repeat {
     // from the same final operands if the next grant is shorter than
     // one lap. A refused prefix cannot change registers or memory.
     pub(crate) fn run(
-        &self, cpu: &mut Cpu, memory: &mut super::Memory, left: u32, previous: u64,
+        &self, cpu: &mut Cpu, memory: &mut super::Memory, index: &mut crate::mem::index::SpanIndex,
+        static_process: bool, left: u32, previous: u64,
     ) -> Option<(u32, usize)> {
         if left == 0 { return None; }
         let (whole, tail) = (left / self.cost, (left % self.cost) as usize);
@@ -690,11 +693,15 @@ impl Repeat {
         lap.request.count = lap.request.count.min(whole as usize);
         let mut count = 0;
         if lap.request.count != 0 {
-            let done = memory.committed(lap.request)?;
+            let done = if memory.has_word_pages() {
+                memory.committed(lap.request)?
+            } else {
+                memory.transfer(lap.request, static_process, index).ok()?
+            };
             count = done.count;
             lap.restore(cpu, done);
         }
-        if count == whole && tail != 0 && (whole == 0 || cpu.condition(self.cc))
+        if count == whole && tail != 0 && (whole == 0 || cpu.condition(self.cc)) && memory.has_word_pages()
             && let Some(words) = memory.final_group(lap.request, reads, usize::from(cut.bytes))
         {
             if whole == 0 { lap.status(cpu, previous); }

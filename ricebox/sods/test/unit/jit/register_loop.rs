@@ -335,3 +335,14 @@ fn scalar_fp_does_not_bypass_direct_negotiation() {
         assert!(plan.compile_with_loops(false, cursor).is_none());
     }
 }
+
+#[test]
+fn a_byte_fill_offers_its_laps_to_process_memory() {
+    // mov %al,(%rdi); inc %rdi; dec %ecx; jnz: the INC's flags are dead.
+    let bytes = [0x88, 0x07, 0x48, 0xff, 0xc7, 0xff, 0xc9, 0x75, 0xf7];
+    let plan = observed_plan(&bytes, 4, false);
+    let lap = crate::exec::stream::Lap::at(&plan, 3).expect("a stream lap");
+    assert!(matches!(lap, crate::exec::stream::Lap::Words(_)));
+    let offer = lap.offer(false).expect("an offer without word pages");
+    assert!(offer.span.is_none());
+}
