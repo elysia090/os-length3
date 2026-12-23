@@ -1,0 +1,37 @@
+// Area 7 (memory operators) and 9.1: one loop per family, sized by N.
+export const exit = ['mov %eax,%edi', 'and $127,%edi', 'mov $60,%eax', 'syscall'];
+export const data = (n: number) => ['.bss', '.balign 4096', 'buf: .skip ' + (n + 4096), 'out: .skip ' + (n + 4096)];
+type Case = {name: string; sizes: number[]; code: (n: number) => string[]};
+export const cases: Case[] = [
+  {name: 'warp-affine (9.1)', sizes: [1 << 12, 1 << 16, 1 << 20, 1 << 24, 2 ** 28],
+   code: n => ['xor %eax,%eax', 'mov $1,%edx', 'mov $' + n + ',%rcx',
+     'h: add %rdx,%rax', 'lea 3(%rdx,%rdx,2),%rdx', 'dec %rcx', 'jnz h', ...exit]},
+  {name: 'fill-byte (7.1)', sizes: [1 << 12, 1 << 16, 1 << 20, 1 << 22],
+   code: n => ['lea buf(%rip),%rdi', 'mov $' + n + ',%ecx', 'mov $7,%eax',
+     'h: mov %al,(%rdi)', 'inc %rdi', 'dec %ecx', 'jnz h', 'movzbl buf+100(%rip),%eax', ...exit, ...data(n)]},
+  {name: 'copy-byte (7.1)', sizes: [1 << 12, 1 << 16, 1 << 20, 1 << 22],
+   code: n => ['lea buf(%rip),%rsi', 'lea out(%rip),%rdi', 'mov $' + n + ',%ecx',
+     'h: movzbl (%rsi),%eax', 'mov %al,(%rdi)', 'inc %rsi', 'inc %rdi', 'dec %ecx', 'jnz h', ...exit, ...data(n)]},
+  {name: 'copy-qword (7.1)', sizes: [1 << 9, 1 << 13, 1 << 17, 1 << 19],
+   code: n => ['lea buf(%rip),%rsi', 'lea out(%rip),%rdi', 'mov $' + n + ',%ecx',
+     'h: mov (%rsi),%rax', 'mov %rax,(%rdi)', 'add $8,%rsi', 'add $8,%rdi', 'dec %ecx', 'jnz h', ...exit, ...data(8 * n)]},
+  ...[1, 3, 7].map(d => ({name: `lz77 d=${d} (7.2)`, sizes: [1 << 12, 1 << 16, 1 << 20, 1 << 22],
+   code: (n: number) => ['lea buf(%rip),%rsi', 'movb $5,(%rsi)', 'movb $9,1(%rsi)', 'movb $2,2(%rsi)',
+     'lea ' + d + '(%rsi),%rdi', 'mov $' + n + ',%ecx',
+     'h: movzbl (%rsi),%eax', 'mov %al,(%rdi)', 'inc %rsi', 'inc %rdi', 'dec %ecx', 'jnz h', ...exit, ...data(n)]})),
+  {name: 'strlen-scan (7.3)', sizes: [1 << 12, 1 << 16, 1 << 20, 1 << 22],
+   code: n => ['lea buf(%rip),%rdi', 'mov $' + n + ',%ecx', 'mov $1,%al', 'rep stosb', 'lea buf(%rip),%rdi',
+     'h: cmpb $0,(%rdi)', 'je d', 'inc %rdi', 'jmp h', 'd: mov %edi,%eax', ...exit, ...data(n)]},
+  {name: 'sum-bytes (7.3)', sizes: [1 << 12, 1 << 16, 1 << 20, 1 << 22],
+   code: n => ['lea buf(%rip),%rsi', 'mov $' + n + ',%ecx', 'xor %edx,%edx',
+     'h: movzbl (%rsi),%eax', 'add %rax,%rdx', 'inc %rsi', 'dec %ecx', 'jnz h', 'mov %edx,%eax', ...exit, ...data(n)]},
+  {name: 'sum-qword (7.3)', sizes: [1 << 9, 1 << 13, 1 << 17, 1 << 19],
+   code: n => ['lea buf(%rip),%rsi', 'mov $' + n + ',%ecx', 'xor %edx,%edx',
+     'h: mov (%rsi),%rax', 'add %rax,%rdx', 'add $8,%rsi', 'dec %ecx', 'jnz h', 'mov %edx,%eax', ...exit, ...data(8 * n)]},
+  {name: 'memcmp-scan (7.3)', sizes: [1 << 12, 1 << 16, 1 << 20, 1 << 22],
+   code: n => ['lea buf(%rip),%rsi', 'lea out(%rip),%rdi', 'mov $' + n + ',%ecx',
+     'h: movzbl (%rsi),%eax', 'cmp (%rdi),%al', 'jne d', 'inc %rsi', 'inc %rdi', 'dec %ecx', 'jnz h', 'd: mov %ecx,%eax', ...exit, ...data(n)]},
+  {name: 'horner-feedback (7.3)', sizes: [1 << 12, 1 << 16, 1 << 20, 1 << 22],
+   code: n => ['lea buf(%rip),%rsi', 'mov $' + n + ',%ecx', 'xor %edx,%edx',
+     'h: movzbl (%rsi),%eax', 'imul $31,%rdx,%rdx', 'add %rax,%rdx', 'inc %rsi', 'dec %ecx', 'jnz h', 'mov %edx,%eax', ...exit, ...data(n)]},
+];

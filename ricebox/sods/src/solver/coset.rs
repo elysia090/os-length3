@@ -113,7 +113,33 @@ fn lift(p: &[u128], mut x: u128, w: u32) -> u128 {
 
 /// Append the zero set of p modulo 2^w, restricted to base + 2^bits X.
 fn roots_of(p: Vec<u128>, w: u32, out: &mut Vec<Coset>) {
+    let start = out.len();
     collect(p, w, 0, 0, out);
+    merge_siblings(&mut out[start..].to_vec(), out, start);
+}
+
+/// Join two cosets that are the halves of one: a polynomial that vanishes
+/// on both parities of a class without vanishing identically splits there.
+fn merge_siblings(found: &mut Vec<Coset>, out: &mut Vec<Coset>, start: usize) {
+    loop {
+        let pair = (0..found.len()).flat_map(|i| (0..found.len()).map(move |j| (i, j))).find(|&(i, j)| {
+            let (a, b) = (found[i], found[j]);
+            a.bits == b.bits && a.bits > 0 && b.base == a.base + (1 << (a.bits - 1))
+        });
+        let Some((i, j)) = pair else { break };
+        let joined = Coset { base: found[i].base, bits: found[i].bits - 1 };
+        found.swap_remove(i.max(j));
+        found.swap_remove(i.min(j));
+        found.push(joined);
+    }
+    out.truncate(start);
+    out.append(found);
+}
+
+#[cfg(test)]
+thread_local! {
+    /// Splits taken and dead branches met, for the size bound tests.
+    static SHAPE: core::cell::Cell<(usize, usize)> = const { core::cell::Cell::new((0, 0)) };
 }
 
 fn collect(mut p: Vec<u128>, mut w: u32, mut base: u128, mut bits: u32, out: &mut Vec<Coset>) {
@@ -126,8 +152,14 @@ fn collect(mut p: Vec<u128>, mut w: u32, mut base: u128, mut bits: u32, out: &mu
         let even = p[0] & 1 == 0;
         let odd = jet(&p, 1, 1).0 == 0;
         let a = match (even, odd) {
-            (false, false) => return,
+            (false, false) => {
+                #[cfg(test)]
+                SHAPE.with(|c| c.set((c.get().0, c.get().1 + 1)));
+                return;
+            }
             (true, true) => {
+                #[cfg(test)]
+                SHAPE.with(|c| c.set((c.get().0 + 1, c.get().1)));
                 let mut left = p.clone();
                 substitute(&mut left, 0, 1, w);
                 collect(left, w, base, bits + 1, out);
@@ -149,6 +181,10 @@ fn collect(mut p: Vec<u128>, mut w: u32, mut base: u128, mut bits: u32, out: &mu
         substitute(&mut p, a, 1, w);
     }
 }
+
+#[cfg(test)]
+#[path = "../../test/unit/solver/coset.rs"]
+mod families;
 
 #[cfg(test)]
 mod tests {
