@@ -25,10 +25,6 @@ pub extern "C" fn sods_call_check(owner: u64, ticket: u64) -> u32 {
     })
 }
 #[unsafe(no_mangle)]
-pub extern "C" fn sods_fs_base() -> u64 {
-    CONTEXT.with_borrow(|c| c.engine.as_ref().map_or(0, |e| e.cpu.fs_base))
-}
-#[unsafe(no_mangle)]
 pub extern "C" fn sods_call_resume(
     owner: u64,
     ticket: u64,

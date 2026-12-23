@@ -94,7 +94,7 @@ addition.
   DEBIAN_INPUTS=/path/to/inputs` for the short handoff test. Run
   `make check-debian DEBIAN_INPUTS=/path/to/inputs` for PID 1, two real
   shells and a child exit status over COM1. Both use explicit local inputs.
-- `make check-proof` builds the [single-file Lean model](../proof/ExecutionLinear.lean),
+- `make check-proof` builds the [single-file Lean model](../proof/Execution.lean),
   checks the [runtime arithmetic lemmas](proof.lean) and runs the model's example.
 
 ## Distribution witnesses

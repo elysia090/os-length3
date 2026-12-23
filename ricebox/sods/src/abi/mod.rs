@@ -32,13 +32,6 @@ pub extern "C" fn sods_input(length: u32) -> u32 {
 pub extern "C" fn sods_load() -> u32 {
     load_at(None)
 }
-#[unsafe(no_mangle)]
-pub extern "C" fn sods_load_at(bias: u64, explicit: u32) -> u32 {
-    if explicit > 1 {
-        return 0;
-    }
-    load_at((explicit == 1).then_some(bias))
-}
 fn load_at(bias: Option<u64>) -> u32 {
     if program::active() || acknowledged_locked() {
         return 0;

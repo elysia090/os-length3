@@ -543,7 +543,7 @@ slice on that branch. Indirect edges compare the computed PC outside
 the slice.
 
 The operational counterpart is
-[`Execution.runBatched_eq`](proof/ExecutionLinear.lean): a paid prefix
+[`Execution.runBatched_eq`](proof/Execution.lean): a paid prefix
 followed by the run from its final state under the residual grant equals
 the run of the whole grant. The final state belongs to the second
 prefix, charges and retirements add, and effects concatenate in order.
@@ -841,13 +841,13 @@ For an additional periodicity check, for \(d\ge1\) and \(w\ge1\), let \(H=w+\lfl
 
 ## Mechanically checked lemmas
 
-[ExecutionLinear.lean](proof/ExecutionLinear.lean) uses Lean 4.37.0 and
+[Execution.lean](proof/Execution.lean) uses Lean 4.37.0 and
 only the implicit `Init` import. Copy this file alone to check it. In the
 source tree the second command also checks the
 [independent cases](test/proof.lean) and runs the model's own example.
 
 ```sh
-lean -DwarningAsError=true proof/ExecutionLinear.lean
+lean -DwarningAsError=true proof/Execution.lean
 make check-proof
 ```
 

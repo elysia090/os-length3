@@ -1,8 +1,8 @@
 name = "sods-proof"
-defaultTargets = ["ExecutionLinear"]
+defaultTargets = ["Execution"]
 
 [leanOptions]
 warningAsError = true
 
 [[lean_lib]]
-name = "ExecutionLinear"
+name = "Execution"

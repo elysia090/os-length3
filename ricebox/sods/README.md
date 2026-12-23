@@ -135,7 +135,7 @@ for the same implementations.
 ## Verify a change
 
 The [derivation and theorem guide](PROOF.md) links a
-[standalone Lean file](proof/ExecutionLinear.lean) to the program model.
+[standalone Lean file](proof/Execution.lean) to the program model.
 Start with `Execution.runBatched_eq` for the observable result. Lean 4.37.0 checks the file alone. The Make target also runs the
 [regression tests](test/proof.lean) with warnings treated as errors.
 

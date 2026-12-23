@@ -3,9 +3,9 @@
 
 Lean 4.37.0。標準の Init だけを使う。このファイルのある場所で実行する。
 
-    lean ExecutionLinear.lean
-    lean --run ExecutionLinear.lean
-    lean --run ExecutionLinear.lean 7 8
+    lean Execution.lean
+    lean --run Execution.lean
+    lean --run Execution.lean 7 8
 
 最後の例は目標値 7、予算 8。初期値 0 から 7 回更新し、8 回目の判定で停止する。
 予算が 7 なら同じ状態に着くが、停止判定はまだ行わない。
@@ -2774,7 +2774,7 @@ def main (args : List String) : IO UInt32 := do
     IO.eprintln "Expected two natural numbers"
     return 2
   | _ =>
-    IO.eprintln "Usage: lean --run ExecutionLinear.lean [target budget]"
+    IO.eprintln "Usage: lean --run Execution.lean [target budget]"
     return 2
 
 /-! ## 付録 A. 有限差分で与えられた多項式 -/
@@ -4721,7 +4721,7 @@ end BitCost
 
 /-! ## 付録 C. 穴あき Coset 分割による複合 Guard の直接探索と線形遷移の橋渡し
 
-既存の `ExecutionLinear.lean` の末尾に追加して使う。標準 `Init` のみ、`sorry` なし。
+既存の `Execution.lean` の末尾に追加して使う。標準 `Init` のみ、`sorry` なし。
 -/
 
 namespace PolynomialRoots
