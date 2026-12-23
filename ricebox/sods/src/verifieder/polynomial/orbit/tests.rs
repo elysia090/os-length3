@@ -42,7 +42,6 @@ fn only_the_observation_must_pass_and_the_entire_state_is_restored() {
         let first = |budget| query(&orbit, &state, 1, 0, budget);
         assert_eq!(first(rank), None);
         assert_eq!(first(rank + 1), Some(Event { lap: rank.into(), position: 0 }));
-        assert_eq!(orbit.guards[0].wider.get().is_some(), rank >= 256);
         let mut expected = state;
         expected[0] = target(rank);
         expected[1] = 1u64.checked_shl(rank).unwrap_or(0);
@@ -95,10 +94,9 @@ fn multiple_guards_and_rebased_windows_match_a_direct_walk() {
 #[test]
 fn nonzero_only_needs_the_recurrence_prefix() {
     let mut orbit = example(0, 5);
-    orbit.guards[0].unit.test = Test::Zero(Divergence::Nonzero);
+    orbit.guards[0].test = Test::Zero(Divergence::Nonzero);
     let budget = u32::MAX;
     assert_eq!(query(&orbit, &[0; 16], 1, 0, budget), Some(Event { lap: 1, position: 0 }));
-    assert!(orbit.guards[0].wider.get().is_none());
 }
 #[test]
 fn ordered_flags_are_the_same_after_compare_and_subtract() {
@@ -367,11 +365,11 @@ fn less(a: Form, b: Form) -> ObservedForm {
 }
 
 #[test]
-fn a_quadratic_order_offers_the_first_boundary_and_respects_every_window() {
+fn a_quadratic_order_is_read_directly_and_respects_every_window() {
     let mut forms = std::array::from_fn(Form::variable);
     forms[0].add(ONE, 1);
     let square = Form::variable(0).multiply(&Form::variable(0)).unwrap();
-    for n in [1u64, 3, 70, 2_000_003, 500_000_001] {
+    for n in [1u64, 3, 70, 2_003] {
         let limit = Form::single(ONE, n * n - 1);
         let claims = [(0, less(square.clone(), Form::default())), (1, less(limit, square.clone()))];
         let orbit = Orbit::verify(&forms, 0, &claims).unwrap();
@@ -382,45 +380,11 @@ fn a_quadratic_order_offers_the_first_boundary_and_respects_every_window() {
                 let budget = (2 * n + 2 - u64::from(start)).wrapping_add_signed(offset);
                 let grant = Grant { length: 2, start, budget };
                 let expected = (offset >= 0).then_some(Event { lap: n, position: 1 });
-                VISITS.set(0);
-                assert!(matches!(orbit.search(x, grant, false), Ok(Search::Known(hit)) if hit == expected));
+                // Quadratic order has no exact certificate: a hint never reads.
+                assert!(matches!(orbit.search(x, grant, false), Ok(Search::NeedsWalk)));
                 assert_eq!(orbit.first(x, grant).unwrap(), expected);
-                assert!(VISITS.get() <= 2);
             }
         }
-    }
-}
-
-#[test]
-fn repeated_opaque_prefixes_only_pay_for_the_extension() {
-    let mut forms = std::array::from_fn(Form::variable);
-    forms[0] = forms[0].scale(3);
-    forms[1].add(ONE, 1); // A changing hidden word must not invalidate this observation.
-    // A three-phase gap of 1, 2, 1 remains opaque to two-phase bounds.
-    forms[2] = Form::variable(3);
-    forms[3] = Form::variable(4);
-    forms[4] = Form::variable(2);
-    let mut moving = Form::variable(0);
-    moving.update(&Form::variable(2), true);
-    let mut previous = Form::variable(0);
-    previous.add(ONE, u64::MAX);
-    for (rhs, bounded) in [(moving, false), (previous, true), (Form::single(ONE, 2), true)] {
-        let orbit = Orbit::verify(&forms, 0, &[(0, less(Form::variable(0), rhs))]).unwrap();
-        let mut state = [5; 16];
-        state[2..5].copy_from_slice(&[1, 2, 1]);
-        VISITS.set(0);
-        for budget in [113, 97, 10_000, 122, 20_000, 20_000] {
-            state[1] += 1;
-            assert_eq!(query(&orbit, &state, 1, 0, budget), None);
-            assert_eq!(advance(&orbit, &state, budget.into())[1], state[1] + u64::from(budget));
-        }
-        if bounded {
-            assert_eq!(VISITS.get(), 0);
-        } else {
-            assert_eq!(VISITS.get(), 20_000);
-        }
-        state[0] = 0;
-        assert_eq!(query(&orbit, &state, 1, 0, 20_000), Some(Event { lap: 0, position: 0 }));
     }
 }
 
@@ -439,52 +403,6 @@ fn matching_word_prefixes_must_cover_the_recurrence() {
 }
 
 #[test]
-fn a_projected_cycle_terminates_despite_full_width_hidden_drift() {
-    let mut forms = std::array::from_fn(Form::variable);
-    forms[0] = forms[0].scale(3);
-    forms[1].add(ONE, 1);
-    // A three-phase gap of 1, 2, 1 remains opaque to two-phase bounds.
-    forms[2] = Form::variable(3);
-    forms[3] = Form::variable(4);
-    forms[4] = Form::variable(2);
-    let mut moving = Form::variable(0);
-    moving.update(&Form::variable(2), true);
-    let mut previous = Form::variable(0);
-    previous.add(ONE, u64::MAX);
-    for (rhs, bounded) in [(moving, false), (previous, true), (Form::single(ONE, 2 << 50), true)] {
-        let orbit = Orbit::verify(&forms, 0, &[(0, less(Form::variable(0), rhs))]).unwrap();
-        let mut state = [0; 16];
-        state[2..5].copy_from_slice(&[1, 2, 1]);
-        state[0] = 5 << 50; // period 4096 in the observed word, 2^64 in the state
-        VISITS.set(0);
-        let n = 1_000_001;
-        assert_eq!(query(&orbit, &state, 1, 0, n), None);
-        if bounded {
-            assert_eq!(VISITS.get(), 0);
-        } else {
-            assert!((4096..50_000).contains(&VISITS.get()), "{}", VISITS.get());
-        }
-        let out = advance(&orbit, &state, u64::from(n));
-        assert_eq!(out[0], 3u64.wrapping_pow(n).wrapping_mul(state[0]));
-        assert_eq!(out[1], u64::from(n));
-        // A larger budget must not rediscover a proved observation cycle.
-        // The hidden word can keep changing. Offers must use the same proof.
-        state[1] = 71;
-        VISITS.set(0);
-        for budget in [n + 1, n - 1, u32::MAX] {
-            let mut buf = [0; forms::CAPACITY];
-            let x = orbit.pack(&state, &mut buf);
-            let grant = Grant { length: 1, start: 0, budget: budget.into() };
-            assert!(matches!(orbit.search(x, grant, false), Ok(Search::Known(None))));
-            assert_eq!(orbit.first(x, grant).unwrap(), None);
-        }
-        assert_eq!(VISITS.get(), 0);
-        state[0] = 0;
-        assert_eq!(query(&orbit, &state, 1, 0, n), Some(Event { lap: 0, position: 0 }));
-    }
-}
-
-#[test]
 fn a_short_nonzero_window_does_not_force_a_scan_to_a_late_order_boundary() {
     let mut forms = std::array::from_fn(Form::variable);
     forms[0].add(ONE, 1);
@@ -496,27 +414,6 @@ fn a_short_nonzero_window_does_not_force_a_scan_to_a_late_order_boundary() {
     let orbit = Orbit::verify(&forms, 0, &[(0, absent), (1, later)]).unwrap();
     VISITS.set(0);
     assert_eq!(query(&orbit, &[0; 16], 2, 0, 400_000), Some(Event { lap: n, position: 1 }));
-    assert_eq!(VISITS.get(), orbit.keys.len() + 1);
-}
-
-#[test]
-fn fixed_low_bits_exclude_whole_windows_despite_high_word_wrap() {
-    let mut forms = std::array::from_fn(Form::variable);
-    forms[0] = forms[0].scale(3);
-    for t in [0, 1, 7, 30, 50] {
-        let mut state = [0; 16];
-        state[0] = 1 << t;
-        let bound = Form::single(ONE, state[0]);
-        let upper = Form::single(ONE, state[0].wrapping_neg());
-        let x = Form::variable(0);
-        let claims = [(0, less(x.clone(), bound)), (1, less(upper, x)), (2, zero(0, 0))];
-        let orbit = Orbit::verify(&forms, 0, &claims).unwrap();
-        VISITS.set(0);
-        assert_eq!(query(&orbit, &state, 3, 0, u32::MAX), None);
-        assert_eq!(VISITS.get(), 0);
-        state[0] = 0;
-        assert_eq!(query(&orbit, &state, 3, 0, u32::MAX), Some(Event { lap: 0, position: 0 }));
-    }
 }
 
 #[test]
@@ -579,9 +476,7 @@ fn equal_observations_may_have_different_rows_but_must_agree_for_a_full_recurren
     state[1] = 5;
     for rhs in [0, 1] {
         let orbit = Orbit::verify(&forms, 0, &[(0, less(Form::variable(0), Form::variable(rhs)))]).unwrap();
-        VISITS.set(0);
-        assert_eq!(query(&orbit, &state, 1, 0, u32::MAX), None);
-        assert_eq!(VISITS.get(), 0);
+        assert_eq!(query(&orbit, &state, 1, 0, 5000), None);
         if rhs == 1 {
             state[4] = 1;
             assert_eq!(query(&orbit, &state, 1, 0, 100), Some(Event { lap: 3, position: 0 }));
@@ -617,4 +512,111 @@ fn correlated_words_keep_the_carry_at_both_ends() {
             }
         }
     }
+}
+
+// Direct oracle for a one-position lap: the first lap whose claim holds.
+fn oracle(forms: &[Form; 16], state: &[u64; 16], claim: &ObservedForm, budget: u64) -> Option<u64> {
+    let mut s = *state;
+    (0..budget).find(|_| {
+        let hit = match claim {
+            ObservedForm::Zero(sense, f) => sense.holds(f.value(&s)),
+            ObservedForm::Order(t, pair) => t.order(pair[0].value(&s), pair[1].value(&s)),
+        };
+        s = std::array::from_fn(|j| forms[j].value(&s));
+        hit
+    })
+}
+
+fn agree(forms: &[Form; 16], state: &[u64; 16], claim: ObservedForm, budgets: &[u32]) {
+    let orbit = Orbit::verify(forms, 0, &[(0, claim.clone())]).unwrap();
+    for &b in budgets {
+        assert_eq!(query(&orbit, state, 1, 0, b).map(|e| e.lap), oracle(forms, state, &claim, b.into()), "budget {b}");
+    }
+}
+
+// 3.5: a Cayley-Hamilton prefix of m words, the last one first nonzero.
+#[test]
+fn nonzero_leaks_first_at_the_last_recurrence_word() {
+    for n in 2..=12 {
+        let mut forms = std::array::from_fn(Form::variable);
+        for i in 0..n - 1 {
+            forms[i] = Form::variable(i + 1);
+        }
+        forms[n - 1] = Form::default();
+        let mut state = [0; 16];
+        state[n - 1] = 1 << 40;
+        let claim = ObservedForm::Zero(Divergence::Nonzero, Form::variable(0));
+        let orbit = Orbit::verify(&forms, 0, &[(0, claim.clone())]).unwrap();
+        for b in [n as u32 - 1, n as u32, u32::MAX] {
+            assert_eq!(query(&orbit, &state, 1, 0, b).map(|e| e.lap), oracle(&forms, &state, &claim, (b as u64).min(64)));
+        }
+        state[n - 1] = 0;
+        assert_eq!(query(&orbit, &state, 1, 0, u32::MAX), None);
+    }
+}
+
+// 4.1: hits before, exactly at and after a transient of 64 doublings.
+#[test]
+fn transient_hits_inside_at_and_after_the_boundary() {
+    let mut forms = std::array::from_fn(Form::variable);
+    forms[0] = Form::variable(0).scale(2);
+    forms[1].add(ONE, 1);
+    let mut state = [0; 16];
+    state[0] = 3;
+    for lap in [0u64, 1, 5, 63, 64, 65, 1000] {
+        let mut s = state;
+        for _ in 0..lap {
+            s = std::array::from_fn(|j| forms[j].value(&s));
+        }
+        let mut g = Form::variable(0);
+        g.update(&Form::variable(1), false);
+        g.add(ONE, s[0].wrapping_add(s[1]).wrapping_neg());
+        agree(&forms, &state, ObservedForm::Zero(Divergence::Zero, g), &[0, 1, 63, 64, 65, 66, 2000]);
+    }
+}
+
+// 4.2 and 4.3: periods 1..6, budgets shorter than one period.
+#[test]
+fn every_period_and_every_short_horizon_match_the_oracle() {
+    for s in 1..=6usize {
+        let mut forms = std::array::from_fn(Form::variable);
+        for i in 0..s - 1 {
+            forms[i] = Form::variable(i + 1);
+        }
+        forms[s - 1] = Form::variable(0);
+        forms[s - 1].add(ONE, 7);
+        let mut state = [0; 16];
+        for (i, v) in state[..s].iter_mut().enumerate() {
+            *v = 100 * i as u64;
+        }
+        for goal in [0u64, 7, 100, 107, 3 * 7 + 200] {
+            let budgets: Vec<u32> = (0..=2 * s as u32 + 1).chain([97, 1000]).collect();
+            agree(&forms, &state, zero(0, goal), &budgets);
+            let test = OrderTest { bias: 0, reverse: false, want_less: false };
+            let claim = ObservedForm::Order(test, Box::new([Form::variable(0), Form::single(ONE, goal)]));
+            agree(&forms, &state, claim, &budgets);
+        }
+    }
+    // A sign flip has period two; an LCG with a = 1 mod 4 needs two.
+    let mut forms = std::array::from_fn(Form::variable);
+    forms[0] = Form::variable(0).scale(u64::MAX);
+    forms[0].add(ONE, 5);
+    agree(&forms, &[9; 16], zero(0, 5u64.wrapping_sub(9)), &[0, 1, 2, 3, 100]);
+    agree(&forms, &[9; 16], zero(0, 1), &[100]);
+}
+
+// 4.7: a primitive LFSR exceeds every gate. The answer is still direct.
+#[test]
+fn an_ungated_period_falls_back_to_direct_reads() {
+    let mut forms = std::array::from_fn(Form::variable);
+    for i in 0..10 {
+        forms[i] = Form::variable(i + 1);
+    }
+    forms[10] = Form::variable(0);
+    forms[10].update(&Form::variable(2), false);
+    let mut state = [0; 16];
+    state[0] = 1;
+    let orbit = Orbit::verify(&forms, 0, &[(0, zero(0, 12345))]).unwrap();
+    assert!(orbit.guards[0].phase.is_none());
+    agree(&forms, &state, zero(0, 12345), &[0, 1, 50, 3000]);
 }

@@ -16,8 +16,6 @@ pub enum DecodeError {
 /// machine. Both readers enforce their own fetch authority and precise boundary.
 pub(crate) trait InstructionBytes {
     fn protected(&self) -> bool { false }
-    /// Current instruction offset, including any prefix bytes.
-    fn consumed(&self) -> u8;
     fn byte(&mut self) -> Result<u8, DecodeError>;
     fn immediate(&mut self, count: usize) -> Result<u64, DecodeError> {
         let mut value = 0;

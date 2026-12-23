@@ -1,17 +1,18 @@
 //! One transition on the coordinates actually needed for restoration or a
-//! branch. For each observation g, the i-th coefficient at phase a is
-//! g (A^s - I)^i A^a x. The last row certifies the omitted tail.
+//! branch. A guard row g is exact when g A^t (A^s - I)^d = 0 for a small
+//! transient t, period s and degree d: after t laps each residue class
+//! modulo s observes a polynomial in the lap, whose zeros are cosets.
+//! A guard without such a certificate is read directly, lap by lap.
 use super::{
     CutRefusal, Divergence, Event, Form, Grant, ObservedForm, OrderTest, Window,
+    coset,
     forms::{self, Key},
-    newton_clock,
 };
-use std::cell::{OnceCell, RefCell};
-
-mod prefix;
+use std::cell::RefCell;
 
 type Row = Vec<u64>;
 const TERMS: usize = 32;
+const PERIODS: u64 = 8;
 
 #[cfg(test)]
 std::thread_local! {
@@ -32,14 +33,6 @@ fn dot(row: &[u64], x: &[u64]) -> u64 {
 pub(super) enum Search {
     Known(Option<Event>),
     NeedsWalk,
-}
-
-// A witnessed return of the observation is a proof about all future
-// ranks. An ordinary budget end proves only the finite prefix.
-enum Walked {
-    End,
-    Hit(Event),
-    Cycle { through: u64 },
 }
 
 pub(super) struct Orbit {
@@ -113,13 +106,14 @@ impl Orbit {
         let mut guards: Vec<_> = claims
             .iter()
             .map(|(position, claim)| {
-                let rows = claim.rows().iter().map(dense);
-                let unit = Phase::new(rows, &step, claim.test());
-                Guard { position: *position, unit, wider: OnceCell::new(), prefix: prefix::Prefix::default() }
+                let rows: Vec<Row> = claim.rows().iter().map(dense).collect();
+                let test = claim.test();
+                let phase = Phase::find(&rows, &step, test.terms());
+                Guard { position: *position, test, rows, phase }
             })
             .collect();
         // Earlier cheap answers narrow all remaining funded windows.
-        guards.sort_unstable_by_key(|g| (g.unit.cost(), g.position));
+        guards.sort_unstable_by_key(|g| (g.cost(), g.position));
         let inputs = RefCell::new(vec![0; keys.len()]);
         Some(Self { keys, writes, inputs, step, powers: Default::default(), guards })
     }
@@ -144,105 +138,44 @@ impl Orbit {
         }
     }
 
-    /// Never start a speculative linear search for a scheduler hint.
+    /// Exact guards answer at once. The rest are read together, lap by
+    /// lap, up to the earliest exact answer. A scheduler hint never reads.
     pub(super) fn search(&self, x: &[u64], grant: Grant, walk: bool) -> Result<Search, CutRefusal> {
-        let mut pending = Vec::new();
+        let mut direct = Vec::new();
         let first = grant.earliest(self.guards.iter().map(|g| (g.position, g)), |g, window| {
-            match g.first(self, x, window) {
-                Ok(hit) => hit,
-                Err(remaining) => {
-                    pending.push((g, remaining));
-                    None
-                }
-            }
+            g.first(self, x, window).unwrap_or_else(|| {
+                direct.push((g, window));
+                None
+            })
         })?;
-        // Sweep the union, so a short unresolved guard cannot force a
-        // traversal of the gap before another guard's first unknown rank.
-        pending.sort_unstable_by_key(|(_, w)| w.lo);
-        let mut rest = pending.as_slice();
-        while let Some((_, w)) = rest.first() {
-            let start = w.lo;
-            if first.is_some_and(|e| e.lap < start) {
-                break;
+        if direct.is_empty() {
+            return Ok(Search::Known(first));
+        }
+        if !walk {
+            return Ok(Search::NeedsWalk);
+        }
+        let lo = direct.iter().map(|(_, w)| w.lo).min().unwrap();
+        let hi = direct.iter().map(|(_, w)| w.hi).max().unwrap().min(first.map_or(u64::MAX, |e| e.lap));
+        let mut v = self.at(x, lo);
+        let mut tmp = vec![0; v.len()];
+        for lap in lo..=hi {
+            #[cfg(test)]
+            VISITS.with(|n| n.set(n.get() + 1));
+            let hit = direct
+                .iter()
+                .filter(|(g, w)| (w.lo..=w.hi).contains(&lap) && g.holds(&v))
+                .map(|(g, _)| Event { lap, position: g.position })
+                .min();
+            if let Some(e) = hit {
+                return Ok(Search::Known(Some(first.map_or(e, |prior| prior.min(e)))));
             }
-            let mut last = w.hi;
-            let mut n = 1;
-            while n < rest.len() && rest[n].1.lo <= last + 1 {
-                last = last.max(rest[n].1.hi);
-                n += 1;
-            }
-            let (group, tail) = rest.split_at(n);
-            last = first.map_or(last, |e| last.min(e.lap));
-            // A hint can inspect one boundary per group. Failure to prove a longer
-            // quiet prefix need not mean the branch fires at that rank.
-            let stop = if walk { last } else { start };
-            let result = self.walk(x, group, start, stop);
-            if !walk && matches!(result, Walked::End) && start < last {
-                return Ok(Search::NeedsWalk);
-            }
-            if walk {
-                for &(g, span) in group {
-                    // The saved anchor is at or after the first eligible
-                    // rank. Intervals before span.lo were already proved
-                    // quiet. A shorter guard need not cover the cycle.
-                    let end = match result {
-                        Walked::Cycle { through } if span.hi >= through => u64::MAX,
-                        Walked::Hit(e) => e.lap.min(span.hi + 1),
-                        _ => last.min(span.hi) + 1,
-                    };
-                    if end > span.lo {
-                        g.remember(x, u64::from(g.position < grant.start), end);
-                    }
-                }
-            }
-            if let Walked::Hit(event) = result {
-                return Ok(Search::Known(Some(first.map_or(event, |prior| prior.min(event)))));
-            }
-            rest = tail;
+            self.step.advance(&mut v, &mut tmp);
         }
         Ok(Search::Known(first))
     }
 
-    // Walk all unresolved observations together. A late or absent first
-    // guard cannot spend a whole grant ahead of an early second guard.
-    fn walk(&self, x: &[u64], pending: &[(&Guard, Window)], start: u64, last: u64) -> Walked {
-        let mut v =
-            if start == 0 { x.to_vec() } else { self.powers.borrow_mut().apply(&self.step, x, start).to_vec() };
-        let mut tmp = vec![0; x.len()];
-        let mut saved = v.clone();
-        let stride = x.len().max(1).next_power_of_two() as u64;
-        let mut probe = start.max(1) + stride;
-        let mut reset = probe;
-        let mut block = 2 * stride;
-        for lap in start..=last {
-            #[cfg(test)]
-            VISITS.with(|n| n.set(n.get() + 1));
-            let hit = pending
-                .iter()
-                .filter(|(g, w)| (w.lo..=w.hi).contains(&lap) && g.unit.holds(&v))
-                .map(|(g, _)| Event { lap, position: g.position })
-                .min();
-            if let Some(e) = hit { return Walked::Hit(e); }
-            if lap == last { break; }
-            self.step.advance(&mut v, &mut tmp);
-            // Brent's cycle check on the observed words. Use a power-of-two
-            // stride of at least m laps to amortize the m-term equality certificate.
-            // The first checkpoint must include all positions.
-            if lap == 0 {
-                saved.copy_from_slice(&v);
-            } else if lap + 1 == probe {
-                if prefix::same_future(&self.step, &saved, &v, pending.iter().map(|&(g, _)| g)) {
-                    return Walked::Cycle { through: lap };
-                }
-                if probe == reset {
-                    saved.copy_from_slice(&v);
-                    reset += block;
-                    block *= 2;
-                }
-                probe += stride;
-            }
-        }
-        Walked::End
+    fn at(&self, x: &[u64], lap: u64) -> Row {
+        if lap == 0 { x.to_vec() } else { self.powers.borrow_mut().apply(&self.step, x, lap).to_vec() }
     }
 
     pub(super) fn advance(&self, state: &[u64; 16], x: &[u64], rank: u64) -> [u64; 16] {
@@ -261,127 +194,89 @@ impl Orbit {
 
 pub(super) struct Guard {
     pub(super) position: u32,
-    unit: Phase,
-    wider: OnceCell<Phase>,
-    prefix: prefix::Prefix,
+    pub(super) test: Test,
+    rows: Vec<Row>,
+    phase: Option<Phase>,
 }
 
-// The prefix still requiring direct observations, clipped to its window.
-struct Walk(u64);
-
 impl Guard {
-    fn first(&self, orbit: &Orbit, state: &[u64], window: Window) -> Result<Option<u64>, Window> {
-        let known = if self.unit.certified() { window.lo } else { self.known_end(&orbit.step, state, window.lo) };
-        if known > window.hi {
-            return Ok(None);
-        }
-        let next: Row;
-        let x = if window.lo == 0 {
-            state
-        } else {
-            next = orbit.step.rows(state.len()).map(|row| dot(row, state)).collect();
-            &next
-        };
-        let count = window.hi - window.lo + 1;
-        match self.locate(orbit, x, count) {
-            Ok(hit) => Ok(hit.map(|k| k + window.lo)),
-            Err(Walk(n)) => {
-                let lo = known.max(window.lo + self.quiet_order(&orbit.step, x, n));
-                let hi = window.lo + n - 1;
-                if lo > hi { Ok(None) } else { Err(Window { lo, hi }) }
-            }
+    fn cost(&self) -> usize {
+        match (&self.test, &self.phase) {
+            (Test::Zero(Divergence::Nonzero), _) => 0,
+            (_, Some(p)) => p.clocks.iter().map(|c| c.rows.len()).sum::<usize>() * p.period as usize,
+            (_, None) => usize::MAX,
         }
     }
 
-    fn locate(&self, orbit: &Orbit, x: &[u64], count: u64) -> Result<Option<u64>, Walk> {
-        let m = x.len().max(1) as u64;
-        let a = &orbit.step;
-        let p = &self.unit;
-        if count == 1 {
-            return Ok(p.holds(x).then_some(0));
+    fn holds(&self, x: &[u64]) -> bool {
+        let read = |i: usize| observe(&self.rows[i], x);
+        match self.test {
+            Test::Zero(sense) => sense.holds(read(0)),
+            Test::Order(test) => test.order(read(0), read(1)),
         }
-        if matches!(p.test, Test::Zero(Divergence::Nonzero)) {
-            // Cayley-Hamilton extends an all-zero prefix of length m.
-            if p.certified() {
-                let terms = p.clocks[0].rows.iter().take(count as usize);
-                return Ok(newton_clock::first_nonzero(terms.map(|row| observe(row, x))));
-            }
-            return Err(Walk(count.min(m)));
-        }
-        if p.certified() {
-            return Ok(p.solve(x, count));
-        }
-        if p.holds(x) {
-            return Ok(Some(0));
-        }
-        if count <= m {
-            return Err(Walk(count));
-        }
-        if let Some(origin) = p.origin(a, x, 1) {
-            return Ok(p.search(a, x, count, origin, 1));
-        }
+    }
 
-        if self.fixed_bits_exclude(a, x) {
-            return Ok(None);
-        }
-        let stride = 2 * m.next_power_of_two();
-        let cost = stride * p.test.terms() as u64;
-        if count <= cost {
-            return Err(Walk(count));
-        }
-        let wider = self.wider.get_or_init(|| p.at_stride(&orbit.step.power(stride)));
-        // A contracting part can survive the start of the run. Over a
-        // 64-bit ring its nilpotent prefix has length at most 64*m.
-        let limit = (count - m).min(64 * m);
-        if let Some(origin) = wider.origin(a, x, limit) {
-            return Ok(wider.search(a, x, count, origin, stride));
-        }
-        // Infer missing factors of the period from the observation alone.
-        // A stride is just a proposal until every full-width tail passes.
-        let mut stride = stride;
-        let mut next = None;
-        let mut room = (count / cost).min(1024);
-        while room >= 3 {
-            let phase = next.as_ref().unwrap_or(wider);
-            let Some(period) = phase.period(a, x, stride, room) else {
-                break;
-            };
-            stride *= period;
-            room /= period;
-            let phase = p.at_stride(&a.power(stride));
-            if let Some(origin) = phase.origin(a, x, limit) {
-                return Ok(phase.search(a, x, count, origin, stride));
+    /// The first rank in the window, or None if only a direct read can tell.
+    fn first(&self, orbit: &Orbit, x: &[u64], window: Window) -> Option<Option<u64>> {
+        let Window { lo, hi } = window;
+        let mut v = orbit.at(x, lo);
+        let mut tmp = vec![0; v.len()];
+        let mut k = lo;
+        let mut read = |v: &mut Row, k: &mut u64| {
+            orbit.step.advance(v, &mut tmp);
+            *k += 1;
+        };
+        if matches!(self.test, Test::Zero(Divergence::Nonzero)) {
+            // Cayley-Hamilton: m zero words in a row stay zero forever.
+            let end = hi.min(lo + x.len().max(1) as u64 - 1);
+            while k <= end {
+                if self.holds(&v) { return Some(Some(k)); }
+                read(&mut v, &mut k);
             }
-            next = Some(phase);
+            return Some(None);
         }
-        Err(Walk(count))
+        let phase = self.phase.as_ref()?;
+        while k < phase.transient {
+            if k > hi { return Some(None); }
+            if self.holds(&v) { return Some(Some(k)); }
+            read(&mut v, &mut k);
+        }
+        let mut best: Option<u64> = None;
+        for _ in 0..phase.period {
+            if k > hi || best.is_some_and(|b| k >= b) { break; }
+            let count = (hi - k) / phase.period + 1;
+            if let Some(j) = phase.solve(self.test, &v, count) {
+                let rank = k + j * phase.period;
+                best = Some(best.map_or(rank, |b| b.min(rank)));
+            }
+            read(&mut v, &mut k);
+        }
+        Some(best)
     }
 
     // A reconverging branch also needs the number of hits in a prefix.
     // Certify that its words are affine after at most one incoming sample.
-    pub(super) fn counted(&self, orbit: &Orbit) -> bool {
-        self.unit.clocks.iter().all(|c| {
-            // A zero observation may store more differences than an order
-            // observation. In either case certify the second difference.
-            let second = c.rows.get(2).unwrap_or(&c.tail);
-            second.is_empty() || orbit.step.left(second).iter().all(|&x| x == 0)
+    pub(super) fn counted(&self, _orbit: &Orbit) -> bool {
+        self.phase.as_ref().is_some_and(|p| {
+            p.period == 1 && p.transient <= 1 && p.clocks.iter().all(|c| c.rows.len() <= 2)
         })
     }
 
     pub(super) fn counts(&self, orbit: &Orbit, x: &[u64], bound: u64) -> super::paid_weights::Counts {
-        let first = bound > 0 && self.unit.holds(x);
+        let first = bound > 0 && self.holds(x);
         let mut next = x.to_vec();
         if bound > 1 {
             orbit.step.advance(&mut next, &mut vec![0; x.len()]);
         }
+        let clocks = &self.phase.as_ref().expect("counted guard").clocks;
         let word = |c: &Clock| if bound > 1 { c.word(&next, bound - 1) } else { [0; 2] };
         // A modular word is zero iff its unsigned value is below one.
         // Both predicates now use the same count, inverse and final arm.
-        let lhs = word(&self.unit.clocks[0]);
-        let (lhs, rhs, want_less) = match self.unit.test {
+        let lhs = word(&clocks[0]);
+        let (lhs, rhs, want_less) = match self.test {
             Test::Zero(sense) => (lhs, [1, 0], sense == Divergence::Zero),
             Test::Order(test) => {
-                let (a, b) = test.words(lhs, word(&self.unit.clocks[1]));
+                let (a, b) = test.words(lhs, word(&clocks[1]));
                 (a, b, test.want_less)
             }
         };
@@ -403,163 +298,75 @@ impl Test {
     }
 }
 
+/// After `transient` laps, lap t + r + j*period observes a polynomial in j
+/// for each residue r. Its Newton rows are g (A^period - I)^i.
 struct Phase {
-    test: Test,
+    transient: u64,
+    period: u64,
     clocks: Vec<Clock>,
 }
 
 impl Phase {
-    fn new(rows: impl Iterator<Item = Row>, step: &Matrix, test: Test) -> Self {
-        Self { test, clocks: rows.map(|g| Clock::new(g, step, test.terms())).collect() }
-    }
-
-    fn cost(&self) -> usize {
-        if matches!(self.test, Test::Zero(Divergence::Nonzero)) {
-            return 0;
+    fn find(rows: &[Row], step: &Matrix, terms: usize) -> Option<Self> {
+        let m = rows.first().map_or(0, Vec::len);
+        // A^t kills the nilpotent part mod 2 after at most m laps, and
+        // every power of two after 64 times as many.
+        let mut transients = vec![0, 1, 64, 64 * m as u64];
+        transients.dedup();
+        for transient in transients {
+            let settle = (transient > 0).then(|| step.power(transient));
+            for period in 1..=PERIODS {
+                let clocks: Option<Vec<_>> =
+                    rows.iter().map(|g| Clock::new(g, step, period, settle.as_ref(), terms)).collect();
+                if let Some(clocks) = clocks {
+                    return Some(Self { transient, period, clocks });
+                }
+            }
         }
-        if !self.certified() {
-            return TERMS + 1;
-        }
-        self.clocks.iter().map(|c| c.rows.len()).sum()
+        None
     }
 
-    fn certified(&self) -> bool {
-        self.clocks.iter().all(|c| c.tail.is_empty())
-    }
-
-    fn at_stride(&self, step: &Matrix) -> Self {
-        Self::new(self.clocks.iter().map(|c| c.rows[0].clone()), step, self.test)
-    }
-
-    fn holds(&self, x: &[u64]) -> bool {
-        let read = |i: usize| observe(&self.clocks[i].rows[0], x);
-        match self.test {
-            Test::Zero(sense) => sense.holds(read(0)),
-            Test::Order(test) => test.order(read(0), read(1)),
-        }
-    }
-
-    fn solve(&self, x: &[u64], count: u64) -> Option<u64> {
+    fn solve(&self, test: Test, x: &[u64], count: u64) -> Option<u64> {
         let c = &self.clocks[0];
-        match self.test {
+        match test {
             Test::Zero(_) => {
                 let n = (Window { lo: 0, hi: count - 1 }).coefficients((c.rows.len() - 1) as u8);
                 let mut terms = [0; TERMS];
                 for (out, row) in terms[..n].iter_mut().zip(&c.rows) {
                     *out = observe(row, x);
                 }
-                newton_clock::first_in_phase(&terms[..n], count - 1)
+                coset::first_in_phase(&terms[..n], count - 1)
             }
             Test::Order(test) => test.first(c.word(x, count), self.clocks[1].word(x, count), count),
         }
-    }
-
-    // Find the first m consecutive zero observations of every tail.
-    // A prefix preceding that certificate must still be inspected exactly.
-    fn origin(&self, step: &Matrix, x: &[u64], limit: u64) -> Option<u64> {
-        if self.certified() {
-            return Some(0);
-        }
-        let mut v = x.to_vec();
-        let mut tmp = vec![0; x.len()];
-        let m = x.len() as u64;
-        let mut start = 0;
-        for j in 0..limit + m {
-            if self.clocks.iter().any(|c| dot(&c.tail, &v) != 0) {
-                start = j + 1;
-                if start > limit {
-                    break;
-                }
-            }
-            if j + 1 == start + m {
-                return Some(start);
-            }
-            step.advance(&mut v, &mut tmp);
-        }
-        None
-    }
-
-    // Use the first surviving bit of one residual after the transient.
-    // Taking the stride before sampling removes powers of two from its
-    // period. Hidden registers cannot force a longer observation period.
-    fn period(&self, step: &Matrix, x: &[u64], stride: u64, room: u64) -> Option<u64> {
-        let m = x.len();
-        let mut v = x.to_vec();
-        let mut tmp = vec![0; m];
-        for _ in 0..64 * m {
-            step.advance(&mut v, &mut tmp);
-        }
-        let jump = step.power(stride);
-        for c in &self.clocks {
-            if c.tail.is_empty() {
-                continue;
-            }
-            // Select a phase containing a residual. Only the final check
-            // with consecutive A iterates can certify all phases together.
-            for _ in 0..m {
-                if dot(&c.tail, &v) != 0 {
-                    let mut samples = Vec::with_capacity(m + room as usize);
-                    for _ in 0..m + room as usize {
-                        samples.push(dot(&c.tail, &v));
-                        jump.advance(&mut v, &mut tmp);
-                    }
-                    let bit = samples[..m].iter().map(|a| a.trailing_zeros()).min()?;
-                    for a in &mut samples {
-                        *a = (*a >> bit) & 1;
-                    }
-                    let period = (1..=room as usize).step_by(2).find(|&k| samples[..m] == samples[k..k + m])?;
-                    return (period > 1).then_some(period as u64);
-                }
-                step.advance(&mut v, &mut tmp);
-            }
-        }
-        None
-    }
-
-    fn search(&self, step: &Matrix, x: &[u64], count: u64, origin: u64, stride: u64) -> Option<u64> {
-        let mut v = x.to_vec();
-        let mut tmp = vec![0; x.len()];
-        for j in 0..origin.min(count) {
-            if self.holds(&v) {
-                return Some(j);
-            }
-            step.advance(&mut v, &mut tmp);
-        }
-        let mut best = count;
-        for j in origin..origin + stride {
-            if j >= best {
-                break;
-            }
-            if let Some(k) = self.solve(&v, 1 + (best - j - 1) / stride) {
-                best = j + k * stride;
-            }
-            step.advance(&mut v, &mut tmp);
-        }
-        (best != count).then_some(best)
     }
 }
 
 struct Clock {
     rows: Vec<Row>,
-    tail: Row,
 }
 
 impl Clock {
-    fn new(mut g: Row, step: &Matrix, limit: usize) -> Self {
-        let mut rows = Vec::new();
+    /// Rows g (A^s - I)^i until the next one vanishes after the transient.
+    fn new(g: &[u64], step: &Matrix, period: u64, settle: Option<&Matrix>, limit: usize) -> Option<Self> {
+        let mut rows = vec![g.to_vec()];
         loop {
-            let mut next = step.left(&g);
-            for (v, &a) in next.iter_mut().zip(&g) {
+            let last = rows.last().unwrap();
+            let mut next = last.clone();
+            for _ in 0..period {
+                next = step.left(&next);
+            }
+            for (v, &a) in next.iter_mut().zip(last) {
                 *v = v.wrapping_sub(a);
             }
-            rows.push(g);
-            if next.iter().all(|&a| a == 0) {
-                return Self { rows, tail: Vec::new() };
+            let tail = match settle { Some(p) => p.left(&next), None => next.clone() };
+            if tail.iter().all(|&a| a == 0) {
+                return Some(Self { rows });
             }
             if rows.len() == limit {
-                return Self { rows, tail: next };
+                return None;
             }
-            g = next;
+            rows.push(next);
         }
     }
 

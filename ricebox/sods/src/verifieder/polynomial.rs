@@ -13,9 +13,8 @@ use crate::{
     x86::{Alu, Instruction, Register, Width},
 };
 use std::cell::{Cell, Ref, RefCell};
-mod factor;
 mod forms;
-mod newton_clock;
+mod coset;
 mod orbit;
 mod order_clock;
 mod paid_weights;

@@ -223,9 +223,6 @@ impl InstructionBytes for Fetch<'_> {
     fn protected(&self) -> bool {
         self.mode == Mode::Protected
     }
-    fn consumed(&self) -> u8 {
-        Fetch::consumed(self)
-    }
     fn byte(&mut self) -> Result<u8, DecodeError> {
         Fetch::byte(self)
     }
@@ -1204,11 +1201,12 @@ fn decode_extended(
                 Instruction::VectorBinary(operation, v + ((rex & 4) << 1), src)
             }
         }
-        0x1e if repeat == 0xf3 && f.consumed() == 3 => {
-            // Accept only F3 0F 1E FA. Without IBT, ENDBR64 has no effect.
-            if f.byte()? != 0xfa {
-                return Err(DecodeError::Unsupported);
-            }
+        0x1e => {
+            // 0F 1E /r is in the reserved-NOP hint space. ENDBR32/64 and
+            // RDSSPD/Q have no effect without CET, which this CPU never
+            // enables. Decode the complete operand without touching memory.
+            let m = f.byte()?;
+            operand(f, m, rex, false, segment, narrow)?;
             Instruction::Nop
         }
         0x18 => {
