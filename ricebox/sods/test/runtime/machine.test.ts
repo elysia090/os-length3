@@ -365,8 +365,8 @@ async function runWords(body: string, addresses: number[], ...cuts: number[]) {
         assert(cpu.work().units < 1000000n);
       }
       const work = cpu.work();
-      if (bind) assert(work.tier1Retired > 10000n);
-      else assert.equal(work.tier1Retired, 0n);
+      if (bind) assert(work.compiledRetired > 10000n);
+      else assert.equal(work.compiledRetired, 0n);
       const words = addresses.map(a => Buffer.from(Array.from({length:8}, (_, i) =>
         cpu.physical8(BigInt(a + i)))).readBigUInt64LE());
       return {context: cpu.context(), units: work.units, retired: work.retired, words};
@@ -999,8 +999,8 @@ test('recurring return PCs stay in one grant across blocks and between bindings'
         if (grant === 2000000) {
           // Count the crossing after the last binding, independently
           // of how many scalar observations were needed to acquire it.
-          assert(w.tier1Retired - before.tier1Retired > 700000n);
-          assert.equal(w.tier1Entries - before.tier1Entries, 1n);
+          assert(w.compiledRetired - before.compiledRetired > 700000n);
+          assert.equal(w.compiledEntries - before.compiledEntries, 1n);
           if (prime) assert(w.regionBuilds > 1n);
           else assert.equal(w.regionBuilds, 1n);
         }
@@ -1152,8 +1152,8 @@ test('a completed register lap or diamond hands its remaining grant to an earlie
         const w = cpu.work();
         if (grant === 400000) {
           assert.equal(w.regionBuilds, 2n);
-          assert(w.tier1Retired - before.tier1Retired > 100000n);
-          assert.equal(w.tier1Entries - before.tier1Entries, 1n);
+          assert(w.compiledRetired - before.compiledRetired > 100000n);
+          assert.equal(w.compiledEntries - before.compiledEntries, 1n);
         }
         const ctx = cpu.context();
         assert.equal(ctx.gpr[3], 20000n);
@@ -1201,8 +1201,8 @@ test('a live transfer across PC windows needs no fresh budget or re-entry', asyn
       const w = cpu.work();
       if (grant === 400000) {
         assert(w.regionBuilds >= 2n);
-        assert(w.tier1Retired - before.tier1Retired > 100000n);
-        assert.equal(w.tier1Entries - before.tier1Entries, 1n);
+        assert(w.compiledRetired - before.compiledRetired > 100000n);
+        assert.equal(w.compiledEntries - before.compiledEntries, 1n);
       }
       const ctx = cpu.context();
       assert.equal(ctx.gpr[3], 150000n);
@@ -1437,8 +1437,8 @@ test('a generated syscall return checks RCX and resumes at user privilege', asyn
       assert.equal(r[3], 0n);
       assert.equal(r[13], r[12]); // noncanonical RCX faults at SYSRET
       assert.equal(r[14], 16n);   // before changing CS to the user selector
-      if (bind) assert(cpu.work().tier1Retired > 20000n);
-      else assert.equal(cpu.work().tier1Retired, 0n);
+      if (bind) assert(cpu.work().compiledRetired > 20000n);
+      else assert.equal(cpu.work().compiledRetired, 0n);
       return [cpu.context(), cpu.work().units, cpu.work().retired];
     } finally { cpu.discard(); }
   }
@@ -1766,7 +1766,7 @@ test('a hot call across a 2 MiB boundary survives remap, callee rewrite and call
       const first = Buffer.from(Array.from({length: 4}, (_, i) => cpu.physical8(0x80000n + BigInt(i))));
       assert.equal(first.readUInt32LE(), 600000);
       assert.equal(cpu.context().gpr[3], expected, change);
-      assert(cpu.work().tier1Retired > 8000000n);
+      assert(cpu.work().compiledRetired > 8000000n);
     } finally { cpu.discard(); }
   }
 });

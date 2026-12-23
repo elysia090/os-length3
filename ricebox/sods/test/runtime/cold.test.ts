@@ -54,16 +54,16 @@ cold_end: ret`);
   }
   // A stop inside this first prefix resumes through resident dispatch. The
   // architectural prefixes above are equal; this does not claim a resume cursor.
-  assert.equal(generated.work().tier1Retired,1n);
-  assert.equal(generated.work().tier1Entries,1n);
+  assert.equal(generated.work().compiledRetired,1n);
+  assert.equal(generated.work().compiledEntries,1n);
   const uninterrupted=instantiate(module,()=>assert.fail('unexpected output'));
   uninterrupted.load(f.bytes);uninterrupted.compileEntries();
   assert.equal(uninterrupted.run(2).code,0);
   assert.equal(uninterrupted.run(1).code,6);
   assert.equal(await uninterrupted.compilePending(),true);
   assert.equal(uninterrupted.run(4).code,0);
-  assert.equal(uninterrupted.work().tier1Retired,4n);
-  assert.equal(uninterrupted.work().tier1Entries,1n);
+  assert.equal(uninterrupted.work().compiledRetired,4n);
+  assert.equal(uninterrupted.work().compiledEntries,1n);
   assert.deepEqual(state(uninterrupted),state(generated));
   assert.equal(generated.context().pc,f.symbols.get('cold_end'));
   assert.equal(generated.run(100).exit,f.native.status);

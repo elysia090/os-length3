@@ -79,8 +79,8 @@ for (const [name, body] of cases) {
       assert.deepEqual(direct.context(), reference.context());
     }
     assert.equal(direct.run(remaining - width, true).code, 0);
-    assert.equal(direct.work().tier1Retired, BigInt(remaining));
-    assert.equal(direct.work().tier1Entries, BigInt(width + 1));
+    assert.equal(direct.work().compiledRetired, BigInt(remaining));
+    assert.equal(direct.work().compiledEntries, BigInt(width + 1));
     assert.equal(direct.context().gpr[1], 0n);
     assert.equal(direct.run(report.length, true).code, 0);
     assert.deepEqual(Buffer.concat(output), native.stdout);
@@ -106,6 +106,6 @@ test('a refused FP step retires preceding padding but not the refused operation'
   assert.equal(stop.pc, symbols.get('multiply'));
   assert.deepEqual(stop, reference.run(32));
   assert.deepEqual(direct.context(), reference.context());
-  assert.equal(direct.work().tier1Retired, 1n);
+  assert.equal(direct.work().compiledRetired, 1n);
   assert.equal(direct.work().retired, BigInt(opening + 1));
 });

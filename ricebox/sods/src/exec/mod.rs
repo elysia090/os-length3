@@ -327,8 +327,8 @@ mod paid_accounting_tests {
             assert_eq!(left, grant - retired);
             assert_eq!(engine.work.units, u64::from(retired) + 1);
             assert_eq!(engine.work.retired, u64::from(retired));
-            assert_eq!(engine.work.tier1_retired, u64::from(retired));
-            assert_eq!(engine.work.tier1_entries, u64::from(retired != 0));
+            assert_eq!(engine.work.compiled_retired, u64::from(retired));
+            assert_eq!(engine.work.compiled_entries, u64::from(retired != 0));
         }
     }
 }

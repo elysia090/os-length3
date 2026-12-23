@@ -19,6 +19,8 @@ pub(super) struct Symbols {
     cleared: u16,
     reduced_order: bool,
     last_zero: Option<Form>,
+    // ZF is known but SF is not: a TEST against a low mask.
+    zero_only: bool,
     // A producer that preserves CF can certify signed comparisons only.
     last_order: Option<([Form; 2], bool)>,
     pub(super) killed_flags: u64,
@@ -35,6 +37,7 @@ impl Symbols {
             cleared: 0,
             reduced_order: false,
             last_zero: None,
+            zero_only: false,
             last_order: None,
             killed_flags: 0,
         };
@@ -101,6 +104,7 @@ impl Symbols {
         self.killed_flags |= written;
         if written & ZF != 0 {
             self.last_zero = None;
+            self.zero_only = false;
         }
         if written != 0 {
             self.last_order = None;
@@ -181,6 +185,16 @@ impl Symbols {
                     if same {
                         rhs = lhs.clone();
                     }
+                }
+                // x & (2^k - 1) == 0 exactly when x * 2^(64-k) == 0: a
+                // residue guard, whose roots form one dyadic coset.
+                if op == Alu::Test && prior == 0
+                    && let Some(m) = rhs.constant().map(|c| c & w.mask())
+                    && m != 0 && m.wrapping_add(1).is_power_of_two()
+                {
+                    self.last_zero = Some(lhs.scale(1u64 << (64 - m.count_ones())));
+                    self.zero_only = true;
+                    return Some(());
                 }
                 if matches!(op, Alu::Xor | Alu::Test | Alu::Or | Alu::And) && !same {
                     return None;
@@ -295,7 +309,7 @@ impl Symbols {
         let flags = FlagTest::for_condition(cc);
         let inverted = (cc & 1 != 0) ^ quiet_taken;
         if flags == FlagTest::Sign {
-            if self.projected != 0 {
+            if self.projected != 0 || self.zero_only {
                 return None;
             }
             let test = OrderTest { bias: 1 << 63, reverse: false, want_less: !inverted };

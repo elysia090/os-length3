@@ -1,5 +1,5 @@
-//! Area 5 of the coverage list: 2-adic roots of every polynomial family,
-//! against direct evaluation, and the size of the search tree.
+//! 2-adic roots of every polynomial family against direct evaluation,
+//! and the size of the search tree.
 use super::*;
 
 /// The Newton row of an integer polynomial given in the power basis.

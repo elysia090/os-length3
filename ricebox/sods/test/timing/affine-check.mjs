@@ -149,7 +149,7 @@ report:
   assert.equal(output.readBigUInt64LE(8 * names.length) & ARITH, state.flags, name + ' flags');
   if (owner) {
     const after = owner.work();
-    assert.equal(after.tier1Retired - before.tier1Retired + owner.entryWork().retired - entry,
+    assert.equal(after.compiledRetired - before.compiledRetired + owner.entryWork().retired - entry,
       BigInt(laps * length), name + ' accelerated retirements');
     for (const key of ['units', 'retired'])
       assert.equal(after[key] - before[key], BigInt(laps * length), name + ' ' + key);

@@ -89,7 +89,7 @@ test('packed loops resume every exact cut in the same generated function', async
       const work = generated.work();
       assert.equal(work.units, reference.work().units);
       assert.equal(work.retired, reference.work().retired);
-      assert.equal(work.tier1Retired - start.tier1Retired, BigInt(spent));
+      assert.equal(work.compiledRetired - start.compiledRetired, BigInt(spent));
     };
     // Cross the DEC and branch separately, then resume into a full lap from
     // each interior position. End exactly on the natural, not-taken branch.
@@ -99,7 +99,7 @@ test('packed loops resume every exact cut in the same generated function', async
     for (const grant of [0, 8191, 0, 8192, 8193]) checkCut(grant);
     checkCut(remaining - spent);
     assert.equal(generated.context().gpr[1], 0n);
-    assert.equal(reference.work().tier1Retired, 0n);
+    assert.equal(reference.work().compiledRetired, 0n);
   }
 });
 
@@ -233,6 +233,6 @@ test('direct launch offers a closed XMM loop only after a real taken lap with re
     assert.equal(owner.context().pc, symbols.get('header'));
     assert.equal(owner.context().gpr[1], BigInt(count - 1));
     assert.deepEqual(owner.context(), reference.context());
-    assert.equal(owner.work().tier1Retired, 0n);
+    assert.equal(owner.work().compiledRetired, 0n);
   }
 });

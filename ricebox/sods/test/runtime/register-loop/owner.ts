@@ -31,7 +31,7 @@ done: ${report16}`);
   advance(Number(e.work().retired)-2);compare();
   const generated=e.pendingModule();
   assert.equal(instructions(generated).operations.filter(i=>i.op===0x6e).length,1);
-  assert.equal(await e.compilePending(),true);assert.equal(e.work().tier1Retired,0n);
+  assert.equal(await e.compilePending(),true);assert.equal(e.work().compiledRetired,0n);
   // Irregular slices stop after the ADD, after the DEC, at the backedge and
   // in later laps. Include zero at the new PC, without refilling earlier fuel.
   for(const grant of [0,1,0,1,0,1,5,1,250,2,617,1,4099,1,2]) {
@@ -39,7 +39,7 @@ done: ${report16}`);
   }
   const remainder=18000-s.used;assert.ok(remainder>0);
   assert.equal(e.run(remainder).code,0);advance(remainder);compare();assert.equal(s.pc,end);
-  assert.ok(e.work().tier1Retired>10000n);
+  assert.ok(e.work().compiledRetired>10000n);
   assert.equal(e.run(100).exit,37);assert.deepEqual(Buffer.concat(chunks),f.native.stdout);
 });
 

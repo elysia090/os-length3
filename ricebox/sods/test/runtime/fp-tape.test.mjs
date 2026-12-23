@@ -54,7 +54,7 @@ test('one mixed register plan matches raw at every budget phase and Linux at out
     assert.deepEqual(direct.context(),raw.context());
     assert.equal(direct.work().retired,raw.work().retired);
   }
-  assert.ok(direct.work().tier1Retired>50000n);
+  assert.ok(direct.work().compiledRetired>50000n);
   const linux=spawnSync(fixture.file,[],{env:{}});
   assert.ifError(linux.error); assert.equal(linux.status,37);
   for (let i=0;i<8 && !output.length;i++) await grant(direct,1000000);
@@ -81,7 +81,7 @@ test('the first subnormal result stops at the precise mixed operation without un
   assert.equal(direct.work().retired,17n);
   // One taken lap offered a region; the next PADD committed before
   // the subnormal MUL refused the very next instruction.
-  assert.equal(direct.work().tier1Retired,6n);
+  assert.equal(direct.work().compiledRetired,6n);
 });
 
 test('an aligned generated lap publishes DEC flags at both signed widths', async () => {
@@ -104,7 +104,7 @@ test('an aligned generated lap publishes DEC flags at both signed widths', async
         assert.equal(c.rflags & 0x800n,0x800n);
       }
     }
-    assert.ok(direct.work().tier1Retired>0n);
+    assert.ok(direct.work().compiledRetired>0n);
   }
 });
 
@@ -130,7 +130,7 @@ test('only observed starts count towards a local loop, not the extent of unused 
         assert.deepEqual(direct.context(), raw.context());
       }
       assert.equal((await grant(direct, (131072 - 2) * lap)).code, 0);
-      assert.equal(direct.work().tier1Retired, BigInt((131072 - 1) * lap));
+      assert.equal(direct.work().compiledRetired, BigInt((131072 - 1) * lap));
       assert.equal(direct.context().gpr[1], 0n);
       const native = spawnSync(image.file, [], {env: {}});
       assert.ifError(native.error);
@@ -188,10 +188,10 @@ test('a paid interior cut rejoins the generated floating laps without an exact-h
         assert.equal(helpers,0);
       }
       const remaining=(32768-1-4*4096)*body.length;
-      const n=direct.work().tier1Retired;
+      const n=direct.work().compiledRetired;
       assert.deepEqual(await grant(direct,remaining),raw.run(remaining));
       assert.deepEqual(direct.context(),raw.context());
-      assert.equal(direct.work().tier1Retired-n,BigInt(remaining));
+      assert.equal(direct.work().compiledRetired-n,BigInt(remaining));
       assert.equal(helpers,0);
       assert.equal((await grant(direct,64)).code,0); // actual write boundary
       assert.deepEqual(chunks,[linux.stdout]);
@@ -300,7 +300,7 @@ test('every signed conversion cut preserves exact live state around signed and w
       assert.deepEqual(await grant(direct,1),raw.run(1));
       assert.deepEqual(direct.context(),raw.context());
       assert.equal(direct.work().retired,raw.work().retired);
-      assert.equal(direct.work().tier1Retired,BigInt(retired));
+      assert.equal(direct.work().compiledRetired,BigInt(retired));
       // The validated prefixes are taken on this input. JNZ has no
       // architectural effect other than PC and is absent in snapshots.
       const complete = Math.floor(retired/lap.length)+1;
@@ -324,7 +324,7 @@ test('a numeric refusal after exact conversion preserves the precise unsupported
   const before = fpFixture([...setup, ...lap.slice(0,3), ...lap.slice(0,3),lap[0],...integerReport]);
   assert.deepEqual(fpState(direct.context()),linuxOutput(before));
   assert.equal(direct.work().retired,BigInt(setup.length+2*lap.length+1));
-  assert.equal(direct.work().tier1Retired,BigInt(lap.length+1));
+  assert.equal(direct.work().compiledRetired,BigInt(lap.length+1));
 });
 
 test('integral proofs admit a clear precision bit only for every exact prefix', async t => {
@@ -466,7 +466,7 @@ test('pure dependent FP steps use low f64 locals through whole laps and exact cu
     assert.deepEqual(await grant(direct,rest),raw.run(rest));
     assert.deepEqual(direct.context(),raw.context());
     assert.equal(precise,0);
-    assert.equal(direct.work().tier1Retired,BigInt((32768-1)*lap.length));
+    assert.equal(direct.work().compiledRetired,BigInt((32768-1)*lap.length));
     assert.equal(direct.context().xmm[1],0x74e154d5a1b7093fn);
     assert.equal(peers.length,1);
     assert.deepEqual(peers[0].tables,[4]);
@@ -501,7 +501,7 @@ test('a pure FP boundary preserves the last MUL and refuses the exact ADD PC', a
   assert.deepEqual(actual,reference);
   assert.deepEqual(direct.context(),raw.context());
   assert.equal(direct.work().retired,BigInt(setup.length+2*lap.length+1));
-  assert.equal(direct.work().tier1Retired,5n);
+  assert.equal(direct.work().compiledRetired,5n);
   const full=lap.slice(0,3); // JNZ changes only PC; report the same real numeric prefix.
   const prefix=assemble(guest([...setup,...full,...full,lap[0],...integerReport].join('\n'),data));
   assert.deepEqual(fpState(direct.context()),linuxOutput(prefix));

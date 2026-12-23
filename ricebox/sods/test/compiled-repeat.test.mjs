@@ -74,9 +74,9 @@ for (const [ins, back] of [
     assert.deepEqual(Buffer.concat(a.output), elf.native.stdout);
     assert.deepEqual(a.output, b.output);
     const work = a.cpu.work();
-    assert.ok(work.tier1Retired > 80000n);
-    assert.ok(work.tier1Entries < 1000n);
-    assert.equal(b.cpu.work().tier1Retired, 0n);
+    assert.ok(work.compiledRetired > 80000n);
+    assert.ok(work.compiledEntries < 1000n);
+    assert.equal(b.cpu.work().compiledRetired, 0n);
     assert.equal(a.cpu.executionUnits() - work.retired, 12000n * 16n);
   });
 }
@@ -107,7 +107,7 @@ test('a fault after a bound scan restores pre-REP flags and preserves completed 
   assert.equal(a.cpu.register(1), 9n);
   assert.equal(a.cpu.register(7), elf.symbols.get('last') + 64n);
   assert.equal(a.cpu.context().rflags & 64n, 64n);
-  assert.ok(a.cpu.work().tier1Retired > 60000n);
+  assert.ok(a.cpu.work().compiledRetired > 60000n);
 });
 
 test('zero, single and variable counts do not consume the next operation’s credit', async () => {
@@ -117,6 +117,6 @@ test('zero, single and variable counts do not consume the next operation’s cre
     assert.deepEqual(await run(a.cpu, n, true), await run(b.cpu, n, false));
   }
   assert.deepEqual(Buffer.concat(a.output), elf.native.stdout);
-  assert.ok(a.cpu.work().tier1Retired > 60000n);
-  assert.ok(a.cpu.work().tier1Entries < 1000n);
+  assert.ok(a.cpu.work().compiledRetired > 60000n);
+  assert.ok(a.cpu.work().compiledEntries < 1000n);
 });

@@ -1081,7 +1081,7 @@ test('the observed graph and checked entry agree through the final short and lon
       assert.deepEqual(a.gpr, b.gpr);
     }
     assert.equal(graph.context().pc, fixture.symbols.get('done'));
-    assert(graph.work().tier1Retired > BigInt(total - 8192));
+    assert(graph.work().compiledRetired > BigInt(total - 8192));
   } finally {
     checked.discard();
     graph.discard();

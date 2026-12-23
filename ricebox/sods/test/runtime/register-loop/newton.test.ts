@@ -139,7 +139,7 @@ async function check(kind: 'quartic' | 'counter32' | 'cyclic') {
     compare(owner, fixture.native.stdout, fixture.symbols.get('done'));
     const after = owner.work();
     const paid = BigInt((complete + 1) * length);
-    assert.equal(after.tier1Retired - before.tier1Retired, checked ? 0n : paid);
+    assert.equal(after.compiledRetired - before.compiledRetired, checked ? 0n : paid);
     assert.equal(owner.entryWork().retired - entry, checked ? paid : 0n);
     for (const key of ['retired', 'units'] as const) {
       assert.equal(after[key] - before[key], BigInt((complete + 1) * length), key);

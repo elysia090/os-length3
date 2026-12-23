@@ -4,7 +4,7 @@ import {imageState} from '../../src/image.mjs';
 const ok=(v,label)=>{if(!v)throw Error(label);};
 const same=(a,b,label)=>ok(JSON.stringify(a,(_,v)=>typeof v==='bigint'?`${v}n`:v)===JSON.stringify(b,(_,v)=>typeof v==='bigint'?`${v}n`:v),label);
 const opts={argv:['guest'],env:[],randomBytes:new Uint8Array(16)};
-const names=['decoded','emittedInstructions','regionBuilds','regionBindings','tier1Retired'];
+const names=['decoded','emittedInstructions','regionBuilds','regionBindings','compiledRetired'];
 const work=e=>Object.fromEntries(names.map((k,i)=>[k,BigInt.asUintN(64,e.sods_work([2,24,20,22,9][i]))]));
 function argumentsFor(e){const b=new TextEncoder().encode('guest\0');const p=e.strings(b.length)>>>0;new Uint8Array(e.memory.buffer,p,b.length).set(b);new DataView(e.memory.buffer).setUint32(e.lengths.value>>>0,b.length-1,true);return [1,0,b.length,0n,0n];}
 function snapshot(engine){return {...engine.context(),retired:engine.work().retired};}
@@ -48,7 +48,7 @@ export async function verifyCatalogRaw(compiler,fixtures,cancelTurn=async()=>{})
      if(i===1){before={...image.work};compiles=actual;}
      if(sequence[i]==='raw'){
       const r=await raw(image,[[1,[82,69,65,68,89,10]]],{checkHook:true});ok(r.first===-2&&r.turns===1,'true cold -2 one bind');
-      ok(r.work.regionBindings===1n&&r.work.tier1Retired===4n,'actual bound code retires four');
+      ok(r.work.regionBindings===1n&&r.work.compiledRetired===4n,'actual bound code retires four');
       if(i===1)for(const k of ['decoded','emittedInstructions','regionBuilds'])ok(r.work[k]===0n,`warm raw ${k}`);
       firstRaw??=r;
      }else{const out=[];ok(await run(image,(fd,b)=>{out.push([fd,[...b]]);return b.length;},opts)===37,'high37');same(out,[[1,[82,69,65,68,89,10]]],'high output');}

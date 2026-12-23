@@ -81,13 +81,13 @@ for (const advanceFirst of [false, true]) {
           assert.deepEqual(owner.context(), reference.context());
         }
         const afterCuts = owner.work();
-        assert.equal(afterCuts.tier1Retired - before.tier1Retired, BigInt(full + loop.length));
+        assert.equal(afterCuts.compiledRetired - before.compiledRetired, BigInt(full + loop.length));
         assert.equal(owner.run(count * loop.length - full - loop.length, true).code, 0);
         const after = owner.work();
         assert.equal(owner.context().pc, symbols.get('done'));
         assert.equal(owner.context().rflags & 1n, carry);
-        assert.equal(after.tier1Retired - before.tier1Retired, BigInt(count * loop.length));
-        assert.equal(after.tier1Entries - afterCuts.tier1Entries, 1n);
+        assert.equal(after.compiledRetired - before.compiledRetired, BigInt(count * loop.length));
+        assert.equal(after.compiledEntries - afterCuts.compiledEntries, 1n);
         assert.equal(after.regionBuilds, before.regionBuilds);
         assert.equal(after.placementHits, before.placementHits);
         assert.equal(owner.run(report.length, true).code, 0);
@@ -132,7 +132,7 @@ test('a split word still stops on the load before either reordered effect', asyn
       assert.equal(owner.register(1), BigInt(count - done));
       assert.equal(owner.register(2), BigInt.asUintN(64, done ? -1n : -2n));
       assert.equal(owner.register(6), symbols.get('source')! + 4093n);
-      assert.equal(owner.work().tier1Retired, BigInt(done * loop.length));
+      assert.equal(owner.work().compiledRetired, BigInt(done * loop.length));
     }
   }
 });

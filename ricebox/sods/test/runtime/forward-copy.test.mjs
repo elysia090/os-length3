@@ -51,7 +51,7 @@ test('a proved forward byte copy preserves every short grant and both page bound
  }
  const p=a.run(0),q=b.run(0);assert.deepEqual(state(a,p),state(b,q));
  const aa=a.run(100000),bb=b.run(100000);assert.deepEqual(state(a,aa),state(b,bb));
- assert.equal(aa.exit,37);assert.equal(a.work().tier1Entries>0n,true);assert.ok(a.work().tier1Retired>30000n);
+ assert.equal(aa.exit,37);assert.equal(a.work().compiledEntries>0n,true);assert.ok(a.work().compiledRetired>30000n);
  assert.deepEqual(ao,bo);assert.deepEqual(ao,[[1,elf.native.stdout]]);
  assert.deepEqual(ao[0][1].subarray(-3),Buffer.from([0x71,0,0xcd]));
  for(const n of [0,1,2,3,4,5,6,7,8,9,10,11,12,13,19,55,127,128,129,767,768,769,8191,8192,8193]){
@@ -106,7 +106,7 @@ target: .fill 4100,1,0xcd`;
  const passed=a.run(100000),oracle=b.run(100000);
  assert.deepEqual(state(a,passed),state(b,oracle));assert.equal(passed.code,expected);
  const spent=a.executionUnits()-paidBefore,finished=a.work().retired-retiredBefore;
- assert.ok(a.work().tier1Retired>0n);
+ assert.ok(a.work().compiledRetired>0n);
  assert.equal(spent,finished+BigInt(expected===2));
  if(expected===2){
    assert.equal(passed.pc,elf.symbols.get(dst?'copy_store':'copy_load'));
@@ -182,7 +182,7 @@ mov $1,%eax`);
    continue;
   }
   assert.equal(stop.exit,37);assert.equal(copies,1);assert.ok(stacks>0);
-  assert.ok(e.work().tier1Retired>30000n);
+  assert.ok(e.work().compiledRetired>30000n);
   assert.deepEqual(out,[[1,elf.native.stdout]]);
   assert.deepEqual(out[0][1].subarray(3332,3342),Buffer.from([0x71,...Array(8).fill(0x85),0x71]));
   return;

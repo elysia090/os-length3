@@ -92,7 +92,7 @@ function clockBridge() {
   return clockModule;
 }
 const counters = ["retired", "fetched", "decoded", "ruleHits", "placementHits", "promoted",
-  "invalidated", "evictions", "tier1Entries", "tier1Retired", "units", "cfgAdmitted",
+  "invalidated", "evictions", "compiledEntries", "compiledRetired", "units", "cfgAdmitted",
   "cfgSplits", "cfgSplitNodes", "cfgEdgeUpdates", "buildNodes", "buildEdges", "regionPlans",
   "emittedNodes", "handoffs", "regionBuilds", "regionBytes", "regionBindings", "dependencyChecks", "emittedInstructions", "regionRequests", "learningRejected", "uniqueStarts"] as const;
 const workIndex = Object.fromEntries(counters.map((name, index) => [name, index]));

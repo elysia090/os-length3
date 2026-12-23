@@ -48,7 +48,7 @@ async function capture(body, counter, {jump='jnz', native=false, linked=true} = 
   let offer = owner.run(linked ? 1 : 16000);
   if (linked && offer.code === 0) {
     assert.equal(owner.work().retired, 6n);
-    assert.equal(owner.work().tier1Retired, 0n);
+    assert.equal(owner.work().compiledRetired, 0n);
     offer = owner.run(16000);
     assert.equal((owner.work().retired - 5n) % BigInt(ops.length), 0n);
   }
@@ -206,8 +206,8 @@ test('a linked interior cut reaches the same real header and agrees with Linux',
     const w = owner.work();
     assert.equal(w.retired, done);
     assert.equal(w.units, done);
-    assert.equal(w.tier1Retired, done-5n);
-    assert.equal(w.tier1Entries, calls);
+    assert.equal(w.compiledRetired, done-5n);
+    assert.equal(w.compiledEntries, calls);
     assert.deepEqual(owner.entry(elf.symbols.get('head')),version);
   }
   assert.equal(owner.context().pc,elf.symbols.get('done'));
@@ -239,8 +239,8 @@ test('an unlinked register loop keeps its owner and compiled version across ever
     const w = owner.work();
     assert.equal(w.retired - before.retired, BigInt(grant));
     assert.equal(w.units - before.units, BigInt(grant));
-    assert.equal(w.tier1Retired - before.tier1Retired, BigInt(grant));
-    assert.equal(w.tier1Entries - before.tier1Entries, BigInt(grant !== 0));
+    assert.equal(w.compiledRetired - before.compiledRetired, BigInt(grant));
+    assert.equal(w.compiledEntries - before.compiledEntries, BigInt(grant !== 0));
     assert.equal(w.placementHits, start.placementHits);
     assert.equal(w.decoded, start.decoded);
     assert.deepEqual(owner.entry(head), version);
@@ -276,7 +276,7 @@ test('an unlinked interior cut is not authority for a new owner at the same PC',
   assert.equal(owner.context().pc,cut);
   assert.equal(owner.run(100).exit,37);
   assert.deepEqual(Buffer.concat(chunks),replacement.native.stdout);
-  assert.equal(owner.work().tier1Retired,0n);
+  assert.equal(owner.work().compiledRetired,0n);
 });
 
 test('a witnessed whole register lap spans both speculative and recipe boundaries', async () => {
@@ -303,8 +303,8 @@ test('a witnessed whole register lap spans both speculative and recipe boundarie
       const w = owner.work();
       assert.equal(w.retired - before.retired, BigInt(grant));
       assert.equal(w.units - before.units, BigInt(grant));
-      assert.equal(w.tier1Retired - before.tier1Retired, BigInt(grant));
-      assert.equal(w.tier1Entries - before.tier1Entries, BigInt(grant !== 0));
+      assert.equal(w.compiledRetired - before.compiledRetired, BigInt(grant));
+      assert.equal(w.compiledEntries - before.compiledEntries, BigInt(grant !== 0));
       assert.equal(w.placementHits,initial.placementHits);
       assert.equal(w.decoded,initial.decoded);
       assert.deepEqual(owner.entry(head),version);

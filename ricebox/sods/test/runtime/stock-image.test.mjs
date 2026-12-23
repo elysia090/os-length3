@@ -57,7 +57,7 @@ for(const name of ['bash','busybox'])test(`packaged ${name}: same Image, fresh h
     const status=await run(image,(fd,b)=>{assert(fd===1||fd===2);output[fd-1].push(Buffer.from(b));order.push(fd);return b.length;},{argv,env:[],randomBytes:new Uint8Array(16)});
     assert.equal(status,37);assert.deepEqual(Buffer.concat(output[0]),native.stdout);assert.deepEqual(Buffer.concat(output[1]),native.stderr);assert.deepEqual(order,[1,2,1]);
     const e=roots.at(-1),work=i=>BigInt.asUintN(64,e.sods_work(i));
-    const record={owner,retired:String(work(0)),fetched:String(work(1)),decoded:String(work(2)),tier1Retired:String(work(9)),executionUnits:String(work(10)),generatedUnits:String(work(20)),emitted:String(work(24)),bindings:bindings.length-bound,actualCompileCalls:compile.mock.callCount()-calls,publicWork:{...image.work}};
+    const record={owner,retired:String(work(0)),fetched:String(work(1)),decoded:String(work(2)),compiledRetired:String(work(9)),executionUnits:String(work(10)),generatedUnits:String(work(20)),emitted:String(work(24)),bindings:bindings.length-bound,actualCompileCalls:compile.mock.callCount()-calls,publicWork:{...image.work}};
     assert.ok(work(9)>0n);assert.equal(work(26),0n);t.diagnostic(JSON.stringify(record));
     if(owner){
       assert.equal(record.actualCompileCalls,0);

@@ -168,13 +168,13 @@ test('dependent register ring resumes each interior cut and agrees with native L
     const after = engine.work();
     assert.equal(after.retired-before.retired,BigInt(grant));
     assert.equal(after.units-before.units,BigInt(grant));
-    assert.equal(after.tier1Retired-before.tier1Retired,BigInt(grant));
+    assert.equal(after.compiledRetired-before.compiledRetired,BigInt(grant));
   }
   assert.equal(engine.run(Number(end-engine.work().retired)).code,0);
   assert.equal(engine.work().retired,end);
   assert.equal(engine.work().units,end);
   assert.equal(engine.context().pc,elf.symbols.get('done'));
-  assert(engine.work().tier1Retired > 200000n);
+  assert(engine.work().compiledRetired > 200000n);
   assert.equal(engine.run(100).exit,37);
   assert.deepEqual(Buffer.concat(chunks),elf.native.stdout);
 });
@@ -260,8 +260,8 @@ test('a cut Qword carry chain stays in one bound version through the actual JNZ'
     const after = engine.work();
     assert.equal(after.retired-w.retired,BigInt(grant));
     assert.equal(after.units-w.units,BigInt(grant));
-    assert.equal(after.tier1Retired-w.tier1Retired,BigInt(grant));
-    assert.equal(after.tier1Entries-w.tier1Entries,BigInt(grant!==0));
+    assert.equal(after.compiledRetired-w.compiledRetired,BigInt(grant));
+    assert.equal(after.compiledEntries-w.compiledEntries,BigInt(grant!==0));
     assert.equal(after.placementHits,w.placementHits);
     assert.equal(after.decoded,w.decoded);
     assert.deepEqual(engine.entry(head),version);

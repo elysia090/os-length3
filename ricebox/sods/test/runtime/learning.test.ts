@@ -30,7 +30,7 @@ test('same Image reuses real generated code with new dependency bindings and exa
   assert.equal(cold.run(2).code,0);assert.equal(cold.run(1).code,6);
   const emitted=cold.pendingModule();assert.ok(WebAssembly.validate(emitted));
   assert.equal(await cold.compilePending(),true);assert.equal(cold.run(100).exit,37);
-  assert.equal(cold.work().tier1Retired,4n);
+  assert.equal(cold.work().compiledRetired,4n);
   const calls=compilation.mock.callCount();
   assert.equal(learningStats(cache).plans,1);assert.ok(learningStats(cache).rules>4);
   for(const budget of [0,1,2,3,4]){
@@ -45,7 +45,7 @@ test('same Image reuses real generated code with new dependency bindings and exa
     assert.equal(await fresh.compilePending(),true);
     assert.equal(fresh.run(budget).code,0);assert.equal(reference.run(budget).code,0);
     assert.deepEqual(state(fresh),state(reference));
-    assert.equal(fresh.work().tier1Retired,BigInt(budget));
+    assert.equal(fresh.work().compiledRetired,BigInt(budget));
     assert.equal(fresh.register(7),[0n,255n,0n,1n,37n][budget]);
     for(const key of ['decoded','emittedInstructions','regionBuilds'] as const)assert.equal(fresh.work()[key],0n,key);
     assert.equal(fresh.resources().compilations,0);assert.equal(fresh.work().regionBindings,1n);
@@ -159,7 +159,7 @@ data:.quad 0x1234567890abcdef`);
     }
     assert.equal(stop?.exit,37);assert.deepEqual(Buffer.concat(chunks),f.native.stdout);
     const work=engine.work();assert.ok(work.evictions>0n);assert.equal(work.invalidated,0n);
-    assert.equal(requests,2);assert.equal(work.regionBindings,2n);assert.equal(work.tier1Retired,8n);
+    assert.equal(requests,2);assert.equal(work.regionBindings,2n);assert.equal(work.compiledRetired,8n);
     assert.equal(work.learningRejected,0n);
     if(owner===0){assert.equal(work.regionBuilds,1n);assert.equal(work.emittedInstructions,4n);assert.equal(engine.resources().compilations,1);first=work;calls=compile.mock.callCount();}
     else {assert(first);assert.equal(work.retired,first.retired);for(const k of ['decoded','regionBuilds','emittedInstructions'] as const)assert.equal(work[k],0n,k);assert.equal(engine.resources().compilations,0);assert.equal(compile.mock.callCount(),calls);}
@@ -193,7 +193,7 @@ data:.quad 17`,false,false);
       break;
     }
     assert.equal(requests,1);assert.equal(stop?.code,2);assert.equal(stop.pc,f.symbols.get('handler'));assert.equal(stop.fault,0n);
-    assert.equal(engine.work().tier1Retired,4n);assert.equal(engine.work().regionBindings,1n);
+    assert.equal(engine.work().compiledRetired,4n);assert.equal(engine.work().regionBindings,1n);
     const reference=instantiate(module,()=>assert.fail('I/O'));reference.load(f.bytes,options);
     assert.equal(reference.run(8192).code,2);assert.deepEqual(state(engine),state(reference));
   }

@@ -38,8 +38,8 @@ pub struct Work {
     /// Completed dispatch work, including REP elements and attempted faults.
     pub units: u64,
     pub promoted: u64,
-    pub tier1_entries: u64,
-    pub tier1_retired: u64,
+    pub compiled_entries: u64,
+    pub compiled_retired: u64,
 }
 /// Edges borrow bytes from immutable rules. A node represents the
 /// entire prefix through end. Only a real fork needs a byte-indexed row.

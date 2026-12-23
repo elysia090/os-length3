@@ -926,8 +926,8 @@ impl Engine {
         let ran = execution.retired;
         if execution.paid > 0 {
             PaidWork { paid: execution.paid, retired: ran }.record(left, &mut self.work);
-            self.work.tier1_retired += u64::from(ran - execution.assisted);
-            self.work.tier1_entries += 1;
+            self.work.compiled_retired += u64::from(ran - execution.assisted);
+            self.work.compiled_entries += 1;
         }
         if execution.stack_transfer {
             self.hot.leave();

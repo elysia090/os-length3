@@ -142,7 +142,7 @@ On a negative link, the owner may lend a checked prefix of the current
 window. The generated dispatcher subtracts the completed work and
 retries at the actual PC. A changed stamp, fault, exhausted grant or
 missing receipt ends the attempt. Helper instructions count towards
-retirement and are excluded from `tier1Retired`.
+retirement and are excluded from `compiledRetired`.
 
 A call, SYSCALL or INT3 can keep a return label on the Wasm stack.
 The x86 stack, RCX and interrupt frame still have their normal effects.
@@ -215,7 +215,7 @@ uses the [ordinary actions](exec/scalar.rs) on the same validated
 operations, selecting each conditional arm from live flags. It stops at
 a system boundary, a fault, a change of generation or a different destination.
 This costs one indexed lookup and no new search for the path. Work performed
-within the binding, including this prefix, contributes to `tier1Retired`.
+within the binding, including this prefix, contributes to `compiledRetired`.
 A standalone export has no owner for this continuation. Its generated
 instructions retain every individual cut. A binding without independent
 entry labels still uses block grants and operation ordinals.
@@ -393,8 +393,8 @@ O(V + E) with at most 256 operations. The address distance and page
 count impose no further limit. Each instruction keeps its original
 dependency, including both halves of a split fetch.
 
-The Wasm machine keeps the original Tier 1 binding and its interior
-selectors when the root gains a Tier 2 trace. Only the root link selects
+The Wasm machine keeps the original region binding and its interior
+selectors when the root gains a trace. Only the root link selects
 the trace. On a ticket miss, a rejected trace stops receiving new calls.
 The resolver selects the original table slot if its own receipt still
 passes. A rejected original falls back to the ordinary resolution rules.

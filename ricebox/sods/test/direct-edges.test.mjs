@@ -90,8 +90,8 @@ test('an interior cut resumes the same checked version and never retires a prefi
       const work = generated.work();
       assert.equal(work.retired, retired + 3n);
       assert.equal(work.units, resident.work().units);
-      assert.equal(work.tier1Retired, retired);
-      assert.equal(work.tier1Entries, calls);
+      assert.equal(work.compiledRetired, retired);
+      assert.equal(work.compiledEntries, calls);
       for (const key of ['decoded', 'fetched', 'regionBuilds', 'emittedInstructions']) {
         assert.equal(work[key], before[key], key);
       }
@@ -213,8 +213,8 @@ test('a taken arm after JMP shares its tail, including at interior grant cuts', 
       assert.deepEqual(generated.context(), resident.context());
       assert.deepEqual(generated.entry(entry), version);
       if (grant) calls++;
-      assert.equal(generated.work().tier1Entries, calls);
-      assert.equal(generated.work().tier1Retired, target - 4n);
+      assert.equal(generated.work().compiledEntries, calls);
+      assert.equal(generated.work().compiledRetired, target - 4n);
       assert.equal(generated.work().regionBuilds, 1n);
     }
   }
@@ -338,8 +338,8 @@ async function compareCuts(generated, reference, entry) {
     assert.deepEqual(generated.context(), reference.context());
     assert.deepEqual(generated.entry(entry), slot);
     if (grant) calls++;
-    assert.equal(generated.work().tier1Entries, calls);
-    assert.equal(generated.work().tier1Retired, target - retired);
+    assert.equal(generated.work().compiledEntries, calls);
+    assert.equal(generated.work().compiledRetired, target - retired);
     for (const key of ['decoded', 'fetched', 'regionBuilds', 'emittedInstructions']) {
       assert.equal(generated.work()[key], work[key], key);
     }

@@ -82,7 +82,7 @@ for (let i = 0; i < trials; i++) {
   const ns = Number(process.hrtime.bigint() - began);
   const after = owner.work();
   const entryRetired = Number(owner.entryWork().retired - entry);
-  const compiledRetired = Number(after.tier1Retired - before.tier1Retired);
+  const compiledRetired = Number(after.compiledRetired - before.compiledRetired);
   assert.equal(compiledRetired + entryRetired, measured);
   assert.equal(compiledRetired, bindings ? measured : 0);
   assert.equal(after.retired - before.retired, BigInt(measured));

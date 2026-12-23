@@ -13,7 +13,7 @@ const run = await openDirect(await readFile(process.env.SODS_WASM!));
 const filter = process.argv[2] ?? '';
 type Loop = {label: string; sizes: [number, number]; code: (n: number) => string[]};
 const loops: Loop[] = [
-  ...probes.map(p => ({label: p.id + ' ' + p.name, sizes: p.sizes ?? [1 << 20, 1 << 26], code: p.code})),
+  ...probes.map(p => ({label: p.area + ': ' + p.name, sizes: p.sizes ?? [1 << 20, 1 << 26], code: p.code})),
   ...cases.map(c => ({label: c.name, sizes: [c.sizes[1]!, c.sizes.at(-1)!] as [number, number], code: c.code})),
 ];
 let failed = 0;

@@ -94,7 +94,7 @@ end: ret`);
     }
     assert.equal(copied,0);assert.equal(calls,1);assert.equal(detached,true);
     assert.equal(engine.run(4).code,0);assert.equal(engine.register(7),37n);
-    assert.equal(engine.context().pc,f.symbols.get('end'));assert.equal(engine.work().tier1Retired,4n);
+    assert.equal(engine.context().pc,f.symbols.get('end'));assert.equal(engine.work().compiledRetired,4n);
     assert.equal(engine.work().retired,6n);assert.equal(engine.context().rflags&0x8d5n,0n);
     if(completePrefix)assert.deepEqual(engine.context(),completePrefix);else completePrefix=engine.context();
     assert.equal(engine.run(100).exit,37);assert.equal(await engine.compilePending(),false);
@@ -103,7 +103,7 @@ end: ret`);
   const warm=attach(e,{},cache);warm.start(options);warm.compileEntries();
   assert.equal(warm.run(2).code,0);assert.equal(warm.run(1).code,6);
   const compile=t.mock.method(WebAssembly,'compile',()=>assert.fail('warm must reuse actual module'));
-  assert.equal(await warm.compilePending(),true);assert.equal(warm.run(4).code,0);assert.equal(warm.work().tier1Retired,4n);
+  assert.equal(await warm.compilePending(),true);assert.equal(warm.run(4).code,0);assert.equal(warm.work().compiledRetired,4n);
   assert.deepEqual(warm.context(),completePrefix);assert.equal(warm.work().retired,6n);
   assert.equal(warm.run(100).exit,37);compile.mock.restore();
   for(const k of ['decoded','emittedInstructions','regionBuilds'] as const)assert.equal(warm.work()[k],0n,k);

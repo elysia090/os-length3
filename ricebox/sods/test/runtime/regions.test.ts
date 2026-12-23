@@ -54,8 +54,8 @@ syscall`);
   assert.equal(stop.code, 1);
   assert.equal(stop.exit, input.native.status);
   assert.equal(stop.flags & 1n, 1n);
-  assert(r.work().tier1Entries > 0n);
-  assert(r.work().tier1Retired > 10000n);
+  assert(r.work().compiledEntries > 0n);
+  assert(r.work().compiledRetired > 10000n);
 });
 
 test('compiled loop budgets preserve every instruction prefix', async () => {
@@ -143,7 +143,7 @@ test(
       assert.equal(r.work().regionBuilds, 2n);
       assert.equal(r.work().regionBindings, 2n);
       assert(r.work().handoffs >= 1n);
-      assert(r.work().tier1Retired > 20000n);
+      assert(r.work().compiledRetired > 20000n);
     });
 
 test('diamond regions preserve every forward and backward finite prefix', async () => {
@@ -242,7 +242,7 @@ ${report16}`);
     assert.equal(stop.code,1);
     assert.equal(stop.exit,37);
     assert.deepEqual(Buffer.concat(chunks), input.native.stdout);
-    if (compile) assert(runner.work().tier1Retired > 10000n);
+    if (compile) assert(runner.work().compiledRetired > 10000n);
   }
 });
 
@@ -279,8 +279,8 @@ ${report16}`);
     if(grant===0)zeroes++;
   }
   assert.equal(zeroes,3);
-  assert.ok(compiled.work().tier1Retired>0n);
-  assert.equal(resident.work().tier1Retired,0n);
+  assert.ok(compiled.work().compiledRetired>0n);
+  assert.equal(resident.work().compiledRetired,0n);
   const a=compiled.run(100000),b=resident.run(100000);
   assert.deepEqual(a,b);assert.equal(a.exit,37);assert.equal(compiled.work().retired,resident.work().retired);
   assert.deepEqual(Buffer.concat(compiledOut),input.native.stdout);
@@ -336,7 +336,7 @@ data: .long 41`);
   assert.equal(stop.fault, 0n);
   assert.equal(r.register(3), 42n);
   assert.equal(r.work().retired - before.retired, 2n);
-  assert.equal(r.work().tier1Entries - before.tier1Entries, 1n);
+  assert.equal(r.work().compiledEntries - before.compiledEntries, 1n);
 });
 
 test('a register lap resumes across the two levels of the cursor table', async () => {
@@ -370,10 +370,10 @@ ${report16}`);
     assert.deepEqual(compiled.run(grant), scalar.run(grant));
     assert.deepEqual(compiled.context(), scalar.context());
     assert.equal(compiled.work().retired, scalar.work().retired);
-    assert.equal(compiled.work().tier1Retired - before.tier1Retired, BigInt(grant));
-    assert.equal(compiled.work().tier1Entries - before.tier1Entries, grant ? 1n : 0n);
+    assert.equal(compiled.work().compiledRetired - before.compiledRetired, BigInt(grant));
+    assert.equal(compiled.work().compiledEntries - before.compiledEntries, grant ? 1n : 0n);
   }
-  assert.equal(scalar.work().tier1Retired, 0n);
+  assert.equal(scalar.work().compiledRetired, 0n);
   assert.equal(compiled.run(40000).exit, input.native.status);
   compiled.discard();
   scalar.discard();
@@ -428,8 +428,8 @@ ${report16}`);
       assert(await cpu.compilePending());
       stop = cpu.run(2000000);
       const work = cpu.work();
-      assert(work.tier1Entries > 0n);
-      assert.equal(work.tier1Retired, 128n * work.tier1Entries);
+      assert(work.compiledEntries > 0n);
+      assert.equal(work.compiledRetired, 128n * work.compiledEntries);
     } else {
       assert.equal(cpu.work().regionBuilds, 0n);
     }
@@ -484,12 +484,12 @@ data: .long 0x81,0`);
     assert.equal(compiled.work().retired, resident.work().retired);
     assert.equal(compiled.work().units, resident.work().units);
     if (grant === 512 * 32) {
-      assert.equal(compiled.work().tier1Entries, 1n);
-      assert.equal(compiled.work().tier1Retired, BigInt(grant));
+      assert.equal(compiled.work().compiledEntries, 1n);
+      assert.equal(compiled.work().compiledRetired, BigInt(grant));
     }
     if (grant === 65536) assert.equal(a.exit, 37);
   }
-  assert.equal(resident.work().tier1Entries, 0n);
+  assert.equal(resident.work().compiledEntries, 0n);
   assert.deepEqual(Buffer.concat(output), input.native.stdout);
   compiled.discard();
   resident.discard();
@@ -525,8 +525,8 @@ data: .long 0`);
   const w = compiled.work();
   assert.equal(w.retired, 3n + 4095n * 5n + 2n);
   assert.equal(w.units, w.retired + 1n);
-  assert.equal(w.tier1Entries, 1n);
-  assert.equal(resident.work().tier1Entries, 0n);
+  assert.equal(w.compiledEntries, 1n);
+  assert.equal(resident.work().compiledEntries, 0n);
   compiled.discard();
   resident.discard();
 });
@@ -599,7 +599,7 @@ data: .quad 7`, false, false);
       assert.equal(stop.fault, 0n);
       assert.equal(compiled.work().retired - before.retired, 2n);
       assert.equal(compiled.work().units - before.units, 3n);
-      assert.equal(compiled.work().tier1Retired - before.tier1Retired, 2n);
+      assert.equal(compiled.work().compiledRetired - before.compiledRetired, 2n);
       assert.deepEqual(compiled.context(), scalar.context());
     } finally {
       compiled.discard();
@@ -659,15 +659,15 @@ data: .quad 0xfedcba9876543211`);
   for (let n = 0; n <= body.length; n++) {
     const before = compiled.work();
     assert.equal(check(n).code, 0);
-    assert.equal(compiled.work().tier1Retired - before.tier1Retired, BigInt(n));
+    assert.equal(compiled.work().compiledRetired - before.compiledRetired, BigInt(n));
     if (n < body.length) assert.equal(check(body.length - n).code, 0);
   }
   const before = compiled.work();
   assert.equal(check(19000).code, 0);
-  assert.equal(compiled.work().tier1Retired - before.tier1Retired, 19000n);
-  assert.equal(compiled.work().tier1Entries - before.tier1Entries, 1n);
+  assert.equal(compiled.work().compiledRetired - before.compiledRetired, 19000n);
+  assert.equal(compiled.work().compiledEntries - before.compiledEntries, 1n);
   assert.equal(check(200000).exit, 37);
-  assert.equal(resident.work().tier1Retired, 0n);
+  assert.equal(resident.work().compiledRetired, 0n);
   assert.deepEqual(Buffer.concat(output), input.native.stdout);
   compiled.discard();
   resident.discard();
@@ -716,7 +716,7 @@ data: .quad 11`);
     assert.equal(a.pc, input.symbols.get('bad'));
     assert.equal(a.fault, input.symbols.get('readonly'));
     assert.equal(a.flags & 0x41n, 0x41n);
-    assert.equal(compiled.work().tier1Entries, 1n);
+    assert.equal(compiled.work().compiledEntries, 1n);
     assert.equal(compiled.work().retired, 3n + 4095n * 6n + 3n);
     assert.equal(compiled.work().units, compiled.work().retired + 1n);
     compiled.discard();
@@ -769,8 +769,8 @@ amount: .long 17`);
     if (grant !== 1) assert.equal(stop.pc, input.symbols.get('common'));
   }
   const after = compiled.work();
-  assert.equal(after.tier1Retired - entry.tier1Retired, BigInt(prefix + 1));
-  assert.equal(after.tier1Entries - entry.tier1Entries, 2n);
+  assert.equal(after.compiledRetired - entry.compiledRetired, BigInt(prefix + 1));
+  assert.equal(after.compiledEntries - entry.compiledEntries, 2n);
   assert.equal(after.regionBuilds, entry.regionBuilds);
 });
 
@@ -812,14 +812,14 @@ ret`);
     assert.equal(stop.pc, input.symbols.get(name));
     assert.deepEqual(compiled.context(), resident.context());
   }
-  assert.equal(compiled.work().tier1Retired - start.tier1Retired, BigInt(count));
+  assert.equal(compiled.work().compiledRetired - start.compiledRetired, BigInt(count));
   const end = compiled.run(200000);
   assert.equal(end.exit, 37);
   assert.deepEqual(Buffer.concat(bytes), input.native.stdout);
   // A stable observed return joins the caller's loop. Only the first
   // cut at RET and the remaining loop need to enter generated code.
-  assert.equal(compiled.work().tier1Entries - start.tier1Entries, 2n);
-  assert(compiled.work().tier1Retired - start.tier1Retired > 65000n);
+  assert.equal(compiled.work().compiledEntries - start.compiledEntries, 2n);
+  assert(compiled.work().compiledRetired - start.compiledRetired > 65000n);
   compiled.discard();
   resident.discard();
 });
@@ -871,8 +871,8 @@ ret`);
     assert.deepEqual(stop, slow);
     assert.equal(stop.pc, input.symbols.get('finish'));
     assert.deepEqual(a.context(), b.context());
-    assert.equal(a.work().tier1Entries, 1n);
-    assert.equal(a.work().tier1Retired, BigInt(count));
+    assert.equal(a.work().compiledEntries, 1n);
+    assert.equal(a.work().compiledRetired, BigInt(count));
     assert.equal(a.run(200).exit, 37);
     assert.deepEqual(Buffer.concat(out), input.native.stdout);
     for (const cpu of [a,b]) cpu.discard();
@@ -911,7 +911,7 @@ ud2`);
     assert.deepEqual(a.context(), b.context());
     assert.equal(a.work().units, a.work().retired + 1n);
     assert.equal(a.work().retired, b.work().retired);
-    assert.equal(a.work().tier1Entries, 1n);
+    assert.equal(a.work().compiledEntries, 1n);
     assert.equal(a.work().retired, 2n + 2047n * 9n + 6n);
     for (const cpu of [a,b]) cpu.discard();
   }
@@ -976,7 +976,7 @@ ${report16}`);
       assert.deepEqual(a.context(), b.context());
       assert.equal(a.work().retired, b.work().retired);
     }
-    assert(a.work().tier1Retired - start.tier1Retired > BigInt(laps * 11));
+    assert(a.work().compiledRetired - start.compiledRetired > BigInt(laps * 11));
     assert.equal(a.run(200).exit, 37);
     assert.deepEqual(Buffer.concat(out), input.native.stdout);
     for (const cpu of [a,b]) cpu.discard();
@@ -1020,7 +1020,7 @@ body: ret`);
     assert.equal(cpu.register(4), sp);
     assert.equal(cpu.work().units, cpu.work().retired + 1n);
   }
-  assert(a.work().tier1Retired > 0n);
+  assert(a.work().compiledRetired > 0n);
   assert.deepEqual(a.context(), b.context());
   for (const cpu of [a,b]) cpu.discard();
 });
@@ -1124,9 +1124,9 @@ ${report16}`);
       assert.equal(stop.pc, input.symbols.get('again'));
       assert(await cpu.compilePending());
       stop = cpu.run(200000);
-      const {tier1Retired, tier1Entries} = cpu.work();
-      assert(tier1Entries > 0n);
-      assert.equal(tier1Retired, 3n * tier1Entries);
+      const {compiledRetired, compiledEntries} = cpu.work();
+      assert(compiledEntries > 0n);
+      assert.equal(compiledRetired, 3n * compiledEntries);
     } else {
       assert.equal(cpu.work().regionBuilds, 0n);
     }
@@ -1185,13 +1185,13 @@ ${report16}`);
   };
   for (let n = 1; n <= body.length; n++) {
     for (let count = 0; count < 64; count++) {
-      const before = compiled.work().tier1Retired;
+      const before = compiled.work().compiledRetired;
       advance(n);
-      assert.equal(compiled.work().tier1Retired - before, BigInt(n));
+      assert.equal(compiled.work().compiledRetired - before, BigInt(n));
       if (n < body.length) advance(body.length - n);
     }
   }
-  assert.equal(scalar.work().tier1Retired, 0n);
+  assert.equal(scalar.work().compiledRetired, 0n);
   compiled.discard();
   scalar.discard();
 });
@@ -1245,8 +1245,8 @@ cell: .long 5`);
     assert.equal(compiled.work().retired, scalar.work().retired);
     if (grant === 200000) assert.equal(a.exit, 37);
   }
-  assert(compiled.work().tier1Retired > 10000n);
-  assert.equal(scalar.work().tier1Retired, 0n);
+  assert(compiled.work().compiledRetired > 10000n);
+  assert.equal(scalar.work().compiledRetired, 0n);
   assert.deepEqual(Buffer.concat(output), input.native.stdout);
   compiled.discard();
   scalar.discard();
@@ -1289,8 +1289,8 @@ test('branch flags survive short grants, mixed consumers and signed or unsigned 
         assert.deepEqual(compiled.run(grant), scalar.run(grant), cc + ' grant ' + grant);
         assert.deepEqual(compiled.context(), scalar.context());
       }
-      assert(compiled.work().tier1Retired > 0n);
-      assert.equal(scalar.work().tier1Retired, 0n);
+      assert(compiled.work().compiledRetired > 0n);
+      assert.equal(scalar.work().compiledRetired, 0n);
     } finally {
       for (const cpu of machines) cpu.discard();
     }
@@ -1348,7 +1348,7 @@ last: .byte 99`, false, false);
     assert.equal(compiled.register(6), 106n);
     assert.deepEqual(compiled.context(), scalar.context());
     assert.equal(compiled.work().retired, scalar.work().retired);
-    assert(compiled.work().tier1Retired > 1000n);
+    assert(compiled.work().compiledRetired > 1000n);
   } finally {
     compiled.discard();
     scalar.discard();

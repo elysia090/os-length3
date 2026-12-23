@@ -71,8 +71,8 @@ for (const order of orders) {
         assert.equal(owner.run(budget, true).code, 0);
         const after = owner.work();
         assert.equal(owner.context().pc, symbols.get('done'));
-        assert.equal(after.tier1Retired, BigInt(remaining));
-        assert.equal(after.tier1Entries - before.tier1Entries, 1n);
+        assert.equal(after.compiledRetired, BigInt(remaining));
+        assert.equal(after.compiledEntries - before.compiledEntries, 1n);
         assert.equal(after.placementHits, before.placementHits);
         assert.equal(after.regionBuilds, before.regionBuilds);
         // Each write is a cooperative stop, then the real exit follows.
