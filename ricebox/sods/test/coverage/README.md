@@ -31,5 +31,5 @@ Nothing in this runner is open. Every register loop is solved, and
 every memory loop runs as a page transfer, linear in its bytes at
 1.6–2.5 ns per byte. What remains is a fixed cost: about 2 µs for
 each output or system call, and about half a millisecond to set up a
-guard on
-memory that the solver cannot read (measured at 2^12 laps only).
+guard on memory that the solver cannot read (measured at 2^12 laps
+only).
