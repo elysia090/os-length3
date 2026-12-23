@@ -39,10 +39,8 @@ impl Run<'_> {
         let src = self.cpu.registers[s.source as usize];
         let dst = self.cpu.registers[s.destination as usize];
         let count = self.cpu.registers[s.counter as usize] & s.width.mask();
-        // A zero counter takes at least 2^32 laps to stop, more than the
-        // current grant can cover. Each proof stops at both page edges.
-        let grant = self.left / 6;
-        let limit = if count == 0 { grant } else { count.min(u64::from(grant)) as u32 };
+        // Each proof stops at both page edges.
+        let limit = crate::solver::exit::countdown_laps(count, s.width.mask().count_ones(), self.left / 6);
         let Some((laps, last)) = memory.copy_words(src, dst, limit, index) else {
             return false;
         };

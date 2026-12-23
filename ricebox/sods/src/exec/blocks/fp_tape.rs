@@ -25,9 +25,8 @@ struct Position {
 }
 
 impl Position {
-    fn laps(&self, stride: u32) -> u32 {
-        let available = self.left / stride;
-        if self.count == 0 { available } else { self.count.min(u64::from(available)) as u32 }
+    fn laps(&self, stride: u32, mask: u64) -> u32 {
+        crate::solver::exit::countdown_laps(self.count, mask.count_ones(), self.left / stride)
     }
 
     fn complete_laps(&mut self, done: u32, stride: u32, mask: u64, branch: u64) {
@@ -190,7 +189,7 @@ impl Tape {
             // locals or materialize the invariant source for a whole grant.
             let read = |i: usize| u64::from_le_bytes(cpu.vectors[i][..8].try_into().unwrap());
             let Some((value, done, inexact)) = fp_math::scalar_batch(
-                read(dst), read(src), op, dst == src, position.laps(width), position.mxcsr,
+                read(dst), read(src), op, dst == src, position.laps(width, mask), position.mxcsr,
             ) else {
                 // Only the instructions before the refused FP step retire.
                 if index == 0 { return (0, 0); }
@@ -231,7 +230,7 @@ impl Tape {
         }
         while p.left != 0 && p.ordinal < width as usize {
             if p.ordinal == 0 && p.left >= width {
-                let laps = p.laps(width);
+                let laps = p.laps(width, mask);
                 let (done, cut) = if fp_math::nearest_sticky(p.mxcsr) {
                     self.full::<true>(cpu, &mut fields, &mut p.mxcsr, p.count, laps)
                 } else {

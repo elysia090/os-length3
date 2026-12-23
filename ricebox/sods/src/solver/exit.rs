@@ -28,6 +28,13 @@ pub(crate) fn first_exit(cc: u8, lhs: [u64; 2], rhs: [u64; 2], width: u32, count
     }
 }
 
+/// Laps a DEC/JNZ latch runs from a counter of `count` before its DEC,
+/// capped at `limit`. A zero counter wraps and runs 2^w laps.
+pub(crate) fn countdown_laps(count: u64, width: u32, limit: u32) -> u32 {
+    let laps = first_exit(5, [count.wrapping_sub(1), u64::MAX], [0, 0], width, u64::from(limit));
+    laps.map_or(limit, |k| k as u32 + 1)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -66,6 +73,16 @@ mod tests {
                     }
                 }
             }
+        }
+    }
+
+    #[test]
+    fn countdowns_stop_at_zero_or_the_limit() {
+        for (count, width, limit, laps) in [
+            (1, 64, 9, 1), (5, 64, 9, 5), (12, 64, 9, 9), (0, 64, 9, 9),
+            (0, 8, 1000, 256), (0x101, 8, 1000, 1), (0, 16, u32::MAX, 65536),
+        ] {
+            assert_eq!(countdown_laps(count, width, limit), laps, "{count} w{width} {limit}");
         }
     }
 

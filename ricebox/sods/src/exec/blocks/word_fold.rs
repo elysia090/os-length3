@@ -30,8 +30,7 @@ impl Run<'_> {
         let counter = self.shape.counter as usize;
         let start = self.cpu.registers[pointer];
         let count = self.cpu.registers[counter] & self.shape.width.mask();
-        let grant_laps = self.left / 5;
-        let laps = if count == 0 { grant_laps } else { u64::from(grant_laps).min(count) as u32 };
+        let laps = crate::solver::exit::countdown_laps(count, self.shape.width.mask().count_ones(), self.left / 5);
         let Some((accumulated, last_word, words)) = memory.fold_readable_words(start, laps)? else {
             return Ok(false);
         };
