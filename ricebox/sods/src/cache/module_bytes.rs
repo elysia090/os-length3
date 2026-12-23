@@ -94,19 +94,19 @@ impl<S: BuildHasher> Bytes<S> {
     }
 }
 thread_local! {static PROGRAMS:RefCell<Bytes>=RefCell::new(Bytes::default());}
-#[cfg_attr(target_arch = "wasm32", unsafe(no_mangle))]
+#[unsafe(no_mangle)]
 pub extern "C" fn module_input(length: u32) -> *mut u8 {
     PROGRAMS.with_borrow_mut(|d| d.input(length as usize))
 }
-#[cfg_attr(target_arch = "wasm32", unsafe(no_mangle))]
+#[unsafe(no_mangle)]
 pub extern "C" fn module_same(id: i32) -> u32 {
     PROGRAMS.with_borrow_mut(|d| u32::from(d.same(id)))
 }
-#[cfg_attr(target_arch = "wasm32", unsafe(no_mangle))]
+#[unsafe(no_mangle)]
 pub extern "C" fn module_reserve(keep: u32) -> i32 {
     PROGRAMS.with_borrow_mut(|d| d.reserve(keep != 0))
 }
-#[cfg_attr(target_arch = "wasm32", unsafe(no_mangle))]
+#[unsafe(no_mangle)]
 pub extern "C" fn module_release(id: i32) {
     PROGRAMS.with_borrow_mut(|d| d.remove(id))
 }

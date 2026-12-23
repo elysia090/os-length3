@@ -8,14 +8,12 @@ use super::{word_advance, word_base, word_countdown, word_load};
 
 /// The three effects between the load and DEC, in actual guest order.
 #[derive(Clone, Copy)]
-#[cfg_attr(not(any(target_arch = "wasm32", test)), allow(dead_code))]
 pub(crate) enum Transfer {
     Store,
     Advance { register: u8, writes_flags: bool },
 }
 
 #[derive(Clone, Copy)]
-#[cfg_attr(not(any(target_arch = "wasm32", test)), allow(dead_code))]
 pub(crate) struct WordCopy {
     pub source: u8,
     pub destination: u8,

@@ -146,7 +146,6 @@ impl AffineLap {
     }
 }
 
-#[cfg(any(test, target_arch = "wasm32"))]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct HandoffCountdown {
     register: u8,
@@ -156,7 +155,6 @@ pub(crate) struct HandoffCountdown {
     exit_compare: Option<i32>,
 }
 
-#[cfg(any(test, target_arch = "wasm32"))]
 impl HandoffCountdown {
     pub(super) fn guarded(register: u8, width: Width, exit_compare: Option<i32>) -> Self {
         // Even the shortest returning lap consumes DEC and JNZ. Use
@@ -244,7 +242,6 @@ impl<'a> DecLatch<'a> {
         Self::recognize(&chain)
     }
 
-    #[cfg(any(test, target_arch = "wasm32"))]
     pub(super) fn handoff_minimum(&self) -> Option<HandoffCountdown> {
         // Keep the old admission floor for existing linked plans. Only a
         // certified polynomial may extend this to a new register shape.
@@ -263,7 +260,6 @@ impl<'a> DecLatch<'a> {
         })
     }
 
-    #[cfg(target_arch = "wasm32")]
     pub(super) fn demand(&self) -> Option<CountdownDemand> {
         self.independent.then_some(CountdownDemand {
             counter: (self.counter - REGS) as u8,

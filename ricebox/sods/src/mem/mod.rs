@@ -6,7 +6,6 @@ use std::{
     collections::BTreeMap,
     rc::{Rc, Weak},
 };
-#[cfg(any(target_arch = "wasm32", test))]
 pub(crate) mod byte_stream;
 pub mod index;
 mod backing;
@@ -18,7 +17,6 @@ use backing::{Allocation, Backing};
 use initial_extent::{InitialExtent, RetiredPages};
 mod repeated;
 pub use repeated::{Transfer, Progress};
-#[cfg(any(target_arch = "wasm32", test))]
 mod ticket;
 use page_table::PageTable;
 pub const PAGE: usize = 4096;
@@ -61,7 +59,6 @@ pub const READ: u8 = 1;
 pub const WRITE: u8 = 2;
 pub use crate::arch::x86::fetch::{EXECUTE, Fault};
 
-#[cfg(any(target_arch = "wasm32", test))]
 pub(crate) enum CommittedWrite {
     UnchangedDependencies,
     RevokedDependencies,
@@ -99,7 +96,6 @@ struct Frame {
     live: bool,
 }
 #[derive(Clone)]
-#[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
 struct Mapping {
     frame: FrameHandle,
     id: u32,
@@ -133,7 +129,6 @@ impl Mapping {
     }
 }
 #[derive(Clone, Copy)]
-#[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
 struct ResolvedSpan {
     pointer: usize,
     source: ByteSource,
@@ -147,7 +142,6 @@ struct SyscallSpan {
     length: usize,
 }
 #[derive(Clone, Copy)]
-#[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
 struct LookupRequest {
     address: u64,
     length: usize,
@@ -155,13 +149,10 @@ struct LookupRequest {
     resolved: Option<ResolvedSpan>,
 }
 #[derive(Clone, Default)]
-#[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
 pub(crate) struct AddressView {
     maps: Weak<RefCell<PageTable>>,
-    #[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
     lookups: Rc<Cell<Option<LookupRequest>>>,
 }
-#[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
 impl AddressView {
     /// Resolves exactly one full-width operand. An active lookup records this
     /// authority result so execution consumes it without a second map walk.
@@ -344,10 +335,8 @@ struct Translation {
 }
 
 /// The page-table allocation is an owner identity even if Memory is moved.
-#[cfg(any(target_arch = "wasm32", test))]
 pub(crate) struct CodeOwner(Weak<RefCell<PageTable>>);
 
-#[cfg(any(target_arch = "wasm32", test))]
 impl CodeOwner {
     pub(crate) fn matches(&self, memory: &Memory) -> bool {
         self.0.as_ptr() == Rc::as_ptr(&memory.maps)
@@ -394,16 +383,13 @@ pub struct Memory {
     free: Vec<u32>,
     maps: Rc<RefCell<PageTable>>,
     translations: [Cell<Option<Translation>>; TRANSLATIONS],
-    #[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
     lookups: Rc<Cell<Option<LookupRequest>>>,
-    #[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
     lookup_slot: Option<u32>,
     next_mapping: u32,
     frame_work: FrameWork,
     external: Option<Box<dyn ExternalMemory>>,
 }
 impl Memory {
-    #[cfg(any(target_arch = "wasm32", test))]
     pub(crate) fn code_owner(&self) -> CodeOwner {
         CodeOwner(Rc::downgrade(&self.maps))
     }
@@ -421,14 +407,12 @@ impl Memory {
     pub(crate) fn local_read_scope(&self) -> bool {
         self.external.is_none() && self.lookup_slot.is_none()
     }
-    #[cfg(any(test, target_arch = "wasm32"))]
     pub(crate) fn word_pages(&self) -> Option<&WordPages> {
         self.word_pages.as_ref()
     }
     pub(crate) fn has_word_pages(&self) -> bool {
         self.word_pages.is_some()
     }
-    #[cfg(target_arch = "wasm32")]
     pub(crate) fn word_view(&self, epoch: u64) -> pages::WordView {
         self.word_pages.as_ref().map_or_else(Default::default, |p| p.view(epoch))
     }
@@ -437,7 +421,6 @@ impl Memory {
     }
     // Only the shared clock guarantees that the low bits are reversible.
     // Keep an external owner's opaque epoch whole.
-    #[cfg(target_arch = "wasm32")]
     #[inline]
     pub(crate) fn execution_identity(&self, epoch: u64) -> (u64, u64) {
         if self.execution_clock.is_some() { (epoch & !3, epoch & 3) } else { (epoch, 0) }
@@ -1119,19 +1102,16 @@ impl Memory {
 
     /// The direct view shares the authoritative page map, not CPU state. It is
     /// weak: dropping the owner also revokes every previously exported view.
-    #[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
     pub(crate) fn address_view(&self) -> AddressView {
         AddressView {
             maps: Rc::downgrade(&self.maps),
             lookups: self.lookups.clone(),
         }
     }
-    #[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
     pub(crate) fn address_hook(&mut self, slot: Option<u32>) {
         self.lookup_slot = slot;
         self.lookups.set(None);
     }
-    #[cfg(target_arch = "wasm32")]
     fn host_span(
         &self,
         address: u64,
@@ -1163,10 +1143,6 @@ impl Memory {
                 present: false,
             }),
         }
-    }
-    #[cfg(not(target_arch = "wasm32"))]
-    fn host_span(&self, _: u64, _: usize, _: u8) -> Result<Option<ResolvedSpan>, Fault> {
-        Ok(None)
     }
     fn read_span(&self, source: ByteSource, length: usize) -> u64 {
         let frame = &self.frames[source.frame as usize];
@@ -1390,7 +1366,6 @@ impl Memory {
         let s=self.source(address,EXECUTE)?;
         Ok(Some((&self.frame_bytes(s.frame)[usize::from(s.offset)..],s)))
     }
-    #[cfg(target_arch = "wasm32")]
     pub(crate) fn fold_readable_words(&self, address: u64, limit: u32) -> Result<Option<(u64, u64, u32)>, Fault> {
         let offset = address as usize & (PAGE - 1);
         let maximum = (limit as usize).saturating_mul(8);
@@ -1485,7 +1460,6 @@ impl Memory {
     }
     /// Record what this synchronous write revoked in the current index.
     /// A successful receipt does not authorize the next operation.
-    #[cfg(any(target_arch = "wasm32", test))]
     #[inline]
     pub(crate) fn write_with_disposition(
         &mut self,
@@ -1725,6 +1699,12 @@ mod vector_tests;
 #[path = "../../test/unit/mem/uname.rs"]
 mod uname_tests;
 
+
+/// Wrapping sum of the little-endian words of `bytes`.
+#[cfg(not(target_arch = "wasm32"))]
+unsafe fn sum_wasm_words(bytes: &[u8]) -> u64 {
+    bytes.as_chunks::<8>().0.iter().fold(0, |sum, word| sum.wrapping_add(u64::from_le_bytes(*word)))
+}
 
 #[cfg(target_arch = "wasm32")]
 #[target_feature(enable = "simd128")]

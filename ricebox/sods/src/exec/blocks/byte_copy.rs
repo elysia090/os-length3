@@ -1,6 +1,5 @@
 //! Materialize exact architectural prefixes at each exit. Runs synchronously
 //! with private RAM authority borrowed for this invocation, never retained.
-#[cfg(target_arch = "wasm32")]
 use super::CallFrame;
 use crate::{
     arch::x86::Cpu,
@@ -109,7 +108,6 @@ fn exact_fault(m: Miss) -> Option<Fault> {
 }
 /// A region may be entered under a different storage policy on the next call.
 /// No guest state or backing is touched for a zero grant or delegated memory.
-#[cfg(target_arch = "wasm32")]
 pub(super) fn execute(f: &mut CallFrame, budget: u32, shape: ByteCopy) -> u32 {
     if budget == 0 {
         return 0;

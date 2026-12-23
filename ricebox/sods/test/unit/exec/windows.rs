@@ -21,7 +21,7 @@ fn install(e: &mut Engine, function: u32, offset: u16) -> SpanHandle {
             pc, rule: Rule::new(Instruction::Nop, 1), taken: next, fallthrough: next,
         }],
     }));
-    assert!(e.code.bind(e.code.request(), function, &mut e.index, &e.memory));
+    assert!(e.code.bind(e.code.request(), function, &mut e.index, &e.memory, false));
     h
 }
 

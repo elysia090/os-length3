@@ -13,10 +13,8 @@ use std::num::NonZeroU32;
 const PAGE: usize = 4096;
 const MAX_INSTRUCTION: usize = 15;
 
-#[cfg(any(target_arch = "wasm32", test))]
 pub(crate) struct CodeIndexOwner(std::rc::Weak<()>);
 
-#[cfg(any(target_arch = "wasm32", test))]
 impl CodeIndexOwner {
     pub(crate) fn matches(&self, index: &SpanIndex) -> bool {
         index.code_owner.as_ref().is_some_and(|owner| self.0.as_ptr() == std::rc::Rc::as_ptr(owner))
@@ -56,7 +54,6 @@ pub struct ByteSource {
 #[derive(Clone, Copy)]
 enum Head {
     Physical(Id, u32),
-    #[cfg(any(target_arch = "wasm32", test))]
     CodeFrame(u32),
     Mapping(u32),
 }
@@ -157,7 +154,6 @@ pub struct InvalidationWork {
 /// physical membership per page. The worklist is sized at admission, not write.
 pub struct SpanIndex {
     slots: Vec<Slot>,
-    #[cfg(any(target_arch = "wasm32", test))]
     code_owner: Option<std::rc::Rc<()>>,
     capacity: usize,
     pinned: usize,
@@ -232,7 +228,6 @@ impl SpanIndex {
         assert!(capacity > 0 && capacity <= (NONE as usize - 1) / (MAX_INSTRUCTION + 2));
         Self {
             slots: Vec::new(),
-            #[cfg(any(target_arch = "wasm32", test))]
             code_owner: None,
             capacity,
             pinned: 0,
@@ -255,7 +250,6 @@ impl SpanIndex {
         }
     }
 
-    #[cfg(any(target_arch = "wasm32", test))]
     pub(crate) fn watches_frame(&self, frame: u32) -> bool {
         self.physical.watches_frame(frame)
     }
@@ -533,7 +527,6 @@ impl SpanIndex {
         self.insert_fragmented(pc, rule, bytes)
     }
     /// Issue the stable subscription-store identity only when a cut needs it.
-    #[cfg(any(target_arch = "wasm32", test))]
     pub(crate) fn code_owner(&mut self) -> CodeIndexOwner {
         CodeIndexOwner(std::rc::Rc::downgrade(self.code_owner.get_or_insert_with(|| std::rc::Rc::new(()))))
     }
@@ -541,7 +534,6 @@ impl SpanIndex {
     /// One generation receipt for a source page. Physical frame writes
     /// revoke it even through an alias; mapping changes revoke it even if
     /// the new mapping contains identical bytes. No per-byte memberships.
-    #[cfg(any(target_arch = "wasm32", test))]
     pub(crate) fn insert_code_page(&mut self, pc: u64, first: ByteSource) -> Option<SpanHandle> {
         // A published cut needs durable authority. Reserve one slot for
         // ordinary placement progress, and never evict to acquire a lease.
@@ -696,7 +688,6 @@ impl SpanIndex {
     fn head(&self, h: Head) -> Id {
         match h {
             Head::Physical(class, _) => self.physical.head(class),
-            #[cfg(any(target_arch = "wasm32", test))]
             Head::CodeFrame(frame) => self.physical.code_head(frame),
             Head::Mapping(m) => self.maps.get(&m).copied().unwrap_or(NONE),
         }
@@ -704,7 +695,6 @@ impl SpanIndex {
     fn set_head(&mut self, h: Head, id: Id) {
         match h {
             Head::Physical(class, _) => self.physical.set_head(class, id),
-            #[cfg(any(target_arch = "wasm32", test))]
             Head::CodeFrame(frame) => self.physical.set_code_head(frame, id),
             Head::Mapping(m) => {
                 if id == NONE {

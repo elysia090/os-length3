@@ -16,7 +16,6 @@ use crate::{
 // x86 lengths are 1..=15; the unused high nibble gives each record its scope.
 pub(crate) const PROFILE: &[u8; 8] = b"S20JQ002";
 const RULE_SCOPE: u8 = 0x40;
-#[cfg(target_arch = "wasm32")]
 pub(crate) const PREPARATION_CONTRACT: u32 = 0x2014_5102;
 pub(crate) const MAX_RULES: usize = crate::support::limits::START_LIMIT;
 pub(crate) const MAX_PLANS: usize = 1024;

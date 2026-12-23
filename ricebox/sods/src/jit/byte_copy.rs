@@ -6,7 +6,6 @@ use crate::{
     arch::x86::decode::{Alu, Instruction, Operand, Width},
 };
 #[derive(Clone, Copy)]
-#[cfg_attr(not(any(target_arch = "wasm32", test)), allow(dead_code))]
 pub(crate) struct ByteCopy {
     pub(crate) source: u8,
     pub(crate) destination: u8,

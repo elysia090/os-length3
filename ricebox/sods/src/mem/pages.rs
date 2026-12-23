@@ -9,7 +9,6 @@ use std::{cell::RefCell, rc::Rc};
 pub(crate) struct Page {
     // Only generated code consumes the address. The span owns the bytes
     // and never moves them. A zero address still defers to the owner.
-    #[cfg(target_arch = "wasm32")]
     data: u32,
     // A byte of observed access classes per 8-byte page-table entry.
     // Allocated only on pages used for translation.
@@ -278,7 +277,6 @@ impl Pages {
             spare.as_mut_ptr().write_bytes(0, BANK);
             frames.set_len(start + BANK);
         }
-        #[cfg(target_arch = "wasm32")]
         for (page, frame) in self.state[bank * BANK..].iter_mut().zip(&frames[start..]) {
             page.data = frame.as_ptr() as u32;
         }
@@ -396,7 +394,6 @@ pub struct WordPages(pub(crate) Rc<RefCell<Paged<dyn PageWalk>>>);
 // backing/watch state. The Rc, page directory and individual pages cannot
 // move during a synchronous call. The page owner alone retains grants
 // and revokes them at the same points that change the underlying rights.
-#[cfg(target_arch = "wasm32")]
 #[repr(C)]
 pub(crate) struct WordView {
     cache: u32,
@@ -406,7 +403,6 @@ pub(crate) struct WordView {
     expected: u64,
 }
 
-#[cfg(target_arch = "wasm32")]
 impl Default for WordView {
     fn default() -> Self {
         // A disabled view still permits an unconditional probe. Empty
@@ -416,7 +412,6 @@ impl Default for WordView {
     }
 }
 
-#[cfg(target_arch = "wasm32")]
 impl WordPages {
     pub(super) fn view(&self, expected: u64) -> WordView {
         let mut space = self.0.borrow_mut();
@@ -431,6 +426,7 @@ impl WordPages {
     }
 }
 
+// Compiled code reads these fields with 32-bit Wasm pointers.
 #[cfg(target_arch = "wasm32")]
 const _: () = {
     use core::mem::{offset_of, size_of};

@@ -88,7 +88,6 @@ fn nearest_add_sub(a: u64, mut b: u64, op: u8, mxcsr: u32) -> Option<(u64, bool)
     Some((bits, y - (sum - x) != 0.0))
 }
 
-#[cfg(target_arch = "wasm32")]
 pub(super) fn scalar_math(a: u64, b: u64, op: u8, mxcsr: u32) -> Option<(u64, bool)> {
     let rc = mxcsr >> 13 & 3;
     let fast = if matches!(op, 0 | 2) {
@@ -99,7 +98,6 @@ pub(super) fn scalar_math(a: u64, b: u64, op: u8, mxcsr: u32) -> Option<(u64, bo
     fast.or_else(|| normal_scalar_math(a, b, op, rc))
 }
 
-#[cfg(target_arch = "wasm32")]
 #[inline(always)]
 pub(super) fn native_nearest_interior(a: u64, b: u64, op: u8) -> Option<u64> {
     if !(1..=2046).contains(&exponent(a)) || !(1..=2046).contains(&exponent(b)) {
@@ -273,7 +271,6 @@ fn serial_fp_prefix(a: u64, b: u64, op: u8, alias: bool, laps: u32, mxcsr: u32)
 /// without halfway ties. For growth, reflect m inside its binade so
 /// the running coordinate decreases by k in both directions. Only the
 /// integer ceiling at the bucket start changes; retirement is identical.
-#[cfg(any(target_arch = "wasm32", test))]
 #[inline(never)]
 fn div_breakpoints(a: u64, b: u64, laps: u32, mxcsr: u32) -> Option<u64> {
     const U: u64 = 1 << 52;
@@ -374,7 +371,6 @@ fn div_breakpoints(a: u64, b: u64, laps: u32, mxcsr: u32) -> Option<u64> {
 
 /// Arithmetic evidence only: never reads or commits CPU, counter, PC or
 /// flags. The same tape cursor owns every retirement and architectural exit.
-#[cfg(target_arch = "wasm32")]
 #[inline(never)]
 pub(super) fn scalar_batch(a: u64, b: u64, op: u8, alias: bool, laps: u32, mxcsr: u32)
     -> Option<(u64, u32, bool)>

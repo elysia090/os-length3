@@ -344,7 +344,6 @@ pub(super) fn emit(latch: &DecLatch<'_>, b: &mut Bytes) -> Option<u32> {
     Some(trips)
 }
 
-#[cfg(any(test, target_arch = "wasm32"))]
 pub(super) fn handoff_floor(latch: &DecLatch<'_>) -> Option<u32> {
     let p = Polynomial::build(latch)?;
     if let Some(limit) = p.byte_budget {

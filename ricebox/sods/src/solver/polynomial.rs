@@ -220,7 +220,6 @@ impl Polynomial {
 
     // The SDK can give one grant to a known interval. Unknown searches
     // never receive a larger window merely because the host asked.
-    #[cfg(any(test, target_arch = "wasm32"))]
     pub(crate) fn next_grant(&self, cpu: &Cpu, limit: u32) -> u32 {
         for lap in &self.laps {
             let binding = lap.model(&self.steps, &cpu.registers);
@@ -236,7 +235,6 @@ impl Polynomial {
 }
 
 impl Model {
-    #[cfg(any(test, target_arch = "wasm32"))]
     fn next_grant(&self, cpu: &Cpu, limit: u32) -> u32 {
         let mut inputs = self.orbit.inputs.borrow_mut();
         let x = self.orbit.pack(&cpu.registers, &mut inputs);

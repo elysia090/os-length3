@@ -16,7 +16,6 @@ pub(crate) fn publish(cut: Authorized<'_>, cpu: &mut Cpu, budget: u32) -> Result
 /// Quote a single interval from the real PC. A partial lap can depend
 /// on incoming flags. Use the same interpreter on a private copy, then
 /// include the suffix in the offer only if it really reached the head.
-#[cfg(any(test, target_arch = "wasm32"))]
 pub(crate) fn next_grant(cut: Authorized<'_>, cpu: &Cpu) -> u32 {
     let plan = cut.plan();
     if cut.position == 0 {

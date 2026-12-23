@@ -7,7 +7,6 @@ use super::{Error, call, export, i32_const, signed, uint};
 pub(crate) const WINDOW: u32 = 4096;
 /// Bump for incompatible decoding, normalized input, compiled-region calls,
 /// observation/plan encoding, or catalog/owner binding semantics.
-#[cfg(target_arch = "wasm32")]
 pub(crate) const CONTRACT: u32 = crate::cache::preparation_records::PREPARATION_CONTRACT;
 
 pub(super) struct Evidence {

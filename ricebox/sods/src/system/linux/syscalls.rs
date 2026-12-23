@@ -800,11 +800,11 @@ fn output_owned(
     Ok(io.write(stream, &bytes))
 }
 
-#[cfg(all(target_arch = "wasm32", feature = "acknowledged-output"))]
+#[cfg(feature = "acknowledged-output")]
 pub(crate) fn byte_write_range(address: u64, count: u64) -> bool {
     address < USER_END && count <= USER_END - address
 }
-#[cfg(all(target_arch = "wasm32", feature = "acknowledged-output"))]
+#[cfg(feature = "acknowledged-output")]
 impl LinuxProcessState {
     pub(crate) fn has_acknowledged_stdout(&self, fd: u64) -> bool {
         self.files.output(fd) == Ok(1)

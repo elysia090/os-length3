@@ -5,17 +5,13 @@ use super::*;
 use crate::jit::region::Operation;
 
 mod dec_jnz;
-#[cfg(any(test, target_arch = "wasm32"))]
 pub(crate) mod handoff_lap;
-#[cfg(any(test, target_arch = "wasm32"))]
 mod handoff_diamond;
 
 pub(super) use dec_jnz::DecLatch;
-#[cfg(any(target_arch = "wasm32", test))]
 pub(crate) use dec_jnz::HandoffCountdown;
 
 /// The schedule of a proved straight lap is independent of profile history.
-#[cfg(target_arch = "wasm32")]
 #[derive(Clone, Copy)]
 pub(crate) struct CountdownDemand {
     pub(crate) counter: u8,
@@ -23,7 +19,6 @@ pub(crate) struct CountdownDemand {
     pub(crate) lap_work: u64,
 }
 
-#[cfg(target_arch = "wasm32")]
 impl CountdownDemand {
     pub(crate) fn work(self, registers: &[u64; 16]) -> u64 {
         // The observed taken branch reaches the actual next counter value.
@@ -147,7 +142,6 @@ impl Plan {
         !matches!(RegisterLoop::select(self), (None, None))
     }
 
-    #[cfg(target_arch = "wasm32")]
     pub(crate) fn countdown_demand(&self) -> Option<CountdownDemand> {
         if self.owner_local() {
             let shape = fp_tape::Shape::recognize(&self.operations)?;

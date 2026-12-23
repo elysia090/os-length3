@@ -2,9 +2,7 @@
 //! invocations do not imply a profitable run. Exit checks use the destinations since each entry.
 use crate::mem::index::IdImage;
 mod exits;
-#[cfg(target_arch = "wasm32")]
 mod reached;
-#[cfg(target_arch = "wasm32")]
 pub(crate) use reached::ReachedLap;
 pub(crate) const COLD_WORK: u64 = 4096;
 const MIN_STREAK: u64 = 128;
@@ -20,9 +18,7 @@ struct Profile {
     last_retired: u64,
     since: u64,
     requested: bool,
-    #[cfg(target_arch = "wasm32")]
     deferred: Option<usize>,
-    #[cfg(target_arch = "wasm32")]
     reconsider: bool,
 }
 
@@ -30,14 +26,10 @@ pub(crate) struct LoopReturn {
     // One chance to bind a short, frequently re-entered loop.
     pub(crate) recurring: bool,
     pub(crate) ordinary: bool,
-    #[cfg(target_arch = "wasm32")]
     pub(crate) first: bool,
-    #[cfg(target_arch = "wasm32")]
     pub(crate) evaluate_reached: bool,
     pub(crate) review: bool,
-    #[cfg(target_arch = "wasm32")]
     entered: bool,
-    #[cfg(target_arch = "wasm32")]
     profile: usize,
 }
 
@@ -47,7 +39,6 @@ pub struct HotLoops {
     profiles: Vec<Profile>,
     active: ActiveLoops,
     cold_work: u64,
-    #[cfg(target_arch = "wasm32")]
     reached: reached::PendingLaps,
 }
 impl HotLoops {
@@ -58,7 +49,6 @@ impl HotLoops {
             profiles: Vec::new(),
             active: ActiveLoops::default(),
             cold_work: COLD_WORK,
-            #[cfg(target_arch = "wasm32")]
             reached: reached::PendingLaps::default(),
         }
     }
@@ -86,7 +76,6 @@ impl HotLoops {
         let offset = pc
             .checked_sub(self.base)
             .and_then(|n| u32::try_from(n).ok())?;
-        #[cfg(target_arch = "wasm32")]
         let mut first = false;
         let id = if let Some(id) = self.index.get(offset) {
             id
@@ -98,7 +87,6 @@ impl HotLoops {
             if !self.index.set(offset, id) {
                 return None;
             }
-            #[cfg(target_arch = "wasm32")]
             { first = true; }
             self.profiles.push(Profile {
                 header: target,
@@ -109,9 +97,7 @@ impl HotLoops {
                 last_retired: retired,
                 since: 0,
                 requested: false,
-                #[cfg(target_arch = "wasm32")]
                 deferred: None,
-                #[cfg(target_arch = "wasm32")]
                 reconsider: false,
             });
             id
@@ -131,19 +117,14 @@ impl HotLoops {
             p.entries = p.entries.saturating_add(1);
             p.last_retired = retired;
             p.streak = 0;
-            #[cfg(target_arch = "wasm32")]
             let evaluate_reached = first || p.reconsider || p.deferred.is_some();
             return Some(LoopReturn {
                 recurring: false,
                 ordinary: false,
-                #[cfg(target_arch = "wasm32")]
                 first,
-                #[cfg(target_arch = "wasm32")]
                 evaluate_reached,
                 review,
-                #[cfg(target_arch = "wasm32")]
                 entered: true,
-                #[cfg(target_arch = "wasm32")]
                 profile: id as usize,
             });
         }
@@ -157,20 +138,15 @@ impl HotLoops {
         if ordinary {
             p.requested = true;
         }
-        #[cfg(target_arch = "wasm32")]
         let evaluate_reached = p.deferred.is_some_and(|slot|
             self.reached.charge_return(slot, work) >= self.cold_work);
         Some(LoopReturn {
             recurring: prior < self.cold_work && p.total >= self.cold_work && !ordinary,
             ordinary,
-            #[cfg(target_arch = "wasm32")]
             first,
-            #[cfg(target_arch = "wasm32")]
             evaluate_reached,
             review,
-            #[cfg(target_arch = "wasm32")]
             entered: false,
-            #[cfg(target_arch = "wasm32")]
             profile: id as usize,
         })
     }

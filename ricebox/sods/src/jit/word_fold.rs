@@ -4,18 +4,15 @@ use crate::{
     arch::x86::decode::{Alu, Instruction, Operand, Register, Width},
 };
 use super::{word_advance, word_countdown, word_load};
-#[cfg(target_arch = "wasm32")]
 use crate::{jit::region::{Exit, ExitKind}, exec::rules::Rule};
 
 #[derive(Clone, Copy)]
-#[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
 pub(crate) enum Step {
     Accumulate,
     Advance { writes_flags: bool },
 }
 
 #[derive(Clone, Copy)]
-#[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
 pub(crate) struct WordFold {
     pub(crate) pointer: u8,
     pub(crate) loaded: u8,
@@ -42,7 +39,6 @@ fn advance(op: &Operation, pointer: u8) -> Option<Step> {
 impl WordFold {
     // Discover one straight operation sequence with optional owner evidence.
     // The same shape proof selects the emitted kernel for every caller.
-    #[cfg(target_arch = "wasm32")]
     fn scan<T>(entry: u64, mut lookup: impl FnMut(u64) -> Option<(Rule, T)>) -> Option<([Operation; 5], [T; 5])> {
         let mut pc = entry;
         let mut index = 0u32;
@@ -64,7 +60,6 @@ impl WordFold {
         Some(([a, b, c, d, e], [va, vb, vc, vd, ve]))
     }
 
-    #[cfg(target_arch = "wasm32")]
     pub(crate) fn at_reached_pc(
         entry: u64, lookup: impl FnMut(u64) -> Option<(Rule, crate::mem::index::SpanHandle)>,
     ) -> Option<crate::jit::region::Plan> {

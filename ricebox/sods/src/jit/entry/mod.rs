@@ -14,9 +14,7 @@ use crate::{
 };
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
-#[cfg(any(test, target_arch = "wasm32"))]
 mod register_span;
-#[cfg(target_arch = "wasm32")]
 use register_span::{Reached, RegisterSpans};
 mod latch;
 mod resident;
@@ -336,7 +334,6 @@ impl Object {
         wasm.0.reserve_exact(self.code.len());
         wasm.0.extend_from_slice(&self.code);
     }
-    #[cfg(target_arch = "wasm32")]
     pub(crate) fn discovery_work(&self) -> [u32; 7] {
         std::array::from_fn(|i| {
             u32::from_le_bytes(self.records[4 * i..4 * i + 4].try_into().unwrap())
@@ -529,7 +526,6 @@ impl Overlap {
 #[derive(Default)]
 pub(crate) struct Binding {
     first: u32,
-    #[cfg(target_arch = "wasm32")]
     spans: Option<RegisterSpans>,
     overlap: Overlap,
     resident: Option<resident::Prefix>,
@@ -570,7 +566,6 @@ impl Binding {
         let metrics = [prefix.starts(), work.fetched as u32, work.decoded as u32, 0, 0, 0];
         Some(Self {
             first: 0,
-            #[cfg(target_arch = "wasm32")]
             spans: None,
             continuation: prefix.is_open().then_some(Continuation::FirstHost),
             resident: Some(prefix),
@@ -624,7 +619,6 @@ impl Binding {
         }
         Some(Self {
             first,
-            #[cfg(target_arch = "wasm32")]
             spans: None,
             resident: None,
             continuation: None,
@@ -800,7 +794,6 @@ impl Binding {
         }
     }
 
-    #[cfg(target_arch = "wasm32")]
     pub(crate) fn next_grant(&self, cpu: &Cpu, memory: &Memory, index: &crate::mem::index::SpanIndex) -> u32 {
         if !self.enabled { return 0; }
         let Some(Reached::Checked(cut)) = self.spans.as_ref().and_then(|p| p.at(cpu.pc)) else { return 0 };
@@ -812,7 +805,6 @@ impl Binding {
     /// refusal or a pending continuation left by an actual host call.
     pub(crate) fn claims(&self, pc: u64) -> bool {
         if !self.enabled { return false; }
-        #[cfg(target_arch = "wasm32")]
         if self.spans.as_ref().is_some_and(|spans| spans.at(pc).is_some()) { return true; }
         self.resident.as_ref().is_some_and(|p| p.contains_boundary(pc))
             || self.entries.binary_search_by_key(&pc, |e| e.0).is_ok()
@@ -824,27 +816,17 @@ impl Binding {
     }
 
     pub(crate) fn has_checked_cut(&self, pc: u64) -> bool {
-        #[cfg(target_arch = "wasm32")]
-        { self.enabled && self.spans.as_ref().is_some_and(|spans| spans.protects(pc)) }
-        #[cfg(not(target_arch = "wasm32"))]
-        { let _ = pc; false }
+        self.enabled && self.spans.as_ref().is_some_and(|spans| spans.protects(pc))
     }
 
     pub(crate) fn protection_revision(&self) -> u64 {
-        #[cfg(target_arch = "wasm32")]
-        { self.spans.as_ref().map_or(0, |s| s.revision) }
-        #[cfg(not(target_arch = "wasm32"))]
-        { 0 }
+        self.spans.as_ref().map_or(0, |s| s.revision)
     }
 
     pub(crate) fn has_protected_starts(&self) -> bool {
-        #[cfg(target_arch = "wasm32")]
-        { self.enabled && self.spans.as_ref().is_some_and(RegisterSpans::has_protected) }
-        #[cfg(not(target_arch = "wasm32"))]
-        { false }
+        self.enabled && self.spans.as_ref().is_some_and(RegisterSpans::has_protected)
     }
 
-    #[cfg(target_arch = "wasm32")]
     pub(crate) fn remember_reached_span(
         binding: &mut Option<Box<Self>>, memory: &Memory, index: &mut crate::mem::index::SpanIndex, pc: u64,
         instruction: Instruction, work: &mut Work, known: Option<(&RuleStore, u32)>, checked: bool, state: &[u64;16],
@@ -865,13 +847,9 @@ impl Binding {
     }
 
     fn apply_prefix(&self, prefix: &resident::Prefix, cpu: &mut Cpu, memory: &Memory, left: u32) -> Option<u32> {
-        #[cfg(target_arch = "wasm32")]
         let directory = self.spans.as_ref().filter(|s| s.has_protected());
         prefix.run_until(cpu, memory, left, |first, last, step| {
-            #[cfg(target_arch = "wasm32")]
-            { directory?.first_protected_on(first, last, step) }
-            #[cfg(not(target_arch = "wasm32"))]
-            { let _ = (first, last, step); None }
+            directory?.first_protected_on(first, last, step)
         })
     }
 
@@ -903,7 +881,6 @@ impl Binding {
         if !self.enabled || memory.is_external() {
             return Ok(None);
         }
-        #[cfg(target_arch = "wasm32")]
         match self.spans.as_ref().and_then(|p| p.at(cpu.pc)) {
             Some(Reached::Refused(reason)) => {
                 if !self.spans.as_ref().unwrap().owns_authority(memory, index) {
@@ -936,7 +913,6 @@ impl Binding {
         {
             return Ok(Some((rest, 0)));
         }
-        #[cfg(target_arch = "wasm32")]
         if let Some(spans) = &self.spans
             && let Some(Reached::Other(span)) = spans.at(cpu.pc)
         {
@@ -965,7 +941,6 @@ impl Binding {
                 return Ok(None);
             }
         }
-        #[cfg(target_arch = "wasm32")]
         {
             type Entry = unsafe extern "C" fn(*mut Frame, u32) -> u32;
             // SAFETY: The trusted image builder installs contiguous typed
@@ -981,17 +956,12 @@ impl Binding {
                 local,
                 edge: 0,
             };
-            let f: Entry = unsafe { std::mem::transmute(self.first + slot) };
+            let f: Entry = unsafe { crate::jit::compiled(self.first + slot) };
             let remaining = unsafe { f(&mut frame, left) };
             self.calls += 1;
             let Some(retired) = left.checked_sub(remaining) else { return Ok(None); };
             self.retired += u64::from(retired);
             Ok(Some((remaining, frame.edge)))
-        }
-        #[cfg(not(target_arch = "wasm32"))]
-        {
-            let _ = (left, id, watch, hot, index);
-            Ok(None)
         }
     }
 }

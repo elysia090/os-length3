@@ -84,7 +84,6 @@ impl<T:Copy,const N:usize> InlineBuf<T,N>{
         self.push(value);
         if at!=old {let live=self.as_mut_slice();live.copy_within(at..old,at+1);live[at]=value;}
     }
-    #[cfg(any(target_arch = "wasm32", test))]
     #[inline] pub fn remove(&mut self,at:usize)->T {
         let value = self[at];
         if self.spilled { self.heap.remove(at); }

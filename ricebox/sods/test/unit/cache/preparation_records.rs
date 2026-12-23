@@ -233,13 +233,13 @@ fn retained_content_uses_the_current_request_and_failed_publication_does_not_ret
     assert!(!e.retain_preparation(request + 1, 19));
     assert!(!e.retain_preparation(request, 0));
     assert!(e.retain_preparation(request, 19));
-    assert!(!e.bind(request + 1, 1));
+    assert!(!e.bind(request + 1, 1, false));
     assert_eq!(e.pending_request(), request);
     // A normal replacement mapping has identical bytes, but the prepared
     // authorization is obsolete. Reject installation, then execute precisely.
     let frame = e.new_frame(&second);
     e.map(4096, frame, READ | EXECUTE).unwrap();
-    assert!(!e.bind(request, 1));
+    assert!(!e.bind(request, 1, false));
     assert_eq!(e.pending_request(), 0);
     assert!(!e.retain_preparation(request, 19));
     assert_eq!(e.run(1, &mut Output), Stop::Budget);

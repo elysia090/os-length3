@@ -9,13 +9,10 @@ mod scalar;
 use scalar::{Endpoint, Flow};
 pub(crate) mod stream;
 mod initial_stack;
-#[cfg(any(target_arch = "wasm32", test))]
 pub(crate) mod checked_cut;
 pub use crate::solver::CutRefusal;
 use initial_stack::InitialStack;
-#[cfg(target_arch = "wasm32")]
 mod handoff;
-#[cfg(target_arch = "wasm32")]
 use handoff::Handoff;
 use crate::{
     mem::index::{RelImage, SpanHandle, SpanIndex},
@@ -188,7 +185,6 @@ pub(crate) struct Window {
 impl Window {
     const PARKED: usize = 7;
 
-    #[cfg(target_arch = "wasm32")]
     pub(crate) fn code_at(&self, pc: u64) -> Option<&Code> {
         if pc & !0xffff_ffff == self.base { self.cached.as_ref().map(|(code, _)| code.as_ref()) } else { None }
     }
@@ -206,7 +202,6 @@ pub struct Engine {
     pub(crate) index: SpanIndex,
     rules: RuleStore,
     pub(crate) entry_code: Option<Box<crate::jit::entry::Binding>>,
-    #[cfg(target_arch = "wasm32")]
     checked_entry_activated: bool,
     pub cpu: Cpu,
     pub work: Work,
@@ -218,7 +213,6 @@ pub struct Engine {
     pub(crate) hot: HotLoops,
     terminal: Option<Stop>,
     code: Box<Code>,
-    #[cfg(target_arch = "wasm32")]
     handoff_lap: Option<Handoff>,
     compile_entries: bool,
     shared_fallthrough: bool,
@@ -241,7 +235,7 @@ pub struct Engine {
     pub(crate) environment: Environment,
     pub(crate) call_pending: bool,
     pub(crate) call_sequence: u64,
-    #[cfg(all(target_arch = "wasm32", feature = "acknowledged-output"))]
+    #[cfg(feature = "acknowledged-output")]
     pub(crate) acknowledged: Option<acknowledged::Output>,
 }
 impl Engine {
@@ -259,8 +253,7 @@ impl Engine {
     // All windows and page leases share it. Eviction revokes the handle.
     pub(crate) const SPAN_CAPACITY: usize = crate::support::limits::START_LIMIT;
 
-    // Keep the host API for native users. Wasm enters from its ABI.
-    #[cfg(not(target_arch = "wasm32"))]
+    /// Spends up to `budget` work units and reports why the run stopped.
     pub fn run(&mut self, budget: u32, io: &mut impl Io) -> Stop {
         self.enter_guest(budget, io).err().unwrap_or(Stop::Budget)
     }
@@ -274,7 +267,6 @@ impl Engine {
         if let Some(stop) = &self.terminal {
             return Err(stop.clone());
         }
-        #[cfg(target_arch = "wasm32")]
         if budget != 0 && self.handoff_lap.is_some()
             && !self.entry_code.as_ref().is_some_and(|e| e.has_checked_cut(self.cpu.pc))
             && let Some(stop) = self.resume_handoff()
@@ -302,7 +294,6 @@ impl Engine {
                     }
                 }
             }
-            #[cfg(target_arch = "wasm32")]
             let previous_starts = self.work.unique_starts;
             let pc = self.cpu.pc;
             let checked = self.entry_code.as_ref().is_some_and(|e| e.has_checked_cut(pc));
@@ -342,7 +333,6 @@ impl Engine {
                         && !self.code.has_preparations();
                     // Review completed observations only on a live grant. A cut at
                     // precisely zero remaining work must not discard or starve them.
-                    #[cfg(target_arch = "wasm32")]
                     if group
                         && let Some(plan) = self.code.close_returns(&mut self.window.graph, &self.index, &self.memory, &self.recent)
                     {
@@ -371,7 +361,6 @@ impl Engine {
                             self.window.graph.compiled_exit(execution.last_pc, self.cpu.pc);
                         }
                         restore = self.account_compiled(&execution, left, linked)?;
-                        #[cfg(target_arch = "wasm32")]
                         if let Some((cc, lap)) = execution.review {
                             if let Some(stop) = self.review_return(execution.last_pc, self.cpu.pc, cc, lap) {
                                 return Err(stop);
@@ -380,7 +369,6 @@ impl Engine {
                         }
                         if restore {
                             handoff = Some(self.cpu.pc);
-                            #[cfg(target_arch = "wasm32")]
                             if let Some((entry, generation)) = execution.closing_handoff {
                                 if *left == 0 {
                                     self.retain_handoff(entry, generation, execution.last_pc);
@@ -406,7 +394,7 @@ impl Engine {
                     }
                 }
                 if restore && !resident_once
-                    && (self.code.has_preparations() || cfg!(not(target_arch = "wasm32")) && self.code.has_entries())
+                    && self.code.has_preparations()
                     && self.restore_observed(self.cpu.pc)
                 {
                     self.entry_proof = match self.entry_proof {
@@ -456,7 +444,6 @@ impl Engine {
                 {
                     self.window.graph.observe_exit(node)
                 } else { (false, false) };
-                #[cfg(target_arch = "wasm32")]
                 if (fresh || _retry) && !resident_once && restore && self.bind_image(pc) {
                     continue;
                 }
@@ -476,7 +463,6 @@ impl Engine {
                     }
                 }
                 self.resident_once = None;
-                #[cfg(target_arch = "wasm32")]
                 if self.can_prepare_reached(previous_starts) {
                     if let Some(stop) = self.prepare_reached_word_fold(rule.instruction) {
                         return Err(stop);
@@ -827,7 +813,6 @@ impl Engine {
             memory,
             rules: RuleStore::default(),
             entry_code: None,
-            #[cfg(target_arch = "wasm32")]
             checked_entry_activated: false,
             cpu: Cpu::default(),
             work: Work::default(),
@@ -838,7 +823,6 @@ impl Engine {
             hot: HotLoops::new(base, length),
             terminal: None,
             code: Box::new(Code::new(base, length)),
-            #[cfg(target_arch = "wasm32")]
             handoff_lap: None,
             compile_entries: false,
             shared_fallthrough: false,
@@ -858,7 +842,7 @@ impl Engine {
             environment: Environment::Local,
             call_pending: false,
             call_sequence: 0,
-            #[cfg(all(target_arch = "wasm32", feature = "acknowledged-output"))]
+            #[cfg(feature = "acknowledged-output")]
             acknowledged: None,
         }
     }
@@ -897,7 +881,6 @@ impl Engine {
             ..Cpu::default()
         };
         self.cpu.registers[4] = stack.pointer;
-        #[cfg(target_arch = "wasm32")]
         if matches!(self.handoff_lap, Some(Handoff::Completed { .. })) {
             self.handoff_lap = None;
         }
@@ -986,7 +969,6 @@ impl Engine {
     pub fn invalidation_work(&self) -> crate::mem::index::InvalidationWork {
         self.index.work()
     }
-    #[cfg(target_arch = "wasm32")]
     pub(crate) fn accepts_portable_entry(&self) -> bool {
         self.static_process && !self.code.uses_resident_entries()
             && self.entry_code.is_none() && self.work.units == 0
@@ -1034,7 +1016,6 @@ impl Engine {
             }
         }
     }
-    #[cfg(target_arch = "wasm32")]
     pub(crate) fn compile_program_entries(&mut self) -> bool {
         if !self.compile_entries() {
             return false;
@@ -1049,12 +1030,10 @@ impl Engine {
         self.compile_entries = true;
         true
     }
-    #[cfg_attr(not(any(target_arch = "wasm32", test)), allow(dead_code))]
     pub(crate) fn static_process(&mut self) {
         self.static_process = true;
     }
     /// Allow closed loops in the direct launch profile.
-    #[cfg(target_arch = "wasm32")]
     pub(crate) fn enable_direct_loops(&mut self, resident_entries: bool) {
         self.code.enable_direct_loops(resident_entries);
     }
@@ -1135,7 +1114,6 @@ impl Engine {
         self.index.invalidate(handle);
     }
 
-    #[cfg(target_arch = "wasm32")]
     fn bind_image(&mut self, pc: u64) -> bool {
         let Environment::Guest(board) = &self.environment else { return false };
         let Some(plan) = self.code.image_plan(pc, board, &self.rules, &mut self.index,
@@ -1166,7 +1144,6 @@ impl Engine {
             } else {
                 at += u32::from(length);
             }
-            #[cfg(target_arch = "wasm32")]
             if self.rules.image_entries.get(at).is_some() { break; }
             let id = if let Some(id) = self.rules.image.get(at) {
                 id
@@ -1206,7 +1183,6 @@ impl Engine {
 
     /// Only a hosted static launch can service a first-block compile.
     /// Bare synchronous roots and externally owned processes never opt in.
-    #[cfg(target_arch = "wasm32")]
     pub(crate) fn select_root(&mut self) {
         if self.static_process && self.environment.local() && !self.memory.is_external()
             && !self.acknowledged_enabled()
@@ -1558,19 +1534,16 @@ impl Engine {
             }
         }
     }
-    #[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
     pub(crate) fn observe_learning(&mut self, consume: bool) -> bool {
         if self.memory.is_external() || self.work.units != 0 {
             return false;
         }
         self.catalog.enable(consume)
     }
-    #[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
     pub(crate) fn retain_private_recipes(&mut self) -> bool {
         self.static_process && self.environment.local() && !self.memory.is_external()
             && self.work.units == 0 && self.catalog.enable_recipe_retention()
     }
-    #[cfg(target_arch = "wasm32")]
     pub(crate) fn enable_templates(&mut self) -> bool {
         if self.work.units != 0 || !self.catalog.is_enabled() || self.code.templates_enabled {
             return false;
@@ -1580,7 +1553,6 @@ impl Engine {
     }
     /// Import only the private preparation channel of this owned Image. Rule
     /// records confer content knowledge, not placement or executable authority.
-    #[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
     pub(crate) fn import_learning(&mut self, artifact: u32, bytes: &[u8]) -> bool {
         if self.memory.is_external() || self.work.units != 0 {
             return false;
@@ -1601,7 +1573,6 @@ impl Engine {
         }
         accepted
     }
-    #[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
     pub(crate) fn import_bundle(&mut self, bytes: &[u8]) -> bool {
         if self.memory.is_external() || self.work.units != 0 {
             return false;
@@ -1622,7 +1593,6 @@ impl Engine {
         }
         accepted
     }
-    #[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
     pub(crate) fn export_plan(&self) -> Vec<u8> {
         if let Some(shape) = self.code.pending_shape() {
             return shape.receipt();
@@ -1632,11 +1602,9 @@ impl Engine {
             .map(|record| crate::cache::preparation_records::plan_bytes(&record))
             .unwrap_or_default()
     }
-    #[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
     pub(crate) fn pending_artifact(&self) -> u32 {
         self.code.pending_artifact()
     }
-    #[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
     pub(crate) fn learning_rejected(&self) -> u64 {
         self.learning_rejected
     }
@@ -1745,7 +1713,6 @@ impl Engine {
         }
         true
     }
-    #[cfg(target_arch = "wasm32")]
     pub(crate) fn enable_entry(&mut self) -> bool {
         let enabled = self.static_process && !self.call_pending && self.work.units == 0
             && self.environment.local() && !self.acknowledged_enabled()
@@ -1765,7 +1732,6 @@ impl Engine {
         }
     }
     /// A scheduler hint never changes an explicit caller grant.
-    #[cfg(target_arch = "wasm32")]
     pub(crate) fn next_grant(&self) -> u32 {
         if !self.checked_cut_mode() || self.call_pending || self.terminal.is_some() { return 0; }
         self.entry_code.as_ref().map_or(0, |e| e.next_grant(&self.cpu, &self.memory, &self.index))
@@ -1777,7 +1743,6 @@ impl Engine {
             && !self.acknowledged_enabled() && self.entry_proof != EntryProofState::Bound
     }
 
-    #[cfg(target_arch = "wasm32")]
     #[inline]
     fn can_prepare_reached(&mut self, previous_starts: u64) -> bool {
         previous_starts != self.work.unique_starts && self.checked_cut_mode()
@@ -1785,7 +1750,6 @@ impl Engine {
             && !self.code.ready(self.cpu.pc, &self.index, &self.memory)
     }
 
-    #[cfg(target_arch = "wasm32")]
     fn admit_reached_span(&mut self, instruction: Instruction, node: NodeId)
         -> Result<bool, CutRefusal>
     {
@@ -1797,7 +1761,6 @@ impl Engine {
         )
     }
 
-    #[cfg(target_arch = "wasm32")]
     fn prepare_reached_word_fold(&mut self, instruction: Instruction) -> Option<Stop> {
         use crate::arch::x86::decode::{Address, Operand, Width};
         if !matches!(instruction, Instruction::Mov(Width::Qword, Operand::Register(_), Operand::Memory(Address {
@@ -1869,14 +1832,12 @@ impl Engine {
     ) -> Option<Stop> {
         // An arm in a different page may be the last missing
         // execute grant. Retry once when this edge first returns.
-        #[cfg(target_arch = "wasm32")]
         if returned.first && target < pc && pc >> 12 != target >> 12 && self.bind_image(target) {
             return None;
         }
         if returned.review && target < pc && matches!(cc, Some(2..=7)) {
             self.stream = Some((target, pc));
         }
-        #[cfg(target_arch = "wasm32")]
         if returned.evaluate_reached && target < pc && self.code.allows_direct_loops()
             && self.prepare_observed_loop(target, pc, cc == Some(5), &returned)
         {
@@ -2031,7 +1992,6 @@ impl Engine {
         Ok(false)
     }
 
-    #[cfg(target_arch = "wasm32")]
     #[cold]
     #[inline(never)]
     fn prepare_observed_loop(
@@ -2102,7 +2062,6 @@ impl Engine {
     // check after the host returns the compiled module.
     fn offer_observed(&mut self, plan: crate::jit::region::Plan) -> bool {
         let entry = plan.entry;
-        #[cfg(target_arch = "wasm32")]
         let plan = match self.code.reuse_observed(plan, &self.index, &self.memory) {
             Ok((ticket, slot, cursor)) => {
                 self.bind(ticket, slot, cursor);
@@ -2130,12 +2089,9 @@ impl Engine {
         if !bridge && self.code.ready(entry, &self.index, &self.memory) {
             return false;
         }
-        #[cfg(target_arch = "wasm32")]
         let allow_local = !bridge && self.static_process && self.linked.is_some()
             && self.environment.local() && !self.acknowledged_enabled()
             && self.memory.local_read_scope();
-        #[cfg(not(target_arch = "wasm32"))]
-        let allow_local = false;
         let code = &mut self.code;
         if let Some(end) = backedge
             && let Some(plan) = self.window.graph.observed_register_lap(
@@ -2169,7 +2125,6 @@ impl Engine {
     /// then comes from one real resident operation, not repeated preparation at
     /// the same PC. A zero budget preserves this one-operation choice.
     pub fn decline_preparation(&mut self, request: u64) -> bool {
-        #[cfg(target_arch = "wasm32")]
         if let Some(declined) = self.decline_handoff(request) {
             return declined;
         }
@@ -2186,7 +2141,6 @@ impl Engine {
     pub fn pending_request(&self) -> u64 {
         self.code.request()
     }
-    #[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
     pub(crate) fn retain_preparation(&mut self, request: u64, artifact: u32) -> bool {
         if request == 0 || self.code.request() != request || artifact == 0 {
             return false;
@@ -2206,9 +2160,8 @@ impl Engine {
         &mut self,
         request: u64,
         slot: u32,
-        #[cfg(target_arch = "wasm32")] cursor: bool,
+        cursor: bool,
     ) -> bool {
-        #[cfg(target_arch = "wasm32")]
         if !self.validate_handoff_reply(request) {
             return false;
         }
@@ -2217,7 +2170,6 @@ impl Engine {
             .code
             .pending_shape()
             .map(|_| self.code.pending_artifact());
-        #[cfg(target_arch = "wasm32")]
         let trace = self.code.pending_trace();
         let was_cold = self.cold_pending;
         self.cold_pending = false;
@@ -2227,7 +2179,6 @@ impl Engine {
             slot,
             &mut self.index,
             &self.memory,
-            #[cfg(target_arch = "wasm32")]
             cursor,
         ) {
             if current {
@@ -2248,7 +2199,6 @@ impl Engine {
                 m[4] += 1;
             }
         }
-        #[cfg(target_arch = "wasm32")]
         if trace {
             for window in &self.recent {
                 if let Some((code, _)) = &window.cached { code.unlink(entry.unwrap()); }
@@ -2256,7 +2206,6 @@ impl Engine {
             return true;
         }
         if let Some((plan, heads)) = entry.and_then(|pc| self.code.bound_plan(pc)) {
-            #[cfg(target_arch = "wasm32")]
             if let Environment::Guest(board) = &self.environment
                 && let Some(&head) = plan.dependencies.first()
                 && let Some(at) = board.image_start(plan.entry, head, &self.index)
@@ -2299,10 +2248,10 @@ impl Engine {
 }
 
 // Optional checkpointing is compiled out of the standard synchronous artifact.
-#[cfg(all(target_arch = "wasm32", feature = "acknowledged-output"))]
+#[cfg(feature = "acknowledged-output")]
 pub(crate) mod acknowledged;
 
-#[cfg(not(all(target_arch = "wasm32", feature = "acknowledged-output")))]
+#[cfg(not(feature = "acknowledged-output"))]
 impl Engine {
     #[inline(always)]
     fn acknowledged_enabled(&self) -> bool {
@@ -2377,8 +2326,7 @@ mod paid_accounting_tests {
             let reported = crate::exec::blocks::Executed {
                 paid: retired, retired, assisted: 0, last_pc: 0x1000, fault: Some(Stop::Fault(fault)),
                 stack_transfer: false, outside_direct: false, missing: false,
-                #[cfg(target_arch = "wasm32")]
-                closing_handoff: None,
+                closing_handoff: None, review: None,
             };
             assert_eq!(engine.account_compiled(&reported, &mut left, false), Err(Stop::Fault(fault)));
             assert_eq!(left, grant - retired);

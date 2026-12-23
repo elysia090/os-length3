@@ -3,13 +3,11 @@
 //! effects and failed read guards still leave before the next instruction.
 //! Both paths return the exact completed prefix for every finite budget.
 pub mod region;
-#[cfg(any(target_arch = "wasm32", test))]
 pub(crate) mod witness;
 pub(crate) mod byte_copy;
 pub(crate) mod word_fold;
 pub(crate) mod word_copy;
 pub(crate) mod fp_tape;
-#[cfg_attr(not(target_arch="wasm32"), allow(dead_code))]
 pub(crate) mod entry;
 mod bits;
 mod deferred;
@@ -20,11 +18,17 @@ mod xmm_bitlap;
 pub(crate) mod xmm_loop;
 mod register_block;
 pub(crate) use register_block::unfinished_register_chain;
-#[cfg(target_arch = "wasm32")]
+
+/// The compiled function at Wasm table index `index`, as `F`. Only the Wasm
+/// build installs compiled modules, so elsewhere no index ever reaches here.
+pub(crate) unsafe fn compiled<F: Copy>(index: u32) -> F {
+    #[cfg(target_arch = "wasm32")]
+    return unsafe { core::mem::transmute_copy(&(index as usize)) };
+    #[cfg(not(target_arch = "wasm32"))]
+    unreachable!("compiled function {index} outside WebAssembly")
+}
 pub(crate) use register_block::CountdownDemand;
-#[cfg(any(test, target_arch = "wasm32"))]
 pub(crate) use register_block::handoff_lap::join as join_handoff_lap;
-#[cfg(target_arch = "wasm32")]
 pub(crate) use register_block::HandoffCountdown;
 mod scoped_read;
 pub(crate) mod template;
@@ -1586,7 +1590,6 @@ fn emit_value(b: &mut Bytes, o: &crate::jit::region::Operation, entry: u64, live
 /// Exactly one span operation is authorized by a bound plan. Its shape
 /// selects the meaning of the existing stack import, never a guest operand.
 #[derive(Clone, Copy)]
-#[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
 pub(crate) enum SpanKernel {
     ByteCopy(byte_copy::ByteCopy),
     WordFold(word_fold::WordFold),

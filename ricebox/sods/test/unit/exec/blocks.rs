@@ -91,12 +91,12 @@ fn one_shot_publication_is_bound_to_the_captured_authorization() {
     assert!(!code.has_entries());
     assert!(code.prepare(plan.clone()));
     let token = code.request();
-    assert!(!code.bind(token + 1, 1, &mut index, &Memory::default()));
+    assert!(!code.bind(token + 1, 1, &mut index, &Memory::default(), false));
     assert_eq!(code.request(), token);
     assert!(!code.has_entries());
-    assert!(code.bind(token, 1, &mut index, &Memory::default()));
+    assert!(code.bind(token, 1, &mut index, &Memory::default(), false));
     assert!(code.has_entries());
-    assert!(!code.bind(token, 1, &mut index, &Memory::default()));
+    assert!(!code.bind(token, 1, &mut index, &Memory::default(), false));
 
     // Cycling unrelated placements cannot force a scan of this plan.
     for pc in 1..=1024 {
@@ -110,7 +110,7 @@ fn one_shot_publication_is_bound_to_the_captured_authorization() {
 
     // Replacing the same active entry cannot double-count it.
     assert!(code.prepare(plan.clone()));
-    assert!(code.bind(code.request(), 2, &mut index, &Memory::default()));
+    assert!(code.bind(code.request(), 2, &mut index, &Memory::default(), false));
     assert_eq!(code.live_entries, 1);
     assert_eq!(code.released(), Some(1));
     assert!(!code.take_revocation(0));
@@ -118,7 +118,7 @@ fn one_shot_publication_is_bound_to_the_captured_authorization() {
     assert!(code.prepare(plan));
     let token = code.request();
     index.invalidate(guard);
-    assert!(!code.bind(token, 1, &mut index, &Memory::default()));
+    assert!(!code.bind(token, 1, &mut index, &Memory::default(), false));
     assert_eq!(code.request(), 0);
     assert!(!code.ready(0, &index, &Memory::default()));
     assert!(!code.has_entries());
@@ -167,10 +167,10 @@ fn closed_handoff_ticket_preserves_source_authority_until_install() {
         handoffs: 1,
     };
     assert!(code.reuse(first.clone(), 1));
-    assert!(code.bind(code.request(), 1, &mut index, &memory));
+    assert!(code.bind(code.request(), 1, &mut index, &memory, false));
     assert!(!code.prepare_joined_lap(0x20, None, &index, &memory, None, None));
     assert!(code.reuse(second.clone(), 2));
-    assert!(code.bind(code.request(), 2, &mut index, &memory));
+    assert!(code.bind(code.request(), 2, &mut index, &memory, false));
 
     let source = code.root(0x30).unwrap();
     let edge = code.completed_return(source, code.entries[source as usize].generation, 0x32, 0x20).unwrap();
@@ -181,7 +181,7 @@ fn closed_handoff_ticket_preserves_source_authority_until_install() {
     assert!(code.revalidate_return(edge, &index, &memory));
     // A newly bound target at the same PC is not the captured continuation.
     assert!(code.reuse(first.clone(), 1));
-    assert!(code.bind(code.request(), 5, &mut index, &memory));
+    assert!(code.bind(code.request(), 5, &mut index, &memory, false));
     assert!(!code.revalidate_return(edge, &index, &memory));
     let edge = code.completed_return(source, edge.generation, 0x32, 0x20).unwrap();
     assert!(code.revalidate_return(edge, &index, &memory));
@@ -193,10 +193,10 @@ fn closed_handoff_ticket_preserves_source_authority_until_install() {
     let id = code.root(0x30).unwrap() as usize;
     code.entries[id].generation += 1;
     assert!(!code.revalidate_return(edge, &index, &memory));
-    assert!(!code.bind(code.request(), 3, &mut index, &memory));
+    assert!(!code.bind(code.request(), 3, &mut index, &memory, false));
     assert_eq!(code.plan(0x20).unwrap().operations.len(), 2);
     assert!(code.prepare_joined_lap(0x20, None, &index, &memory, None, None));
-    assert!(code.bind(code.request(), 4, &mut index, &memory));
+    assert!(code.bind(code.request(), 4, &mut index, &memory, false));
     assert_eq!(code.plan(0x20).unwrap().operations.len(), 4);
     assert_eq!(code.plan(0x30).unwrap().operations.len(), 2);
     let edge = code.completed_return(source, code.entries[id].generation, 0x32, 0x20).unwrap();
@@ -242,7 +242,7 @@ fn parked_entries_revalidate_on_return_and_release_once_on_eviction() {
                 pc: 0, rule: Rule::new(Instruction::Nop, 1), taken: exit, fallthrough: exit,
             }],
         }));
-        assert!(code.bind(code.request(), slot, index, &memory));
+        assert!(code.bind(code.request(), slot, index, &memory, false));
         guard
     };
     let guard = install(&mut code, &mut index, 7);
@@ -309,7 +309,7 @@ fn publication_and_renewal_probe_each_uniform_page_once_and_preserve_device_orde
         }
         let mut code = Code::new(0, 4096);
         assert!(code.prepare(plan.clone()));
-        assert!(code.bind(code.request(), 1, &mut index, &memory));
+        assert!(code.bind(code.request(), 1, &mut index, &memory, false));
         let expected: Vec<_> = if uniform { vec![0] } else { (0..256).collect() };
         assert_eq!(state.probes.take(), expected);
         assert!(code.ready(0, &index, &memory));
@@ -325,7 +325,7 @@ fn publication_and_renewal_probe_each_uniform_page_once_and_preserve_device_orde
         state.epoch.set(2);
         let last = if uniform { 0 } else { 73 };
         state.refused.set(Some(last));
-        assert!(!code.bind(code.request(), 2, &mut index, &memory));
+        assert!(!code.bind(code.request(), 2, &mut index, &memory, false));
         assert_eq!(state.probes.take(), (0..=last).collect::<Vec<_>>());
         assert!(!code.ready(0, &index, &memory));
         assert_eq!(state.probes.take(), (0..=last).collect::<Vec<_>>());
@@ -364,7 +364,7 @@ fn many_incoming_branches_share_one_bound_suffix_and_one_revocation() {
         let last = *deps.last().unwrap();
         let plan = Plan { entry: 0, operations: ops, dependencies: deps, handoffs: 0 };
         assert!(code.prepare_observed(plan, &index, &memory));
-        assert!(code.bind(code.request(), 7, &mut index, &memory));
+        assert!(code.bind(code.request(), 7, &mut index, &memory, false));
         for i in (0..=count).rev() {
             let pc = u64::from(i * 6);
             // Each block contains exactly one instruction in layout
@@ -419,7 +419,7 @@ fn a_reused_selector_cannot_enter_a_different_block_after_rebinding() {
             handoffs: 0,
         };
         assert!(code.prepare_observed(plan, &index, &memory));
-        assert!(code.bind(code.request(), function, &mut index, &memory));
+        assert!(code.bind(code.request(), function, &mut index, &memory, false));
         let start = (1 << 16) | 1; // displacement one, selector one
         assert_eq!(code.target(u64::from(target)), Some((0, start)));
         assert_eq!(code.resolve(u64::from(target)), Some((0, start)));

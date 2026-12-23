@@ -211,12 +211,10 @@ impl PhysicalIndex {
         self.classes[id].coverage = first;
         id
     }
-    #[cfg(any(target_arch = "wasm32", test))]
     pub(super) fn code_head(&self, key: u32) -> Id {
         self.frames.get(key).map_or(NONE, |frame| frame.code_head)
     }
 
-    #[cfg(any(target_arch = "wasm32", test))]
     pub(super) fn set_code_head(&mut self, key: u32, head: Id) {
         if head != NONE {
             self.frames.intern(key).code_head = head;

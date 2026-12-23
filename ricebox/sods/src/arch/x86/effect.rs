@@ -78,7 +78,6 @@ impl RegisterEffect {
 
     /// All operands, including destinations. A missing read here would
     /// allow a projected or independent register to escape its domain.
-    #[cfg(any(target_arch = "wasm32", test))]
     pub(crate) fn registers(self) -> u16 {
         let bit = |r: Register| 1u16 << r.index;
         let from = |v| if let RegisterValue::Register(r) = v { bit(r) } else { 0 };
@@ -91,7 +90,6 @@ impl RegisterEffect {
         }
     }
 
-    #[cfg(any(target_arch = "wasm32", test))]
     pub(crate) fn written_arithmetic_flags(self) -> u64 {
         match self {
             Self::Carry(_) => CF,
@@ -101,7 +99,6 @@ impl RegisterEffect {
         }
     }
 
-    #[cfg(any(target_arch = "wasm32", test))]
     pub(crate) fn repeatable(self) -> bool {
         matches!(self, Self::Arithmetic(..) | Self::Move(..) | Self::Nop | Self::Carry(_))
     }

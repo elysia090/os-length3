@@ -89,7 +89,6 @@ impl Binding {
 // The helper stages only input operands. The emitted body commits the result,
 // flags and control transfer. A denied read leaves the precise resident path
 // in charge at the current PC, exactly as the ordinary region read guard.
-#[cfg(target_arch = "wasm32")]
 pub(super) fn stage(frame: &mut CallFrame<'_>, index: u64, expected: u64) -> Option<()> {
     use crate::arch::x86::decode::{Instruction as I, Operand};
     let op = frame.version.plan.operations.get(usize::try_from(index).ok()?)?;

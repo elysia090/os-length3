@@ -158,7 +158,6 @@ impl PageTable {
         (self.explicit(&page).expect("covered page").id, page + 1)
     }
 
-    #[cfg(target_arch = "wasm32")]
     pub(super) fn original_read_extent(&self, address: u64, limit: usize) -> Option<(usize, usize, usize)> {
         let (m, end) = self.run(address >> 12, super::READ)?;
         if m.permissions & super::READ == 0 { return None; }

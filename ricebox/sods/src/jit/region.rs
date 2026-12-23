@@ -861,7 +861,6 @@ impl Graph {
     /// Borrow one already admitted slice. Only the owner can renew a
     /// placement, observe a loop, or publish a new start. Leave it the
     /// image binding reviews and stream candidates.
-    #[cfg(target_arch = "wasm32")]
     pub(crate) fn prepared(
         &mut self, pc: u64, index: &SpanIndex, memory: &crate::mem::Memory,
         board: &crate::system::pc::Board, left: u32,
@@ -1136,7 +1135,6 @@ impl Graph {
         })
     }
 
-    #[cfg(target_arch = "wasm32")]
     pub(crate) fn observed_word_copy(
         &mut self,
         entry: u64,

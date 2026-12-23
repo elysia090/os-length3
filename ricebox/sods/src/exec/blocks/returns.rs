@@ -1,9 +1,7 @@
 //! Periodically feed actual transfers back to the same observed graph.
 //! Samples persist across grants. No sample is ever replayed or executed.
-#[cfg(target_arch = "wasm32")]
 use super::{Code, Memory, SpanIndex};
 use crate::jit::region::Plan;
-#[cfg(target_arch = "wasm32")]
 use crate::jit::region::Graph;
 use crate::jit::region::{OBSERVED_LIMIT, Target, Exit, ExitKind};
 use crate::arch::x86::decode::Instruction;
@@ -14,7 +12,6 @@ type Edge = (u64, u64);
 const WINDOW: usize = 64;
 // Pay for a bounded collection of graph walks from completed work.
 const PERIOD: u32 = (crate::exec::profile::COLD_WORK as u32) * OBSERVED_LIMIT as u32;
-#[cfg(target_arch = "wasm32")]
 pub(super) const SAMPLE: u64 = 1;
 
 pub(super) struct History {
@@ -146,7 +143,6 @@ fn period(edges: &[Edge]) -> Option<usize> {
     None
 }
 
-#[cfg(target_arch = "wasm32")]
 impl Code {
     #[inline]
     pub(crate) fn close_returns(&mut self, graph: &mut Graph, index: &SpanIndex, memory: &Memory,

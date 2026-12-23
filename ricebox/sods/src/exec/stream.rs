@@ -9,7 +9,6 @@ use crate::{
 };
 use Operand::{Immediate, Memory, Register as Reg};
 
-#[cfg(any(test, target_arch = "wasm32"))]
 mod scan;
 const CAPACITY: usize = 12;
 
@@ -489,14 +488,11 @@ pub(crate) struct SpanCopy {
 
 /// Most bindings never reach a summary. Allocate only the pointer
 /// table on first use, then construct each reached latch once.
-#[cfg(target_arch = "wasm32")]
 #[derive(Default)]
 pub(crate) struct Index(std::cell::OnceCell<Box<[Slot]>>);
 
-#[cfg(target_arch = "wasm32")]
 type Slot = std::cell::OnceCell<Option<Box<Lap>>>;
 
-#[cfg(target_arch = "wasm32")]
 impl Index {
     pub(crate) fn get(&self, plan: &crate::jit::region::Plan, tail: usize) -> Option<&Lap> {
         let slots = self.0.get_or_init(|| (0..plan.operations.len()).map(|_| Slot::new()).collect());
@@ -507,9 +503,7 @@ impl Index {
 /// Freeze the shape, never a prior result or a memory permission.
 pub(crate) enum Lap {
     Words(Repeat),
-    #[cfg(any(test, target_arch = "wasm32"))]
     Scan(scan::Scan),
-    #[cfg(any(test, target_arch = "wasm32"))]
     Registers(crate::solver::polynomial::Polynomial),
 }
 
@@ -520,11 +514,9 @@ impl Lap {
         if let Some(words) = Repeat::at(plan, tail) {
             return Some(Self::Words(words));
         }
-        #[cfg(any(test, target_arch = "wasm32"))]
         if let Some(tape) = crate::solver::polynomial::Polynomial::from_return(plan, tail) {
             return Some(Self::Registers(tape));
         }
-        #[cfg(any(test, target_arch = "wasm32"))]
         if let Some(scan) = scan::Scan::at(plan, tail) {
             return Some(Self::Scan(scan));
         }
@@ -540,11 +532,9 @@ impl Lap {
                     output: words.output_mask, register_only: false,
                 })
             }
-            #[cfg(any(test, target_arch = "wasm32"))]
             Self::Scan(scan) => paged.then_some(Offer {
                 span: None, distance: Bound::Scan(scan.cost()), input: u16::MAX, output: u16::MAX, register_only: true,
             }),
-            #[cfg(any(test, target_arch = "wasm32"))]
             Self::Registers(tape) => {
                 let mask = tape.operands();
                 Some(Offer { span: None, distance: Bound::Scan(tape.length), input: mask, output: mask, register_only: true })
@@ -554,7 +544,6 @@ impl Lap {
 
     /// Return the debit and both endpoints of the last paid instruction.
     /// A refusal leaves all live operands available to the same edge.
-    #[cfg(any(test, target_arch = "wasm32"))]
     pub(crate) fn apply(
         &self, plan: &crate::jit::region::Plan, tail: usize, cpu: &mut Cpu,
         memory: &mut super::Memory, left: u32, previous: u64,
@@ -689,7 +678,6 @@ impl Repeat {
     // Called only after the branch was taken. Reconstruct its flags
     // from the same final operands if the next grant is shorter than
     // one lap. A refused prefix cannot change registers or memory.
-    #[cfg(any(test, target_arch = "wasm32"))]
     pub(crate) fn run(
         &self, cpu: &mut Cpu, memory: &mut super::Memory, left: u32, previous: u64,
     ) -> Option<(u32, usize)> {

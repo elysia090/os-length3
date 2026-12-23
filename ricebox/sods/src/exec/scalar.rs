@@ -116,7 +116,6 @@ impl Engine {
 impl Step {
     /// One already fetched instruction. A boundary is not attempted.
     /// The second result selects the alternate edge of a conditional.
-    #[cfg(target_arch = "wasm32")]
     pub(crate) fn apply_prepared(&self, core: &mut crate::exec::interp::Core, next: u64)
         -> Option<Result<(u64, bool), Stop>>
     {

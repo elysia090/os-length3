@@ -1,24 +1,15 @@
 //! Owner-local executable versions. An entry slot is a symbolic guest address,
 //! not a naked function pointer. Publication consumes one request identity and
 //! revalidates its captured dependencies. Editable CFG views are not guards.
-#[cfg(any(target_arch = "wasm32", test))]
 mod byte_copy;
-#[cfg(target_arch = "wasm32")]
 mod word_fold;
-#[cfg(any(target_arch = "wasm32", test))]
 mod word_copy;
-#[cfg(any(test, target_arch = "wasm32"))]
 mod fp_math;
-#[cfg(target_arch = "wasm32")]
 mod fp_tape;
-#[cfg(any(target_arch = "wasm32", test))]
 mod handoff;
-#[cfg(any(test, target_arch = "wasm32"))]
 mod returns;
-#[cfg(target_arch = "wasm32")]
 pub(crate) use handoff::CompletedReturn;
 mod template;
-#[cfg(target_arch = "wasm32")]
 mod resident;
 use std::rc::Rc;
 
@@ -35,7 +26,6 @@ use crate::{
     jit::SpanKernel,
 };
 #[repr(C)]
-#[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
 struct CallFrame<'a> {
     cpu: *mut Cpu,
     memory: *mut Memory,
@@ -44,7 +34,6 @@ struct CallFrame<'a> {
     index: *mut SpanIndex,
     dst: u32,
     next: u64,
-    #[cfg(target_arch = "wasm32")]
     words: crate::mem::pages::WordView,
     stack_transfer: bool,
     // One-based continuation. Labelled graphs use their selector table,
@@ -52,11 +41,8 @@ struct CallFrame<'a> {
     short: u16,
     // Each transfer selects the next authorized executable version.
     version: &'a BoundSpan,
-    #[cfg(target_arch = "wasm32")]
     chain: Chain<'a>,
-    #[cfg(target_arch = "wasm32")]
     repeat_flags: &'a mut Option<(u64, u64)>,
-    #[cfg(target_arch = "wasm32")]
     unretired: u32,
     environment: *mut crate::exec::Environment,
     link: Option<&'a mut crate::exec::Linked>,
@@ -67,7 +53,6 @@ struct CallFrame<'a> {
 /// A grant borrows its window. Nothing can publish, move or retire a
 /// binding until it returns. Keep the prefix and the last actual edge
 /// even when the following binding refuses its very first operation.
-#[cfg(target_arch = "wasm32")]
 #[repr(C)]
 struct Chain<'a> {
     id: u32,
@@ -99,7 +84,6 @@ pub(crate) const NO_LINK: u32 = u32::MAX;
 /// prefix with NO_LINK. A ready entry is usable for
 /// *exactly* this publication and pair of executable epochs. The next
 /// visit reads the same resolution directly from generated code.
-#[cfg(target_arch = "wasm32")]
 #[unsafe(no_mangle)]
 unsafe extern "C" fn sods_region_target(frame: *mut CallFrame, slot: u32) -> u32 {
     let f = unsafe { &mut *frame };
@@ -158,7 +142,6 @@ unsafe extern "C" fn sods_region_target(frame: *mut CallFrame, slot: u32) -> u32
     1
 }
 
-#[cfg(target_arch = "wasm32")]
 impl CallFrame<'_> {
     /// All committed writes invalidate the same cached translations. A
     /// change can cut the old plan while allowing a fresh transfer to the
@@ -288,6 +271,7 @@ pub(crate) mod frame_offset {
     pub(crate) const CONTINUATION: u32 = 130;
     pub(crate) const EXPECTED_PC: u32 = 136;
 
+    // The generated code addresses the frame with 32-bit Wasm pointers.
     #[cfg(target_arch = "wasm32")]
     const _: () = {
         use super::CallFrame;
@@ -312,23 +296,18 @@ pub(crate) mod frame_offset {
         assert!(offset_of!(CallFrame, chain.expected_pc) == EXPECTED_PC as usize);
     };
 }
-#[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
 struct PreparationRequest {
     heads: Vec<Head>,
     request: u64,
-    #[cfg(target_arch = "wasm32")]
     trace: bool,
     permissions: Option<crate::mem::index::Permissions>,
     plan: Plan,
     bytes: Vec<u8>,
     artifact: u32,
     shape: Option<Shape>,
-    #[cfg(any(test, target_arch = "wasm32"))]
     joined_sources: Vec<(u64, (u64, u64))>,
 }
-#[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
 struct BoundSpan {
-    #[cfg(target_arch = "wasm32")]
     repeats: crate::exec::stream::Index,
     overlap: crate::jit::entry::Overlap,
     heads: Vec<Head>,
@@ -339,16 +318,11 @@ struct BoundSpan {
     permissions: crate::mem::index::Permissions,
     epochs: Cell<(u64, u64)>,
     kernel: Option<SpanKernel>,
-    #[cfg(target_arch = "wasm32")]
     fp_tape: Option<Box<fp_tape::Tape>>,
-    #[cfg(target_arch = "wasm32")]
     joined_lap: bool,
-    #[cfg(target_arch = "wasm32")]
     join_checked_epoch: u64,
-    #[cfg(target_arch = "wasm32")]
     join_minimum_remaining: Option<crate::jit::HandoffCountdown>,
     pc_ordered: bool,
-    #[cfg(target_arch = "wasm32")]
     cursor: ResumeScope,
 }
 
@@ -370,7 +344,6 @@ impl BoundSpan {
 
 // The same owner can resume an exact cut in a register-only plan without
 // an active linked chain. Side effects keep their original binding scope.
-#[cfg(target_arch = "wasm32")]
 enum ResumeScope {
     Disabled,
     Linked,
@@ -378,7 +351,6 @@ enum ResumeScope {
     RegisterRing,
 }
 
-#[cfg(target_arch = "wasm32")]
 impl ResumeScope {
     fn for_plan(plan: &Plan, enabled: bool, kernel: Option<SpanKernel>) -> Self {
         use crate::{jit::region::Target, arch::x86::decode::Instruction};
@@ -418,7 +390,6 @@ impl ResumeScope {
     }
 }
 
-#[cfg(any(target_arch = "wasm32", test))]
 fn crosses_protected_start(plan: &Plan, protected: Option<&dyn Fn(u64) -> bool>) -> bool {
     protected.is_some_and(|check| plan.operations.iter().any(|op| check(op.pc)))
 }
@@ -442,17 +413,14 @@ struct Entry {
     version: Option<BoundSpan>,
     // A trace replaces the root only. All original selectors, receipts
     // and table slots keep their identity, even during a chained call.
-    #[cfg(target_arch = "wasm32")]
     trace: Option<Box<Trace>>,
 }
 
-#[cfg(target_arch = "wasm32")]
 struct Trace {
     span: BoundSpan,
     retired: Cell<bool>,
 }
 
-#[cfg(target_arch = "wasm32")]
 impl Entry {
     fn trace(&self, index: &SpanIndex, memory: &Memory, checks: &mut u64) -> Option<&BoundSpan> {
         let t = self.trace.as_ref()?;
@@ -486,12 +454,9 @@ pub struct Executed {
     pub stack_transfer: bool,
     pub outside_direct: bool,
     pub missing: bool,
-    #[cfg(target_arch = "wasm32")]
     pub closing_handoff: Option<(u32, u64)>,
-    #[cfg(target_arch = "wasm32")]
     pub(crate) review: Option<(Option<u8>, crate::exec::profile::LoopReturn)>,
 }
-#[cfg(target_arch = "wasm32")]
 struct Cursor {
     entry: u32,
     operation: u32,
@@ -500,9 +465,7 @@ struct Cursor {
 /// A candidate is local to a single dispatch. It carries no permission.
 /// Validation still belongs to the version about to execute.
 pub(crate) struct Dispatch {
-    #[cfg(target_arch = "wasm32")]
     direct: Option<(u32, u64)>,
-    #[cfg(target_arch = "wasm32")]
     cursor: Option<Cursor>,
 }
 
@@ -526,18 +489,14 @@ pub(crate) const SLOT_MASK: u32 = (1 << SLOT_BITS) - 1;
 
 pub struct Code {
     base: u64,
-    #[cfg(target_arch = "wasm32")]
     cursor: Option<Cursor>,
     addresses: RelImage<Start>,
     recent: Vec<Cell<Resolution>>,
     // One-sided membership filter. A collision can only cause an extra
     // exact lookup. No hits or permissions are ever inferred from a bit.
     published: Vec<u64>,
-    #[cfg(target_arch = "wasm32")]
     returns: returns::History,
-    #[cfg(target_arch = "wasm32")]
     stamp: Cell<(u64, (u64, u64))>,
-    #[cfg(target_arch = "wasm32")]
     ticket: Cell<u64>,
     // A published table link may retain a version address while new
     // entries are appended. Only retirement can invalidate that address.
@@ -545,7 +504,6 @@ pub struct Code {
     live_entries: usize,
     pending: Option<PreparationRequest>,
     released: Vec<u32>,
-    #[cfg(target_arch = "wasm32")]
     resident: Vec<Vec<resident::Resident>>,
     pub work: CompilationCounters,
     learned_addresses: Option<IdImage>,
@@ -561,22 +519,17 @@ impl Code {
     pub fn new(base: u64, length: u32) -> Self {
         Self {
             base,
-            #[cfg(target_arch = "wasm32")]
             cursor: None,
             addresses: RelImage::new_adaptive(length),
             recent: Vec::new(),
             published: Vec::new(),
-            #[cfg(target_arch = "wasm32")]
             returns: Default::default(),
-            #[cfg(target_arch = "wasm32")]
             stamp: Default::default(),
-            #[cfg(target_arch = "wasm32")]
             ticket: Cell::new(0),
             entries: Vec::new(),
             live_entries: 0,
             pending: None,
             released: Vec::new(),
-            #[cfg(target_arch = "wasm32")]
             resident: Vec::new(),
             work: CompilationCounters::default(),
             learned_addresses: None,
@@ -594,12 +547,10 @@ impl Code {
     pub(crate) fn switch(self: &mut Box<Self>, base: u64, cached: Option<Box<Self>>) -> Box<Self> {
         let mut previous = cached.unwrap_or_else(|| Box::new(Self::new(base, u32::MAX)));
         debug_assert_eq!(previous.base, base);
-        #[cfg(target_arch = "wasm32")]
         { self.cursor = None; }
         std::mem::swap(self, &mut previous);
         self.work = std::mem::take(&mut previous.work);
         self.released = std::mem::take(&mut previous.released);
-        #[cfg(target_arch = "wasm32")]
         { self.resident = std::mem::take(&mut previous.resident); }
         previous
     }
@@ -621,10 +572,8 @@ impl Code {
         self.work.publication += 1;
         for e in old.entries {
             if let Some(v) = e.version { release(&mut self.released, v.function); }
-            #[cfg(target_arch = "wasm32")]
             if let Some(t) = e.trace { release(&mut self.released, t.span.function); }
         }
-        #[cfg(target_arch = "wasm32")]
         for body in old.resident.into_iter().flatten() { release(&mut self.released, body.slot); }
     }
 
@@ -640,7 +589,6 @@ impl Code {
 
     // Discovery and dispatch must see the same windows. Local entry
     // numbers are meaningful only with the code table that assigned them.
-    #[cfg(target_arch = "wasm32")]
     fn owner<'a>(&'a self, pc: u64, parked: &'a [Box<crate::exec::Window>]) -> Option<&'a Code> {
         if self.offset(pc).is_some() { Some(self) } else { parked.iter().find_map(|w| w.code_at(pc)) }
     }
@@ -688,7 +636,6 @@ impl Code {
         }
     }
 
-    #[cfg(target_arch = "wasm32")]
     fn ticket(&self, epochs: (u64, u64), memory: &Memory) -> u64 {
         // A return to the same execution context can reuse its exact
         // successor. Only the owner of the clock knows which bits describe
@@ -735,7 +682,6 @@ impl Code {
         };
         if v.authorized(index, memory, &mut self.work.dependency_checks) { return true; }
         release(&mut self.released, e.version.take().unwrap().function);
-        #[cfg(target_arch = "wasm32")]
         if let Some(t) = e.trace.take() { release(&mut self.released, t.span.function); }
         self.work.publication += 1;
         e.revoked = true;
@@ -762,7 +708,6 @@ impl Code {
     pub(crate) fn has_templates(&self) -> bool {
         !self.templates.is_empty()
     }
-    #[cfg(target_arch = "wasm32")]
     pub(crate) fn pending_trace(&self) -> bool {
         self.pending.as_ref().is_some_and(|p| p.trace)
     }
@@ -789,7 +734,6 @@ impl Code {
         let v = self.entries[self.root(pc)? as usize].version.as_ref()?;
         Some((&v.plan, &v.heads))
     }
-    #[cfg(any(target_arch = "wasm32", test))]
     pub(crate) fn enable_direct_loops(&mut self, resident_entries: bool) {
         self.direct_loops = true;
         self.resident_entries = resident_entries;
@@ -798,11 +742,9 @@ impl Code {
     pub(crate) fn uses_resident_entries(&self) -> bool {
         self.resident_entries
     }
-    #[cfg(target_arch = "wasm32")]
     pub(crate) fn allows_direct_loops(&self) -> bool {
         self.direct_loops && self.pending.is_none()
     }
-    #[cfg(target_arch = "wasm32")]
     pub(crate) fn reuse_observed(&mut self, plan: Plan, index: &SpanIndex, memory: &Memory) -> Result<(u64,u32,bool), Plan> {
         if self.pending.is_some() || self.entry(plan.entry).is_some() { return Err(plan); }
         let Some(saved) = self.resident.get(resident::Resident::bucket(&plan))
@@ -854,18 +796,15 @@ impl Code {
             heads: Vec::new(),
             request,
             permissions: None,
-            #[cfg(target_arch = "wasm32")]
             trace: false,
             plan,
             bytes,
             artifact: 0,
             shape,
-            #[cfg(any(test, target_arch = "wasm32"))]
             joined_sources: Vec::new(),
         });
         true
     }
-    #[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
     pub fn learn(&mut self, artifact: u32, record: crate::cache::preparation_records::PlanRecord) -> bool {
         let Some(offset) = self.offset(record.entry) else {
             return false;
@@ -928,28 +867,23 @@ impl Code {
             heads: Vec::new(),
             request,
             permissions: None,
-            #[cfg(target_arch = "wasm32")]
             trace: false,
             plan,
             artifact,
             bytes: Vec::new(),
             shape: None,
-            #[cfg(any(test, target_arch = "wasm32"))]
             joined_sources: Vec::new(),
         });
     }
-    #[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
     pub fn pending_artifact(&self) -> u32 {
         self.pending.as_ref().map(|p| p.artifact).unwrap_or(0)
     }
-    #[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
     pub fn pending_record(
         &self,
         index: &SpanIndex,
         rules: &crate::exec::rules::RuleStore,
     ) -> Option<crate::cache::preparation_records::PlanRecord> {
         let pending = self.pending.as_ref()?;
-        #[cfg(target_arch = "wasm32")]
         if !pending.joined_sources.is_empty() {
             return None;
         }
@@ -999,7 +933,7 @@ impl Code {
         function: u32,
         index: &mut SpanIndex,
         memory: &Memory,
-        #[cfg(target_arch = "wasm32")] cursor: bool,
+        cursor: bool,
     ) -> bool {
         // Code content is shareable; permission to call it is not. The
         // request selects this owner's pending plan, and all its captured
@@ -1010,13 +944,11 @@ impl Code {
         let Some(mut p) = self.pending.take() else {
             return false;
         };
-        #[cfg(any(test, target_arch = "wasm32"))]
         if p.joined_sources.iter().any(|&(pc, identity)| {
             self.entry(pc) != Some(identity) || !self.ready(pc, index, memory)
         }) {
             return false;
         }
-        #[cfg(target_arch = "wasm32")]
         let keep = !p.trace && p.permissions.is_some() && p.shape.is_none() && memory.has_word_pages()
             && p.joined_sources.is_empty();
         let permissions = match p.permissions.take() {
@@ -1029,7 +961,6 @@ impl Code {
                 proof
             }
         };
-        #[cfg(target_arch = "wasm32")]
         if p.trace && !self.ready(p.plan.entry, index, memory) { return false; }
         let Some(offset) = self.offset(p.plan.entry) else {
             return false;
@@ -1049,7 +980,6 @@ impl Code {
                 generation: 0,
                 binding: None,
                 version: None,
-                #[cfg(target_arch = "wasm32")]
                 trace: None,
             }));
             id
@@ -1057,10 +987,7 @@ impl Code {
         let Some(generation) = self.entries[id as usize].generation.checked_add(1) else {
             return false;
         };
-        #[cfg(target_arch = "wasm32")]
         let overlay = p.trace;
-        #[cfg(not(target_arch = "wasm32"))]
-        let overlay = false;
         self.note_head(p.plan.entry);
         for (selector, head) in p.heads.iter().enumerate().skip(1).take_while(|_| !overlay) {
             let pc = p.plan.operations[usize::from(head.ordinal)].pc;
@@ -1072,7 +999,6 @@ impl Code {
             }
         }
         let entry = &mut self.entries[id as usize];
-        #[cfg(target_arch = "wasm32")]
         if let Some(t) = entry.trace.take() {
             self.work.publication += 1;
             release(&mut self.released, t.span.function);
@@ -1090,7 +1016,6 @@ impl Code {
         }
         let kernel = p.plan.span_kernel(self.direct_loops);
         let function = Rc::new(function);
-        #[cfg(target_arch = "wasm32")]
         let function = if keep {
             let i = resident::Resident::bucket(&p.plan);
             if self.resident.len() <= i { self.resident.resize_with(i + 1, Vec::new); }
@@ -1107,26 +1032,20 @@ impl Code {
             }
         } else { function };
         let span = BoundSpan {
-            #[cfg(target_arch = "wasm32")]
             repeats: Default::default(),
             overlap: Default::default(),
             heads: p.heads,
             template: p.shape.is_some(),
             function,
             artifact: request,
-            #[cfg(target_arch = "wasm32")]
             cursor: ResumeScope::for_plan(&p.plan, cursor && !overlay, kernel),
             kernel,
-            #[cfg(target_arch = "wasm32")]
             fp_tape: match kernel {
                 Some(SpanKernel::FloatTape(shape)) if shape.floating => Some(Box::new(fp_tape::Tape::new(&p.plan, shape))),
                 _ => None,
             },
-            #[cfg(target_arch = "wasm32")]
             joined_lap: !p.joined_sources.is_empty(),
-            #[cfg(target_arch = "wasm32")]
             join_checked_epoch: 0,
-            #[cfg(target_arch = "wasm32")]
             join_minimum_remaining: None,
             pc_ordered: p.plan.operations.windows(2).all(|w| w[0].pc < w[1].pc),
             plan: p.plan,
@@ -1134,7 +1053,6 @@ impl Code {
             epochs: Cell::new((index.code_epoch(), memory.code_epoch())),
         };
         self.work.bindings += 1;
-        #[cfg(target_arch = "wasm32")]
         if overlay {
             let t = entry.trace.insert(Box::new(Trace { span, retired: Cell::new(false) }));
             let pc = t.span.plan.entry;
@@ -1148,7 +1066,6 @@ impl Code {
         for h in v.heads.iter().skip(1) {
             self.unlink(v.plan.operations[h.ordinal as usize].pc);
         }
-        #[cfg(target_arch = "wasm32")]
         if !matches!(v.kernel, Some(SpanKernel::FloatTape(_))) && memory.has_word_pages() {
             // The host has already installed the function. Publish the
             // selector and its precise, checked binding in the same turn.
@@ -1170,7 +1087,6 @@ impl Code {
         }
         true
     }
-    #[cfg(target_arch = "wasm32")]
     fn publish_root(&self, id: u32, v: &BoundSpan, memory: &Memory) {
         let pc = v.plan.entry;
         self.recent[Self::link_slot(pc)].set(Resolution {
@@ -1179,7 +1095,6 @@ impl Code {
         });
     }
 
-    #[cfg(target_arch = "wasm32")]
     pub(crate) fn prepare_trace(&mut self, plan: Plan, index: &SpanIndex, memory: &Memory) -> bool {
         if !memory.has_word_pages() || !self.ready(plan.entry, index, memory)
             || self.root(plan.entry).is_none() || plan.span_kernel(self.direct_loops).is_some()
@@ -1200,9 +1115,6 @@ impl Code {
     /// A miss is the ordinary continuation of an uncompiled prefix.
     #[inline(always)]
     pub(crate) fn dispatch(&mut self, pc: u64) -> Option<Dispatch> {
-        #[cfg(not(target_arch = "wasm32"))]
-        { let _ = pc; None }
-        #[cfg(target_arch = "wasm32")]
         {
             if !self.has_entries() { return None; }
             let direct = self.resolve(pc);
@@ -1211,7 +1123,6 @@ impl Code {
         }
     }
 
-    #[cfg(target_arch = "wasm32")]
     pub(crate) fn run(
         &mut self,
         dispatch: Dispatch,
@@ -1231,7 +1142,6 @@ impl Code {
         // A real entry always wins and both routes revalidate every dependency.
         let crate::exec::interp::Core { cpu, memory, index, hot, environment, static_process: single_mapping } = core;
         let Dispatch { direct, cursor } = dispatch;
-        #[cfg(target_arch = "wasm32")]
         let resume_joined_lap = cursor.as_ref().is_some_and(|c| {
             self.entries.get(c.entry as usize).is_some_and(|e| {
                 e.generation == c.generation && e.version.as_ref().is_some_and(|v| {
@@ -1317,7 +1227,7 @@ impl Code {
         };
         // The embedding only installs the exact requested module's export.
         let run: unsafe extern "C" fn(*mut CallFrame, u32) -> u32 =
-            unsafe { std::mem::transmute(*v.function) };
+            unsafe { crate::jit::compiled(*v.function) };
         let tail = unsafe { run(&mut frame, budget) };
         let direct_paid = frame.chain.paid + tail;
         let id = frame.chain.id;
@@ -1396,7 +1306,6 @@ impl Code {
             }
         }
         let execution = Executed {
-            #[cfg(target_arch = "wasm32")]
             closing_handoff: (linked && completed && frame.fault.is_none() && !v.joined_lap
                 && (v.join_checked_epoch != self.work.bindings || v.join_minimum_remaining.is_some_and(|countdown| {
                     countdown.should_compile(&cpu.registers)
@@ -1428,23 +1337,6 @@ impl Code {
         self.cursor = resume;
         Some(execution)
     }
-    #[cfg(not(target_arch = "wasm32"))]
-    pub(crate) fn run(
-        &mut self,
-        _: Dispatch,
-        _: crate::exec::interp::Core<'_>,
-        _: u32,
-        _: bool,
-        _: Option<&mut crate::exec::Linked>,
-        _: Option<&crate::jit::entry::Binding>,
-        _: bool,
-        _: &[Box<crate::exec::Window>],
-        _: &mut crate::jit::region::Graph,
-        _: &crate::exec::rules::Work,
-        _: &mut Option<(u64, u64)>,
-    ) -> Option<Executed> {
-        None
-    }
 }
 fn next_request() -> Option<u64> {
     static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
@@ -1458,7 +1350,6 @@ fn next_request() -> Option<u64> {
 /// The generated module calls this Wasm export directly, not through a JS guest
 /// semantics callback. A failure deoptimizes before the attempted load; resident
 /// execution reports the precise fault using the same memory implementation.
-#[cfg(target_arch = "wasm32")]
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn sods_region_read(
     memory: *mut Memory,
@@ -1480,7 +1371,6 @@ pub unsafe extern "C" fn sods_region_read(
 /// Opt-in success value 2 promises stable RAM only until this generated call
 /// returns, subject to the emitter's no-store, invariant-address proof. The
 /// ordinary export retains its 0/1 ABI for old code and for direct consumers.
-#[cfg(target_arch = "wasm32")]
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn sods_region_scoped_read(
     memory: *mut Memory, address: u64, length: u32, out: *mut u64,
@@ -1491,7 +1381,6 @@ pub unsafe extern "C" fn sods_region_scoped_read(
 /// Execute one operation of this immutable plan without leaving the
 /// generated grant. Registers and flags stay local except the explicit
 /// operands. A committed store that revokes code ends the current grant.
-#[cfg(target_arch = "wasm32")]
 #[unsafe(no_mangle)]
 unsafe extern "C" fn sods_region_effect(
     frame: *mut CallFrame, ordinal: u32, a: u64, b: u64, flags: u64,
@@ -1712,7 +1601,6 @@ unsafe extern "C" fn sods_region_effect(
 /// determines which meaning is valid for this frame.
 /// A stack plan uses the original operand semantics and exact guest faults.
 /// A negotiated short template can stage operands only from its own plan.
-#[cfg(target_arch = "wasm32")]
 #[unsafe(no_mangle)]
 unsafe extern "C" fn sods_region_stack(frame: *mut CallFrame, first: u64, second: u64) -> u32 {
     let frame = unsafe { &mut *frame };

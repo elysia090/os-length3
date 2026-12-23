@@ -1,7 +1,6 @@
 //! Bounded, owner-local metadata intake. Content is not execution permission.
 //! Directory entries only identify immutable Image records. Every executable
 //! publication still uses Code's complete current dependency authorization.
-#[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
 pub(crate) mod preparation_records;
 use crate::{
     mem::index::RelImage,

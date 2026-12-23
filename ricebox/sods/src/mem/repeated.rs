@@ -262,7 +262,6 @@ impl Transfer {
 impl Memory {
     /// Inside generated code only previously committed, ordinary pages
     /// can be borrowed. The call cannot install watches or change epochs.
-    #[cfg(any(test, target_arch = "wasm32"))]
     pub(crate) fn committed(&mut self, request: Transfer) -> Option<Progress> {
         let mut ram = self.word_pages.as_ref()?.0.borrow_mut();
         let src = match request.source {
@@ -277,7 +276,6 @@ impl Memory {
     /// At most one unfinished group. Resolve exactly the reached operands
     /// before the first store. Paired words use the ordinary transfer. An
     /// unpaired load observes the stores only in an alternating stream.
-    #[cfg(any(test, target_arch = "wasm32"))]
     pub(crate) fn final_group(
         &mut self, req: Transfer, loads: usize, bytes: usize,
     ) -> Option<Progress> {
@@ -368,7 +366,6 @@ impl Memory {
     /// Check only the pages needed to reach the existing promotion bound.
     /// This scheduling hint never reads, materializes, or pins guest memory.
     /// A later invocation must still authorize every span independently.
-    #[cfg(any(target_arch = "wasm32", test))]
     pub(crate) fn stable_copy_prefix(&self, src: u64, dst: u64, bytes: u64, index: &SpanIndex) -> bool {
         if self.external.is_some() || self.lookup_slot.is_some() {
             return false;
@@ -402,7 +399,6 @@ impl Memory {
     /// Return the architectural scratch register without assuming the guest
     /// can read its destination. Later copies may already have overwritten
     /// the last source bytes, but the last whole store is still intact.
-    #[cfg(any(target_arch = "wasm32", test))]
     pub(crate) fn copy_words(
         &mut self,
         src: u64,

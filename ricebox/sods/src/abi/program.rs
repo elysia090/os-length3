@@ -297,7 +297,6 @@ fn translate_input(bias: u64, explicit: u32, mode: Prepare) -> u32 {
             admitted.entry_code = Some(Box::new(binding));
         }
         admitted.static_process();
-        #[cfg(target_arch = "wasm32")]
         admitted.enable_direct_loops(true);
         ADDRESSES.with_borrow_mut(|view| *view = admitted.memory.address_view());
         CONTEXT.with_borrow_mut(|c| {

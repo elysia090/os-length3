@@ -9,10 +9,16 @@ pub extern "C" fn sods_clock(slot: u32) {
     CLOCK.set(Some(slot));
 }
 
+#[cfg(target_arch = "wasm32")]
 #[link(wasm_import_module = "io")]
 unsafe extern "C" {
     #[link_name = "write"]
     fn host_write(fd: u32, address: u32, length: u32) -> i32;
+}
+/// Only the WebAssembly embedding provides an output stream.
+#[cfg(not(target_arch = "wasm32"))]
+unsafe fn host_write(_: u32, _: u32, _: u32) -> i32 {
+    -9
 }
 #[derive(Default)]
 pub(super) struct Transport {

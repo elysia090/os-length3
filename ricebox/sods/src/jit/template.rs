@@ -9,7 +9,6 @@ const FLAG_OFFSET: u32 = offset_of!(Cpu, flags) as u32;
 use crate::{exec::blocks::frame_offset, jit::region::Operation, exec::rules::Rule};
 
 // Optional Image-local extension; old owners receive only ordinary plans.
-#[cfg(target_arch = "wasm32")]
 pub(crate) const CONTRACT: u32 = 0x5354_0101;
 pub(crate) const LIMIT: usize = 3;
 

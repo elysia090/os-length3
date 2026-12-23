@@ -1,5 +1,4 @@
 //! x86-64 execution in WebAssembly. See ARCHITECTURE.md.
-#[cfg(target_arch = "wasm32")]
 mod abi;
 pub mod arch;
 mod cache;

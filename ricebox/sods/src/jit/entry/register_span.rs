@@ -3,7 +3,6 @@
 //! arrival as a separate prefix. A real taken edge can continue in place.
 use super::*;
 use crate::exec::profile::HotLoops;
-#[cfg(any(target_arch = "wasm32", test))]
 use crate::{
     mem::index::{CodeIndexOwner, SpanIndex},
     jit::witness::WitnessedRun,

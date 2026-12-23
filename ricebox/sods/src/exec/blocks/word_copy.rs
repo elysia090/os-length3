@@ -102,7 +102,6 @@ impl Run<'_> {
     }
 }
 
-#[cfg(target_arch = "wasm32")]
 pub(super) fn execute(frame: &mut super::CallFrame, budget: u32, shape: WordCopy) -> u32 {
     let phase = frame.scratch as u32 as usize;
     if budget == 0 || phase >= 6 || !frame.single_mapping {
