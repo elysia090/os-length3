@@ -1,7 +1,7 @@
 use super::*;
 use crate::{
     memory::{EXECUTE, READ},
-    runtime::{Engine, Io, Stop},
+    execution::runtime::{Engine, Io, Stop},
 };
 use std::collections::BTreeSet;
 struct Output;
@@ -23,7 +23,7 @@ fn every_instruction_tag_roundtrips_all_fields() {
         scale: 3,
         displacement: -12345,
         rip: false,
-        segment: crate::x86::Segment::Fs,
+        segment: crate::cpu::decode::Segment::Fs,
         narrow: true,
     };
     let x = Operand::Register(r);
@@ -75,7 +75,7 @@ fn every_instruction_tag_roundtrips_all_fields() {
             width: Width::Dword,
             repeat: 0xf2,
             narrow: true,
-            segment: crate::x86::Segment::Fs,
+            segment: crate::cpu::decode::Segment::Fs,
         },
         Instruction::Leave(Width::Word),
         Instruction::PushFlags(Width::Word),
@@ -335,7 +335,7 @@ fn shared_operand_codec_preserves_canonical_bytes_and_prefix_rejection() {
         scale: 3,
         displacement: -12345,
         rip: false,
-        segment: crate::x86::Segment::Fs,
+        segment: crate::cpu::decode::Segment::Fs,
         narrow: true,
     };
     let instruction = Instruction::Mov(Width::Qword, Operand::Register(register), Operand::Memory(address));

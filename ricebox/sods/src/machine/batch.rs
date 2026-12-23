@@ -15,7 +15,7 @@ pub(super) struct Checkpoint {
     board: Board,
     control: Control,
     cpu: Cpu,
-    work: crate::rule::Work,
+    work: crate::execution::instruction_rules::Work,
 }
 
 impl Board {
@@ -34,8 +34,8 @@ impl Board {
 
     /// A TLB replacement must not erase an observation. The caller can
     /// select a plan by this identity but must check every mapping at bind.
-    pub(crate) fn image_start(&self, pc: u64, h: crate::cache::SpanHandle,
-                                index: &crate::cache::SpanIndex) -> Option<u32> {
+    pub(crate) fn image_start(&self, pc: u64, h: crate::memory::index::SpanHandle,
+                                index: &crate::memory::index::SpanIndex) -> Option<u32> {
         self.batch?;
         let source = index.page_source(h, pc)?;
         let (base, len) = self.ram.0.borrow().batch?;

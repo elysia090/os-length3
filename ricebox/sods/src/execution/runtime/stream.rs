@@ -3,9 +3,9 @@
 //! A cut is a whole number of groups and one bounded prefix.
 use super::{Cpu, Engine, Instruction, PaidWork};
 use crate::{
-    inline::InlineBuf,
+    support::inline_storage::InlineBuf,
     memory::Transfer,
-    x86::{Address, Alu, Operand, Register, Width},
+    cpu::decode::{Address, Alu, Operand, Register, Width},
 };
 use Operand::{Immediate, Memory, Register as Reg};
 
@@ -16,7 +16,7 @@ const CAPACITY: usize = 12;
 impl Engine {
     /// Look only at existing instruction starts. In particular this cannot
     /// fetch through a guest page boundary or create a new dependency.
-    fn placed(&self, pc: u64, epoch: u64) -> Option<crate::rule::Rule> {
+    fn placed(&self, pc: u64, epoch: u64) -> Option<crate::execution::instruction_rules::Rule> {
         if self.entry_code.as_ref().is_some_and(|e| e.has_checked_cut(pc)) {
             return None;
         }
@@ -496,7 +496,7 @@ type Slot = std::cell::OnceCell<Option<Box<Lap>>>;
 
 #[cfg(target_arch = "wasm32")]
 impl Index {
-    pub(crate) fn get(&self, plan: &crate::region::Plan, tail: usize) -> Option<&Lap> {
+    pub(crate) fn get(&self, plan: &crate::compiler::region::Plan, tail: usize) -> Option<&Lap> {
         let slots = self.0.get_or_init(|| (0..plan.operations.len()).map(|_| Slot::new()).collect());
         slots[tail].get_or_init(|| Lap::at(plan, tail).map(Box::new)).as_deref()
     }
@@ -508,18 +508,18 @@ pub(crate) enum Lap {
     #[cfg(any(test, target_arch = "wasm32"))]
     Scan(scan::Scan),
     #[cfg(any(test, target_arch = "wasm32"))]
-    Registers(crate::verifieder::polynomial::Polynomial),
+    Registers(crate::execution::loop_cut::polynomial::Polynomial),
 }
 
 impl Lap {
-    pub(crate) fn at(plan: &crate::region::Plan, tail: usize) -> Option<Self> {
+    pub(crate) fn at(plan: &crate::compiler::region::Plan, tail: usize) -> Option<Self> {
         let edge = plan.operations.get(tail)?;
         if !matches!(edge.rule.instruction, Instruction::Branch(..)) { return None; }
         if let Some(words) = Repeat::at(plan, tail) {
             return Some(Self::Words(words));
         }
         #[cfg(any(test, target_arch = "wasm32"))]
-        if let Some(tape) = crate::verifieder::polynomial::Polynomial::from_return(plan, tail) {
+        if let Some(tape) = crate::execution::loop_cut::polynomial::Polynomial::from_return(plan, tail) {
             return Some(Self::Registers(tape));
         }
         #[cfg(any(test, target_arch = "wasm32"))]
@@ -554,10 +554,10 @@ impl Lap {
     /// A refusal leaves all live operands available to the same edge.
     #[cfg(any(test, target_arch = "wasm32"))]
     pub(crate) fn apply(
-        &self, plan: &crate::region::Plan, tail: usize, cpu: &mut Cpu,
+        &self, plan: &crate::compiler::region::Plan, tail: usize, cpu: &mut Cpu,
         memory: &mut super::Memory, left: u32, previous: u64,
     ) -> Option<(u32, u64, u64)> {
-        use crate::region::Target::Inside;
+        use crate::compiler::region::Target::Inside;
         match self {
             Self::Scan(scan) => scan.apply(plan, cpu, memory, left),
             Self::Registers(tape) => {
@@ -581,8 +581,8 @@ impl Lap {
 }
 
 impl Repeat {
-    pub(crate) fn at(plan: &crate::region::Plan, tail: usize) -> Option<Self> {
-        use crate::region::Target::Inside;
+    pub(crate) fn at(plan: &crate::compiler::region::Plan, tail: usize) -> Option<Self> {
+        use crate::compiler::region::Target::Inside;
         let edge = plan.operations.get(tail)?;
         let Instruction::Branch(cc @ 2..=7, _) = edge.rule.instruction else { return None };
         let Inside(mut next) = edge.taken else { return None };

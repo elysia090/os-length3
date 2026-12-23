@@ -1,8 +1,8 @@
 use super::*;
 use crate::{
-    cache::ByteSource,
-    region::{Exit, ExitKind, Operation, Plan, Target},
-    rule::Rule,
+    memory::index::ByteSource,
+    compiler::region::{Exit, ExitKind, Operation, Plan, Target},
+    execution::instruction_rules::Rule,
 };
 
 fn switch(e: &mut Engine, high: u64) {

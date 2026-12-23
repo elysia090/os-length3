@@ -2,18 +2,18 @@
 //! Samples persist across grants. No sample is ever replayed or executed.
 #[cfg(target_arch = "wasm32")]
 use super::{Code, Memory, SpanIndex};
-use crate::region::Plan;
+use crate::compiler::region::Plan;
 #[cfg(target_arch = "wasm32")]
-use crate::region::Graph;
-use crate::region::{OBSERVED_LIMIT, Target, Exit, ExitKind};
-use crate::x86::Instruction;
+use crate::compiler::region::Graph;
+use crate::compiler::region::{OBSERVED_LIMIT, Target, Exit, ExitKind};
+use crate::cpu::decode::Instruction;
 use std::cell::RefCell;
 
 type Edge = (u64, u64);
 // Keep two observations of up to 32 successive transfers.
 const WINDOW: usize = 64;
 // Pay for a bounded collection of graph walks from completed work.
-const PERIOD: u32 = (crate::hot::COLD_WORK as u32) * OBSERVED_LIMIT as u32;
+const PERIOD: u32 = (crate::execution::loop_observation::COLD_WORK as u32) * OBSERVED_LIMIT as u32;
 #[cfg(target_arch = "wasm32")]
 pub(super) const SAMPLE: u64 = 1;
 
@@ -103,7 +103,7 @@ fn fuse<'a>(root: &'a Plan, profile: &Profile,
                     let direct = match op.rule.instruction {
                         Instruction::Branch(..) => true,
                         Instruction::Jump(_) | Instruction::Call(_) => taken,
-                        _ => taken && op.rule.flags & crate::x86::RULE_SEQ != 0,
+                        _ => taken && op.rule.flags & crate::cpu::decode::RULE_SEQ != 0,
                     };
                     let dst = (direct && profile.hot((op.pc, exit.pc)))
                         .then(|| target(exit.pc)).flatten()
@@ -150,7 +150,7 @@ fn period(edges: &[Edge]) -> Option<usize> {
 impl Code {
     #[inline]
     pub(crate) fn close_returns(&mut self, graph: &mut Graph, index: &SpanIndex, memory: &Memory,
-        parked: &[Box<crate::runtime::Window>]) -> Option<Plan> {
+        parked: &[Box<crate::execution::runtime::Window>]) -> Option<Plan> {
         if !self.returns.due() || self.returns.edges.get_mut().len() < WINDOW { return None; }
         self.returns.remaining = if memory.has_word_pages() { PERIOD / 4 } else { PERIOD };
         let candidate = self.returns.profile.get_mut().best.take();
@@ -164,7 +164,7 @@ impl Code {
     }
 
     #[cold]
-    fn tree(&self, entry: u64, parked: &[Box<crate::runtime::Window>]) -> Option<Plan> {
+    fn tree(&self, entry: u64, parked: &[Box<crate::execution::runtime::Window>]) -> Option<Plan> {
         let root = &self.entries[self.root(entry)? as usize];
         if root.trace.as_ref().is_some_and(|t| !t.retired.get()) { return None; }
         let v = root.version.as_ref()?;
@@ -182,7 +182,7 @@ impl Code {
 
     #[cold]
     fn review_returns(&mut self, graph: &mut Graph, index: &SpanIndex, memory: &Memory,
-        parked: &[Box<crate::runtime::Window>]) -> Option<Plan> {
+        parked: &[Box<crate::execution::runtime::Window>]) -> Option<Plan> {
         let edges = self.returns.edges.get_mut();
         let n = period(edges).unwrap_or(0);
         let mut lap = edges[WINDOW-n..].to_vec();
@@ -247,14 +247,14 @@ fn append(
     // A direct edge has a statically checked destination. Retain every
     // such arm leading to this occurrence, including untaken alternatives.
     // An indirect departure must still compare its runtime target.
-    let joins = |op: &crate::region::Operation| {
+    let joins = |op: &crate::compiler::region::Operation| {
         let after = op.pc.wrapping_add(u64::from(op.rule.length));
         match op.rule.instruction {
             Instruction::Branch(_, d) | Instruction::Jump(d) | Instruction::Call(d)
                 if after.wrapping_add_signed(d) == next => Some(true),
             Instruction::Branch(..) if after == next => Some(false),
             Instruction::Return(_) | Instruction::Indirect(..) if op.pc == last => Some(true),
-            _ if op.pc == last && op.rule.flags & crate::x86::RULE_SEQ != 0 && after == next => Some(true),
+            _ if op.pc == last && op.rule.flags & crate::cpu::decode::RULE_SEQ != 0 && after == next => Some(true),
             _ => None,
         }
     };
@@ -318,7 +318,7 @@ fn append(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{cache::{ByteSource, SpanIndex}, region::Operation, rule::Rule};
+    use crate::{memory::index::{ByteSource, SpanIndex}, compiler::region::Operation, execution::instruction_rules::Rule};
     use Target::{Inside, Outside};
 
     #[test]

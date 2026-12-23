@@ -1,7 +1,7 @@
 //! One bounded, ordered stream of reads and/or writes. A request has no
 //! authority until its owner resolves the operands for this invocation.
 use super::{EXECUTE, LogicalRange, Memory, PAGE, READ, WRITE};
-use crate::cache::SpanIndex;
+use crate::memory::index::SpanIndex;
 use std::ops::Range;
 use std::rc::Rc;
 

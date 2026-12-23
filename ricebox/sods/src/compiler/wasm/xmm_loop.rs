@@ -1,6 +1,6 @@
 //! SIMD instructions for observed regions and closed register tapes.
 use super::*;
-use crate::{region::Operation, x86::VectorOp};
+use crate::{compiler::region::Operation, cpu::decode::VectorOp};
 
 pub(crate) enum OperationKind {
     Packed { dst: u8, src: u8, opcode: u8, swap: bool },

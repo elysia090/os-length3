@@ -2,7 +2,7 @@
 //! backedge. A DEC/JNZ countdown may also contain verified direct jumps.
 //! No operation in the chain reads memory or calls the host.
 use super::*;
-use crate::region::Operation;
+use crate::compiler::region::Operation;
 
 mod dec_jnz;
 #[cfg(any(test, target_arch = "wasm32"))]

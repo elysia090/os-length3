@@ -3,7 +3,7 @@
 //! guest mutation crosses the waiting boundary. No mapped/external-OS memory.
 
 use super::{Engine, Stop};
-use crate::{ack_wire, cpu::Cpu, region::NodeId};
+use crate::{abi::output_receipt, cpu::Cpu, compiler::region::NodeId};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Phase {
@@ -90,7 +90,7 @@ impl Output {
         else {
             return false;
         };
-        let Some(count) = ack_wire::accepted(&p.wire, reply) else {
+        let Some(count) = output_receipt::accepted(&p.wire, reply) else {
             return false;
         };
         p.phase = Phase::Confirmed(count);
@@ -111,11 +111,11 @@ impl Engine {
 
     pub(super) fn acknowledged_checkpoint(
         &mut self,
-        instruction: crate::x86::Instruction,
+        instruction: crate::cpu::decode::Instruction,
         next: u64,
         node: NodeId,
     ) -> Option<Stop> {
-        if !matches!(instruction, crate::x86::Instruction::Syscall) {
+        if !matches!(instruction, crate::cpu::decode::Instruction::Syscall) {
             return None;
         }
         match self.acknowledged_prepare(next, node) {
@@ -163,7 +163,7 @@ impl Engine {
         if fd != 1
             || !self.process.has_acknowledged_stdout(fd)
             || requested == 0
-            || requested > ack_wire::LIMIT as u64
+            || requested > output_receipt::LIMIT as u64
             || !crate::process::syscalls::byte_write_range(cursor, requested)
         {
             return Err(Stop::Unsupported);
@@ -180,7 +180,7 @@ impl Engine {
         output.pending = Some(Offer {
             reservation: local,
             sequence,
-            wire: ack_wire::offer(output.realm, output.owner, sequence, &bytes),
+            wire: output_receipt::offer(output.realm, output.owner, sequence, &bytes),
             phase: Phase::Prepared,
             checkpoint: Checkpoint {
                 cpu: self.cpu.clone(),

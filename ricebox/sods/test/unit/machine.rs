@@ -1,7 +1,7 @@
 use super::*;
 use crate::{
     memory::{EXECUTE, ExternalMemory, WRITE},
-    runtime::{Io, Stop},
+    execution::runtime::{Io, Stop},
 };
 
 struct NoProcessIo;
@@ -173,7 +173,7 @@ fn page_fault_runs_guest_handler_and_retries_the_same_instruction() {
 
 #[test]
 fn timer_deadline_bounds_compiled_work_and_wakes_halt_once() {
-    use crate::x86::Width::Byte;
+    use crate::cpu::decode::Width::Byte;
     let (mut e, ram) = paged(&[0xfb, 0xf4, 0x90]); // STI, HLT, NOP
     let handler = install_gate(&mut e, &ram, 32);
     let b = e.board_mut().unwrap();
@@ -330,7 +330,7 @@ fn count_prefix_follows_the_declared_isa_and_is_never_guessed_for_processes() {
 
 #[test]
 fn serial_interrupt_resumes_halt_and_rearms_only_after_a_new_byte() {
-    use crate::x86::Width::Byte;
+    use crate::cpu::decode::Width::Byte;
     let (mut e, ram) = paged(&[0xfb, 0xf4, 0xf4, 0xf4]); // STI, HLT, HLT, HLT
     e.cpu.registers[2] = 0x3f8;
     let handler = install_gate(&mut e, &ram, 36);
@@ -426,7 +426,7 @@ fn ordinary_pages_grant_only_ordered_prefixes_and_never_commit_a_refusal() {
 
 #[test]
 fn repeat_elements_stop_on_a_device_boundary_before_retiring() {
-    use crate::x86::Width::Byte;
+    use crate::cpu::decode::Width::Byte;
     let (mut e, ram) = paged(&[0xf3, 0xaa]);
     let handler = install_gate(&mut e, &ram, 32);
     let b = e.board_mut().unwrap();
@@ -565,9 +565,9 @@ fn streams_match_single_steps_at_every_split() {
                 states.push(snapshot(&reference));
             }
             if guest && !matches!(code[0], 0xf2 | 0xf3) {
-                use crate::region::{Operation, Plan, Target::Inside};
-                use crate::runtime::stream::Repeat;
-                use crate::rule::{Work, decode_for_entry};
+                use crate::compiler::region::{Operation, Plan, Target::Inside};
+                use crate::execution::runtime::stream::Repeat;
+                use crate::execution::instruction_rules::{Work, decode_for_entry};
                 // Build the actual edge and pay its first lap. Confirm
                 // every subsequent cut uses the aggregate, including a
                 // prefix with no new whole lap and the terminating edge.
@@ -791,7 +791,7 @@ fn a_renewed_run_must_include_the_last_byte_of_its_branch() {
 
 #[test]
 fn one_current_fetch_renews_only_an_intact_same_page_run() {
-    use crate::{cache::SpanIndex, region::{Graph, Stamp}, rule::{Rule, Resolved}, x86::Instruction};
+    use crate::{memory::index::SpanIndex, compiler::region::{Graph, Stamp}, execution::instruction_rules::{Rule, Resolved}, cpu::decode::Instruction};
     let (mut cpu, ram) = paged(&[0x90, 0x90, 0xeb, 0xfc]);
     let mut graph = Graph::new(0, u32::MAX);
     let mut index = SpanIndex::with_watches(4, false);
@@ -833,7 +833,7 @@ fn one_current_fetch_renews_only_an_intact_same_page_run() {
 
 #[test]
 fn a_linked_edge_does_not_step_past_the_pit_deadline() {
-    use crate::x86::Width::Byte;
+    use crate::cpu::decode::Width::Byte;
     let (mut e, ram) = paged(&[0x48, 0x01, 0xd8, 0x83, 0xe0, 3, 0xeb, 0xf8]);
     let handler = install_gate(&mut e, &ram, 32);
     let b = e.board_mut().unwrap();
@@ -1224,7 +1224,7 @@ fn only_a_committed_fetch_can_renew_neighbours_until_the_next_revocation() {
     assert!(!m.fetched(epoch, pc + 4095, last, 2));
     assert!(!m.fetched(epoch, pc + 1, first, 1));
     assert!(!m.fetched(epoch, pc + 4096, first, 1));
-    assert!(!m.fetched(epoch, pc, crate::cache::ByteSource { frame: first.frame + 1, ..first }, 1));
+    assert!(!m.fetched(epoch, pc, crate::memory::index::ByteSource { frame: first.frame + 1, ..first }, 1));
 
     ram.0.borrow_mut().set_user(true);
     assert!(!m.fetched(ram.epoch(), pc + 1, next, 1));
@@ -1294,7 +1294,7 @@ fn only_reused_plans_keep_their_dependencies_across_a_cold_scan() {
     let (cpu, ram) = paged(&[0x90; 32]);
     let pc = START as u64;
     for reused in [false, true] {
-        let mut index = crate::cache::SpanIndex::new(4);
+        let mut index = crate::memory::index::SpanIndex::new(4);
         let h: Vec<_> = (pc..pc + 4).map(|at| {
             index.insert(at, 0, &[ram.fetch(at).unwrap().1]).unwrap()
         }).collect();
@@ -1373,7 +1373,7 @@ fn a_plan_keeps_virtual_aliases_and_both_halves_of_a_split_instruction() {
     ram.0.borrow_mut().put(START + 4096 + 3, &[1]);
     assert!(!crossing.recheck(&cpu.index, &cpu.memory, &[split], true, false, &mut checks));
     // An earlier matching run cannot mask a different version or offset.
-    let stale = cpu.index.insert(pc, 0, &[crate::cache::ByteSource { mapping: a.mapping + 1, ..a }]).unwrap();
+    let stale = cpu.index.insert(pc, 0, &[crate::memory::index::ByteSource { mapping: a.mapping + 1, ..a }]).unwrap();
     let shifted = cpu.index.insert(pc + 1, 0, &[a]).unwrap();
     assert!(cpu.index.bind(&[first, stale], &cpu.memory).is_none());
     assert!(cpu.index.bind(&[first, shifted], &cpu.memory).is_none());
@@ -1402,7 +1402,7 @@ fn scalar_ram_matches_byte_access_at_all_widths_and_page_edges() {
 
 #[test]
 fn a_decode_prefix_stops_at_the_page_boundary_and_counts_only_consumed_bytes() {
-    use crate::rule::{RuleStore, Work};
+    use crate::execution::instruction_rules::{RuleStore, Work};
     let (_, ram) = paged(&[]);
     let mut rules = RuleStore::default();
     let mut work = Work::default();
@@ -1413,7 +1413,7 @@ fn a_decode_prefix_stops_at_the_page_boundary_and_counts_only_consumed_bytes() {
     assert_eq!((end.length, end.contiguous, work.fetched), (1, true, 1));
     ram.0.borrow_mut().put(last, &[0xb8]); // MOV needs four more bytes.
     let failed = rules.resolve(&m, last as u64, &mut work);
-    assert!(matches!(failed, Err(crate::fetch::DecodeError::Fault(f)) if f.address == 0x200000));
+    assert!(matches!(failed, Err(crate::cpu::fetch::DecodeError::Fault(f)) if f.address == 0x200000));
     assert_eq!(work.fetched, 2);
 
     let bytes = [0xb8, 1, 2, 3, 4, 0xf4];
@@ -1487,7 +1487,7 @@ fn a_cached_word_store_still_observes_new_code_and_split_page_faults() {
 
 #[test]
 fn overlapping_starts_share_one_receipt_without_sharing_their_rule_or_extent() {
-    use crate::{cache::SpanIndex, rule::{RuleStore, Work}};
+    use crate::{memory::index::SpanIndex, execution::instruction_rules::{RuleStore, Work}};
     let (mut cpu, ram) = paged(&[0xb8, 0x90, 0x90, 0x90, 0x90]);
     let mut rules = RuleStore::default();
     let mut index = SpanIndex::with_watches(1, false);
@@ -1539,7 +1539,7 @@ fn overlapping_starts_share_one_receipt_without_sharing_their_rule_or_extent() {
 
 #[test]
 fn a_page_cover_is_independent_of_grouping_and_keeps_aliases_and_seams() {
-    use crate::{cache::SpanIndex, rule::{RuleStore, Work}};
+    use crate::{memory::index::SpanIndex, execution::instruction_rules::{RuleStore, Work}};
     let (cpu, ram) = paged(&[0x90; 8192]);
     ram.0.borrow_mut().put(0x3008, &0x83u64.to_le_bytes());
     ram.0.borrow_mut().put(START + 4095, &[0xb8]);
@@ -1707,9 +1707,9 @@ fn one_return_pays_the_long_and_short_arms_in_guest_order() {
 }
 
 fn check_paid_arms(branch: u8) {
-    use crate::region::{Exit, ExitKind, Operation, Plan, Target::{Inside, Outside}};
-    use crate::rule::{Work, decode_for_entry};
-    use crate::runtime::stream::Lap;
+    use crate::compiler::region::{Exit, ExitKind, Operation, Plan, Target::{Inside, Outside}};
+    use crate::execution::instruction_rules::{Work, decode_for_entry};
+    use crate::execution::runtime::stream::Lap;
     // ADD, ADD, CMP, JB join, ADD, ADD, DEC, JNZ head.
     let mut bytes = [
         0x4d,0x01,0xd0, 0x49,0x83,0xc6,1, 0x4d,0x39,0xf0, 0x72,8,
@@ -1759,9 +1759,9 @@ fn check_paid_arms(branch: u8) {
 
 #[test]
 fn projected_and_disjoint_words_recover_the_last_lap_and_every_partial_grant() {
-    use crate::region::{Exit, ExitKind, Operation, Plan, Target::{Inside, Outside}};
-    use crate::rule::{Work, decode_for_entry};
-    use crate::runtime::stream::Lap;
+    use crate::compiler::region::{Exit, ExitKind, Operation, Plan, Target::{Inside, Outside}};
+    use crate::execution::instruction_rules::{Work, decode_for_entry};
+    use crate::execution::runtime::stream::Lap;
     for op in [0xf0, 0xe0, 0xd0] { // XOR, AND, ADC
         // XOR/ADC with an independent register, or ADD followed by AND
         // to project the same coordinate before each return.
@@ -1807,9 +1807,9 @@ fn projected_and_disjoint_words_recover_the_last_lap_and_every_partial_grant() {
 
 #[test]
 fn a_frozen_stream_rechecks_live_origins_and_fill_words_before_any_effect() {
-    use crate::region::{Operation, Plan, Target::Inside};
-    use crate::rule::{Work, decode_for_entry};
-    use crate::runtime::stream::Lap;
+    use crate::compiler::region::{Operation, Plan, Target::Inside};
+    use crate::execution::instruction_rules::{Work, decode_for_entry};
+    use crate::execution::runtime::stream::Lap;
     let check = |bytes: &[u8], fill: bool| {
         let (mut e, _) = paged(bytes);
         let entry = START as u64;

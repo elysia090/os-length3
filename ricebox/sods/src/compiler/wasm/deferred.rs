@@ -21,7 +21,7 @@ fn transparent(ins: Instruction, live: u64) -> bool {
         | Extend(Width::Qword | Width::Dword, ..)
         | Lea(Width::Qword | Width::Dword, ..))
         || live == 0 && matches!(ins, Instruction::Shift(
-            crate::x86::Shift::Left | crate::x86::Shift::Right | crate::x86::Shift::Arithmetic,
+            crate::cpu::decode::Shift::Left | crate::cpu::decode::Shift::Right | crate::cpu::decode::Shift::Arithmetic,
             Width::Qword | Width::Dword, ..))
 }
 

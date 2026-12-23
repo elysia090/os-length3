@@ -2,7 +2,7 @@
 //! execution. The two permissions and their logical/page ends are independent.
 //! Nothing is retained by Memory, a compiled module, or a subsequent run.
 use super::{Fault, Memory, PAGE, READ, WRITE, repeated::logical_elements};
-use crate::cache::SpanIndex;
+use crate::memory::index::SpanIndex;
 
 #[derive(Clone, Copy)]
 struct Part {

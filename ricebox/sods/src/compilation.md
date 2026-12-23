@@ -15,7 +15,7 @@ directly if all its executable bytes fit in one page. This path needs no
 separate entry module. After a syscall completes, the owner can prepare
 another such sequence from the actual continuation PC.
 
-The [resident prefix](execution/entry/resident.rs) groups consecutive instructions
+The [resident prefix](compiler/wasm/entry/resident.rs) groups consecutive instructions
 only when their bytes match. Each grant rechecks the executable bytes and
 starts at a real instruction boundary. A budget can end inside a group.
 Repeated register moves and independent overwrites need only the final
@@ -29,7 +29,7 @@ separately.
 Direct starts with the same owner and no initial entry packet. Outside
 the prefix, the ordinary CPU reaches the next instruction before
 considering preparation. Repeated register operations can form a
-[span](execution/entry/register_span.rs) at that PC. A countdown continues
+[span](compiler/wasm/entry/register_span.rs) at that PC. A countdown continues
 inside that span after a taken direct or indirect jump to its verified
 header. A uniform ADC or SBB body can compose whole laps when its source
 is invariant and the loop preserves carry between laps. Other supported
@@ -38,7 +38,7 @@ can stop at every instruction. Real loads, syscalls, output and faults
 still use the current owner.
 
 For a reusable Image or Fixed input, the
-[entry graph](execution/entry/mod.rs) visits up to 4,096 starts in the placed
+[entry graph](compiler/wasm/entry/mod.rs) visits up to 4,096 starts in the placed
 image and produces a relocatable object. Sequential successors and both
 direct branch destinations are queued independently, even inside another
 instruction. An unsupported destination does not fault an untaken path.

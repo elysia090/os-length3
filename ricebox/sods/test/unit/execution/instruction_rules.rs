@@ -1,12 +1,12 @@
 // Tests of the actual product decoder, trie, catalog transport and resident CPU.
 use super::*;
 use crate::{
-    cache::SpanIndex,
-    fetch::{EXECUTE, Fault},
-    learning::{MAX_RULES, read_record, record_bytes},
+    memory::index::SpanIndex,
+    cpu::fetch::{EXECUTE, Fault},
+    catalog::preparation_records::{MAX_RULES, read_record, record_bytes},
     memory::{ExternalMemory, READ},
-    runtime::{Engine, Io, Stop},
-    x86::{Address, Operand, Register, StringOp, Width, RULE_CTRL, RULE_REP_MOVS, RULE_SEQ, RULE_STATIC_FORBIDDEN, RULE_STRING, RULE_SYSCALL},
+    execution::runtime::{Engine, Io, Stop},
+    cpu::decode::{Address, Operand, Register, StringOp, Width, RULE_CTRL, RULE_REP_MOVS, RULE_SEQ, RULE_STATIC_FORBIDDEN, RULE_STRING, RULE_SYSCALL},
 };
 use std::{cell::RefCell, rc::Rc};
 
@@ -149,13 +149,13 @@ fn full_import_cap_accepts_an_exact_duplicate_but_does_not_gate_real_decode() {
 }
 #[test]
 fn rex_legacy_order_high_registers_disp_sign_rep_lock_and_control_flags() {
-    let lea=|w,r,disp|Instruction::Lea(w,reg(r),Address{base:None,index:None,scale:0,displacement:disp,rip:true,segment:crate::x86::Segment::Flat,narrow:false});
+    let lea=|w,r,disp|Instruction::Lea(w,reg(r),Address{base:None,index:None,scale:0,displacement:disp,rip:true,segment:crate::cpu::decode::Segment::Flat,narrow:false});
     let high=Instruction::Mov(Width::Byte,Operand::Register(Register{index:0,high:true}),Operand::Immediate(19));
     let low=Instruction::Mov(Width::Byte,Operand::Register(reg(4)),Operand::Immediate(19));
     let word=Instruction::Mov(Width::Word,Operand::Register(reg(0)),Operand::Immediate(0x1234));
     let qword=Instruction::Mov(Width::Qword,Operand::Register(reg(8)),Operand::Immediate(1));
-    let rep=|repeat|Instruction::String{op:StringOp::Move,width:Width::Byte,repeat,narrow:false,segment:crate::x86::Segment::Flat};
-    let addr=Address{base:Some(0),index:None,scale:0,displacement:0,rip:false,segment:crate::x86::Segment::Flat,narrow:true};
+    let rep=|repeat|Instruction::String{op:StringOp::Move,width:Width::Byte,repeat,narrow:false,segment:crate::cpu::decode::Segment::Flat};
+    let addr=Address{base:Some(0),index:None,scale:0,displacement:0,rip:false,segment:crate::cpu::decode::Segment::Flat,narrow:true};
     let exact:&[(&[u8],Instruction,u8)]=&[
         (&[0x41,0xbf,0xff,0xff,0xff,0xff],mov(u32::MAX,15),RULE_SEQ),
         (&[0x4c,0x8d,0x3d,0xff,0xff,0xff,0x80],lea(Width::Qword,15,0x80ffffffu32 as i32),RULE_SEQ),
@@ -165,7 +165,7 @@ fn rex_legacy_order_high_registers_disp_sign_rep_lock_and_control_flags() {
         (&[0x48,0x41,0xb8,9,0,0,0],mov(9,8),RULE_SEQ),
         (&[0x40,0x65,0x90],Instruction::Nop,RULE_SEQ),
         (&[0x65,0x90],Instruction::Nop,RULE_SEQ),
-        (&[0x64,0x65,0x67,0x8b,0],Instruction::Mov(Width::Dword,Operand::Register(reg(0)),Operand::Memory(Address{segment:crate::x86::Segment::Gs,..addr})),RULE_SEQ),
+        (&[0x64,0x65,0x67,0x8b,0],Instruction::Mov(Width::Dword,Operand::Register(reg(0)),Operand::Memory(Address{segment:crate::cpu::decode::Segment::Gs,..addr})),RULE_SEQ),
         (&[0x40,0x2e,0xb4,19],high,RULE_SEQ),(&[0x2e,0x40,0xb4,19],low,RULE_SEQ),
         (&[0xf2,0xf3,0xa4],rep(0xf3),RULE_STRING|RULE_REP_MOVS),
         (&[0xf3,0xf2,0xa4],rep(0xf2),RULE_STRING),

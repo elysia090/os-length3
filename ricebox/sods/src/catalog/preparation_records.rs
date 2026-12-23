@@ -7,9 +7,9 @@
 //! Every executable installation obtains fresh dependency handles from the
 //! receiving owner. Serialization does not run the decoder or the emitter.
 use crate::{
-    region::{Exit, ExitKind, Operation, Plan, Target},
-    rule::Rule,
-    x86::*,
+    compiler::region::{Exit, ExitKind, Operation, Plan, Target},
+    execution::instruction_rules::Rule,
+    cpu::decode::*,
 };
 
 // Decoder semantics scope both whole preparations and individual directory records.
@@ -18,7 +18,7 @@ pub(crate) const PROFILE: &[u8; 8] = b"S20JQ002";
 const RULE_SCOPE: u8 = 0x40;
 #[cfg(target_arch = "wasm32")]
 pub(crate) const PREPARATION_CONTRACT: u32 = 0x2014_5102;
-pub(crate) const MAX_RULES: usize = crate::limits::START_LIMIT;
+pub(crate) const MAX_RULES: usize = crate::support::limits::START_LIMIT;
 pub(crate) const MAX_PLANS: usize = 1024;
 
 /// Canonical owned instruction prefix. Bytes beyond len are always zero and
@@ -503,7 +503,7 @@ pub(crate) fn read_plan(bytes: &[u8]) -> Option<PlanRecord> {
     }
     let entry = u64::get(&mut input)?;
     let count = u32::get(&mut input)? as usize;
-    if count == 0 || count > crate::region::REGION_LIMIT {
+    if count == 0 || count > crate::compiler::region::REGION_LIMIT {
         return None;
     }
     let handoffs = u32::get(&mut input)? as usize;
@@ -536,13 +536,13 @@ pub(crate) fn read_plan(bytes: &[u8]) -> Option<PlanRecord> {
     if operations
         .iter()
         .enumerate()
-        .any(|(i, (op, _))| !crate::tier::supported_at(op.rule.instruction, i + 1 == count))
+        .any(|(i, (op, _))| !crate::compiler::wasm::supported_at(op.rule.instruction, i + 1 == count))
     {
         if count != 6 {
             return None;
         }
         let six = std::array::from_fn::<_, 6, _>(|i| operations[i].0);
-        if crate::tier::byte_copy::ByteCopy::from_operations(&six).is_none() {
+        if crate::compiler::wasm::byte_copy::ByteCopy::from_operations(&six).is_none() {
             return None;
         }
     }

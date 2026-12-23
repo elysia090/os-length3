@@ -3,7 +3,7 @@
 //! table is a proof over arbitrary input bits, not a prediction.
 use super::xmm_loop::{OperationKind, decode, shuffle, simd};
 use super::Bytes;
-use crate::region::Operation;
+use crate::compiler::region::Operation;
 
 const IDENTITY: u8 = 0xe4;
 const BITS: [u16; 4] = [0xaaaa, 0xcccc, 0xf0f0, 0xff00];
@@ -86,7 +86,7 @@ impl Table {
 
     fn step(&mut self, operations: &[Operation]) -> Option<()> {
         for o in operations {
-            if matches!(o.rule.instruction, crate::x86::Instruction::Nop) { continue; }
+            if matches!(o.rule.instruction, crate::cpu::decode::Instruction::Nop) { continue; }
             let (dst, value) = match decode(o.rule.instruction)? {
                 OperationKind::Packed { dst, src, opcode, swap } => {
                     let (a, b) = if swap { (src, dst) } else { (dst, src) };
@@ -230,7 +230,7 @@ impl Lap {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{region::Target, rule::Rule, x86::{Instruction, Operand, Register, VectorOp}};
+    use crate::{compiler::region::Target, execution::instruction_rules::Rule, cpu::decode::{Instruction, Operand, Register, VectorOp}};
 
     fn model(src: &[Instruction]) -> Vec<Operation> {
         src.iter().enumerate().map(|(i, &insn)| Operation {

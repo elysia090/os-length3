@@ -2,9 +2,9 @@
 //! loop state local and report one last instruction and one exact budget cut.
 use crate::{
     cpu::{Cpu, ZF},
-    region::Plan,
-    tier::fp_tape::{Shape, Step},
-    x86::Alu,
+    compiler::region::Plan,
+    compiler::wasm::fp_tape::{Shape, Step},
+    cpu::decode::Alu,
 };
 use super::{CallFrame, fp_math};
 

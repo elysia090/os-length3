@@ -1,8 +1,8 @@
 //! Architectural effects which need more than GPRs and the memory interface.
 use super::Board;
 use crate::{
-    runtime::{Engine, Environment, Stop},
-    x86::{System, Width},
+    execution::runtime::{Engine, Environment, Stop},
+    cpu::decode::{System, Width},
 };
 
 const PE: u64 = 1;
@@ -85,7 +85,7 @@ impl Board {
     }
 
     pub(super) fn descriptor(
-        &self, memory: &mut crate::memory::Memory, index: &mut crate::cache::SpanIndex,
+        &self, memory: &mut crate::memory::Memory, index: &mut crate::memory::index::SpanIndex,
         selector: u16, code: bool, ring: u16,
     ) -> Result<bool, Stop> {
         let (base, limit) = self.gdtr;
@@ -537,7 +537,7 @@ impl Engine {
                 }
                 let v = b.ports.access(port, width, out, cycles)?;
                 if !write {
-                    self.cpu.write(crate::x86::Register { index: 0, high: false }, width, v.into());
+                    self.cpu.write(crate::cpu::decode::Register { index: 0, high: false }, width, v.into());
                 }
             }
         }

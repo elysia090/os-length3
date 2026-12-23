@@ -1,6 +1,6 @@
 //! Promotion is a scheduling policy, not a timing lower bound. Many short
 //! invocations do not imply a profitable run. Exit checks use the destinations since each entry.
-use crate::cache::IdImage;
+use crate::memory::index::IdImage;
 mod exits;
 #[cfg(target_arch = "wasm32")]
 mod reached;

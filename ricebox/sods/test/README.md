@@ -72,12 +72,14 @@ committed fetches and check page boundaries and changed versions.
 The [overlap tests](unit/memory/repeated.rs) vary direction, group size,
 element size and alias distance against a direct read/write reference.
 
-The [orbit tests](../src/verifieder/polynomial/orbit/tests.rs) count ranks
-actually walked for fixed bits, separated windows, projected cycles and
-repeated queries. The [order tests](../src/verifieder/polynomial/orbit/prefix.rs)
-check each skipped rank by modular addition across signed and unsigned wraps.
-A fixed difference rules out `x < x-1` when the word stays away from zero.
-A rotating difference still exercises the exact walk and cycle detector.
+The [orbit tests](../src/execution/loop_cut/polynomial/orbit/tests.rs) compare
+every answer with a direct lap-by-lap oracle: transients hit before, at and
+after their end, periods one to six with budgets shorter than one period,
+a nonzero word that first leaks at the last Cayley-Hamilton position, and
+an LFSR whose period exceeds every gate. The
+[coset tests](../src/execution/loop_cut/polynomial/coset.rs) check all
+small-width rows exhaustively and random 64-bit Newton rows against Pascal
+addition.
 
 ## Machine and proof checks
 

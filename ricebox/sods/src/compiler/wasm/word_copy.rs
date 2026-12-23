@@ -1,8 +1,8 @@
 //! Counted forward Qword transfers with two explicit pointer updates.
 //! The recognized loop has no host calls or hidden address components.
 use crate::{
-    region::{ExitKind, Operation, Target},
-    x86::{Instruction, Operand, Register, Width},
+    compiler::region::{ExitKind, Operation, Target},
+    cpu::decode::{Instruction, Operand, Register, Width},
 };
 use super::{word_advance, word_base, word_countdown, word_load};
 

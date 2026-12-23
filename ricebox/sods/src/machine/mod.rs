@@ -14,7 +14,7 @@ mod timer;
 use crate::{
     cpu::Cpu,
     memory::Memory,
-    runtime::{Engine, Environment},
+    execution::runtime::{Engine, Environment},
 };
 use memory::Ram;
 pub use boot::MemoryImage;
@@ -57,7 +57,7 @@ const COMMAND: usize = 0x20000;
 const MIB: usize = 1 << 20;
 
 pub(crate) enum Boundary {
-    Ready(crate::x86::Mode),
+    Ready(crate::cpu::decode::Mode),
     Elapsed(u32),
 }
 
@@ -84,8 +84,8 @@ impl Board {
 impl Engine {
     // One boundary between CPU instructions. Interrupt entry and idle
     // time spend the caller's grant without retiring an instruction.
-    pub(crate) fn boundary(&mut self, limit: u32) -> Result<Boundary, crate::runtime::Stop> {
-        use crate::{runtime::Stop, x86::Mode};
+    pub(crate) fn boundary(&mut self, limit: u32) -> Result<Boundary, crate::execution::runtime::Stop> {
+        use crate::{execution::runtime::Stop, cpu::decode::Mode};
         let now = self.work.units;
         let flags = self.cpu.flags;
         let b = self.board_mut()?;

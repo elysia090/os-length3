@@ -2,7 +2,7 @@
 //! Preparation, publication, and resumption are separate events.
 use super::{Engine, Stop};
 
-use crate::code::CompletedReturn;
+use crate::execution::compiled_code::CompletedReturn;
 
 #[derive(Clone, Copy)]
 pub(super) enum Handoff {

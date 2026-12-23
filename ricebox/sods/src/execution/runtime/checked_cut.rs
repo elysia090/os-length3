@@ -1,6 +1,6 @@
 //! Apply an authorized prefix to a shadow CPU. Publish only after the
 //! complete grant or the first real departure, including a mid-run entry.
-use crate::{cpu::Cpu, runtime::CutRefusal, verifieder::cut::Authorized};
+use crate::{cpu::Cpu, execution::runtime::CutRefusal, execution::loop_cut::cut::Authorized};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct Applied {
@@ -34,13 +34,13 @@ pub(crate) fn next_grant(cut: Authorized<'_>, cpu: &Cpu) -> u32 {
 /// All register tapes use this same budget, branch and publication rule.
 /// A dynamic edge may close the lap only while the live target agrees.
 pub(crate) fn execute(
-    plan: &crate::verifieder::polynomial::Polynomial, position: (usize, u32), cpu: &mut Cpu, budget: u32,
+    plan: &crate::execution::loop_cut::polynomial::Polynomial, position: (usize, u32), cpu: &mut Cpu, budget: u32,
 ) -> Result<Applied, CutRefusal> {
     run(plan, position, cpu, budget, false)
 }
 
 fn run(
-    plan: &crate::verifieder::polynomial::Polynomial, position: (usize, u32), cpu: &mut Cpu, budget: u32,
+    plan: &crate::execution::loop_cut::polynomial::Polynomial, position: (usize, u32), cpu: &mut Cpu, budget: u32,
     stop_at_head: bool,
 ) -> Result<Applied, CutRefusal> {
     let head = plan.steps[0].pc;
@@ -111,14 +111,14 @@ fn run(
 mod tests {
     use super::*;
     use crate::{
-        cache::SpanIndex,
-        verifieder::observation::{Grant, Event},
-        verifieder::cut::Trace,
+        memory::index::SpanIndex,
+        execution::loop_cut::observation::{Grant, Event},
+        execution::loop_cut::cut::Trace,
         compiler::witness::{Countdown, Translation, WitnessedRun},
         memory::{EXECUTE, Memory, PAGE, READ, WRITE},
-        rule::{EntryDecode, Work, decode_for_entry},
-        verifieder::cut::{CheckedCut, CutInterval as Candidate},
-        x86::{Alu, Register, Width, Instruction, Operand},
+        execution::instruction_rules::{EntryDecode, Work, decode_for_entry},
+        execution::loop_cut::cut::{CheckedCut, CutInterval as Candidate},
+        cpu::decode::{Alu, Register, Width, Instruction, Operand},
     };
     const HEAD: u64 = 0x1ff8;
 

@@ -3,9 +3,9 @@
 mod wasm;
 
 use crate::{
-    region::{ExitKind, Operation, Target},
-    tier::xmm_loop,
-    x86::{Alu, Instruction, Operand, Width},
+    compiler::region::{ExitKind, Operation, Target},
+    compiler::wasm::xmm_loop,
+    cpu::decode::{Alu, Instruction, Operand, Width},
 };
 
 #[derive(Clone, Copy)]
@@ -60,7 +60,7 @@ impl Shape {
     pub(crate) fn recognize(ops: &[Operation]) -> Option<Self> {
         let (branch, before) = ops.split_last()?;
         let (dec, body) = before.split_last()?;
-        if body.is_empty() || ops.len() > crate::runtime::Engine::SPAN_CAPACITY {
+        if body.is_empty() || ops.len() > crate::execution::runtime::Engine::SPAN_CAPACITY {
             return None;
         }
         let Instruction::Branch(5, disp) = branch.rule.instruction else { return None };
@@ -110,7 +110,7 @@ impl Shape {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{region::Exit, rule::Rule, x86::Register};
+    use crate::{compiler::region::Exit, execution::instruction_rules::Rule, cpu::decode::Register};
 
     fn loop_with(body: usize, kind: ExitKind) -> Vec<Operation> {
         let reg = Register { index: 1, high: false };

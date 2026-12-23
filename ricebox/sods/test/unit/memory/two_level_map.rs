@@ -34,7 +34,7 @@ fn an_external_single_byte_grant_never_becomes_a_page_grant(){
         fn epoch(&self)->u64{4}
         fn authorized(&self,_:u64,_:ByteSource)->bool{false}
     }
-    use crate::rule::{RuleStore,Work,DecodeError};
+    use crate::execution::instruction_rules::{RuleStore,Work,DecodeError};
     let calls=Rc::new(RefCell::new(Vec::new()));let m=Memory::external(Box::new(Ext(calls.clone())));
     let mut w=Work::default();let mut r=RuleStore::default();
     let err=r.resolve(&m,0x1002,&mut w).err().unwrap();
@@ -43,7 +43,7 @@ fn an_external_single_byte_grant_never_becomes_a_page_grant(){
 }
 #[test]
 fn max_length_does_not_probe_the_sixteenth_byte(){
-    use crate::rule::{RuleStore,Work,DecodeError};
+    use crate::execution::instruction_rules::{RuleStore,Work,DecodeError};
     let mut m=Memory::default();let mut idx=SpanIndex::new(8);let mut body=[0u8;4096];
     body[4081..].fill(0x66);let f=m.new_frame(&body);m.map(0,f,READ|EXECUTE,&mut idx).unwrap();
     let mut r=RuleStore::default();let mut w=Work::default();

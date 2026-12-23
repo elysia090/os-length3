@@ -1,7 +1,7 @@
 //! Scalar instruction vocabulary and instruction-body decoding shared across x86 modes. No guest-address or process data is
 //! embedded in a decoded rule; relative branches are resolved at execution.
-use crate::fetch::{DecodeError, InstructionBytes};
-use crate::rule::Fetch;
+use crate::cpu::fetch::{DecodeError, InstructionBytes};
+use crate::execution::instruction_rules::Fetch;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Width {
     // The discriminant is log2(bytes).
@@ -343,7 +343,7 @@ impl Prefixes {
     }
 }
 #[inline(never)]
-pub(super) fn decode_fast(f: &mut Fetch<'_>) -> Result<(Instruction, u8), DecodeError> {
+pub(crate) fn decode_fast(f: &mut Fetch<'_>) -> Result<(Instruction, u8), DecodeError> {
     let mut opcode = f.byte()?;
     // The short recognizers below assume long-mode addressing and stack width.
     if f.protected() {

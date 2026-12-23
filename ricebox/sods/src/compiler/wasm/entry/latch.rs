@@ -140,7 +140,7 @@ impl Bodies {
         ids: &BTreeMap<u64, u32>,
         head: u64,
         branch: u64,
-        branch_rule: &crate::rule::Rule,
+        branch_rule: &crate::execution::instruction_rules::Rule,
         fixes: Option<&mut Vec<u32>>,
     ) {
         if let Some((dst, counter, width, delta)) = constant_step(graph, ids, head, branch) {
@@ -180,7 +180,7 @@ impl Bodies {
         ids: &BTreeMap<u64, u32>,
         head: u64,
         branch: u64,
-        branch_rule: &crate::rule::Rule,
+        branch_rule: &crate::execution::instruction_rules::Rule,
     ) {
         let ops = &mut self.chain;
         ops.clear();

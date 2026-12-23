@@ -1,5 +1,5 @@
 //! Packed integer operations use identical lanes in MMX and XMM registers.
-use crate::x86::{Shift, VectorOp};
+use crate::cpu::decode::{Shift, VectorOp};
 
 fn lane(bytes: &[u8]) -> u64 {
     let mut buf = [0; 8];

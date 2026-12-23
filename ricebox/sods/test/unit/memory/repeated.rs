@@ -2,7 +2,7 @@ use super::*;
 #[test]
 fn disjoint_frame_allocations_copy_in_either_index_order() {
     use super::super::{READ, WRITE};
-    use crate::cache::SpanIndex;
+    use crate::memory::index::SpanIndex;
     for reverse_allocations in [false, true] {
         let mut m = Memory::default();
         let original: Vec<u8> = (0..PAGE).map(|i| (i * 3 + i / 7) as u8).collect();
@@ -22,7 +22,7 @@ fn disjoint_frame_allocations_copy_in_either_index_order() {
 #[test]
 fn physical_aliases_are_evidence_not_virtual_distance() {
     use super::super::{EXECUTE, Memory, READ, WRITE};
-    use crate::cache::SpanIndex;
+    use crate::memory::index::SpanIndex;
     let mut memory = Memory::default();
     let mut watches = SpanIndex::new(32);
     let seed: Vec<u8> = (0..PAGE).map(|i| (i * 19 + i / 7) as u8).collect();
@@ -52,7 +52,7 @@ fn physical_aliases_are_evidence_not_virtual_distance() {
 #[test]
 fn permissions_callback_and_logical_range_are_not_bulk_authority() {
     use super::super::{Memory, READ, WRITE};
-    use crate::cache::SpanIndex;
+    use crate::memory::index::SpanIndex;
     let mut mem = Memory::default();
     let mut index = SpanIndex::new(16);
     let frame = mem.new_frame(&[0; 4096]);
@@ -99,7 +99,7 @@ fn unaligned_distance_has_eight_copies_not_256() {
 
 #[test]
 fn forecasting_a_counted_copy_neither_touches_sparse_data_nor_trusts_an_alias() {
-    use crate::cache::SpanIndex;
+    use crate::memory::index::SpanIndex;
 
     let mut m = Memory::default();
     let mut ix = SpanIndex::new(16);

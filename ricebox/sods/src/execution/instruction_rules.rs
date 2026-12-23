@@ -1,11 +1,11 @@
 //! Refill only when a rule or decoder requests the next byte. The owner
 //! chooses the contiguous prefix. Only consumed bytes enter a placement.
 use crate::{
-    cache::ByteSource,
-    inline::InlineBuf,
-    learning::{RuleBytes, RuleRecord},
+    memory::index::ByteSource,
+    support::inline_storage::InlineBuf,
+    catalog::preparation_records::{RuleBytes, RuleRecord},
     memory::Memory,
-    x86::{self, Instruction},
+    cpu::decode::{self, Instruction},
 };
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Rule {
@@ -26,7 +26,7 @@ impl Rule {
         Self { instruction, length, flags: instruction.rule_flags() }
     }
 }
-pub use crate::fetch::DecodeError;
+pub use crate::cpu::fetch::DecodeError;
 #[derive(Default, Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Work {
     pub fetched: u64,
@@ -61,7 +61,7 @@ enum Search {
 /// permission faults retain the exact byte address, including second pages.
 pub struct Fetch<'a> {
     memory: &'a Memory,
-    pub(crate) mode: x86::Mode,
+    pub(crate) mode: decode::Mode,
     // Bytes available from the owner vs. bytes consumed by the decoder.
     available: usize,
     // A bit marks the start of each owner-supplied contiguous prefix.
@@ -77,7 +77,7 @@ impl<'a> Fetch<'a> {
     fn new(memory: &'a Memory, pc: u64, work: &'a mut Work) -> Self {
         Self {
             memory,
-            mode: x86::Mode::User,
+            mode: decode::Mode::User,
             available: 0,
             starts: 0,
             pc,
@@ -128,7 +128,7 @@ impl<'a> Fetch<'a> {
         Ok(u32::from_le_bytes([self.byte()?, self.byte()?, self.byte()?, self.byte()?]))
     }
     pub fn immediate(&mut self, count: usize) -> Result<u64, DecodeError> {
-        crate::fetch::InstructionBytes::immediate(self, count)
+        crate::cpu::fetch::InstructionBytes::immediate(self, count)
     }
     pub fn consumed(&self) -> u8 {
         self.cursor as u8
@@ -139,7 +139,7 @@ pub(crate) fn decode_for_entry(
     memory: &Memory, pc: u64, work: &mut Work,
 ) -> Result<RuleRecord, DecodeError> {
     let mut fetch = Fetch::new(memory, pc, work);
-    let (instruction, flags) = x86::decode_fast(&mut fetch)?;
+    let (instruction, flags) = decode::decode_fast(&mut fetch)?;
     let length = fetch.consumed();
     fetch.work.decoded += 1;
     Ok(RuleRecord {
@@ -197,14 +197,14 @@ impl Resolved {
 }
 
 pub struct RuleStore {
-    pub(crate) mode: x86::Mode,
+    pub(crate) mode: decode::Mode,
     // Immutable image offsets survive address-space changes. Rule IDs
     // live exactly as long as this decoder mode and this physical image.
-    pub(crate) image: crate::cache::IdImage,
+    pub(crate) image: crate::memory::index::IdImage,
     #[cfg(target_arch = "wasm32")]
-    pub(crate) image_entries: crate::cache::IdImage,
+    pub(crate) image_entries: crate::memory::index::IdImage,
     // Scalar work paid at an immutable start survives its virtual placement.
-    pub(crate) image_work: crate::cache::IdImage,
+    pub(crate) image_work: crate::memory::index::IdImage,
     root: [u32; 256],
     nodes: InlineBuf<Node, 64>,
     forks: Vec<[u32; 256]>,
@@ -215,11 +215,11 @@ pub struct RuleStore {
 impl Default for RuleStore {
     fn default() -> Self {
         Self {
-            mode: x86::Mode::User,
-            image: crate::cache::IdImage::new(1 << 30),
+            mode: decode::Mode::User,
+            image: crate::memory::index::IdImage::new(1 << 30),
             #[cfg(target_arch = "wasm32")]
-            image_entries: crate::cache::IdImage::new(1 << 30),
-            image_work: crate::cache::IdImage::new(1 << 30),
+            image_entries: crate::memory::index::IdImage::new(1 << 30),
+            image_work: crate::memory::index::IdImage::new(1 << 30),
             root: [0; 256], nodes: Default::default(), forks: Vec::new(), rules: Default::default(),
             #[cfg(any(target_arch = "wasm32", test))]
             locally_decoded: Default::default(),
@@ -339,7 +339,7 @@ impl RuleStore {
         match self.search(|i| bytes.get(i).copied().ok_or(())).ok()? {
             Search::Hit(id) => (self.rules[id as usize] == record).then_some(id),
             Search::Miss { row, byte, common } => {
-                if self.rules.len() >= crate::learning::MAX_RULES { return None; }
+                if self.rules.len() >= crate::catalog::preparation_records::MAX_RULES { return None; }
                 let id = self.rules.push(record) as u32;
                 self.insert(id, row, byte, common);
                 Some(id)
@@ -374,7 +374,7 @@ impl RuleStore {
         // Replay the prefix without repeating physical fetches. No record or
         // trie node is published on Unsupported/TooLong/a precise byte fault.
         read.cursor = 0;
-        let (instruction, flags) = x86::decode_fast(&mut read)?;
+        let (instruction, flags) = decode::decode_fast(&mut read)?;
         let length = read.consumed();
         let bytes = &read.bytes[..usize::from(length)];
         read.work.decoded += 1;

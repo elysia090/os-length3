@@ -5,7 +5,7 @@ fn scalar_access_matches_bytewise_watchers_through_an_executable_alias() {
         width: usize,
         start: usize,
         bytewise: bool,
-    ) -> (u64, Vec<Option<u32>>, crate::cache::InvalidationWork) {
+    ) -> (u64, Vec<Option<u32>>, crate::memory::index::InvalidationWork) {
         let mut memory = Memory::default();
         let mut index = SpanIndex::new(16);
         let frame = memory.new_frame(&[0x77; PAGE]);

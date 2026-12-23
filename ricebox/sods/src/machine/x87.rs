@@ -1,6 +1,6 @@
 //! Physical x87 slots also back MMX. Keep extended significands throughout
 //! FPREM. Refuse inputs that need an unimplemented floating exception.
-use crate::{runtime::{Engine, Stop}, x86::System};
+use crate::{execution::runtime::{Engine, Stop}, cpu::decode::System};
 
 fn parts(bytes: [u8; 10]) -> Result<(u16, u16, u64), Stop> {
     let header = u16::from_le_bytes([bytes[8], bytes[9]]);

@@ -1,8 +1,8 @@
 //! Compile closed register tapes into one generated span. Packed and FP
 //! spans use the same grant, retirement, frame, and exact continuation.
 use super::{Shape, Step};
-use crate::{code::frame_offset, cpu::{Cpu, AF, OF, PF, SF, ZF}, region::Operation};
-use crate::tier::{Bytes, Plan, xmm_bitlap, xmm_loop::{shuffle, simd}};
+use crate::{execution::compiled_code::frame_offset, cpu::{Cpu, AF, OF, PF, SF, ZF}, compiler::region::Operation};
+use crate::compiler::wasm::{Bytes, Plan, xmm_bitlap, xmm_loop::{shuffle, simd}};
 mod cursor;
 mod integral;
 mod packed;

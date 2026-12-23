@@ -8,8 +8,8 @@ use crate::{
         Fault,
         byte_stream::{ByteStreams, Miss, Transfer},
     },
-    tier::byte_copy::ByteCopy,
-    x86::{Alu, Width},
+    compiler::wasm::byte_copy::ByteCopy,
+    cpu::decode::{Alu, Width},
 };
 struct Run<'a> {
     cpu: &'a mut Cpu,
@@ -128,7 +128,7 @@ pub(super) fn execute(f: &mut CallFrame, budget: u32, shape: ByteCopy) -> u32 {
         left: budget,
         last: 0,
     };
-    f.fault = run.run(&mut window).map(crate::runtime::Stop::Fault);
+    f.fault = run.run(&mut window).map(crate::execution::runtime::Stop::Fault);
     f.last_pc = run.last;
     budget - run.left
 }

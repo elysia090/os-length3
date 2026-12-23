@@ -2,7 +2,7 @@
 //! receives registers and checked byte copies, never the engine's native pointers.
 use super::CONTEXT;
 use crate::memory::{READ, WRITE};
-use crate::runtime::{Engine, Stop};
+use crate::execution::runtime::{Engine, Stop};
 fn current(engine: &Engine, ticket: u64) -> bool {
     engine.call_ticket() == Some(ticket)
 }

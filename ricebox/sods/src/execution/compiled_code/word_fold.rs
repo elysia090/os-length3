@@ -2,7 +2,7 @@
 //! Full laps publish their exact final flags. A split word or short grant
 //! follows the identical instruction order until the next complete lap.
 use super::{CallFrame, Cpu, Memory};
-use crate::{memory::Fault, tier::word_fold::{Step, WordFold}, x86::{Alu, Width}};
+use crate::{memory::Fault, compiler::wasm::word_fold::{Step, WordFold}, cpu::decode::{Alu, Width}};
 
 struct Run<'a> {
     cpu: &'a mut Cpu,
@@ -114,7 +114,7 @@ pub(super) fn execute(frame: &mut CallFrame, budget: u32, shape: WordFold) -> u3
     }
     let entry = cpu.pc.wrapping_sub(u64::from(shape.offsets[phase]));
     let mut run = Run { cpu, shape, entry, left: budget, phase, last: 0 };
-    frame.fault = run.run(memory).err().map(crate::runtime::Stop::Fault);
+    frame.fault = run.run(memory).err().map(crate::execution::runtime::Stop::Fault);
     frame.last_pc = run.last;
     budget - run.left
 }

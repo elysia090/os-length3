@@ -2,7 +2,7 @@ use super::*;
 
 #[test]
 fn vector_access_matches_full_block_through_a_watched_alias() {
-    fn run(start: usize, vector: bool) -> (Vec<Option<u32>>, crate::cache::InvalidationWork) {
+    fn run(start: usize, vector: bool) -> (Vec<Option<u32>>, crate::memory::index::InvalidationWork) {
         let mut memory = Memory::default();
         let mut index = SpanIndex::new(32);
         let frame = memory.new_frame(&[0x55; PAGE]);
@@ -88,8 +88,8 @@ fn split_stores_match_bytewise_watch_order_through_aliases() {
     struct AfterStore {
         bytes: [u8; 18],
         live: Vec<Option<u32>>,
-        recycled: Vec<crate::cache::SpanHandle>,
-        work: crate::cache::InvalidationWork,
+        recycled: Vec<crate::memory::index::SpanHandle>,
+        work: crate::memory::index::InvalidationWork,
     }
     fn run(split: u64, same_frame: bool, watched: u8, vector: bool) -> AfterStore {
         let mut memory = Memory::default();

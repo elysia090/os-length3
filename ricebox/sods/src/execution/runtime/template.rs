@@ -1,7 +1,7 @@
 //! Reconstruct a short binding from the owner's rule IDs or the Image's
 //! existing, stamp-checked content directory. Directory hits carry no grant.
 use super::*;
-use crate::tier::template::{LIMIT, Shape};
+use crate::compiler::wasm::template::{LIMIT, Shape};
 
 impl Engine {
     pub(super) fn restore_template(&mut self, entry: u64) -> bool {

@@ -1,12 +1,14 @@
 //! Synchronous Wasm boundary. The embedding transports bytes; it does not decode,
 //! execute instructions, implement syscalls or decide instruction retirement.
-use crate::runtime::{Engine, Stop};
+use crate::execution::runtime::{Engine, Stop};
 use std::cell::RefCell;
 mod mapped;
 mod machine;
 mod program;
 mod userspace;
 mod transport;
+#[cfg(feature = "acknowledged-output")]
+pub(crate) mod output_receipt;
 use transport::Transport;
 #[derive(Default)]
 struct Context {
@@ -446,11 +448,11 @@ pub extern "C" fn sods_private_recipe_retention() -> u32 {
 /// No template can enter a root before the adapter opts this owner in.
 #[unsafe(no_mangle)]
 pub extern "C" fn sods_template_contract() -> u32 {
-    crate::tier::template::CONTRACT
+    crate::compiler::wasm::template::CONTRACT
 }
 #[unsafe(no_mangle)]
 pub extern "C" fn sods_enable_templates(contract: u32) -> u32 {
-    if contract != crate::tier::template::CONTRACT {
+    if contract != crate::compiler::wasm::template::CONTRACT {
         return 0;
     }
     CONTEXT.with_borrow_mut(|c| u32::from(c.engine.as_mut().is_some_and(Engine::enable_templates)))

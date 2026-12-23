@@ -1,9 +1,11 @@
 //! Bounded, owner-local metadata intake. Content is not execution permission.
 //! Directory entries only identify immutable Image records. Every executable
 //! publication still uses Code's complete current dependency authorization.
+#[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
+pub(crate) mod preparation_records;
 use crate::{
-    cache::RelImage,
-    learning::{self, RuleRecord},
+    memory::index::RelImage,
+    catalog::preparation_records::RuleRecord,
 };
 use std::{
     cell::Cell,
@@ -134,7 +136,7 @@ pub(crate) struct Owner {
     pending: Option<Request>,
     partial: Option<(u32, usize, Vec<u8>)>,
     observed: RelImage<u32>,
-    events: crate::inline::SmallQueue<(u32, RuleRecord),16>,
+    events: crate::support::inline_storage::SmallQueue<(u32, RuleRecord),16>,
     count: usize,
 }
 impl Owner {
@@ -238,7 +240,7 @@ impl Owner {
     pub fn observe(&mut self, offset: u32, rule: u32, record: RuleRecord) {
         if !self.publishing_rules
             || !record.shareable()
-            || self.count == crate::limits::ENTRY_LIMIT
+            || self.count == crate::support::limits::ENTRY_LIMIT
             || self.observed.get(offset) == Some(rule)
         {
             return;
@@ -406,7 +408,7 @@ impl Owner {
                         return None;
                     }
                     let end = at.checked_add(size)?;
-                    records.push((id, learning::read_record(bytes.get(at..end)?)?));
+                    records.push((id, preparation_records::read_record(bytes.get(at..end)?)?));
                     at = end;
                 }
                 if at != bytes.len() {
@@ -481,7 +483,7 @@ impl Owner {
         out.extend_from_slice(&0u32.to_le_bytes());
         let mut count = 0u32;
         while let Some((offset, record)) = self.events.front() {
-            let bytes = learning::record_bytes(record);
+            let bytes = preparation_records::record_bytes(record);
             if bytes.len() + 21 > TRANSFER {
                 self.events.pop_front();
                 continue;

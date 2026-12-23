@@ -1,8 +1,8 @@
 //! Ordinary guest-memory operations, distinct from the index-only fanout tests.
 use sods::{
-    cache::{SpanHandle, SpanIndex},
+    memory::index::{SpanHandle, SpanIndex},
     memory::{EXECUTE, Memory, READ, WRITE},
-    rule::{DecodeError, RuleStore, Work},
+    execution::instruction_rules::{DecodeError, RuleStore, Work},
 };
 
 fn prepare(mem: &Memory, index: &mut SpanIndex, rules: &mut RuleStore, pc: u64) -> SpanHandle {

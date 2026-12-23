@@ -1,5 +1,5 @@
 use super::*;
-use crate::{cpu::{CF, effect::RegisterValue as Source}, x86::{Alu, Register}};
+use crate::{cpu::{CF, effect::RegisterValue as Source}, cpu::decode::{Alu, Register}};
 
 #[test]
 fn periodic_byte_scan_stops_at_first_bad_or_partial_instruction() {
@@ -20,7 +20,7 @@ fn periodic_byte_scan_stops_at_first_bad_or_partial_instruction() {
 
 #[test]
 fn repeated_instruction_only_resumes_at_real_starts_on_a_valid_page() {
-    use crate::{cache::SpanIndex, memory::{PAGE, READ}};
+    use crate::{memory::index::SpanIndex, memory::{PAGE, READ}};
 
     // Two mov $37, %eax instructions and a syscall ending at the page edge.
     let mut page = [0u8; PAGE];
@@ -52,7 +52,7 @@ fn repeated_instruction_only_resumes_at_real_starts_on_a_valid_page() {
 
 #[test]
 fn open_entry_keeps_exact_register_prefix_without_claiming_a_stack_or_host_boundary() {
-    use crate::{cache::SpanIndex, memory::{PAGE, READ}};
+    use crate::{memory::index::SpanIndex, memory::{PAGE, READ}};
     let mut page = [0u8; PAGE];
     // mov $37,%eax; add $1,%eax; push %rax (requires precise stack dispatch)
     page[..16].copy_from_slice(&[0xb8,37,0,0,0,0x83,0xc0,1,0x50,0xb8,59,0,0,0,0xff,0xe0]);
@@ -89,7 +89,7 @@ fn open_entry_keeps_exact_register_prefix_without_claiming_a_stack_or_host_bound
 #[test]
 fn an_open_entry_hands_off_only_its_first_committed_host_stop() {
     use super::super::{Binding, Continuation};
-    use crate::{cache::SpanIndex, memory::{PAGE, READ}, rule::RuleStore};
+    use crate::{memory::index::SpanIndex, memory::{PAGE, READ}, execution::instruction_rules::RuleStore};
 
     let mut bytes = [0u8; PAGE];
     bytes[..7].copy_from_slice(&[0xb8, 37, 0, 0, 0, 0xff, 0xe0]); // mov; jmp rax
@@ -108,7 +108,7 @@ fn an_open_entry_hands_off_only_its_first_committed_host_stop() {
     binding.completed_syscall(start + 30, next);
     assert!(matches!(binding.continuation, Some(Continuation::Pending(pc)) if pc == next));
     let mut cpu = Cpu { pc: next, ..Cpu::default() };
-    assert_eq!(binding.run(&mut cpu, &mut memory, &index, 1, false, &mut Work::default(), &mut crate::hot::HotLoops::new(start, PAGE as u32)), Ok(None));
+    assert_eq!(binding.run(&mut cpu, &mut memory, &index, 1, false, &mut Work::default(), &mut crate::execution::loop_observation::HotLoops::new(start, PAGE as u32)), Ok(None));
     assert_eq!(cpu.pc, next);
     for _ in 0..8 {
         binding.completed_syscall(start + 30, next);
@@ -163,7 +163,7 @@ fn repeated_alu_matches_scalar_registers_and_flags_across_grant_cuts() {
 
 #[test]
 fn adc_resumes_inside_one_verified_run_and_rechecks_bytes() {
-    use crate::{cache::SpanIndex, memory::{PAGE, READ}};
+    use crate::{memory::index::SpanIndex, memory::{PAGE, READ}};
     let mut page = [0u8; PAGE];
     for chunk in page[..3000].chunks_exact_mut(2) {
         chunk.copy_from_slice(&[0x14, 1]); // adc $1,%al

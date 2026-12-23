@@ -1,8 +1,8 @@
 //! Evidence for a run of identical instructions, independent of the lap.
-use crate::rule::EntryDecode;
+use crate::execution::instruction_rules::EntryDecode;
 #[cfg(test)]
 use crate::{
-    x86::{Alu, Instruction, Operand, Register, Width},
+    cpu::decode::{Alu, Instruction, Operand, Register, Width},
 };
 
 /// One decoder witness and a proposed contiguous repetition count. The count

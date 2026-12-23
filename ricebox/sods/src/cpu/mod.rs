@@ -1,6 +1,8 @@
 //! Architectural state and defined integer flags, independent of execution tier.
-use crate::x86::{Alu, Register, Shift, Width};
+use crate::cpu::decode::{Alu, Register, Shift, Width};
 mod carry;
+pub mod decode;
+pub(crate) mod fetch;
 pub(crate) mod step;
 pub(crate) mod packed;
 pub(crate) mod effect;
@@ -215,9 +217,9 @@ impl Cpu {
     }
 
     pub(crate) fn bit_test(
-        op: crate::x86::BitOp, w: Width, flags: u64, old: u64, bit: u64,
+        op: crate::cpu::decode::BitOp, w: Width, flags: u64, old: u64, bit: u64,
     ) -> (u64, u64) {
-        use crate::x86::BitOp;
+        use crate::cpu::decode::BitOp;
         let mask = 1u64 << (bit & u64::from(w.bits() - 1));
         let value = match op {
             BitOp::Set => old | mask,

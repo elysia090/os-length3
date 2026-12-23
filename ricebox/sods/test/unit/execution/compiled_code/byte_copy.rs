@@ -1,6 +1,6 @@
 use super::*;
 use crate::{
-    cache::SpanIndex,
+    memory::index::SpanIndex,
     memory::{Memory, READ, WRITE},
 };
 fn backing() -> (Memory, SpanIndex) {
@@ -18,8 +18,8 @@ fn backing() -> (Memory, SpanIndex) {
 fn shape() -> ByteCopy {
     use crate::{
         memory::EXECUTE,
-        region::{Exit, ExitKind, Operation, Target},
-        rule::{RuleStore, Work},
+        compiler::region::{Exit, ExitKind, Operation, Target},
+        execution::instruction_rules::{RuleStore, Work},
     };
     let mut memory = Memory::default();
     let bytes = [

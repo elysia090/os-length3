@@ -1,13 +1,13 @@
 use super::*;
 use crate::{
-    cache::ByteSource,
-    region::{Exit, ExitKind, Operation, Target},
-    rule::Rule,
-    x86::Instruction,
+    memory::index::ByteSource,
+    compiler::region::{Exit, ExitKind, Operation, Target},
+    execution::instruction_rules::Rule,
+    cpu::decode::Instruction,
 };
 #[test]
 fn content_recipes_replace_without_leaks_and_survive_successful_lookups() {
-    let record = |entry, length| crate::learning::PlanRecord {
+    let record = |entry, length| crate::catalog::preparation_records::PlanRecord {
         entry,
         operations: vec![(
             Operation {
@@ -22,8 +22,8 @@ fn content_recipes_replace_without_leaks_and_survive_successful_lookups() {
                     kind: ExitKind::Cold,
                 }),
             },
-            crate::learning::RuleRecord {
-                bytes: crate::learning::RuleBytes::from_slice(if length == 1 {
+            crate::catalog::preparation_records::RuleRecord {
+                bytes: crate::catalog::preparation_records::RuleBytes::from_slice(if length == 1 {
                     &[0x90]
                 } else {
                     &[0x66, 0x90]
@@ -133,7 +133,7 @@ fn one_shot_publication_is_bound_to_the_captured_authorization() {
 
 #[test]
 fn closed_handoff_ticket_preserves_source_authority_until_install() {
-    use crate::x86::{Alu, Operand, Register, Width};
+    use crate::cpu::decode::{Alu, Operand, Register, Width};
     let mut index = SpanIndex::new(32);
     let guard = |index: &mut SpanIndex, pc| {
         index.insert(pc, 0, &[ByteSource { frame: 0, mapping: 0, offset: pc as u16 }]).unwrap()

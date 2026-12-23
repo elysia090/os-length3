@@ -6,11 +6,11 @@
 use super::*;
 use crate::{
     cpu::Cpu,
-    learning::{self, RuleRecord},
+    catalog::preparation_records::{self, RuleRecord},
     memory::Memory,
-    region::Operation,
-    rule::{RuleStore, Work},
-    x86::{Address, RULE_SEQ, RULE_STATIC_FORBIDDEN},
+    compiler::region::Operation,
+    execution::instruction_rules::{RuleStore, Work},
+    cpu::decode::{Address, RULE_SEQ, RULE_STATIC_FORBIDDEN},
 };
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
@@ -18,7 +18,6 @@ use std::collections::{BTreeMap, BTreeSet, VecDeque};
 mod register_span;
 #[cfg(target_arch = "wasm32")]
 use register_span::{Reached, RegisterSpans};
-#[path = "../../compiler/wasm/entry_latch.rs"]
 mod latch;
 mod resident;
 
@@ -191,7 +190,7 @@ impl Object {
         let mut latches = latch::Bodies::default();
         for (&pc, &record) in &graph {
             let id = ids.get(&pc).copied();
-            let encoded = learning::record_bytes(&record);
+            let encoded = preparation_records::record_bytes(&record);
             records.extend_from_slice(&pc.to_le_bytes());
             records.push(u8::from(id.is_some()));
             put(&mut records, encoded.len() as u32);
@@ -609,7 +608,7 @@ impl Binding {
             let pc = u64::from_le_bytes(input.split_off(..8)?.try_into().ok()?);
             let id = input.split_off(..1)?[0];
             let len = word(&mut input)? as usize;
-            let record = learning::read_record(input.split_off(..len)?)?;
+            let record = preparation_records::read_record(input.split_off(..len)?)?;
             if entries.last().is_some_and(|&(prev, _)| prev >= pc) {
                 return None;
             }
@@ -802,11 +801,11 @@ impl Binding {
     }
 
     #[cfg(target_arch = "wasm32")]
-    pub(crate) fn next_grant(&self, cpu: &Cpu, memory: &Memory, index: &crate::cache::SpanIndex) -> u32 {
+    pub(crate) fn next_grant(&self, cpu: &Cpu, memory: &Memory, index: &crate::memory::index::SpanIndex) -> u32 {
         if !self.enabled { return 0; }
         let Some(Reached::Checked(cut)) = self.spans.as_ref().and_then(|p| p.at(cpu.pc)) else { return 0 };
         let Ok(current) = cut.authorize(memory, index, cpu) else { return 0 };
-        crate::runtime::checked_cut::next_grant(current, cpu)
+        crate::execution::runtime::checked_cut::next_grant(current, cpu)
     }
 
     /// Entry dispatch always precedes a graph successor, including a
@@ -847,9 +846,9 @@ impl Binding {
 
     #[cfg(target_arch = "wasm32")]
     pub(crate) fn remember_reached_span(
-        binding: &mut Option<Box<Self>>, memory: &Memory, index: &mut crate::cache::SpanIndex, pc: u64,
+        binding: &mut Option<Box<Self>>, memory: &Memory, index: &mut crate::memory::index::SpanIndex, pc: u64,
         instruction: Instruction, work: &mut Work, known: Option<(&RuleStore, u32)>, checked: bool, state: &[u64;16],
-    ) -> Result<bool, crate::runtime::CutRefusal> {
+    ) -> Result<bool, crate::execution::runtime::CutRefusal> {
         if binding.as_ref().is_some_and(|entry| !entry.enabled) { return Ok(false); }
         let Some(draft) = register_span::Draft::discover(memory, pc, instruction, work, known, checked)
             else { return Ok(false); };
@@ -895,12 +894,12 @@ impl Binding {
         &mut self,
         cpu: &mut Cpu,
         memory: &mut Memory,
-        index: &crate::cache::SpanIndex,
+        index: &crate::memory::index::SpanIndex,
         left: u32,
         watch: bool,
         work: &mut Work,
-        hot: &mut crate::hot::HotLoops,
-    ) -> Result<Option<(u32, u64)>, crate::runtime::CutRefusal> {
+        hot: &mut crate::execution::loop_observation::HotLoops,
+    ) -> Result<Option<(u32, u64)>, crate::execution::runtime::CutRefusal> {
         if !self.enabled || memory.is_external() {
             return Ok(None);
         }
@@ -908,7 +907,7 @@ impl Binding {
         match self.spans.as_ref().and_then(|p| p.at(cpu.pc)) {
             Some(Reached::Refused(reason)) => {
                 if !self.spans.as_ref().unwrap().owns_authority(memory, index) {
-                    return Err(crate::runtime::CutRefusal::Owner);
+                    return Err(crate::execution::runtime::CutRefusal::Owner);
                 }
                 return Err(reason);
             }
@@ -916,7 +915,7 @@ impl Binding {
                 // A selected cut is never passed to a resident or region evaluator.
                 // Even an invalidated cut keeps its named stop at the exact PC.
                 let checked = cut.authorize(memory, index, cpu)?;
-                let applied = crate::runtime::checked_cut::publish(checked, cpu, left)?;
+                let applied = crate::execution::runtime::checked_cut::publish(checked, cpu, left)?;
                 if applied.returned {
                     hot.leave();
                 }

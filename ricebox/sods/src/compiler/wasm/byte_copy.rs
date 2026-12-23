@@ -2,8 +2,8 @@
 //! semantics and exact CFG edges, never a binary name, absolute PC or encoding.
 use super::Bytes;
 use crate::{
-    region::{Operation, Target},
-    x86::{Alu, Instruction, Operand, Width},
+    compiler::region::{Operation, Target},
+    cpu::decode::{Alu, Instruction, Operand, Width},
 };
 #[derive(Clone, Copy)]
 #[cfg_attr(not(any(target_arch = "wasm32", test)), allow(dead_code))]
@@ -27,11 +27,11 @@ impl ByteCopy {
             _ => None,
         };
         let (source, destination) = (inc(s)?, inc(d)?);
-        let ptr = |a: crate::x86::Address, reg: u8| {
+        let ptr = |a: crate::cpu::decode::Address, reg: u8| {
             a.base == Some(reg)
                 && a.index.is_none()
                 && !a.rip
-                && a.segment == crate::x86::Segment::Flat
+                && a.segment == crate::cpu::decode::Segment::Flat
                 && !a.narrow
                 && a.displacement == 0
         };

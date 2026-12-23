@@ -4,11 +4,11 @@
 
 use crate::{
     cpu::{Cpu, effect::RegisterEffect},
-    learning::RuleRecord,
+    catalog::preparation_records::RuleRecord,
     memory::{EXECUTE, Memory},
-    region::{Exit, ExitKind, Operation, Target},
-    rule::{Work, decode_for_entry},
-    x86::{Address, Instruction, Operand, Width},
+    compiler::region::{Exit, ExitKind, Operation, Target},
+    execution::instruction_rules::{Work, decode_for_entry},
+    cpu::decode::{Address, Instruction, Operand, Width},
 };
 
 // Only effects with no change of control and an exact repetition law
@@ -112,7 +112,7 @@ impl Prefix {
                 if opens_word_copy(memory, pc, record, &mut work) {
                     break (pc, at, None, true);
                 }
-                if record.rule.flags & crate::x86::RULE_SEQ == 0 || !record.shareable() {
+                if record.rule.flags & crate::cpu::decode::RULE_SEQ == 0 || !record.shareable() {
                     break (pc, at, None, !super::lowers(record.rule.instruction));
                 }
                 precise = true;
@@ -233,7 +233,7 @@ impl Prefix {
 /// existing exact counted-copy recognizer may hand off a reachable loop
 /// here; a different live branch retains the usual checked linked seed.
 fn opens_word_copy(memory: &Memory, pc: u64, record: RuleRecord, work: &mut Work) -> bool {
-    use crate::tier::word_copy::WordCopy;
+    use super::super::word_copy::WordCopy;
     if !matches!(record.rule.instruction,
         Instruction::Mov(Width::Qword, Operand::Register(_), Operand::Memory(_)))
     {
@@ -262,5 +262,5 @@ fn opens_word_copy(memory: &Memory, pc: u64, record: RuleRecord, work: &mut Work
 }
 
 #[cfg(test)]
-#[path = "../../../test/unit/execution/entry/repeat.rs"]
+#[path = "../../../../test/unit/compiler/wasm/entry/repeat.rs"]
 mod tests;

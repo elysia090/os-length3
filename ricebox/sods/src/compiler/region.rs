@@ -4,15 +4,15 @@
 //! successors. An edge exists exactly when its target has been observed.
 //! Only the placement handle and the memory owner confer execution rights.
 use crate::{
-    cache::{IdImage, SpanHandle, SpanIndex},
+    memory::index::{IdImage, SpanHandle, SpanIndex},
     cpu::step::Step,
-    rule::Rule,
-    x86::Instruction,
+    execution::instruction_rules::Rule,
+    cpu::decode::Instruction,
 };
 
 pub type NodeId = u32;
 const NONE: u32 = u32::MAX;
-use crate::limits::START_LIMIT;
+use crate::support::limits::START_LIMIT;
 // Keep the portable format bounded independently of local observation.
 // An owner-proved linear lap is neither: every live start has its own
 // dependency, and no cold successor is explored to form it.
@@ -78,7 +78,7 @@ struct Node {
 // The queue visits each start at most once. Even an uncapped closed
 // walk fits because its largest zero-based index is START_LIMIT - 1.
 const _: () = assert!(START_LIMIT - 1 <= u16::MAX as usize);
-const _: () = assert!(crate::hot::COLD_WORK <= u16::MAX as u64);
+const _: () = assert!(crate::execution::loop_observation::COLD_WORK <= u16::MAX as u64);
 
 impl Node {
     // Frequencies only choose layout. An unrecorded arm still executes
@@ -105,7 +105,7 @@ impl Node {
     // First consider a bounded open region. If the observed fragment was
     // too short, only a new edge or sustained traffic can justify retrying.
     fn entry_cost(&self) -> u16 {
-        if self.published { OBSERVED_LIMIT as u16 } else { crate::hot::COLD_WORK as u16 }
+        if self.published { OBSERVED_LIMIT as u16 } else { crate::execution::loop_observation::COLD_WORK as u16 }
     }
     fn entry_threshold(&self) -> u16 {
         self.entry_cost() * if self.request == Request::Waiting { 2 } else { 1 }
@@ -529,7 +529,7 @@ impl Graph {
         self.rows.push(Row::new(pc, rule));
         self.nodes.push(Node {
             pc,
-            linear: rule.flags & crate::x86::RULE_SEQ != 0,
+            linear: rule.flags & crate::cpu::decode::RULE_SEQ != 0,
             chainable: rule.can_chain(),
             dependency,
             stamp,
@@ -586,7 +586,7 @@ impl Graph {
             if id != 0 { self.cut(id - 1); }
             self.cut(id);
             let n = &mut self.nodes[id as usize];
-            n.linear = rule.flags & crate::x86::RULE_SEQ != 0;
+            n.linear = rule.flags & crate::cpu::decode::RULE_SEQ != 0;
             n.chainable = rule.can_chain();
             let same_rule = self.rows[id as usize].rule() == rule;
             self.rows[id as usize] = Row::new(n.pc, rule);
@@ -930,7 +930,7 @@ impl Graph {
     /// An actual first return supplies a possible decrement and its width.
     /// This bound earns a proof attempt only, not any right to compile.
     pub(crate) fn returned_countdown(&self, head: u64, branch: u64, cpu: &crate::cpu::Cpu) -> Option<u64> {
-        use crate::x86::{Alu, Operand};
+        use crate::cpu::decode::{Alu, Operand};
         let first = self.lookup(head)?;
         let last = self.lookup(branch)?;
         if first >= last || !matches!(self.rows[last as usize].rule().instruction, Instruction::Branch(5, _)) {
@@ -959,7 +959,7 @@ impl Graph {
         branch: u64,
         cpu: &crate::cpu::Cpu,
     ) -> Option<(u64, bool)> {
-        use crate::x86::{Alu, Operand};
+        use crate::cpu::decode::{Alu, Operand};
         let first = self.lookup(head)?;
         let last = self.lookup(branch)?;
         if self.nodes.len() > u64::BITS as usize || first >= last
@@ -1048,9 +1048,9 @@ impl Graph {
         index: &SpanIndex,
         ready: &mut dyn FnMut(u64) -> bool,
         allow_local: bool,
-        sustained: Option<&dyn Fn(crate::tier::word_copy::WordCopy) -> bool>,
+        sustained: Option<&dyn Fn(crate::compiler::wasm::word_copy::WordCopy) -> bool>,
     ) -> Option<Plan> {
-        use crate::x86::{Alu, Operand, Width};
+        use crate::cpu::decode::{Alu, Operand, Width};
         let mut id = first;
         let entry = self.nodes[id as usize].pc;
         let word = match self.rows[id as usize].rule().instruction {
@@ -1106,12 +1106,12 @@ impl Graph {
             id = edge;
         }
         if word {
-            let shape = crate::tier::word_copy::WordCopy::recognize(&ops)?;
+            let shape = crate::compiler::wasm::word_copy::WordCopy::recognize(&ops)?;
             if sustained.is_some_and(|admit| !admit(shape) || ready(entry)) {
                 return None;
             }
         } else {
-            crate::tier::byte_copy::ByteCopy::from_operations(&ops)?;
+            crate::compiler::wasm::byte_copy::ByteCopy::from_operations(&ops)?;
         }
         if ops[1..].iter().any(|op| ready(op.pc)) {
             return None;
@@ -1142,7 +1142,7 @@ impl Graph {
         entry: u64,
         index: &SpanIndex,
         mut ready: impl FnMut(u64) -> bool,
-        sustained: impl Fn(crate::tier::word_copy::WordCopy) -> bool,
+        sustained: impl Fn(crate::compiler::wasm::word_copy::WordCopy) -> bool,
     ) -> Option<Plan> {
         self.copy_plan(self.lookup(entry)?, index, &mut ready, true, Some(&sustained))
     }
@@ -1153,7 +1153,7 @@ impl Graph {
     /// Build a portable plan from observed edges. An unobserved entry has no plan.
     ///
     /// ```
-    /// use sods::{cache::SpanIndex, region::Graph};
+    /// use sods::{memory::index::SpanIndex, compiler::region::Graph};
     /// let mut graph = Graph::new(0, 1);
     /// assert!(graph.plan(0, &SpanIndex::new(1), |_| false).is_none());
     /// ```
@@ -1230,10 +1230,10 @@ impl Graph {
         }
         // Owner-local plans only reuse admitted starts. Every reached
         // dependency is checked below and the resulting loop must close.
-        let admitted = |ins| crate::tier::region_instruction(ins)
+        let admitted = |ins| crate::compiler::wasm::region_instruction(ins)
             && (!matches!(ins, Instruction::Syscall) || memory.is_some_and(|m| m.has_word_pages()));
         let head = self.rows[first as usize].rule().instruction;
-        let mut local = allow_local && crate::tier::owner_local_instruction(head);
+        let mut local = allow_local && crate::compiler::wasm::owner_local_instruction(head);
         // A return pays the same dispatch cost as any other checked transfer.
         if !local && !admitted(head) {
             return None;
@@ -1258,8 +1258,8 @@ impl Graph {
             self.work.build_nodes += 1;
             if let Some(end) = closing
                 && (index.pc(node.dependency) != Some(node.pc)
-                    || !(crate::tier::register_only(rule.instruction)
-                        || local && crate::tier::owner_local_instruction(rule.instruction))
+                    || !(crate::compiler::wasm::register_only(rule.instruction)
+                        || local && crate::compiler::wasm::owner_local_instruction(rule.instruction))
                     || node.pc > end
                     || (node.pc == end) != matches!(rule.instruction, Instruction::Branch(..)))
             {
@@ -1274,8 +1274,8 @@ impl Graph {
             let count = match rule.instruction {
                 // A SYSCALL may own a separately callable continuation.
                 // Returns supply their actual target at execution time.
-                Instruction::System(crate::x86::System::Sysret
-                    | crate::x86::System::InterruptReturn) => 0,
+                Instruction::System(crate::cpu::decode::System::Sysret
+                    | crate::cpu::decode::System::InterruptReturn) => 0,
                 // Pending siblings do not change an observed target.
                 // As for static edges, the mark and the plan limit bound work.
                 Instruction::Call(_) | Instruction::Indirect(true, _) if memory.is_some_and(|m| m.has_word_pages()) => 2,
@@ -1330,7 +1330,7 @@ impl Graph {
                         || !self.rejoins(node.edges[side], entry, end, &mut arm_budget))
                 { continue; }
                 let edge = match rule.instruction {
-                    Instruction::Syscall | Instruction::System(crate::x86::System::Breakpoint) => self.lookup(next).unwrap_or(NONE),
+                    Instruction::Syscall | Instruction::System(crate::cpu::decode::System::Breakpoint) => self.lookup(next).unwrap_or(NONE),
                     _ if resume => self.lookup(next).unwrap_or(NONE),
                     Instruction::Return(_) | Instruction::Indirect(..) => dynamic[side],
                     _ => node.edges[side],
@@ -1346,7 +1346,7 @@ impl Graph {
                     && successor.is_some_and(|n| {
                         n.mark == generation || !n.published
                             || matches!(rule.instruction, Instruction::Syscall
-                                | Instruction::System(crate::x86::System::Breakpoint))
+                                | Instruction::System(crate::cpu::decode::System::Breakpoint))
                     });
                 if pc != entry && !internal && entry_ready(pc) {
                     if closing.is_some() {
@@ -1364,7 +1364,7 @@ impl Graph {
                 // A proved local lap may start with padding. Classify its
                 // first packed operation even when an open plan can emit it.
                 if (local || closing.is_some() && allow_local)
-                    && crate::tier::owner_local_instruction(insn)
+                    && crate::compiler::wasm::owner_local_instruction(insn)
                 {
                     local = true;
                 } else if !admitted(insn) {
@@ -1411,8 +1411,8 @@ impl Graph {
         }
         // Only a proved FP/packed countdown can use a local closed walk.
         // General vector control flow retains the open graph's work bound.
-        if local && (closing.is_some() || !crate::tier::xmm_loop::closed(&operations))
-            && crate::tier::fp_tape::Shape::recognize(&operations).is_none() {
+        if local && (closing.is_some() || !crate::compiler::wasm::xmm_loop::closed(&operations))
+            && crate::compiler::wasm::fp_tape::Shape::recognize(&operations).is_none() {
             return None;
         }
         self.work.plans += 1;

@@ -1,6 +1,6 @@
 //! A local mapping grants access within a page. An external owner defines
 //! its own access granularity and reports changes through its execution epoch.
-use crate::cache::{ByteSource, SpanIndex};
+use crate::memory::index::{ByteSource, SpanIndex};
 use std::{
     cell::{Cell, RefCell},
     collections::BTreeMap,
@@ -8,6 +8,7 @@ use std::{
 };
 #[cfg(any(target_arch = "wasm32", test))]
 pub(crate) mod byte_stream;
+pub mod index;
 mod backing;
 mod initial_extent;
 mod page_table;
@@ -58,7 +59,7 @@ fn store_word(dst: &mut [u8], value: u64) {
 
 pub const READ: u8 = 1;
 pub const WRITE: u8 = 2;
-pub use crate::fetch::{EXECUTE, Fault};
+pub use crate::cpu::fetch::{EXECUTE, Fault};
 
 #[cfg(any(target_arch = "wasm32", test))]
 pub(crate) enum CommittedWrite {
@@ -950,7 +951,7 @@ impl Memory {
         _source_lo: u64,
         _source_hi: u64,
     ) {
-        self.install_load_extent(lo, frames, permissions, &[], &mut SpanIndex::new(crate::runtime::Engine::SPAN_CAPACITY), true)
+        self.install_load_extent(lo, frames, permissions, &[], &mut SpanIndex::new(crate::execution::runtime::Engine::SPAN_CAPACITY), true)
             .expect("test layout");
     }
 
@@ -1623,7 +1624,7 @@ impl Memory {
         }
         // Authorize before committing any byte. Scalar and vector stores
         // need at most two runs and do not allocate a temporary vector.
-        let mut chunks = crate::inline::InlineBuf::<_, 2>::default();
+        let mut chunks = crate::support::inline_storage::InlineBuf::<_, 2>::default();
         self.visit_runs(address, bytes.len(), WRITE, |source, start, n| {
             chunks.push((source, start, n));
         }).map_err(|(_, fault)| fault)?;

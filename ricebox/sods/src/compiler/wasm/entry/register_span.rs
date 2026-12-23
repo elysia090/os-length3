@@ -2,19 +2,19 @@
 //! Never lower a covered PC into a second entry or compile an indirect
 //! arrival as a separate prefix. A real taken edge can continue in place.
 use super::*;
-use crate::hot::HotLoops;
+use crate::execution::loop_observation::HotLoops;
 #[cfg(any(target_arch = "wasm32", test))]
 use crate::{
-    cache::{CodeIndexOwner, SpanIndex},
+    memory::index::{CodeIndexOwner, SpanIndex},
     compiler::witness::WitnessedRun,
     memory::CodeOwner,
-    rule::EntryDecode,
-    runtime::CutRefusal,
-    verifieder::cut::{CheckedCut, Trace},
+    execution::instruction_rules::EntryDecode,
+    execution::runtime::CutRefusal,
+    execution::loop_cut::cut::{CheckedCut, Trace},
 };
 use crate::{
     cpu::effect::RegisterEffect,
-    verifieder::polynomial::{Polynomial, normalize},
+    execution::loop_cut::polynomial::{Polynomial, normalize},
 };
 
 pub(super) enum Reached<'a> {
@@ -450,7 +450,7 @@ impl Span {
         }
         let position = self.plan.locate(cpu.pc)?;
         executable_bytes(memory, self.head, &self.bytes)?;
-        let applied = crate::runtime::checked_cut::execute(&self.plan, position, cpu, budget).ok()?;
+        let applied = crate::execution::runtime::checked_cut::execute(&self.plan, position, cpu, budget).ok()?;
         if applied.returned {
             hot.leave();
         }
@@ -474,5 +474,5 @@ impl Span {
 }
 
 #[cfg(test)]
-#[path = "../../../test/unit/execution/entry/register_span.rs"]
+#[path = "../../../../test/unit/compiler/wasm/entry/register_span.rs"]
 mod tests;

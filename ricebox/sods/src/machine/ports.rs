@@ -1,8 +1,8 @@
 //! PC ports. Only the UART connects to the host. Polling reads
 //! and writes are CPU effects, never Linux process reads or writes.
 use crate::{
-    runtime::{Engine, Environment, Stop},
-    x86::Width,
+    execution::runtime::{Engine, Environment, Stop},
+    cpu::decode::Width,
 };
 use std::collections::VecDeque;
 

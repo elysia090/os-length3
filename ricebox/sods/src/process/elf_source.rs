@@ -1,6 +1,6 @@
 //! Incremental ELF transport. Rust requests each necessary file range once;
 //! immutable compact storage keeps file offsets without reserving file holes.
-use crate::elf::{ElfError, Header, Layout};
+use crate::process::elf::{ElfError, Header, Layout};
 
 const MAGIC: &[u8; 8] = b"SODSSRC1";
 const MAX_LOADS: usize = 32;

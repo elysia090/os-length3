@@ -1,6 +1,6 @@
 //! Host I/O for a single synchronous run. Returning from a sink is the
 //! checkpoint boundary; a guest frame is lent only to an installed snapshot sink.
-use crate::runtime::Io;
+use crate::execution::runtime::Io;
 use std::cell::Cell;
 
 thread_local! {static CLOCK: Cell<Option<u32>> = const { Cell::new(None) };}
@@ -37,13 +37,13 @@ impl Io for Transport {
     fn snapshot_sink(&self) -> Option<fn(&mut Self, u32, &[u8]) -> i64> {
         self.snapshot.map(|_| Self::copied_write as fn(&mut Self, u32, &[u8]) -> i64)
     }
-    fn clock(&mut self, kind: u32) -> Option<crate::runtime::TimeSample> {
+    fn clock(&mut self, kind: u32) -> Option<crate::execution::runtime::TimeSample> {
         CLOCK.with(|slot| {
             let slot = slot.get()?;
             // Only the embedding installs a function with this exact Wasm type.
             let sample: extern "C" fn(u32) -> i64 = unsafe { std::mem::transmute(slot as usize) };
             let milliseconds = sample(kind);
-            Some(crate::runtime::TimeSample {
+            Some(crate::execution::runtime::TimeSample {
                 seconds: milliseconds.div_euclid(1000),
                 nanoseconds: (milliseconds.rem_euclid(1000) * 1_000_000) as u32,
             })

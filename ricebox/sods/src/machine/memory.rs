@@ -1,8 +1,8 @@
 //! Physical storage implements the same byte and execution-grant contract
 //! as the task-owned address space. Unwritten RAM reads as zero.
 use crate::{
-    cache::ByteSource,
-    inline::InlineBuf,
+    memory::index::ByteSource,
+    support::inline_storage::InlineBuf,
     memory::{
         EXECUTE, ExecutionClock, ExternalMemory, Fault, PAGE, Progress, READ, Transfer, WRITE, WordPages,
         pages::{Pages, PageWalk, Paged, LARGE_PAGE},

@@ -2,7 +2,7 @@
 //! The same edges drive a full grant and an exact cut. A cursor chooses its
 //! starting label once; execution thereafter follows direct branches.
 use super::*;
-use crate::region::Operation;
+use crate::compiler::region::Operation;
 
 mod countdown;
 
@@ -51,7 +51,7 @@ fn needs_last(plan: &Plan, op: &Operation) -> bool {
 impl Dag {
     pub(super) fn recognize(p: &Plan) -> Option<Self> {
         let n = p.operations.len();
-        if n == 0 || n > crate::region::REGION_LIMIT || p.operations[0].pc != p.entry {
+        if n == 0 || n > crate::compiler::region::REGION_LIMIT || p.operations[0].pc != p.entry {
             return None;
         }
         // An internal branch must either join the lap or leave it early.

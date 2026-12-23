@@ -2,10 +2,10 @@
 //! owns data memory; Rust alone decodes instructions and commits CPU state.
 use super::CONTEXT;
 use crate::{
-    cache::ByteSource,
+    memory::index::ByteSource,
     cpu::Cpu,
     memory::{EXECUTE, ExternalMemory, Fault, READ, WRITE},
-    runtime::{Engine, Stop},
+    execution::runtime::{Engine, Stop},
 };
 struct Binding {
     fetch: u32,

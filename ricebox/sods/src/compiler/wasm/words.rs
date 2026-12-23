@@ -1,7 +1,7 @@
 //! The paged owner lends one live translation per page residue and
 //! access class. A caller retains no bytes or authority of its own.
 use super::*;
-use crate::code::frame_offset::WORDS;
+use crate::execution::compiled_code::frame_offset::WORDS;
 use crate::memory::{
     PAGE, READ, WRITE,
     pages::{FILLED, LARGE_PAGE, LARGE_SLOTS, LINE, SALT, SLOTS, STRIDE, STREAMS, WORD_BIAS, WORD_PAGES},
@@ -28,7 +28,7 @@ fn updates(ins: Instruction) -> bool {
 /// original instructions. The middle may discard one isolated RAM effect
 /// when the remaining operations already have an exact register solution.
 pub(super) struct Projection {
-    ops: Vec<crate::region::Operation>,
+    ops: Vec<crate::compiler::region::Operation>,
     orbit: Option<u32>,
 }
 
@@ -159,10 +159,10 @@ impl Bytes {
     /// its original induction updates and branch, but all its memory
     /// operations are already covered by the same authorized ranges.
     pub(super) fn copy_laps(
-        &mut self, batch: Batch, offer: &crate::runtime::stream::Offer,
-        span: &crate::runtime::stream::SpanCopy, temp: u32, plan: &Plan, block: &[usize],
+        &mut self, batch: Batch, offer: &crate::execution::runtime::stream::Offer,
+        span: &crate::execution::runtime::stream::SpanCopy, temp: u32, plan: &Plan, block: &[usize],
     ) -> u32 {
-        let crate::runtime::stream::Bound::Counter(w, hi, lo, step) = offer.distance else {
+        let crate::execution::runtime::stream::Bound::Counter(w, hi, lo, step) = offer.distance else {
             unreachable!()
         };
         let (len, done, take) = (temp, temp + 1, temp + 2);
@@ -410,7 +410,7 @@ impl Bytes {
     /// POP. Both arms commit the stack pointer and actual target to
     /// locals. Only the owner arm needs to transport them in the frame.
     pub(super) fn stack_hit(&mut self, lookup: u64, plan: &Plan, i: usize) {
-        use crate::code::frame_offset::STACK_TRANSFER;
+        use crate::execution::compiled_code::frame_offset::STACK_TRANSFER;
         let op = &plan.operations[i];
         let next = op.pc.wrapping_add(u64::from(op.rule.length));
         let sp = REGS + 4;
@@ -956,7 +956,7 @@ impl Windows {
             use Instruction::*;
             let ins = op.rule.instruction;
             match ins {
-                Alu(crate::x86::Alu::Compare | crate::x86::Alu::Test, ..)
+                Alu(crate::cpu::decode::Alu::Compare | crate::cpu::decode::Alu::Test, ..)
                 | Jump(_) | Branch(..) | Nop | Mov(_, Operand::Memory(_), _)
                 | Alu(_, _, Operand::Memory(_), _) | Set(_, Operand::Memory(_))
                 | Shift(_, _, Operand::Memory(_), _) => {}
@@ -1001,7 +1001,7 @@ impl Windows {
 
 impl Window {
     fn base(a: Address) -> Option<u8> {
-        if a.rip || a.narrow || a.segment != crate::x86::Segment::Flat || a.index.is_some() {
+        if a.rip || a.narrow || a.segment != crate::cpu::decode::Segment::Flat || a.index.is_some() {
             return None;
         }
         a.base

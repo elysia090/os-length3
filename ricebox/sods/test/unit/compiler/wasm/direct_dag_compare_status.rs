@@ -1,7 +1,7 @@
 use super::*;
-use crate::region::{Exit, ExitKind};
-use crate::rule::Rule;
-use crate::x86::Address;
+use crate::compiler::region::{Exit, ExitKind};
+use crate::execution::instruction_rules::Rule;
+use crate::cpu::decode::Address;
 
 fn reg() -> Operand {
     Operand::Register(Register { index: 0, high: false })
@@ -12,7 +12,7 @@ fn alu(op: Alu) -> Instruction {
 fn memory() -> Operand {
     Operand::Memory(Address {
         base: Some(1), index: None, scale: 0, displacement: 0,
-        rip: false, segment: crate::x86::Segment::Flat, narrow: false,
+        rip: false, segment: crate::cpu::decode::Segment::Flat, narrow: false,
     })
 }
 fn outside() -> Target {

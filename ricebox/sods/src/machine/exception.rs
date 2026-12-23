@@ -3,7 +3,7 @@
 //! the cause and resume with IRETQ. A missing gate leaves the original stop.
 use crate::{
     memory::{EXECUTE, WRITE},
-    runtime::{Engine, Environment, Stop},
+    execution::runtime::{Engine, Environment, Stop},
 };
 
 const IF: u64 = 1 << 9;
@@ -59,7 +59,7 @@ impl super::Board {
     // The guest frame is architectural. The continuation only predicts
     // which generated label can consume the result of IRETQ.
     pub(crate) fn enter_gate(
-        &mut self, memory: &mut crate::memory::Memory, index: &mut crate::cache::SpanIndex,
+        &mut self, memory: &mut crate::memory::Memory, index: &mut crate::memory::index::SpanIndex,
         vector: u8, error: Option<u64>, state: (u64, u64, u64),
     ) -> Result<(u64, u64, u64), Stop> {
         if !self.long { return Err(Stop::Unsupported); }
@@ -73,7 +73,7 @@ impl super::Board {
     }
 
     fn push_gate(
-        &mut self, memory: &mut crate::memory::Memory, index: &mut crate::cache::SpanIndex,
+        &mut self, memory: &mut crate::memory::Memory, index: &mut crate::memory::index::SpanIndex,
         vector: u8, error: Option<u64>, (sp, pc, flags): (u64, u64, u64), from_user: bool,
     ) -> Result<(u64, u64, u64), Stop> {
         let task = self.task;
@@ -135,7 +135,7 @@ impl super::Board {
     /// Resolve the whole architectural frame before committing CPL or
     /// selectors. Both execution modes supply the live stack pointer.
     pub(crate) fn interrupt_return(
-        &mut self, memory: &mut crate::memory::Memory, index: &mut crate::cache::SpanIndex, sp: u64,
+        &mut self, memory: &mut crate::memory::Memory, index: &mut crate::memory::index::SpanIndex, sp: u64,
     ) -> Result<(u64, u64, u64), Stop> {
         if self.ram.0.borrow().user { return Err(Stop::GeneralProtection); }
         let mut words = [0u64; 5];

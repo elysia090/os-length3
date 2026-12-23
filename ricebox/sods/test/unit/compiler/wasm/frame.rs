@@ -57,7 +57,7 @@ fn a_read_only_source_never_spills_and_a_write_only_destination_survives_a_cut()
 #[test]
 fn layout_groups_linear_arms_and_preserves_resume_ordinals() {
     use super::{Instruction, Labels, Plan, Target};
-    use crate::{region::Operation, rule::Rule};
+    use crate::{compiler::region::Operation, execution::instruction_rules::Rule};
     let op = |pc, ins, taken, other| Operation {
         pc, rule: Rule::new(ins, 1), taken: Target::Inside(taken), fallthrough: Target::Inside(other),
     };
@@ -99,7 +99,7 @@ fn layout_groups_linear_arms_and_preserves_resume_ordinals() {
 #[test]
 fn a_single_return_prepays_complete_laps() {
     use super::{Instruction, Labels, Plan, Target};
-    use crate::{region::Operation, rule::Rule};
+    use crate::{compiler::region::Operation, execution::instruction_rules::Rule};
     let operations = [Instruction::Nop, Instruction::Jump(-2)].into_iter().enumerate()
         .map(|(i, ins)| Operation {
             pc: i as u64, rule: Rule::new(ins, 1),
@@ -116,7 +116,7 @@ fn a_single_return_prepays_complete_laps() {
 #[test]
 fn a_long_fallthrough_only_encodes_one_budget_test() {
     use super::{Exit, ExitKind, Instruction, Labels, Plan, Target};
-    use crate::{region::{Operation, OBSERVED_LIMIT}, rule::Rule};
+    use crate::{compiler::region::{Operation, OBSERVED_LIMIT}, execution::instruction_rules::Rule};
     // NOPs contribute no body bytes. Only the LEBs for the length and
     // exit locations may grow, even when the short grant ends anywhere.
     let bytes = |n: usize| {
@@ -154,7 +154,7 @@ fn demand_crosses_only_unobserved_writes() {
 #[test]
 fn result_only_alu_and_lane_moves_skip_unused_temporaries() {
     use super::{A, B, Alu, Instruction, Operand, Register, Target, Width, arithmetic, emit_value};
-    use crate::{region::Operation, rule::Rule};
+    use crate::{compiler::region::Operation, execution::instruction_rules::Rule};
     let reg = |index| Operand::Register(Register { index, high: false });
     let emit = |instruction| {
         let mut b = Bytes::default();

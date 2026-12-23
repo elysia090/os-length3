@@ -136,26 +136,26 @@ registers and flags. A partial lap remains ordinary scalar work.
   explain the ordinary instruction. [Memory](memory/mod.rs) owns mappings and
   the [span index](memory/index/mod.rs) holds the sources of each instruction.
   See [ownership](ownership.md) for revocation, revalidation and eviction.
-- [Program admission](abi/program.rs) can install a [resident prefix](execution/entry/resident.rs).
-  [Entry dispatch](execution/entry/mod.rs) rechecks the current continuation.
+- [Program admission](abi/program.rs) can install a [resident prefix](compiler/wasm/entry/resident.rs).
+  [Entry dispatch](compiler/wasm/entry/mod.rs) rechecks the current continuation.
 - The [graph](compiler/region.rs) and [emitter](compiler/wasm/mod.rs) prepare code.
   [Published versions](execution/compiled_code/mod.rs) require live bindings for
   this owner. For loops follow [handoff](execution/runtime/handoff.rs) and
   [source versions](execution/compiled_code/handoff.rs).
 - [Register effects](cpu/effect.rs) describe one instruction and a run of
-  repeated instructions. [Discovery](execution/entry/register_span.rs)
+  repeated instructions. [Discovery](compiler/wasm/entry/register_span.rs)
   builds one tape in instruction address order. A conditional or direct
   return closes a lap. Two adjacent arms may share a header and a single
   subscription, with paid positions and invariant inputs for each arm.
   An inner return ends outer discovery. An ordinary tape checks the current bytes and stops at
-  the next protected start. A [checked tape](verifieder/cut.rs) also holds
+  the next protected start. A [checked tape](execution/loop_cut/cut.rs) also holds
   the owner's live code subscriptions. Both use [one executor](execution/runtime/checked_cut.rs).
-- [One lap](verifieder/polynomial.rs) gives [updates and observations](verifieder/polynomial/symbols.rs).
-  [Independent updates](verifieder/polynomial/independent.rs) can be repeated
+- [One lap](execution/loop_cut/polynomial.rs) gives [updates and observations](execution/loop_cut/polynomial/symbols.rs).
+  [Independent updates](execution/loop_cut/polynomial/independent.rs) can be repeated
   separately only after checking their data and flag dependencies.
-  The [orbit](verifieder/polynomial/orbit.rs) determines the first event.
-  [Quiet prefixes](verifieder/polynomial/orbit/prefix.rs) delimit the ranks
-  still needing an exact comparison for each guard.
+  The [orbit](execution/loop_cut/polynomial/orbit.rs) determines the first event:
+  a certified guard is solved as [dyadic cosets](execution/loop_cut/polynomial/coset.rs),
+  any other guard is read lap by lap.
   The executor skips only whole silent laps and finishes at the actual
   instruction boundary. See [costs](../PROOF.md#fixed-width-execution).
 - [Linux calls](process/syscalls.rs), [files](process/files.rs) and

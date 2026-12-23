@@ -2,7 +2,7 @@
 //! receiver handle; numeric realm words in the transcript alone are not auth.
 
 use super::{CONTEXT, program};
-use crate::runtime::acknowledged::Output;
+use crate::execution::runtime::acknowledged::Output;
 
 pub(super) fn engine_has_output() -> bool {
     CONTEXT.with_borrow(|c| c.engine.as_ref().is_some_and(|e| e.acknowledged.is_some()))

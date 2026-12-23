@@ -2,7 +2,7 @@
 //! only plans from live versions of the same owner and recheck their tickets
 //! before publication. This function establishes shape, not authority.
 use super::*;
-use crate::region::ExitKind;
+use crate::compiler::region::ExitKind;
 
 pub(crate) struct JoinedLap {
     pub(crate) plan: Plan,
@@ -38,7 +38,7 @@ fn join_linear<'a>(
     loop {
         if fragment.entry != fragment_entry
             || fragment.operations.len() != fragment.dependencies.len()
-            || plan.operations.len() == crate::runtime::Engine::SPAN_CAPACITY
+            || plan.operations.len() == crate::execution::runtime::Engine::SPAN_CAPACITY
         {
             return None;
         }
@@ -95,7 +95,7 @@ fn join_linear<'a>(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{cache::{ByteSource, SpanIndex}, region::Exit, rule::Rule};
+    use crate::{memory::index::{ByteSource, SpanIndex}, compiler::region::Exit, execution::instruction_rules::Rule};
 
     fn outside(pc: u64, kind: ExitKind) -> Target {
         Target::Outside(Exit { pc, kind })

@@ -3,10 +3,10 @@
 //! bound. Prove one lap with no visible effects, then commit its powers.
 use crate::{
     cpu::Cpu,
-    inline::InlineBuf,
+    support::inline_storage::InlineBuf,
     memory::{Memory, PAGE, READ, WRITE, pages::{PageWalk, Paged}},
-    region::{Plan, Target},
-    x86::{Address, Alu, Instruction as I, Operand, Register, Segment, Width},
+    compiler::region::{Plan, Target},
+    cpu::decode::{Address, Alu, Instruction as I, Operand, Register, Segment, Width},
 };
 use Operand::{Immediate, Memory as Mem, Register as Reg};
 use Width::{Byte, Dword, Qword};

@@ -94,17 +94,17 @@ Let \(Q_k\) be the monic degree-\(q\) factor selected by the two root multiplici
 3. Keep an inverse \(V\) from the previous round, valid to \(k_{\rm valid}\) bits under its quotient and modulus. Both are unchanged at that precision by the previous correction, so the seed remains valid after reduction by the current \(Q_k\). If \(\sigma>k_{\rm valid}\), update once to precision \(\sigma\) by \(V\gets V(2-\widetilde U_kV)\). The error is squared. The invariant \(k_{\rm valid}\le k\le2k_{\rm valid}\), initially \(k=k_{\rm valid}=1\), guarantees the required precision. A nonfinal round leaves \(V\) valid to \(\sigma=k\) for the next round. The final round omits the update entirely when \(\sigma\le k_{\rm valid}\).
 4. Set \(\Delta Q=(R_k/2^k)V\bmod (Q_k,2^\sigma)\) and \(Q_{k+\sigma}=Q_k+2^k\Delta Q\). This cancels the remainder modulo \(2^{k+\sigma}\), since \(2^{2k}\) vanishes at that precision. The leading coefficient stays monic. The quotient stays odd at every integer, so none of the integer roots change.
 
-The smaller inverse and correction operations each cost \(O(q^2)\). The round does not invert in the new quotient at the end, which would require another high-degree sweep or extra information about the full quotient. With \(q\le u\), fixed \(n\) and guard count, \(d=O(w)\), and precision \(O(w)\), the general factor lift costs \(O(w\log(w+1))\) wide-word operations. At geometrically increasing precisions it costs \(O(w\,\mathsf M(w))\) bit operations, provided \(\mathsf M(b)/b\) is nondecreasing and operands are restricted to the current precision. The completed round precisions have sum less than three times the final precision: the exact doublings before the last round sum to less than twice its starting precision, and the final precision is charged once. The fixed-degree root solve adds \(O(\log(w+1))\) wide-word operations; state reconstruction adds \(O(1+\log(N+1))\) wide-word operations where \(N\) is the number of skipped laps. The [Rust lift](src/verifieder/polynomial/factor.rs) implements the fixed 64-bit specialization described below.
+The smaller inverse and correction operations each cost \(O(q^2)\). The round does not invert in the new quotient at the end, which would require another high-degree sweep or extra information about the full quotient. With \(q\le u\), fixed \(n\) and guard count, \(d=O(w)\), and precision \(O(w)\), the general factor lift costs \(O(w\log(w+1))\) wide-word operations. At geometrically increasing precisions it costs \(O(w\,\mathsf M(w))\) bit operations, provided \(\mathsf M(b)/b\) is nondecreasing and operands are restricted to the current precision. The completed round precisions have sum less than three times the final precision: the exact doublings before the last round sum to less than twice its starting precision, and the final precision is charged once. The fixed-degree root solve adds \(O(\log(w+1))\) wide-word operations; state reconstruction adds \(O(1+\log(N+1))\) wide-word operations where \(N\) is the number of skipped laps. [The coset engine](src/execution/loop_cut/polynomial/coset.rs) implements the fixed 64-bit case by parity splitting and Newton lifting.
 
 ### Fixed-width execution
 
-Every [checked register loop](src/verifieder/polynomial.rs) has one tape.
+Every [checked register loop](src/execution/loop_cut/polynomial.rs) has one tape.
 Each lap has a transition and its own list of observations. Exact repetitions share the
 decoder witness and PC map. A run may be cut at any instruction.
-[Verification](src/verifieder/cut.rs) compares each run to its encoding
+[Verification](src/execution/loop_cut/cut.rs) compares each run to its encoding
 and checks every executable source page before it grants authority.
 
-[Symbolic execution](src/verifieder/polynomial/symbols.rs) records each
+[Symbolic execution](src/execution/loop_cut/polynomial/symbols.rs) records each
 condition at its actual position within the lap. A register with no writes
 in the selected lap acts as a scalar. On each arrival the model checks those
 inputs and rebuilds its equations if they changed. Failed reconstruction
@@ -120,7 +120,7 @@ of arm rebinds every read-only parameter before any more skipping. In
 particular, the two subtractions in Euclid's algorithm use different
 invariant operands. The cost bound applies per silent interval.
 
-The [basis](src/verifieder/polynomial/forms.rs) starts with the registers
+The [basis](src/execution/loop_cut/polynomial/forms.rs) starts with the registers
 to restore and the monomials used by the observations. For each coordinate
 M, substitute the lap updates into M and add the missing monomials.
 At closure each substituted expression is a row of a matrix A. By induction
@@ -149,31 +149,35 @@ preserves equality and both orders against the original width-aligned
 constant. Sign-only guards on projected tapes are excluded. Every partial
 lap still executes the real flag producers.
 
-For a row g, [the orbit](src/verifieder/polynomial/orbit.rs) constructs
-g, gD, ..., gD^(n-1) and the residual gD^n with D = A^s - I. A zero
-residual proves the truncation for every input. Otherwise m consecutive
-zero residual observations on the live input prove the remaining suffix
-by Cayley-Hamilton, where m is the actual dimension. The preceding samples
-are checked directly. The same recurrence bounds a nonzero search by m.
-The solver tries unit stride and the doubled dyadic stride above. It may
-increase the latter by odd factors inferred from the first surviving bit
-of the residual, up to a combined factor of 1024 and the observation budget.
-Every proposal needs the same full-precision test. A contracting prefix
-of up to 64m steps can be removed before that test.
+For a row g, [the orbit](src/execution/loop_cut/polynomial/orbit.rs) looks
+once, when the lap is admitted, for a transient t, a period s <= 8 and a
+degree d <= 32 with g A^t (A^s - I)^d = 0. Transients 0, 1, 64 and 64m
+are tried: the nilpotent part of A modulo 2 dies within m laps, and every
+power of two within 64 times as many. The rows g (A^s - I)^i, i < d, are
+then Newton coefficients for every residue class r < s after t laps:
+g A^(t+r+js) x = sum_i C(j, i) g (A^s - I)^i A^(t+r) x. The first t laps
+are read directly. A nonzero test needs no certificate: m zero words in
+a row stay zero forever by Cayley-Hamilton, so at most m words are read.
+A guard with no certificate is read lap by lap up to the earliest exact
+answer of the other guards. A scheduler hint never reads.
 
-Equality uses at most 32 Newton coefficients. The maximal shadow width
-is 64 + v2(31!) = 90 bits. [Factor reduction](src/verifieder/polynomial/factor.rs)
-and [root search](src/verifieder/polynomial/newton_clock.rs) operate on the
-funded interval. A failed divisor check expands the exact input.
-Affine order uses two coefficients per operand and [floor sums](src/verifieder/polynomial/order_clock.rs).
-A [proved join](src/verifieder/polynomial/paid_weights.rs) contributes a
+Equality uses at most 32 Newton coefficients. Multiplying by d! gives an
+integer polynomial P in the power basis whose zeros modulo
+2^(64 + v2(d!)) (at most 90 bits) are exactly the funded zeros.
+[The coset engine](src/execution/loop_cut/polynomial/coset.rs) splits on
+the parity of a root, lifts a simple root by Newton doubling and divides
+out the content after each substitution X -> a + 2X. Each leaf is a
+coset base + 2^bits Z, and the first funded rank is the least element at
+or after the window start. No rank is scanned.
+Affine order uses two coefficients per operand and [floor sums](src/execution/loop_cut/polynomial/order_clock.rs).
+A [proved join](src/execution/loop_cut/polynomial/paid_weights.rs) contributes a
 cost correction and a commuting register displacement. Its price for n
 laps is L*n - gap*hits(n). With no such join the gap is zero. The same
 prefix selection and state reconstruction apply in both cases.
 
 The [same executor](src/execution/runtime/checked_cut.rs) handles the
 ordinary and checked tapes. A grouped operation uses its last real operands
-to produce the flags. An [independent bit update](src/verifieder/polynomial/independent.rs)
+to produce the flags. An [independent bit update](src/execution/loop_cut/polynomial/independent.rs)
 has the form `(x & keep) XOR flip`. Overwritten bits stabilize in one step
 and toggled bits cancel in pairs. A carry chain can advance independently
 only when no other operation writes CF and its source is invariant or the
@@ -744,131 +748,6 @@ cut publishes the actual last and next PC. A refused suffix preserves
 the already committed laps. The Lean check `grant_split` gives the
 decomposition. This is constant control per admitted group at the
 fixed body limit and linear worst-case work for the observed bytes.
-
-### Proving and reusing quiet prefixes
-
-Let \(A\) be the verified update on \(m\) coordinates. A guard sees one
-or two words \(gA^i x\) in the ring modulo \(2^{64}\). A quiet prefix for
-one guard excludes its event up to an **exclusive** end. It says nothing
-about any other guard. [The prefix code](src/verifieder/polynomial/orbit/prefix.rs)
-uses the same observations for the following checks.
-
-**Equal words and fixed bits.** Sample both parities with \(B=A^2\)
-and \(y=x, Ax\). For each parity, equality of the first \(m\) pairs
-makes \((g_L-g_R)B^i y\) identically zero by Cayley–Hamilton. The strict
-order is then impossible, including after swapping or biasing both words.
-Otherwise bound each word on each parity. Suppose the first \(m+1\) words agree modulo \(2^t\).
-The first \(m\) samples of \(g(B-I)B^i y\) then vanish modulo \(2^t\).
-Cayley-Hamilton gives a monic recurrence of order \(m\) over that ring,
-so every subsequent difference vanishes too. The bitwise OR of changes
-from the first sample finds the largest such \(t\). If \(b\) has its
-upper \(64-t\) bits set, every future word lies in
-\([v\mathbin{\&}\neg b, v\mathbin{|}b]\), where \(v\) is its first value.
-The same bounds apply after biasing \(v\) for signed order. A fixed one
-bit excludes zero. Disjoint ranges in the required order exclude a
-comparison even across arbitrarily many wraps. Both parities must pass.
-
-**Borrow.** After sign bias and exchange let \(l,r\in[0,M)\),
-\(M=2^{64}\), and \(d=(l+M-r)\bmod M\). Then
-\[
-  l<r \quad\Longleftrightarrow\quad l<d
-      \quad\Longleftrightarrow\quad M-1-r<d .
-\]
-If \(l<r\), then \(d=l+M-r\) exceeds both thresholds. Otherwise
-\(d=l-r\) exceeds neither. The common sign bias cancels in the
-difference. Thus the third observation obeys the same recurrence, and
-a separating bound on any one pair suffices. For `x < x-1` the
-difference is 1, so a lower bound of 1 on `x` excludes the borrow.
-All three observations share one vector walk with O(m³) dense work and
-O(m) scratch.
-
-**Order on an initial interval.** For a remaining order test the engine
-lazily tries up to 32 Newton rows per operand. It requires a zero residual
-row for both. After sign bias and exchange, a quiet comparison means
-\(L\ge R+e\) for \(e\in\{0,1\}\). Lift each positive-degree difference to
-its signed representative \(l_j,r_j\). These lifts preserve the words
-modulo \(2^{64}\). Write \(M=2^{64}-1\) and \(a^+=\max(a,0)\).
-The following componentwise test suffices at rank \(k\).
-
-\[
-\sum_{j>0}\binom{k}{j}
-  \big(l_j^+,(-r_j)^+,(r_j-l_j)^+\big)
-\ \le\ (M-L_0,R_0,L_0-R_0-e).
-\]
-
-Each weight is nonnegative and nondecreasing in the rank. The test
-therefore bounds every earlier rank too. It gives \(L\le M\), \(R\ge0\)
-and \(L-R\ge e\) together, so neither lifted word wraps. Overflow or an
-insufficient margin ends the certificate. Binary search uses monotonicity
-of the certificate alone. The first unproved comparison still needs its
-actual operands.
-
-**Equal futures.** Two inputs \(x,y\) agree for a guard if
-\(gA^j(x-y)=0\) for every operand and \(0\le j<m\).
-The same recurrence extends agreement forever. Matching only branch
-outcomes, or fewer than \(m\) words, is insufficient in general. Each
-guard retains at most one input and interval, tied to its plan and its
-first eligible lap (zero or one). The walk never includes a hit in the
-saved quiet prefix. Every register is restored from the **current** input.
-No claim about code bytes, page authority, CPU state or I/O is cached by
-this proof.
-
-**Remaining work.** Clip the remaining intervals to the best known
-event and sweep their union in order. A gap costs a matrix power, and
-overlapping windows share one walk. Resolve ties by instruction position.
-Brent's cycle check compares all the group's observed futures every
-\(s=2^{\lceil\log_2\max(1,m)\rceil}\) laps. Its first saved lap is at
-least one so that an interior entry can never omit a position in the
-repeated block. For a guard that starts later, earlier positions in the
-block have already been proved quiet. For a guard that ends earlier,
-later positions no longer matter. Equality repeats the observed block,
-even when the rest of the state continues changing. A guard covering
-the complete return can extend its quiet interval to every later
-funded rank by `quiet_cycle`. A guard clipped earlier keeps only the
-prefix actually checked. For transient
-\(\mu\) and period \(P\) of the joint observations, the sampled sequence
-has period \(P/\gcd(P,s)\). At most
-\(O(\min(N,1+\mu+sP/\gcd(P,s)))\) laps are walked in a window of length
-\(N\), possibly fewer on an early event. With \(G\) guards one full
-comparison costs \(O(m^3+Gm^2)\) by dense arithmetic. Charging it to
-\(s\) laps keeps the dense per-lap bound \(O(m^2+Gm)\). Each guard
-retains \(O(m)\) words for its checked input and at most \(2\cdot32\)
-extra rows for order.
-
-**Amortization.** Fix the word width, dimension, degree, phase limits and
-guard count. Consider \(q\) requests of at most \(N\) laps, with the same
-plan, first eligible laps and observed futures. For one guard let \(h\)
-be the length already saved and \(r\) the quiet length reached on this
-request. At most \((r-h)^++1\) ranks need inspection for this guard,
-including a possible event. If the walk extends the prefix beyond \(m\)
-we keep the larger end. Shorter prefixes cost at most \(m+1\) per request.
-A purely algebraic answer needs no walk and preserves the saved interval.
-Summing the increases in the saved length charges at most \(N\) ranks.
-The total bound including powers and interval searches is
-\(O(N+q[1+\log(N+1)])\). The per-request amortized bound is deterministic.
-
-If the requests form \(R\) consecutive runs of equal observations and
-eligibility on live plans, restarting the accounting at each run gives
-\(O(RN+q[1+\log(N+1)])\). Under any workload distribution with fixed
-\(N,q\), the expected amortized bound is
-\(O(N\,\mathbb E[R]/q+1+\log(N+1))\). It is sublinear in \(N\) when
-\(\mathbb E[R]/q=o(1)\) in this cost model. No independence is needed.
-For a single fresh window with walk length \(U\le N\), the exact identity
-\(\mathbb E[U]=\sum_{i=0}^{N-1}\Pr[U>i]\) also applies. A conditional
-probability of stopping at least \(p>0\) per visited rank gives a bound
-of \(1/p\), but the engine assumes no such probability.
-
-Starting at 5 and multiplying by 3, the low three bits alternate
-between 5 and 7. Both parities exclude a word below 2 and the difference
-bound also rules out \(x<x-1\). For a fresh comparison that still needs a
-walk, take \(x_i < (x_i-d_i)\bmod 2^{64}\) with \(d_i\) repeating
-\(1,2,1\). Again there is no borrow. Each parity now sees both gaps,
-so its fixed low bits give no useful upper bound on \(d_i\).
-The [repeated-window test](src/verifieder/polynomial/orbit/tests.rs)
-visits 20,000 ranks across six queries for that comparison, including
-extensions to 10,000 and 20,000. Changing observations between queries
-can repeat the cost. Required external reads and writes are charged
-separately and can themselves be linear.
 
 ### Scope of the complexity comparison
 

@@ -74,7 +74,7 @@ fn staged_source_is_exact_and_aliases_do_not_charge_transport_twice() {
     changed[3000] = 13;
     changed.resize(bytes.len() + 4096, 12);
     assert_eq!(feed(&changed).0.source.encode(), source.encode());
-    assert!(crate::elf::Image::from_layout(source, prepared.layout).is_ok());
+    assert!(crate::process::elf::Image::from_layout(source, prepared.layout).is_ok());
 }
 #[test]
 fn early_metadata_refusal_does_not_request_payload() {
@@ -198,6 +198,6 @@ fn canonical_source_keeps_the_same_storage_across_all_elf_file_layouts() {
                 assert!(source.is_err());
             }
         }
-        assert!(crate::elf::Image::from_layout(prepared.source, prepared.layout).is_ok());
+        assert!(crate::process::elf::Image::from_layout(prepared.source, prepared.layout).is_ok());
     }
 }

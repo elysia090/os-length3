@@ -50,7 +50,7 @@ impl Code {
         if self.pending.is_some() || memory.is_external() {
             return false;
         }
-        let Some(joined) = crate::tier::join_handoff_lap(header_pc, closing_branch_pc, |pc| self.plan(pc)) else {
+        let Some(joined) = crate::compiler::wasm::join_handoff_lap(header_pc, closing_branch_pc, |pc| self.plan(pc)) else {
             return false;
         };
         if let Some(cpu) = cpu {

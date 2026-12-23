@@ -1,6 +1,6 @@
 //! A function table slot may outlive its placement. Compare the complete
 //! relative trace, never a hash alone. Every use still binds new permissions.
-use crate::region::{Head, Operation, Plan, Target};
+use crate::compiler::region::{Head, Operation, Plan, Target};
 use std::rc::Rc;
 
 pub(super) struct Resident {
@@ -50,8 +50,8 @@ impl super::Code {
     /// A physical entry is just a hint. Every covered instruction must
     /// have the same rule in a committed immutable executable mapping.
     pub(crate) fn image_plan(
-        &self, pc: u64, board: &crate::machine::Board, rules: &crate::rule::RuleStore,
-        index: &mut crate::cache::SpanIndex, epoch: u64,
+        &self, pc: u64, board: &crate::machine::Board, rules: &crate::execution::instruction_rules::RuleStore,
+        index: &mut crate::memory::index::SpanIndex, epoch: u64,
     ) -> Option<Plan> {
         let at = board.image_pc(pc)?;
         let bucket = rules.image_entries.get(at)? as usize;

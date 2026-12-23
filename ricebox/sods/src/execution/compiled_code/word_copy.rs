@@ -1,7 +1,7 @@
 //! Execute one authorized physical span at a time. A cut, refusal or split
 //! operand uses the original instruction order with the same memory authority.
 use super::{Cpu, Memory, SpanIndex};
-use crate::{cpu::ZF, memory::{CommittedWrite, Fault}, tier::word_copy::{Transfer, WordCopy}, x86::{Alu, Width}};
+use crate::{cpu::ZF, memory::{CommittedWrite, Fault}, compiler::wasm::word_copy::{Transfer, WordCopy}, cpu::decode::{Alu, Width}};
 
 struct Run<'a> {
     cpu: &'a mut Cpu,
@@ -117,7 +117,7 @@ pub(super) fn execute(frame: &mut super::CallFrame, budget: u32, shape: WordCopy
     }
     let entry = cpu.pc.wrapping_sub(u64::from(shape.offsets[phase]));
     let mut run = Run { cpu, shape, entry, left: budget, phase, last: 0 };
-    frame.fault = run.run(memory, unsafe { &mut *frame.index }).err().map(crate::runtime::Stop::Fault);
+    frame.fault = run.run(memory, unsafe { &mut *frame.index }).err().map(crate::execution::runtime::Stop::Fault);
     frame.last_pc = run.last;
     budget - run.left
 }

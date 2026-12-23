@@ -1,6 +1,6 @@
 //! 8254 channels driven by the same virtual clock as RDTSC. The rate
 //! ratio is a board property. Host time and grant boundaries are invisible.
-use crate::runtime::Stop;
+use crate::execution::runtime::Stop;
 
 const DIVISOR: u64 = 256;
 pub(super) const HZ: u64 = 1_193_182 * DIVISOR;

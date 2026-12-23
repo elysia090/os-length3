@@ -1,5 +1,5 @@
 use super::*;
-use crate::cache::ByteSource;
+use crate::memory::index::ByteSource;
 use crate::process::files::{InputEntry, UNAVAILABLE};
 use crate::memory::{ExternalMemory, Fault};
 use std::{cell::{Cell, RefCell}, rc::Rc};

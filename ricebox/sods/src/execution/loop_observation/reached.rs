@@ -2,7 +2,7 @@
 //! for scheduling only: a taken edge and current dependencies still gate
 //! preparation, and the ordinary bind validates the owner independently.
 use super::{HotLoops, LoopReturn};
-use crate::{region::Plan, runtime::Engine, tier::CountdownDemand};
+use crate::{compiler::region::Plan, execution::runtime::Engine, compiler::wasm::CountdownDemand};
 
 pub(crate) enum ReachedLap {
     Discover,

@@ -1,11 +1,11 @@
 //! One x86 instruction or REP element, with architectural commit boundaries.
 use crate::{
-    cache::SpanIndex,
+    memory::index::SpanIndex,
     cpu::{Cpu, packed},
     memory::Memory,
     cpu::effect::{RegisterEffect, RegisterValue, writes_destination},
-    runtime::{Engine, Environment, Io, Stop},
-    x86::{Address, Alu, BitOp, Instruction, Mmx, Operand, Register, StringOp, Width},
+    execution::runtime::{Engine, Environment, Io, Stop},
+    cpu::decode::{Address, Alu, BitOp, Instruction, Mmx, Operand, Register, StringOp, Width},
 };
 impl crate::memory::Memory {
     /// XCHG, XADD and CMPXCHG all perform one checked read and one write.
@@ -13,7 +13,7 @@ impl crate::memory::Memory {
     /// publishes the old operand and flags only after the store commits.
     pub(crate) fn exchange_word(
         &mut self, op: Instruction, w: Width, at: u64, from: u64, expected: u64,
-        flags: u64, index: &mut crate::cache::SpanIndex,
+        flags: u64, index: &mut crate::memory::index::SpanIndex,
     ) -> Result<(u64, u64), crate::memory::Fault> {
         use crate::cpu::Cpu;
         let bytes = (w.bits() / 8) as usize;
@@ -46,7 +46,7 @@ impl crate::memory::Memory {
     // access succeeds. The caller owns the register representation.
     pub(crate) fn stack_control(
         &mut self, op: Instruction, next: u64, sp: u64, input: u64,
-        width: Width, index: &mut crate::cache::SpanIndex,
+        width: Width, index: &mut crate::memory::index::SpanIndex,
     ) -> Result<(u64, u64), crate::memory::Fault> {
         let bytes = u64::from(width.bits() / 8);
         let pushed = sp.wrapping_sub(bytes) & width.mask();
@@ -80,8 +80,8 @@ impl Engine {
     }
 }
 impl crate::cpu::Cpu {
-    fn segment_base(&self, segment: crate::x86::Segment) -> u64 {
-        use crate::x86::Segment::*;
+    fn segment_base(&self, segment: crate::cpu::decode::Segment) -> u64 {
+        use crate::cpu::decode::Segment::*;
         match segment { Flat => 0, Fs => self.fs_base, Gs => self.gs_base }
     }
 
@@ -210,7 +210,7 @@ pub(crate) struct Repetition<'a> {
 
 impl Repetition<'_> {
     pub(crate) fn run(&mut self, instruction: Instruction, budget: u32, next: u64, extend: bool) -> Result<u32, u32> {
-        use crate::region::Stamp;
+        use crate::compiler::region::Stamp;
         // One architectural operation can span many page-sized owner
         // grants. Its time and retirement are settled once by the caller.
         let pc = self.cpu.pc;
@@ -317,7 +317,7 @@ impl Engine {
         width: Width,
         repeat: u8,
         narrow: bool,
-        segment: crate::x86::Segment,
+        segment: crate::cpu::decode::Segment,
     ) -> Result<bool, Stop> {
         let aw = if narrow { Width::Dword } else { Width::Qword };
         let reg = |index| Register { index, high: false };
@@ -395,9 +395,9 @@ impl Engine {
     pub(crate) fn step_syscall(&mut self, next: u64, io: &mut impl Io) -> Result<Option<Stop>, Stop> {
         self.hot.leave();
         match self.environment {
-            crate::runtime::Environment::Local => {}
-            crate::runtime::Environment::Delegated => return self.step_external_syscall(next),
-            crate::runtime::Environment::Guest(_) => return self.syscall_entry(next),
+            crate::execution::runtime::Environment::Local => {}
+            crate::execution::runtime::Environment::Delegated => return self.step_external_syscall(next),
+            crate::execution::runtime::Environment::Guest(_) => return self.syscall_entry(next),
         }
         match self
             .process
@@ -496,7 +496,7 @@ pub(crate) struct Core<'a> {
     pub cpu: &'a mut Cpu,
     pub memory: &'a mut Memory,
     pub index: &'a mut SpanIndex,
-    pub hot: &'a mut crate::hot::HotLoops,
+    pub hot: &'a mut crate::execution::loop_observation::HotLoops,
     pub environment: &'a mut Environment,
     pub static_process: bool,
 }
@@ -851,7 +851,7 @@ impl Core<'_> {
                         0
                     };
                     let segment = self.cpu.segment_base(address.segment);
-                    address.segment = crate::x86::Segment::Flat;
+                    address.segment = crate::cpu::decode::Segment::Flat;
                     let mut at = self.address(address, next).wrapping_add(offset as u64);
                     if address.narrow {
                         at = at as u32 as u64;
@@ -983,7 +983,7 @@ impl Core<'_> {
             Instruction::ExtendHigh(w) => {
                 let value = self.cpu.registers[0] & w.mask();
                 self.cpu.write(
-                    crate::x86::Register {
+                    crate::cpu::decode::Register {
                         index: 2,
                         high: false,
                     },
@@ -1096,7 +1096,7 @@ impl Core<'_> {
                 let v = self.memory.read(sp, bytes).map_err(Stop::Fault)?;
                 self.cpu.registers[4] = sp.wrapping_add(bytes as u64);
                 self.cpu.write(
-                    crate::x86::Register {
+                    crate::cpu::decode::Register {
                         index: 5,
                         high: false,
                     },

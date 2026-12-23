@@ -53,7 +53,7 @@ fn write_generation_wrap_is_exact() {
 
 #[test]
 fn empty_mapping_and_slot_growth_preserve_retirement_order() {
-    let capacity = crate::runtime::Engine::SPAN_CAPACITY;
+    let capacity = crate::execution::runtime::Engine::SPAN_CAPACITY;
     let mut index = SpanIndex::new(capacity);
     let byte = ByteSource { frame: 7, offset: 1, mapping: 9 };
     index.remap(byte.mapping);

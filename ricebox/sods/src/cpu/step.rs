@@ -2,8 +2,8 @@
 //! Conditions, effective addresses and permissions stay dynamic.
 use crate::{
     cpu::effect::{RegisterEffect, RegisterValue},
-    rule::Rule,
-    x86::{Address, Alu, Instruction, Register, Width},
+    execution::instruction_rules::Rule,
+    cpu::decode::{Address, Alu, Instruction, Register, Width},
 };
 
 #[derive(Clone, Copy)]
@@ -99,7 +99,7 @@ impl Step {
     /// The planner needs the original instruction. Only one representation
     /// of its operands is stored in the execution row.
     pub(crate) fn instruction(self, next: u64) -> Instruction {
-        use crate::{cpu::effect::RegisterValue as V, x86::Operand as O};
+        use crate::{cpu::effect::RegisterValue as V, cpu::decode::Operand as O};
         let operand = |v| match v {
             V::Register(r) => O::Register(r),
             V::Immediate(x) => O::Immediate(x),

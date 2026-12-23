@@ -3,7 +3,7 @@
 use super::*;
 mod newton;
 
-pub(in crate::tier) struct DecLatch<'a> {
+pub(in crate::compiler::wasm) struct DecLatch<'a> {
     body: &'a [Operation],
     producer: RegisterArithmetic,
     width: Width,
@@ -161,7 +161,7 @@ impl HandoffCountdown {
     pub(super) fn guarded(register: u8, width: Width, exit_compare: Option<i32>) -> Self {
         // Even the shortest returning lap consumes DEC and JNZ. Use
         // the resident promotion floor, not a new branch-specific policy.
-        Self { register, width, exit_compare, compile_threshold: (crate::hot::COLD_WORK / 2) as u32 }
+        Self { register, width, exit_compare, compile_threshold: (crate::execution::loop_observation::COLD_WORK / 2) as u32 }
     }
 
     pub(crate) fn should_compile(self, registers: &[u64; 16]) -> bool {
@@ -239,7 +239,7 @@ impl<'a> DecLatch<'a> {
         }
     }
 
-    pub(in crate::tier) fn for_entry(ops: &'a [Operation]) -> Option<Self> {
+    pub(in crate::compiler::wasm) fn for_entry(ops: &'a [Operation]) -> Option<Self> {
         let chain = RegisterLoop::from_operations(ops.first()?.pc, ops)?;
         Self::recognize(&chain)
     }
@@ -276,7 +276,7 @@ impl<'a> DecLatch<'a> {
         self.lap_cost
     }
 
-    pub(in crate::tier) fn eligible(&self, b: &mut Bytes, grant: u32) {
+    pub(in crate::compiler::wasm) fn eligible(&self, b: &mut Bytes, grant: u32) {
         let n = self.cost();
         // Traced instructions and a short grant need exact observation points.
         b.local(FLAGS);
@@ -411,7 +411,7 @@ impl<'a> DecLatch<'a> {
     /// A reusable page bias proves ordinary RAM, with no outstanding
     /// watch on a store. Reserve a real final lap on both the counter
     /// and the grant. A short suffix can then observe its exact prefix.
-    pub(in crate::tier) fn middle(&self, b: &mut Bytes, bias: u32, period: Option<u32>) {
+    pub(in crate::compiler::wasm) fn middle(&self, b: &mut Bytes, bias: u32, period: Option<u32>) {
         if !self.independent { return; }
         let n = self.cost();
         b.0.extend([0x02, 0x40]);
@@ -453,7 +453,7 @@ impl<'a> DecLatch<'a> {
         b.op(0x0b);
     }
 
-    pub(in crate::tier) fn laps(&self, b: &mut Bytes) {
+    pub(in crate::compiler::wasm) fn laps(&self, b: &mut Bytes) {
         self.emit_laps(b, false);
     }
 
@@ -490,7 +490,7 @@ impl<'a> DecLatch<'a> {
         b.op(0x0b);
     }
 
-    pub(in crate::tier) fn publish(&self, b: &mut Bytes) {
+    pub(in crate::compiler::wasm) fn publish(&self, b: &mut Bytes) {
         self.producer.publish(b, CF);
         // Reconstruct the DEC input at its own width without a second DEC.
         b.local(self.counter);

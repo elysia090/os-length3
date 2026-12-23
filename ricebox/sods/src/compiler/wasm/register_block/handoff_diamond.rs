@@ -1,6 +1,6 @@
 //! Close a register-only diamond across directly reachable, live plan fragments.
 use super::{handoff_lap::JoinedLap, *};
-use crate::region::{Exit, ExitKind};
+use crate::compiler::region::{Exit, ExitKind};
 use std::collections::{BTreeMap, BTreeSet};
 
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -19,7 +19,7 @@ pub(super) fn join<'a>(
     let first = lookup(root)?;
     let mut work = vec![(first, Location { entry: root, index: 0 })];
     let mut sources = vec![root];
-    let mut operations: BTreeMap<u64, (Operation, crate::cache::SpanHandle, Location, &Plan)> =
+    let mut operations: BTreeMap<u64, (Operation, crate::memory::index::SpanHandle, Location, &Plan)> =
         BTreeMap::new();
     let mut aliases = BTreeSet::new();
     let mut has_branch = false;
@@ -37,7 +37,7 @@ pub(super) fn join<'a>(
             if *location == here || !aliases.insert(here) {
                 continue;
             }
-        } else if operations.len() == crate::region::REGION_LIMIT {
+        } else if operations.len() == crate::compiler::region::REGION_LIMIT {
             return None;
         }
         if o.pc < root || o.pc > closing {
@@ -50,7 +50,7 @@ pub(super) fn join<'a>(
         let (taken_pc, conditional) = match o.rule.instruction {
             Instruction::Branch(_, d) => (next.wrapping_add(d as u64), true),
             Instruction::Jump(d) => (next.wrapping_add(d as u64), false),
-            i if crate::tier::register_only(i) => (next, false),
+            i if crate::compiler::wasm::register_only(i) => (next, false),
             _ => return None,
         };
         let taken = continuation(p, o.taken, closing)?;
@@ -208,7 +208,7 @@ pub(super) fn join<'a>(
     } else {
         None
     };
-    crate::tier::direct_dag::Dag::recognize(&plan)?;
+    crate::compiler::wasm::direct_dag::Dag::recognize(&plan)?;
     Some(JoinedLap { plan, source_entries: sources,
         countdown: HandoffCountdown::guarded(counter.index, width, exit_compare) })
 }
@@ -227,7 +227,7 @@ fn continuation(plan: &Plan, target: Target, closing: u64) -> Option<(u64, Optio
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{cache::{ByteSource, SpanIndex}, rule::Rule};
+    use crate::{memory::index::{ByteSource, SpanIndex}, execution::instruction_rules::Rule};
 
     #[test]
     fn joins_both_arms_but_rejects_a_counter_write_and_false_edges() {

@@ -1,7 +1,7 @@
 //! Owned process input framing. Compact ELF source and declared file bytes travel together;
 //! both admission and each fresh process use this one checked decoder.
 use super::{elf_source::Source, files::InputEntry};
-use crate::{elf::Image, runtime::Engine};
+use crate::{process::elf::Image, execution::runtime::Engine};
 
 pub(crate) struct Program {
     source: Source,

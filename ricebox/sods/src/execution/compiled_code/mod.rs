@@ -25,14 +25,14 @@ use std::rc::Rc;
 fn release(queue: &mut Vec<u32>, slot: Rc<u32>) {
     if let Ok(slot) = Rc::try_unwrap(slot) { queue.push(slot); }
 }
-use crate::tier::template::Shape;
+use crate::compiler::wasm::template::Shape;
 use core::cell::Cell;
 use crate::{
-    cache::{IdImage, RelImage, SpanIndex},
+    memory::index::{IdImage, RelImage, SpanIndex},
     cpu::Cpu,
     memory::Memory,
-    region::{Head, Plan},
-    tier::SpanKernel,
+    compiler::region::{Head, Plan},
+    compiler::wasm::SpanKernel,
 };
 #[repr(C)]
 #[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
@@ -58,9 +58,9 @@ struct CallFrame<'a> {
     repeat_flags: &'a mut Option<(u64, u64)>,
     #[cfg(target_arch = "wasm32")]
     unretired: u32,
-    environment: *mut crate::runtime::Environment,
-    link: Option<&'a mut crate::runtime::Linked>,
-    fault: Option<crate::runtime::Stop>,
+    environment: *mut crate::execution::runtime::Environment,
+    link: Option<&'a mut crate::execution::runtime::Linked>,
+    fault: Option<crate::execution::runtime::Stop>,
     single_mapping: bool,
 }
 
@@ -76,7 +76,7 @@ struct Chain<'a> {
     ticket: u64,
     slots: *const Cell<Resolution>,
     window: &'a Code,
-    parked: &'a [Box<crate::runtime::Window>],
+    parked: &'a [Box<crate::execution::runtime::Window>],
     end: u64,
     checks: u64,
     missing: bool,
@@ -86,11 +86,11 @@ struct Chain<'a> {
     continuation: u16,
     expected_pc: u64,
     epochs: (u64, u64),
-    graph: &'a mut crate::region::Graph,
-    hot: *mut crate::hot::HotLoops,
+    graph: &'a mut crate::compiler::region::Graph,
+    hot: *mut crate::execution::loop_observation::HotLoops,
     assisted: u32,
     retire_end: u64,
-    review: Option<(Option<u8>, crate::hot::LoopReturn)>,
+    review: Option<(Option<u8>, crate::execution::loop_observation::LoopReturn)>,
 }
 
 pub(crate) const NO_LINK: u32 = u32::MAX;
@@ -180,7 +180,7 @@ impl CallFrame<'_> {
     /// the generated dispatcher. No decoding, graph walk or publication.
     /// Only the next generated transfer chooses another target.
     fn advance_prepared(&mut self) -> bool {
-        use crate::{cpu::step::Step, region::Stamp, runtime::Environment};
+        use crate::{cpu::step::Step, compiler::region::Stamp, execution::runtime::Environment};
         let (cpu, memory, index, hot, environment) = unsafe {
             (&mut *self.cpu, &mut *self.memory, &mut *self.index, &mut *self.chain.hot, &mut *self.environment)
         };
@@ -188,7 +188,7 @@ impl CallFrame<'_> {
         if !memory.has_word_pages() || self.dst == 0 || self.fault.is_some() { return false; }
         let Some(rows) = self.chain.graph.prepared(cpu.pc, index, memory, board, self.dst) else { return false };
         let stamp = Stamp::current(memory, index);
-        let mut core = crate::execute::Core { cpu, memory, index, hot, environment, static_process: self.single_mapping };
+        let mut core = crate::execution::interpreter::Core { cpu, memory, index, hot, environment, static_process: self.single_mapping };
         let mut done = 0;
         for row in rows {
             if row.pc != core.cpu.pc { break; }
@@ -232,8 +232,8 @@ impl CallFrame<'_> {
     /// actions. The ordinal is local to this call. Never fetch, learn a new
     /// edge, or follow a prediction past a changed target or generation.
     #[cold]
-    fn finish(&mut self, core: &mut crate::execute::Core, count: u32) -> u32 {
-        use crate::{cpu::step::Step, region::{Stamp, Target}, x86::Instruction};
+    fn finish(&mut self, core: &mut crate::execution::interpreter::Core, count: u32) -> u32 {
+        use crate::{cpu::step::Step, compiler::region::{Stamp, Target}, cpu::decode::Instruction};
         let mut ordinal = usize::from(self.short - 1);
         let mut done = 0;
         let stamp = Stamp::current(core.memory, core.index);
@@ -318,7 +318,7 @@ struct PreparationRequest {
     request: u64,
     #[cfg(target_arch = "wasm32")]
     trace: bool,
-    permissions: Option<crate::cache::Permissions>,
+    permissions: Option<crate::memory::index::Permissions>,
     plan: Plan,
     bytes: Vec<u8>,
     artifact: u32,
@@ -329,14 +329,14 @@ struct PreparationRequest {
 #[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
 struct BoundSpan {
     #[cfg(target_arch = "wasm32")]
-    repeats: crate::runtime::stream::Index,
-    overlap: crate::tier::entry::Overlap,
+    repeats: crate::execution::runtime::stream::Index,
+    overlap: crate::compiler::wasm::entry::Overlap,
     heads: Vec<Head>,
     template: bool,
     function: Rc<u32>,
     artifact: u64,
     plan: Plan,
-    permissions: crate::cache::Permissions,
+    permissions: crate::memory::index::Permissions,
     epochs: Cell<(u64, u64)>,
     kernel: Option<SpanKernel>,
     #[cfg(target_arch = "wasm32")]
@@ -346,7 +346,7 @@ struct BoundSpan {
     #[cfg(target_arch = "wasm32")]
     join_checked_epoch: u64,
     #[cfg(target_arch = "wasm32")]
-    join_minimum_remaining: Option<crate::tier::HandoffCountdown>,
+    join_minimum_remaining: Option<crate::compiler::wasm::HandoffCountdown>,
     pc_ordered: bool,
     #[cfg(target_arch = "wasm32")]
     cursor: ResumeScope,
@@ -381,7 +381,7 @@ enum ResumeScope {
 #[cfg(target_arch = "wasm32")]
 impl ResumeScope {
     fn for_plan(plan: &Plan, enabled: bool, kernel: Option<SpanKernel>) -> Self {
-        use crate::{region::Target, x86::Instruction};
+        use crate::{compiler::region::Target, cpu::decode::Instruction};
         if !enabled {
             return Self::Disabled;
         }
@@ -424,7 +424,7 @@ fn crosses_protected_start(plan: &Plan, protected: Option<&dyn Fn(u64) -> bool>)
 }
 
 fn register_only(plan: &Plan) -> bool {
-    plan.operations.iter().all(|op| crate::tier::register_only(op.rule.instruction))
+    plan.operations.iter().all(|op| crate::compiler::wasm::register_only(op.rule.instruction))
 }
 
 // One relative index for both original entries and their block starts.
@@ -482,14 +482,14 @@ pub struct Executed {
     pub retired: u32,
     pub assisted: u32,
     pub last_pc: u64,
-    pub fault: Option<crate::runtime::Stop>,
+    pub fault: Option<crate::execution::runtime::Stop>,
     pub stack_transfer: bool,
     pub outside_direct: bool,
     pub missing: bool,
     #[cfg(target_arch = "wasm32")]
     pub closing_handoff: Option<(u32, u64)>,
     #[cfg(target_arch = "wasm32")]
-    pub(crate) review: Option<(Option<u8>, crate::hot::LoopReturn)>,
+    pub(crate) review: Option<(Option<u8>, crate::execution::loop_observation::LoopReturn)>,
 }
 #[cfg(target_arch = "wasm32")]
 struct Cursor {
@@ -555,7 +555,7 @@ pub struct Code {
     resident_entries: bool,
     pub(crate) templates_enabled: bool,
     templates: std::collections::BTreeMap<u32, Shape>,
-    learned: Vec<Option<(u32, crate::learning::PlanRecord)>>,
+    learned: Vec<Option<(u32, crate::catalog::preparation_records::PlanRecord)>>,
 }
 impl Code {
     pub fn new(base: u64, length: u32) -> Self {
@@ -641,7 +641,7 @@ impl Code {
     // Discovery and dispatch must see the same windows. Local entry
     // numbers are meaningful only with the code table that assigned them.
     #[cfg(target_arch = "wasm32")]
-    fn owner<'a>(&'a self, pc: u64, parked: &'a [Box<crate::runtime::Window>]) -> Option<&'a Code> {
+    fn owner<'a>(&'a self, pc: u64, parked: &'a [Box<crate::execution::runtime::Window>]) -> Option<&'a Code> {
         if self.offset(pc).is_some() { Some(self) } else { parked.iter().find_map(|w| w.code_at(pc)) }
     }
 
@@ -866,7 +866,7 @@ impl Code {
         true
     }
     #[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
-    pub fn learn(&mut self, artifact: u32, record: crate::learning::PlanRecord) -> bool {
+    pub fn learn(&mut self, artifact: u32, record: crate::catalog::preparation_records::PlanRecord) -> bool {
         let Some(offset) = self.offset(record.entry) else {
             return false;
         };
@@ -884,7 +884,7 @@ impl Code {
             *slot = Some((artifact, record));
             return true;
         }
-        if self.learned.len() + self.templates.len() >= crate::learning::MAX_PLANS {
+        if self.learned.len() + self.templates.len() >= crate::catalog::preparation_records::MAX_PLANS {
             return false;
         }
         if !self
@@ -900,13 +900,13 @@ impl Code {
     }
     /// Immutable content survives successful binding and placement eviction.
     /// It does not itself confer permission or hold a live subscription.
-    pub fn learned(&self, pc: u64) -> Option<(u32, crate::learning::PlanRecord)> {
+    pub fn learned(&self, pc: u64) -> Option<(u32, crate::catalog::preparation_records::PlanRecord)> {
         let i = self.learned_addresses.as_ref()?.get(self.offset(pc)?)?;
         self.learned[i as usize].clone()
     }
     /// A rejected observation disables only this owner's candidate. The Image's
     /// shared content and other owners are unaffected; ordinary execution remains.
-    pub fn forget_learned(&mut self, pc: u64) -> Option<(u32, crate::learning::PlanRecord)> {
+    pub fn forget_learned(&mut self, pc: u64) -> Option<(u32, crate::catalog::preparation_records::PlanRecord)> {
         let i = self.learned_addresses.as_ref()?.get(self.offset(pc)?)?;
         let record = self.learned[i as usize].take()?;
         self.retained_preparations -= 1;
@@ -946,8 +946,8 @@ impl Code {
     pub fn pending_record(
         &self,
         index: &SpanIndex,
-        rules: &crate::rule::RuleStore,
-    ) -> Option<crate::learning::PlanRecord> {
+        rules: &crate::execution::instruction_rules::RuleStore,
+    ) -> Option<crate::catalog::preparation_records::PlanRecord> {
         let pending = self.pending.as_ref()?;
         #[cfg(target_arch = "wasm32")]
         if !pending.joined_sources.is_empty() {
@@ -957,21 +957,21 @@ impl Code {
         // Oversized live laps never enter the receipt store. A future
         // owner must supply its own complete, connected dependency chain.
         if plan.owner_local()
-            || plan.operations.len() > crate::region::REGION_LIMIT
+            || plan.operations.len() > crate::compiler::region::REGION_LIMIT
             || plan.operations.len() != plan.dependencies.len()
         {
             return None;
         }
         let mut operations = Vec::with_capacity(plan.operations.len());
         for (op, &dependency) in plan.operations.iter().zip(&plan.dependencies) {
-            if crate::tier::observed_only(op.rule.instruction) { return None; }
+            if crate::compiler::wasm::observed_only(op.rule.instruction) { return None; }
             let id = index.get(dependency)?;
             if index.pc(dependency) != Some(op.pc) || rules.rule(id) != op.rule {
                 return None;
             }
             operations.push((*op, rules.record_copy(id)));
         }
-        Some(crate::learning::PlanRecord {
+        Some(crate::catalog::preparation_records::PlanRecord {
             entry: plan.entry,
             operations,
             handoffs: plan.handoffs,
@@ -1215,21 +1215,21 @@ impl Code {
     pub(crate) fn run(
         &mut self,
         dispatch: Dispatch,
-        core: crate::execute::Core<'_>,
+        core: crate::execution::interpreter::Core<'_>,
         budget: u32,
         linked: bool,
-        link: Option<&mut crate::runtime::Linked>,
-        protected: Option<&crate::tier::entry::Binding>,
+        link: Option<&mut crate::execution::runtime::Linked>,
+        protected: Option<&crate::compiler::wasm::entry::Binding>,
         group: bool,
-        parked: &[Box<crate::runtime::Window>],
-        graph: &mut crate::region::Graph,
-        work: &crate::rule::Work,
+        parked: &[Box<crate::execution::runtime::Window>],
+        graph: &mut crate::compiler::region::Graph,
+        work: &crate::execution::instruction_rules::Work,
         repeat_flags: &mut Option<(u64, u64)>,
     ) -> Option<Executed> {
         // The cursor is a separate continuation hint. A budget cut
         // can only select the exact successor in the same bound version.
         // A real entry always wins and both routes revalidate every dependency.
-        let crate::execute::Core { cpu, memory, index, hot, environment, static_process: single_mapping } = core;
+        let crate::execution::interpreter::Core { cpu, memory, index, hot, environment, static_process: single_mapping } = core;
         let Dispatch { direct, cursor } = dispatch;
         #[cfg(target_arch = "wasm32")]
         let resume_joined_lap = cursor.as_ref().is_some_and(|c| {
@@ -1330,7 +1330,7 @@ impl Code {
             cpu.pc = v.plan.operations[usize::from(head.ordinal)].pc;
         }
         let paid = if frame.short != 0 && direct_paid < budget {
-            let mut core = crate::execute::Core {
+            let mut core = crate::execution::interpreter::Core {
                 cpu, memory, index, hot, environment, static_process: single_mapping,
             };
             direct_paid + frame.finish(&mut core, budget - direct_paid)
@@ -1346,8 +1346,8 @@ impl Code {
         // Don't scan operations, request code on a mere cut, or assume that
         // the branch's unchosen destination is the actual successor.
         use crate::{
-            region::{ExitKind, Target},
-            x86::Instruction as I,
+            compiler::region::{ExitKind, Target},
+            cpu::decode::Instruction as I,
         };
         let last = v.plan.operations.last();
         let completed = retired != 0 && last.is_some_and(|op| op.pc == frame.last_pc);
@@ -1432,15 +1432,15 @@ impl Code {
     pub(crate) fn run(
         &mut self,
         _: Dispatch,
-        _: crate::execute::Core<'_>,
+        _: crate::execution::interpreter::Core<'_>,
         _: u32,
         _: bool,
-        _: Option<&mut crate::runtime::Linked>,
-        _: Option<&crate::tier::entry::Binding>,
+        _: Option<&mut crate::execution::runtime::Linked>,
+        _: Option<&crate::compiler::wasm::entry::Binding>,
         _: bool,
-        _: &[Box<crate::runtime::Window>],
-        _: &mut crate::region::Graph,
-        _: &crate::rule::Work,
+        _: &[Box<crate::execution::runtime::Window>],
+        _: &mut crate::compiler::region::Graph,
+        _: &crate::execution::instruction_rules::Work,
         _: &mut Option<(u64, u64)>,
     ) -> Option<Executed> {
         None
@@ -1496,7 +1496,7 @@ pub unsafe extern "C" fn sods_region_scoped_read(
 unsafe extern "C" fn sods_region_effect(
     frame: *mut CallFrame, ordinal: u32, a: u64, b: u64, flags: u64,
 ) -> u32 {
-    use crate::x86::{Instruction, Operand};
+    use crate::cpu::decode::{Instruction, Operand};
     let frame = unsafe { &mut *frame };
     let version = frame.version;
     let Some(op) = version.plan.operations.get(ordinal as usize) else { return 0 };
@@ -1510,7 +1510,7 @@ unsafe extern "C" fn sods_region_effect(
             cpu.flags = flags;
             cpu.pc = op.pc;
             let next = op.pc.wrapping_add(u64::from(op.rule.length));
-            let mut stream = crate::execute::Repetition {
+            let mut stream = crate::execution::interpreter::Repetition {
                 cpu, memory, index, static_process: frame.single_mapping, repeat_flags: frame.repeat_flags,
             };
             let Ok(paid) = stream.run(ins, a as u32, next, true) else { return 0 };
@@ -1546,7 +1546,7 @@ unsafe extern "C" fn sods_region_effect(
             return frame.committed(index, memory);
         }
         Instruction::Syscall => {
-            let crate::runtime::Environment::Guest(board) = (unsafe { &mut *frame.environment }) else { return 0 };
+            let crate::execution::runtime::Environment::Guest(board) = (unsafe { &mut *frame.environment }) else { return 0 };
             let (pc, next) = match board.enter_kernel(flags) {
                 Ok(pair) => pair,
                 Err(fault) => { frame.fault = Some(fault); return 0; }
@@ -1561,8 +1561,8 @@ unsafe extern "C" fn sods_region_effect(
             return 2;
         }
         Instruction::System(control) => {
-            use crate::x86::System;
-            let crate::runtime::Environment::Guest(board) = (unsafe { &mut *frame.environment }) else { return 0 };
+            use crate::cpu::decode::System;
+            let crate::execution::runtime::Environment::Guest(board) = (unsafe { &mut *frame.environment }) else { return 0 };
             let now = frame.chain.end.wrapping_sub(a);
             let result = match control {
                 System::Sysret => board.sysret(a, b).map(|(pc, flags)| {
@@ -1626,10 +1626,10 @@ unsafe extern "C" fn sods_region_effect(
             let memory = unsafe { &mut *frame.memory };
             let index = unsafe { &mut *frame.index };
             let next = op.pc.wrapping_add(u64::from(op.rule.length));
-            let pair = memory.stack_control(ins, next, a, b, crate::x86::Width::Qword, index);
+            let pair = memory.stack_control(ins, next, a, b, crate::cpu::decode::Width::Qword, index);
             let (sp, target) = match pair {
                 Ok(pair) => pair,
-                Err(fault) => { frame.fault = Some(crate::runtime::Stop::Fault(fault)); return 0; }
+                Err(fault) => { frame.fault = Some(crate::execution::runtime::Stop::Fault(fault)); return 0; }
             };
             frame.scratch = sp;
             frame.next = target;
@@ -1639,7 +1639,7 @@ unsafe extern "C" fn sods_region_effect(
             if frame.link.as_mut().is_some_and(|h| !h.advance(ins, next, target))
                 || committed != 1
             { return 3; }
-            if !matches!(op.taken, crate::region::Target::Inside(i)
+            if !matches!(op.taken, crate::compiler::region::Target::Inside(i)
                     if version.plan.operations[i as usize].pc == target)
             {
                 return 2;
@@ -1655,14 +1655,14 @@ unsafe extern "C" fn sods_region_effect(
                     frame.scratch = old;
                     unsafe { (*frame.cpu).flags = next; }
                 }
-                Err(fault) => { frame.fault = Some(crate::runtime::Stop::Fault(fault)); return 0; }
+                Err(fault) => { frame.fault = Some(crate::execution::runtime::Stop::Fault(fault)); return 0; }
             }
             return frame.committed(index, memory);
         }
         Instruction::Divide(signed, w, _) => {
             // The final input carries DX. DIV preserves our incoming flags.
             let Some((q, r)) = Cpu::divide(signed, w, a, flags, b) else {
-                frame.fault = Some(crate::runtime::Stop::DivideError);
+                frame.fault = Some(crate::execution::runtime::Stop::DivideError);
                 return 0;
             };
             frame.scratch = q;
@@ -1673,14 +1673,14 @@ unsafe extern "C" fn sods_region_effect(
             (frame.scratch, frame.next, cpu.flags) = Cpu::product(flags, signed, w, a, b);
         }
         ins => {
-            let Some((w, _, _)) = crate::tier::word_store(ins) else { return 0 };
+            let Some((w, _, _)) = crate::compiler::wasm::word_store(ins) else { return 0 };
             let memory = unsafe { &mut *frame.memory };
             let index = unsafe { &mut *frame.index };
             let bytes = (w.bits() / 8) as usize;
             let update = if matches!(ins, Instruction::Alu(..) | Instruction::BitTest(..) | Instruction::Shift(..)) {
                 let old = match memory.read_for_update(a, bytes) {
                     Ok(v) => v,
-                    Err(fault) => { frame.fault = Some(crate::runtime::Stop::Fault(fault)); return 0; }
+                    Err(fault) => { frame.fault = Some(crate::execution::runtime::Stop::Fault(fault)); return 0; }
                 };
                 Some(match ins {
                     Instruction::Alu(kind, ..) => Cpu::arithmetic_result(flags, kind, w, old, b),
@@ -1694,7 +1694,7 @@ unsafe extern "C" fn sods_region_effect(
                 _ => update.map_or(b, |(v, _)| v),
             };
             if let Err(fault) = memory.write(a, bytes, value, index) {
-                frame.fault = Some(crate::runtime::Stop::Fault(fault));
+                frame.fault = Some(crate::execution::runtime::Stop::Fault(fault));
                 return 0;
             }
             if let Some((_, next)) = update {
@@ -1736,7 +1736,7 @@ unsafe extern "C" fn sods_region_stack(frame: *mut CallFrame, first: u64, second
     match memory.stack_word(first, second, frame.single_mapping, index) {
         Ok(()) => frame.committed(index, memory),
         Err(fault) => {
-            frame.fault = Some(crate::runtime::Stop::Fault(fault));
+            frame.fault = Some(crate::execution::runtime::Stop::Fault(fault));
             0
         }
     }

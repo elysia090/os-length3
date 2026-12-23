@@ -8,9 +8,9 @@ use crate::{
         Cpu, FlagTest, ZF,
         effect::{RegisterEffect, RegisterValue, writes_destination},
     },
-    inline::InlineBuf,
-    rule::EntryDecode,
-    x86::{Alu, Instruction, Register, Width},
+    support::inline_storage::InlineBuf,
+    execution::instruction_rules::EntryDecode,
+    cpu::decode::{Alu, Instruction, Register, Width},
 };
 use std::cell::{Cell, Ref, RefCell};
 mod forms;
@@ -124,8 +124,8 @@ impl Polynomial {
     /// The binding already owns these decoded starts. Walk the long arm
     /// in guest order, irrespective of the emitter's label order. A join
     /// must land on this same tape. No missing arm can confer authority.
-    pub(crate) fn from_return(plan: &crate::region::Plan, tail: usize) -> Option<Self> {
-        use crate::region::Target::Inside;
+    pub(crate) fn from_return(plan: &crate::compiler::region::Plan, tail: usize) -> Option<Self> {
+        use crate::compiler::region::Target::Inside;
         let branch = plan.operations.get(tail)?;
         let Inside(mut at) = branch.taken else { return None };
         let head = plan.operations.get(at as usize)?.pc;

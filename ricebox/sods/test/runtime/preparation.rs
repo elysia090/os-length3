@@ -1,9 +1,9 @@
 use sods::{
-    cache::{ByteSource, RelImage, SpanIndex},
-    hot::HotLoops,
+    memory::index::{ByteSource, RelImage, SpanIndex},
+    execution::loop_observation::HotLoops,
     memory::{EXECUTE, Memory, READ, WRITE},
-    rule::{DecodeError, RuleStore, Work},
-    runtime::{Engine, Io, Stop},
+    execution::instruction_rules::{DecodeError, RuleStore, Work},
+    execution::runtime::{Engine, Io, Stop},
 };
 fn page(
     m: &mut Memory,

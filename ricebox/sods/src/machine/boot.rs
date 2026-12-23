@@ -70,7 +70,7 @@ impl<'a> Kernel<'a> {
             return Err(Command);
         }
         let hdr = image.get(..64).ok_or(Header)?;
-        let elf = crate::elf::Header::parse(hdr, image.len() as u64, None).map_err(|_| Header)?;
+        let elf = crate::process::elf::Header::parse(hdr, image.len() as u64, None).map_err(|_| Header)?;
         if hdr[16..18] != [2, 0] {
             return Err(Header);
         }

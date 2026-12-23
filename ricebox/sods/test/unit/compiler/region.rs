@@ -1,5 +1,5 @@
 use super::*;
-use crate::cache::ByteSource;
+use crate::memory::index::ByteSource;
 
 fn stamp(index: &SpanIndex, epoch: u64) -> Stamp {
     Stamp { epoch, revision: index.revision() }
@@ -266,7 +266,7 @@ fn a_closed_local_loop_needs_no_new_starts_when_the_graph_is_full() {
     }
     // Use an operation that still needs a closed, owner-local tape.
     // PSHUFD is also available in live open regions.
-    use crate::x86::{Operand, Register, Width};
+    use crate::cpu::decode::{Operand, Register, Width};
     let source = Operand::Register(Register { index: 8, high: false });
     let convert = Rule::new(Instruction::SignedIntToDouble(Width::Dword, 2, source), 5);
     let branch = Rule::new(Instruction::Branch(5, -7), 2);
@@ -299,7 +299,7 @@ fn an_open_shuffle_requires_a_live_observation_and_cannot_enter_a_portable_recip
     let shuffle = Rule::new(Instruction::VectorShuffle(0, 2, 2, 0x39), 5);
     let head = dependency(&mut index, 0, 5);
     graph.admit(0, shuffle, head).unwrap();
-    assert!(!crate::tier::supported_at(shuffle.instruction, false));
+    assert!(!crate::compiler::wasm::supported_at(shuffle.instruction, false));
     let plan = graph.plan(0, &index, |_| false).unwrap();
     assert_eq!(plan.dependencies, [head]);
     assert!(!plan.owner_local());
@@ -424,8 +424,8 @@ fn publication_and_replacement_cut_only_the_affected_links() {
 fn a_grant_boundary_pays_for_its_fallthrough_only_once() {
     let mut g = Graph::new(0, 4096);
     let mut index = SpanIndex::new(4);
-    let end = Rule::new(Instruction::System(crate::x86::System::FnWait), 1);
-    assert!(end.flags & crate::x86::RULE_SEQ != 0 && !end.can_chain());
+    let end = Rule::new(Instruction::System(crate::cpu::decode::System::FnWait), 1);
+    assert!(end.flags & crate::cpu::decode::RULE_SEQ != 0 && !end.can_chain());
     let nop = Rule::new(Instruction::Nop, 1);
     let from = g.admit(0, end, dependency(&mut index, 0, 1)).unwrap();
     let h = dependency(&mut index, 1, 1);
@@ -668,7 +668,7 @@ fn remapping_identical_code_keeps_only_scheduling_history() {
 
 #[test]
 fn execution_rows_reconstruct_the_exact_rule_even_at_wrapped_targets() {
-    use crate::x86::{Address, Alu, Operand, Register, Segment, Width};
+    use crate::cpu::decode::{Address, Alu, Operand, Register, Segment, Width};
     let r = Register { index: 2, high: false };
     let a = Address { base: Some(1), index: None, scale: 0, displacement: -33,
         rip: false, segment: Segment::Flat, narrow: false };
@@ -782,7 +782,7 @@ fn direct_transfers_use_the_bound_destination_relative_to_the_next_pc() {
 
 #[test]
 fn only_a_completed_repeat_supplies_a_fallthrough_edge() {
-    use crate::x86::{Segment, StringOp, Width};
+    use crate::cpu::decode::{Segment, StringOp, Width};
 
     let mut graph = Graph::new(0, 4096);
     let mut index = SpanIndex::new(4);

@@ -1,6 +1,6 @@
 //! Repeated ADC/SBB effects on a decoded register slice and its carry bit.
 //! The caller proves that a source is invariant, or is the destination slice.
-use crate::{cpu::CF, x86::{Alu, Width}};
+use crate::{cpu::CF, cpu::decode::{Alu, Width}};
 
 #[derive(Clone, Copy)]
 pub(super) enum CarrySource {

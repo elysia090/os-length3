@@ -234,7 +234,7 @@ impl Builder {
         &self,
         input: &[u8],
         bias: Option<u64>,
-        entry: &crate::tier::entry::Object,
+        entry: &crate::compiler::wasm::entry::Object,
     ) -> Result<Vec<u8>, Error> {
         // Only rewritten sections go here. Unchanged ones remain borrowed.
         let mut sections = BTreeMap::<u8, Vec<u8>>::new();

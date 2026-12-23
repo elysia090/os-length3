@@ -1,8 +1,8 @@
 //! Independent ELF64 program-header fixtures. No compiler output or engine trace
 //! defines the expected map: the table below is the entire input specification.
 use sods::{
-    cache::SpanIndex,
-    elf::{ElfError, Image},
+    memory::index::SpanIndex,
+    process::elf::{ElfError, Image},
     memory::{EXECUTE, Memory, READ, WRITE},
 };
 
@@ -355,7 +355,7 @@ fn file_and_zero_pages_of_an_unaligned_final_load_match_explicit_mappings() {
 
 #[test]
 fn sole_task_exit_preserves_registered_memory() {
-    use sods::runtime::{Engine, Io, Stop};
+    use sods::execution::runtime::{Engine, Io, Stop};
 
     #[derive(Default)]
     struct Output(Vec<Vec<u8>>);

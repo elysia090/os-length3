@@ -1,6 +1,6 @@
 //! MC146818 time-of-day registers. Pin the board epoch to 2000-01-01
 //! 00:00:00 UTC. No wall clock reads, BCD and binary formats share a clock.
-use crate::runtime::Stop;
+use crate::execution::runtime::Stop;
 
 #[derive(Clone)]
 pub(super) struct Rtc {

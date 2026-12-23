@@ -1,11 +1,11 @@
 //! Owned program-image construction and the standalone raw Wasm process entry.
 use super::{CONTEXT, Transport};
 use crate::{
-    elf::Image,
+    process::elf::Image,
     process::{elf_source, launch_input::Program},
     program::Builder,
-    runtime::{Engine, Stop},
-    tier::entry::{Binding, Object},
+    execution::runtime::{Engine, Stop},
+    compiler::wasm::entry::{Binding, Object},
 };
 use std::cell::{Cell, RefCell};
 

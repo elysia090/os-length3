@@ -1,6 +1,6 @@
 //! The userspace Linux contract owns syscall state. CPU execution remains
 //! independent of host services; the only host operation here transports bytes.
-use crate::{cache::SpanIndex, cpu::Cpu, memory::Memory, runtime::Io};
+use crate::{memory::index::SpanIndex, cpu::Cpu, memory::Memory, execution::runtime::Io};
 pub(crate) const USER_END: u64 = (1u64 << 47) - 4096;
 #[derive(Debug)]
 pub(crate) enum SyscallOutcome {

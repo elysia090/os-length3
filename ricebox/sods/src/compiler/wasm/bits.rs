@@ -1,7 +1,7 @@
 //! Local integer operations. Inputs are captured before either output is
 //! written, including aliases of CL and high-byte destinations.
 use super::*;
-use crate::x86::{BitOp, Shift};
+use crate::cpu::decode::{BitOp, Shift};
 
 /// Truncating signed product. Below 64 bits the full product fits in one
 /// word. For 64 bits a wrapped result cannot divide back to the original

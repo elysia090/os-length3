@@ -1,6 +1,6 @@
 use super::*;
 use crate::{
-    cache::ByteSource,
+    memory::index::ByteSource,
     memory::{ExternalMemory, Fault, PAGE, READ, WRITE},
 };
 use std::{cell::RefCell, rc::Rc};

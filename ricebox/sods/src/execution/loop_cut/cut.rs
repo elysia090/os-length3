@@ -1,16 +1,16 @@
 //! A code candidate becomes a cut only after checking its actual executable
 //! bytes, normalized effects, exact starts, and the owner's subscriptions.
 use crate::{
-    cache::{CodeIndexOwner, SpanHandle, SpanIndex},
+    memory::index::{CodeIndexOwner, SpanHandle, SpanIndex},
     compiler::witness::{WitnessedRun, prefix_domain},
     cpu::Cpu,
-    inline::InlineBuf,
+    support::inline_storage::InlineBuf,
     memory::{CodeOwner, Memory},
-    verifieder::polynomial::{Polynomial, Step},
+    execution::loop_cut::polynomial::{Polynomial, Step},
 };
 
 #[cfg(test)]
-use crate::{compiler::witness::{Translation, Countdown}, rule::EntryDecode, x86::Instruction};
+use crate::{compiler::witness::{Translation, Countdown}, execution::instruction_rules::EntryDecode, cpu::decode::Instruction};
 
 use super::CutRefusal as Refusal;
 
@@ -149,7 +149,7 @@ impl CheckedCut {
         Ok(Self { meaning, owner: memory.code_owner(), index_owner: index.code_owner(), live })
     }
 
-    fn walk(head: u64, bytes: &[u8], memory: &Memory, mut record: impl FnMut(u64, crate::cache::ByteSource))
+    fn walk(head: u64, bytes: &[u8], memory: &Memory, mut record: impl FnMut(u64, crate::memory::index::ByteSource))
         -> Result<(), Refusal>
     {
         let mut offset = 0;

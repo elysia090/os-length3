@@ -4,8 +4,8 @@
 use super::{Engine, EntryProofState, Io, NodeId, Stop};
 use crate::{
     cpu::{effect::RegisterEffect, step::{Family, Step}},
-    region::Stamp,
-    rule::Rule,
+    compiler::region::Stamp,
+    execution::instruction_rules::Rule,
 };
 
 #[derive(Clone, Copy)]
@@ -36,7 +36,7 @@ impl Engine {
         let (column, mut entries) = self.window.graph.execution();
         let one;
         let steps = if at == NodeId::MAX {
-            one = crate::region::Row::new(self.cpu.pc, *initial);
+            one = crate::compiler::region::Row::new(self.cpu.pc, *initial);
             std::slice::from_ref(&one)
         } else {
             &column[at as usize..=end as usize]
@@ -67,7 +67,7 @@ impl Engine {
                     }
                     return Endpoint {
                         flow: Flow::Branch { cc, target }, at, pc, next,
-                        flags: crate::x86::RULE_CTRL, step: Ok(None),
+                        flags: crate::cpu::decode::RULE_CTRL, step: Ok(None),
                     };
                 }
                 Step::Decoded(family, ref ins) => {
@@ -75,7 +75,7 @@ impl Engine {
                     // exact even on a fault half way through the grant.
                     let at = end - rows.len() as u32;
                     let (pc, next, flags) = (row.pc, row.next(), row.flags);
-                    let mut core = crate::execute::Core {
+                    let mut core = crate::execution::interpreter::Core {
                         cpu: &mut self.cpu, memory: &mut self.memory, index: &mut self.index,
                         hot: &mut self.hot, environment: &mut self.environment,
                         static_process: self.static_process,
@@ -95,7 +95,7 @@ impl Engine {
                         }
                         Ok(dest) if at == end || active != Stamp::current(&self.memory, &self.index) => {
                             self.cpu.pc = dest;
-                            if matches!(ins, crate::x86::Instruction::Indirect(..)) {
+                            if matches!(ins, crate::cpu::decode::Instruction::Indirect(..)) {
                                 flow = Flow::Indirect;
                             }
                             return Endpoint { flow, at, pc, next, flags, step: Ok(None) };
@@ -117,7 +117,7 @@ impl Step {
     /// One already fetched instruction. A boundary is not attempted.
     /// The second result selects the alternate edge of a conditional.
     #[cfg(target_arch = "wasm32")]
-    pub(crate) fn apply_prepared(&self, core: &mut crate::execute::Core, next: u64)
+    pub(crate) fn apply_prepared(&self, core: &mut crate::execution::interpreter::Core, next: u64)
         -> Option<Result<(u64, bool), Stop>>
     {
         Some(match *self {
@@ -156,12 +156,12 @@ impl Step {
     }
 }
 
-impl crate::execute::Core<'_> {
+impl crate::execution::interpreter::Core<'_> {
     /// The graph and a cut in a validated binding use the same effects.
     /// Only the owner of the instruction sequence advances its cursor.
     #[inline(always)]
     pub(crate) fn apply_decoded(
-        &mut self, action: Family, ins: &crate::x86::Instruction, next: u64,
+        &mut self, action: Family, ins: &crate::cpu::decode::Instruction, next: u64,
     ) -> Result<u64, Stop> {
         match action {
             Family::Operands => ins.transfer(self.cpu, self.memory, self.index, next)?,

@@ -6,7 +6,7 @@ use crate::cpu::Cpu;
 use core::mem::offset_of;
 const PC_OFFSET: u32 = offset_of!(Cpu, pc) as u32;
 const FLAG_OFFSET: u32 = offset_of!(Cpu, flags) as u32;
-use crate::{code::frame_offset, region::Operation, rule::Rule};
+use crate::{execution::compiled_code::frame_offset, compiler::region::Operation, execution::instruction_rules::Rule};
 
 // Optional Image-local extension; old owners receive only ordinary plans.
 #[cfg(target_arch = "wasm32")]
@@ -23,13 +23,13 @@ pub(crate) fn tag(i: Instruction) -> Option<u8> {
         Mov(w, Operand::Register(r), _) | Lea(w, r, _) if !r.high => Some(4 + w as u8),
         // No partial flag producers, ADC/SBB or unary operations in this vocabulary.
         Alu(
-            a @ (crate::x86::Alu::Add
-            | crate::x86::Alu::Sub
-            | crate::x86::Alu::And
-            | crate::x86::Alu::Or
-            | crate::x86::Alu::Xor
-            | crate::x86::Alu::Test
-            | crate::x86::Alu::Compare),
+            a @ (crate::cpu::decode::Alu::Add
+            | crate::cpu::decode::Alu::Sub
+            | crate::cpu::decode::Alu::And
+            | crate::cpu::decode::Alu::Or
+            | crate::cpu::decode::Alu::Xor
+            | crate::cpu::decode::Alu::Test
+            | crate::cpu::decode::Alu::Compare),
             w,
             Operand::Register(r),
             _,
@@ -112,14 +112,14 @@ impl Shape {
     // A complete ordinary plan has at least a 25-byte header. This short
     // record is disjoint, profile-scoped, and never contains guest bytes.
     pub(crate) fn receipt(self) -> Vec<u8> {
-        let mut v = crate::learning::PROFILE.to_vec();
+        let mut v = crate::catalog::preparation_records::PROFILE.to_vec();
         v.extend_from_slice(b"\x05T1");
         v.extend_from_slice(&self.0);
         v
     }
     pub(crate) fn read(bytes: &[u8]) -> Option<Self> {
         let tags = bytes
-            .strip_prefix(crate::learning::PROFILE)?
+            .strip_prefix(crate::catalog::preparation_records::PROFILE)?
             .strip_prefix(b"\x05T1")?;
         let s = Self(tags.try_into().ok()?);
         let n = s.len();

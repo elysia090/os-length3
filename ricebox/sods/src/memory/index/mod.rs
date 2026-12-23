@@ -476,7 +476,7 @@ impl SpanIndex {
     /// Publish only the start actually decoded. Uniform fetches on the
     /// same translation share a single receipt, independent of visit order.
     pub(crate) fn place(
-        &mut self, pc: u64, resolved: &crate::rule::Resolved, epoch: u64, memory: &Memory,
+        &mut self, pc: u64, resolved: &crate::execution::instruction_rules::Resolved, epoch: u64, memory: &Memory,
     ) -> Option<SpanHandle> {
         let first = resolved.sources[0];
         let length = u16::from(resolved.length);
@@ -512,7 +512,7 @@ impl SpanIndex {
 
     /// Only bytes consumed from the first authorized prefix are contiguous.
     /// A second prefix always requires checking the original sources.
-    pub(crate) fn insert_fast(&mut self, pc: u64, resolved: &crate::rule::Resolved) -> Option<SpanHandle> {
+    pub(crate) fn insert_fast(&mut self, pc: u64, resolved: &crate::execution::instruction_rules::Resolved) -> Option<SpanHandle> {
         if resolved.contiguous {
             self.insert_contiguous(pc, resolved.id, resolved.sources[0], resolved.length)
         } else {

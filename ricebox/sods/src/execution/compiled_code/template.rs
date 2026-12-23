@@ -2,7 +2,7 @@
 //! entry slot holds the short content key for placement revalidation. Never
 //! store an owner's handle, guest address or executable slot in a template.
 use super::*;
-use crate::tier::template::LIMIT;
+use crate::compiler::wasm::template::LIMIT;
 
 #[derive(Clone, Copy)]
 pub(super) struct Binding {
@@ -25,7 +25,7 @@ impl Code {
         if let Some(known) = self.templates.get(&artifact) {
             return *known == shape;
         }
-        if self.templates.len() + self.learned.len() >= crate::learning::MAX_PLANS {
+        if self.templates.len() + self.learned.len() >= crate::catalog::preparation_records::MAX_PLANS {
             return false;
         }
         self.templates.insert(artifact, shape);
@@ -91,11 +91,11 @@ impl Binding {
 // in charge at the current PC, exactly as the ordinary region read guard.
 #[cfg(target_arch = "wasm32")]
 pub(super) fn stage(frame: &mut CallFrame<'_>, index: u64, expected: u64) -> Option<()> {
-    use crate::x86::{Instruction as I, Operand};
+    use crate::cpu::decode::{Instruction as I, Operand};
     let op = frame.version.plan.operations.get(usize::try_from(index).ok()?)?;
     let cpu = unsafe { &*frame.cpu };
     let i = op.rule.instruction;
-    if op.pc != cpu.pc || u64::from(crate::tier::template::tag(i)?) != expected {
+    if op.pc != cpu.pc || u64::from(crate::compiler::wasm::template::tag(i)?) != expected {
         return None;
     }
     let next = op.pc.wrapping_add(u64::from(op.rule.length));
@@ -103,7 +103,7 @@ pub(super) fn stage(frame: &mut CallFrame<'_>, index: u64, expected: u64) -> Opt
         I::Nop => (0, 0),
         I::Branch(_, d) => (0, next.wrapping_add(d as u64)),
         I::Lea(_, r, mut a) => {
-            a.segment = crate::x86::Segment::Flat;
+            a.segment = crate::cpu::decode::Segment::Flat;
             (r.index, cpu.address_with_stack(a, next, None))
         }
         I::Mov(w, Operand::Register(r), src) | I::Alu(_, w, Operand::Register(r), src) => {

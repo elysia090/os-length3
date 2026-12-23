@@ -1,11 +1,11 @@
 //! A read-only word sum with a pointer advance and a DEC/JNZ latch.
 use crate::{
-    region::{Operation, Target},
-    x86::{Alu, Instruction, Operand, Register, Width},
+    compiler::region::{Operation, Target},
+    cpu::decode::{Alu, Instruction, Operand, Register, Width},
 };
 use super::{word_advance, word_countdown, word_load};
 #[cfg(target_arch = "wasm32")]
-use crate::{region::{Exit, ExitKind}, rule::Rule};
+use crate::{compiler::region::{Exit, ExitKind}, execution::instruction_rules::Rule};
 
 #[derive(Clone, Copy)]
 #[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
@@ -66,11 +66,11 @@ impl WordFold {
 
     #[cfg(target_arch = "wasm32")]
     pub(crate) fn at_reached_pc(
-        entry: u64, lookup: impl FnMut(u64) -> Option<(Rule, crate::cache::SpanHandle)>,
-    ) -> Option<crate::region::Plan> {
+        entry: u64, lookup: impl FnMut(u64) -> Option<(Rule, crate::memory::index::SpanHandle)>,
+    ) -> Option<crate::compiler::region::Plan> {
         let (ops, deps) = Self::scan(entry, lookup)?;
         Self::recognize(&ops)?;
-        Some(crate::region::Plan {
+        Some(crate::compiler::region::Plan {
             entry, operations: ops.into(), dependencies: deps.into(), handoffs: 0,
         })
     }

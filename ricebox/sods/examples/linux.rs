@@ -1,5 +1,5 @@
 //! Exercise the same batch boot and rollback API without a Wasm host.
-use sods::{machine::MemoryImage, runtime::{Engine, Io, Stop}};
+use sods::{machine::MemoryImage, execution::runtime::{Engine, Io, Stop}};
 use std::{fs, io::Read, path::Path, time::Instant};
 
 struct NoSyscalls;

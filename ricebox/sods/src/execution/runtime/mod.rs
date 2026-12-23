@@ -7,22 +7,22 @@ pub(crate) mod stream;
 mod initial_stack;
 #[cfg(any(target_arch = "wasm32", test))]
 pub(crate) mod checked_cut;
-pub use crate::verifieder::CutRefusal;
+pub use crate::execution::loop_cut::CutRefusal;
 use initial_stack::InitialStack;
 #[cfg(target_arch = "wasm32")]
 mod handoff;
 #[cfg(target_arch = "wasm32")]
 use handoff::Handoff;
 use crate::{
-    cache::{RelImage, SpanHandle, SpanIndex},
-    code::Code,
+    memory::index::{RelImage, SpanHandle, SpanIndex},
+    execution::compiled_code::Code,
     cpu::Cpu,
-    elf::{ElfError, Image},
-    hot::HotLoops,
+    process::elf::{ElfError, Image},
+    execution::loop_observation::HotLoops,
     memory::{Fault, Memory},
-    region::{Exit, ExitKind, Graph, NodeId, Operation, Plan, Stamp, Target},
-    rule::{DecodeError, RuleStore, Work},
-    x86::Instruction,
+    compiler::region::{Exit, ExitKind, Graph, NodeId, Operation, Plan, Stamp, Target},
+    execution::instruction_rules::{DecodeError, RuleStore, Work},
+    cpu::decode::Instruction,
 };
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Stop {
@@ -201,12 +201,12 @@ pub struct Engine {
     pub(crate) memory: Memory,
     pub(crate) index: SpanIndex,
     rules: RuleStore,
-    pub(crate) entry_code: Option<Box<crate::tier::entry::Binding>>,
+    pub(crate) entry_code: Option<Box<crate::compiler::wasm::entry::Binding>>,
     #[cfg(target_arch = "wasm32")]
     checked_entry_activated: bool,
     pub cpu: Cpu,
     pub work: Work,
-    pub(crate) load_work: crate::elf::LoadWork,
+    pub(crate) load_work: crate::process::elf::LoadWork,
     // Park whole address windows. Switching moves only handles, even on a hit.
     window: Box<Window>,
     recent: Vec<Box<Window>>,
@@ -253,7 +253,7 @@ impl Engine {
 
     // One full control-flow graph fits in the lazy placement budget.
     // All windows and page leases share it. Eviction revokes the handle.
-    pub(crate) const SPAN_CAPACITY: usize = crate::limits::START_LIMIT;
+    pub(crate) const SPAN_CAPACITY: usize = crate::support::limits::START_LIMIT;
 
     // Keep the host API for native users. Wasm enters from its ABI.
     #[cfg(not(target_arch = "wasm32"))]
@@ -355,7 +355,7 @@ impl Engine {
                     let entry = self.entry_code.as_deref().filter(|e| e.has_protected_starts());
                     if let Some(execution) = self.code.run(
                         start,
-                        crate::execute::Core {
+                        crate::execution::interpreter::Core {
                             cpu: &mut self.cpu, memory: &mut self.memory, index: &mut self.index,
                             hot: &mut self.hot, environment: &mut self.environment, static_process: self.static_process,
                         }, limit,
@@ -426,7 +426,7 @@ impl Engine {
                 // or re-admission. Stale handles go through the normal fetch.
                 let (rule, node) = if let Some(id) = found
                     && let Some(rule) = self.window.graph.resume(id, stamp, &self.index)
-                    && !(self.static_process && rule.flags & crate::x86::RULE_STATIC_FORBIDDEN != 0)
+                    && !(self.static_process && rule.flags & crate::cpu::decode::RULE_STATIC_FORBIDDEN != 0)
                 {
                     self.work.placement_hits += 1;
                     (rule, id)
@@ -459,7 +459,7 @@ impl Engine {
                 let terminal = fresh && !linked && !resident_once
                     && matches!(&self.environment, Environment::Guest(board) if board.batch_enabled())
                     && (matches!(rule.instruction, Instruction::Syscall)
-                        || rule.can_chain() && rule.flags & crate::x86::RULE_SEQ != 0)
+                        || rule.can_chain() && rule.flags & crate::cpu::decode::RULE_SEQ != 0)
                     && self.extend_image(node, rule);
                 if !resident_once
                     && (terminal || exiting || self.window.graph.bridge_due(node))
@@ -542,7 +542,7 @@ impl Engine {
     // The deadline is fixed. Only remaining changes on forward edges.
     // Keep the selected row and its stamp live until the next real cut.
     fn execute_grant(&mut self, io: &mut impl Io, left: &mut u32,
-        root: Option<NodeId>, rule: crate::rule::Rule, linked: bool, grant: u32,
+        root: Option<NodeId>, rule: crate::execution::instruction_rules::Rule, linked: bool, grant: u32,
     ) -> Result<Option<u32>, Stop> {
         let entry = self.cpu.pc;
         let floor = *left - grant;
@@ -569,7 +569,7 @@ impl Engine {
                     break 'slice Some(fault);
                 }
             };
-            if flags & crate::x86::RULE_SYSCALL != 0 && matches!(stop, None | Some(Stop::Budget))
+            if flags & crate::cpu::decode::RULE_SYSCALL != 0 && matches!(stop, None | Some(Stop::Budget))
                 && self.cpu.pc == next && self.code.uses_resident_entries()
                 && let Some(entry) = &mut self.entry_code
             {
@@ -580,12 +580,12 @@ impl Engine {
             if linked {
                 self.after_scalar_linked(rule.instruction, next);
             }
-            if flags & crate::x86::RULE_STRING != 0 && self.cpu.pc == pc && stop.is_none() {
+            if flags & crate::cpu::decode::RULE_STRING != 0 && self.cpu.pc == pc && stop.is_none() {
                 break 'slice None;
             }
             self.work.retired += u64::from(completed) + 1;
             if self.cpu.flags & (1 << 16) != 0 && matches!(self.environment, Environment::Guest(_))
-                && !matches!(rule.instruction, Instruction::System(crate::x86::System::InterruptReturn))
+                && !matches!(rule.instruction, Instruction::System(crate::cpu::decode::System::InterruptReturn))
             {
                 self.cpu.flags &= !(1 << 16);
             }
@@ -656,8 +656,8 @@ impl Engine {
                 && let Some(key) = board.image_start(entry, handle, &self.index)
             {
                 let cost = self.rules.image_work.get(key).unwrap_or(0)
-                    + paid.min(crate::region::OBSERVED_LIMIT as u32);
-                if cost >= crate::hot::COLD_WORK as u32 {
+                    + paid.min(crate::compiler::region::OBSERVED_LIMIT as u32);
+                if cost >= crate::execution::loop_observation::COLD_WORK as u32 {
                     self.rules.image_work.set(key, 0);
                     self.window.graph.promote(root);
                 } else {
@@ -699,7 +699,7 @@ impl Engine {
 
     // Reuse a live terminal decode for an admitted pure prefix. The
     // instruction itself follows exactly the same step and settlement.
-    fn resident_host(&self) -> Option<crate::rule::Rule> {
+    fn resident_host(&self) -> Option<crate::execution::instruction_rules::Rule> {
         if self.work.unique_starts != 0 || !matches!(self.cpu.registers[0] as u32, 1 | 60 | 231) {
             return None;
         }
@@ -716,13 +716,13 @@ impl Engine {
             return None;
         }
         let next = entry.host_next(&self.memory, self.cpu.pc)?;
-        Some(crate::rule::Rule::new(Instruction::Syscall, (next - self.cpu.pc) as u8))
+        Some(crate::execution::instruction_rules::Rule::new(Instruction::Syscall, (next - self.cpu.pc) as u8))
     }
 
     // A mode change invalidates decoding. Changing only the upper PC
     // bits keeps checked entries in their original window. A hit still
     // goes through the same generation and mapping checks as any other.
-    fn rebase(&mut self, mode: crate::x86::Mode) {
+    fn rebase(&mut self, mode: crate::cpu::decode::Mode) {
         let base = self.cpu.pc & !0xffff_ffff;
         let work = self.window.graph.work;
         self.stream = None;
@@ -779,7 +779,7 @@ impl Engine {
         let mut engine = Self::with_memory(entry & !0xffff_ffff, u32::MAX, Memory::external(memory));
         engine.cpu.pc = entry;
         engine.cpu.registers[4] = stack;
-        engine.environment = crate::runtime::Environment::Delegated;
+        engine.environment = crate::execution::runtime::Environment::Delegated;
         engine
     }
     pub fn enter(&mut self, cpu: Cpu) -> bool {
@@ -827,7 +827,7 @@ impl Engine {
             checked_entry_activated: false,
             cpu: Cpu::default(),
             work: Work::default(),
-            load_work: crate::elf::LoadWork::default(),
+            load_work: crate::process::elf::LoadWork::default(),
             window: Window::new(base, length),
             recent: Vec::new(),
             stream: None,
@@ -979,7 +979,7 @@ impl Engine {
     pub fn read_memory(&self, address: u64, length: usize) -> Result<u64, Fault> {
         self.memory.read(address, length)
     }
-    pub fn invalidation_work(&self) -> crate::cache::InvalidationWork {
+    pub fn invalidation_work(&self) -> crate::memory::index::InvalidationWork {
         self.index.work()
     }
     #[cfg(target_arch = "wasm32")]
@@ -1054,7 +1054,7 @@ impl Engine {
     pub(crate) fn enable_direct_loops(&mut self, resident_entries: bool) {
         self.code.enable_direct_loops(resident_entries);
     }
-    fn resolve(&mut self, pc: u64) -> Result<(crate::rule::Rule, SpanHandle), Stop> {
+    fn resolve(&mut self, pc: u64) -> Result<(crate::execution::instruction_rules::Rule, SpanHandle), Stop> {
         let offset = self.relative_pc(pc).ok_or(Stop::Unsupported)?;
         self.resolve_at(pc, offset, self.memory.code_epoch(), None)
     }
@@ -1065,7 +1065,7 @@ impl Engine {
     #[inline(never)]
     fn resolve_at(
         &mut self, pc: u64, offset: u32, epoch: u64, found: Option<NodeId>,
-    ) -> Result<(crate::rule::Rule, SpanHandle), Stop> {
+    ) -> Result<(crate::execution::instruction_rules::Rule, SpanHandle), Stop> {
         if let Some(handle) = found.and_then(|id| self.window.graph.dependency_at(id, pc))
             && let Some(id) = self.index.refresh(handle, epoch, &mut self.memory)
         {
@@ -1118,9 +1118,9 @@ impl Engine {
     }
     #[inline]
     fn check_rule(
-        &self, rule: crate::rule::Rule, handle: SpanHandle,
-    ) -> Result<(crate::rule::Rule, SpanHandle), Stop> {
-        if self.static_process && rule.flags & crate::x86::RULE_STATIC_FORBIDDEN != 0 {
+        &self, rule: crate::execution::instruction_rules::Rule, handle: SpanHandle,
+    ) -> Result<(crate::execution::instruction_rules::Rule, SpanHandle), Stop> {
+        if self.static_process && rule.flags & crate::cpu::decode::RULE_STATIC_FORBIDDEN != 0 {
             return Err(Stop::Unsupported);
         }
         Ok((rule, handle))
@@ -1145,7 +1145,7 @@ impl Engine {
     /// prefix at once. At a page boundary require a committed execute
     /// translation for the next immutable frame. Never walk ahead or
     /// acquire a start for an instruction split between two pages.
-    fn extend_image(&mut self, mut node: NodeId, first: crate::rule::Rule) -> bool {
+    fn extend_image(&mut self, mut node: NodeId, first: crate::execution::instruction_rules::Rule) -> bool {
         let Environment::Guest(board) = &self.environment else { return false };
         let mut pc = self.cpu.pc;
         let Some(mut at) = board.image_pc(pc) else { return false };
@@ -1191,7 +1191,7 @@ impl Engine {
             let Some(to) = self.window.graph.extend_linear(node, next, offset, rule, h, stamp) else { break };
             if matches!(rule.instruction, Instruction::Syscall) {
                 terminal = true;
-            } else if rule.flags & crate::x86::RULE_SEQ == 0 {
+            } else if rule.flags & crate::cpu::decode::RULE_SEQ == 0 {
                 break;
             }
             length = rule.length;
@@ -1284,10 +1284,10 @@ impl Engine {
                 break;
             };
             if root {
-                if !crate::tier::register_only(rule.instruction) {
+                if !crate::compiler::wasm::register_only(rule.instruction) {
                     return false;
                 }
-            } else if !crate::tier::supported(rule.instruction)
+            } else if !crate::compiler::wasm::supported(rule.instruction)
                 && !(self.linked.is_some() && matches!(rule.instruction, Instruction::Return(_)))
             {
                 break;
@@ -1390,7 +1390,7 @@ impl Engine {
             && handoffs == 0
             && !matches!(operations.last().unwrap().taken, Target::Outside(e)
                 if self.code.ready(e.pc, &self.index, &self.memory))
-            && crate::tier::unfinished_register_chain(&operations, |target| {
+            && crate::compiler::wasm::unfinished_register_chain(&operations, |target| {
                 self.resolve(target).ok().map(|(rule, _)| rule.instruction)
             })
             && let Some(link) = self.linked.as_mut()
@@ -1446,7 +1446,7 @@ impl Engine {
         // receipt table fills. Admission and prior hits cannot select a body.
         if !root
             && self.code.templates_enabled
-            && let Some(shape) = crate::tier::template::Shape::of(&plan)
+            && let Some(shape) = crate::compiler::wasm::template::Shape::of(&plan)
         {
             return self.code.prepare_template(plan, shape);
         }
@@ -1494,7 +1494,7 @@ impl Engine {
                     break;
                 }
                 let Ok((rule, dependency)) = self.resolve(pc) else { break };
-                if !crate::tier::supported(rule.instruction)
+                if !crate::compiler::wasm::supported(rule.instruction)
                     || matches!(rule.instruction, Instruction::Jump(_) | Instruction::Branch(..)
                         | Instruction::Push(..) | Instruction::Pop(..))
                     || u64::from(rule.length) > end - pc
@@ -1582,12 +1582,12 @@ impl Engine {
             return false;
         }
         let accepted = if artifact == 0 {
-            if let Some(records) = crate::learning::read_rules(bytes) {
+            if let Some(records) = crate::catalog::preparation_records::read_rules(bytes) {
                 records.into_iter().all(|record| self.rules.learn(record))
             } else {
                 false
             }
-        } else if let Some(record) = crate::learning::read_plan(bytes) {
+        } else if let Some(record) = crate::catalog::preparation_records::read_plan(bytes) {
             self.code.learn(artifact, record)
         } else {
             false
@@ -1602,7 +1602,7 @@ impl Engine {
         if self.memory.is_external() || self.work.units != 0 {
             return false;
         }
-        let Some((rules, plans)) = crate::learning::read_bundle(bytes) else {
+        let Some((rules, plans)) = crate::catalog::preparation_records::read_bundle(bytes) else {
             self.learning_rejected += 1;
             return false;
         };
@@ -1625,7 +1625,7 @@ impl Engine {
         }
         self.code
             .pending_record(&self.index, &self.rules)
-            .map(|record| crate::learning::plan_bytes(&record))
+            .map(|record| crate::catalog::preparation_records::plan_bytes(&record))
             .unwrap_or_default()
     }
     #[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
@@ -1717,9 +1717,9 @@ impl Engine {
                 ok
             }
             crate::catalog::Imported::Plan(id, offset, bytes) => {
-                let ok = if let Some(shape) = crate::tier::template::Shape::read(&bytes) {
+                let ok = if let Some(shape) = crate::compiler::wasm::template::Shape::read(&bytes) {
                     self.code.learn_shape(id, shape)
-                } else if let Some(record) = crate::learning::read_plan(&bytes) {
+                } else if let Some(record) = crate::catalog::preparation_records::read_plan(&bytes) {
                     if record.entry != self.window.base + u64::from(offset) {
                         false
                     } else {
@@ -1755,7 +1755,7 @@ impl Engine {
     #[inline]
     fn watch_prefix(&mut self, op: Instruction) {
         if matches!(self.entry_proof, EntryProofState::Watch | EntryProofState::Confirm { .. })
-            && (self.work.units >= 64 || !crate::tier::register_only(op))
+            && (self.work.units >= 64 || !crate::compiler::wasm::register_only(op))
         {
             self.entry_proof = EntryProofState::Off;
         }
@@ -1787,7 +1787,7 @@ impl Engine {
     {
         let known = self.window.graph.dependency_at(node, self.cpu.pc)
             .and_then(|handle| self.index.get(handle)).map(|id| (&self.rules, id));
-        crate::tier::entry::Binding::remember_reached_span(
+        crate::compiler::wasm::entry::Binding::remember_reached_span(
             &mut self.entry_code, &self.memory, &mut self.index, self.cpu.pc, instruction,
             &mut self.work, known, self.checked_entry_activated, &self.cpu.registers,
         )
@@ -1795,14 +1795,14 @@ impl Engine {
 
     #[cfg(target_arch = "wasm32")]
     fn prepare_reached_word_fold(&mut self, instruction: Instruction) -> Option<Stop> {
-        use crate::x86::{Address, Operand, Width};
+        use crate::cpu::decode::{Address, Operand, Width};
         if !matches!(instruction, Instruction::Mov(Width::Qword, Operand::Register(_), Operand::Memory(Address {
-            base: Some(_), index: None, displacement: 0, rip: false, segment: crate::x86::Segment::Flat, narrow: false, ..
+            base: Some(_), index: None, displacement: 0, rip: false, segment: crate::cpu::decode::Segment::Flat, narrow: false, ..
         }))) {
             return None;
         }
         let pc = self.cpu.pc;
-        let plan = crate::tier::word_fold::WordFold::at_reached_pc(pc, |address| self.resolve(address).ok())?;
+        let plan = crate::compiler::wasm::word_fold::WordFold::at_reached_pc(pc, |address| self.resolve(address).ok())?;
         let backedge = plan.operations.last()?.pc;
         if !self.code.prepare(plan) { return None; }
         // The exact reached entry is also the owning continuation. A
@@ -1861,7 +1861,7 @@ impl Engine {
     }
 
     fn review_return(
-        &mut self, pc: u64, target: u64, cc: Option<u8>, returned: crate::hot::LoopReturn,
+        &mut self, pc: u64, target: u64, cc: Option<u8>, returned: crate::execution::loop_observation::LoopReturn,
     ) -> Option<Stop> {
         // An arm in a different page may be the last missing
         // execute grant. Retry once when this edge first returns.
@@ -1990,7 +1990,7 @@ impl Engine {
     // that region is installed, so keep the body separate, not marked cold.
     #[inline(never)]
     fn account_compiled(
-        &mut self, execution: &crate::code::Executed, left: &mut u32, linked: bool,
+        &mut self, execution: &crate::execution::compiled_code::Executed, left: &mut u32, linked: bool,
     ) -> Result<bool, Stop> {
         let ran = execution.retired;
         if execution.paid > 0 {
@@ -2031,9 +2031,9 @@ impl Engine {
     #[cold]
     #[inline(never)]
     fn prepare_observed_loop(
-        &mut self, entry: u64, closing: u64, jnz: bool, returned: &crate::hot::LoopReturn,
+        &mut self, entry: u64, closing: u64, jnz: bool, returned: &crate::execution::loop_observation::LoopReturn,
     ) -> bool {
-        use crate::hot::ReachedLap;
+        use crate::execution::loop_observation::ReachedLap;
         if !self.static_process || self.linked.is_none() || !self.environment.local()
             || self.acknowledged_enabled() || !self.memory.local_read_scope()
         {
@@ -2082,7 +2082,7 @@ impl Engine {
                 // Each of the next complete, taken laps contributes
                 // six retirements. Exclude the final untaken branch.
                 let count = self.cpu.registers[shape.counter as usize] & shape.width.mask();
-                let laps = crate::hot::COLD_WORK.div_ceil(6);
+                let laps = crate::execution::loop_observation::COLD_WORK.div_ceil(6);
                 count > laps && self.cpu.flags & ((1 << 8) | (1 << 18)) == 0
                     && self.memory.stable_copy_prefix(
                         self.cpu.registers[shape.source as usize],
@@ -2096,7 +2096,7 @@ impl Engine {
     // A graph can outlive a page mapping. Discard stale observations
     // before emitting bytes. An asynchronous bind still needs its own
     // check after the host returns the compiled module.
-    fn offer_observed(&mut self, plan: crate::region::Plan) -> bool {
+    fn offer_observed(&mut self, plan: crate::compiler::region::Plan) -> bool {
         let entry = plan.entry;
         #[cfg(target_arch = "wasm32")]
         let plan = match self.code.reuse_observed(plan, &self.index, &self.memory) {
@@ -2120,7 +2120,7 @@ impl Engine {
     #[cold]
     #[inline(never)]
     fn prepare_region(&mut self, entry: u64, backedge: Option<u64>, local_lap: bool) -> bool {
-        if self.rules.mode == crate::x86::Mode::Protected { return false; }
+        if self.rules.mode == crate::cpu::decode::Mode::Protected { return false; }
         let bridge = backedge.is_none();
         // The caller just checked the arriving bridge before recording the offer.
         if !bridge && self.code.ready(entry, &self.index, &self.memory) {
@@ -2277,10 +2277,10 @@ impl Engine {
     pub fn entry_version(&self, pc: u64) -> Option<(u64, u64)> {
         self.code.entry(pc)
     }
-    pub fn region_work(&self) -> crate::region::Work {
+    pub fn region_work(&self) -> crate::compiler::region::Work {
         self.window.graph.work
     }
-    pub fn code_work(&self) -> crate::code::CompilationCounters {
+    pub fn code_work(&self) -> crate::execution::compiled_code::CompilationCounters {
         self.code.work
     }
     pub fn map_stack(&mut self, base: u64, pages: u32) -> Result<(), Stop> {
@@ -2370,7 +2370,7 @@ mod paid_accounting_tests {
         for (grant, retired) in [(1, 0), (7, 6), (7, 7), (u32::MAX, u32::MAX)] {
             let mut engine = Engine::new(0x1000, 4096);
             let mut left = grant;
-            let reported = crate::code::Executed {
+            let reported = crate::execution::compiled_code::Executed {
                 paid: retired, retired, assisted: 0, last_pc: 0x1000, fault: Some(Stop::Fault(fault)),
                 stack_transfer: false, outside_direct: false, missing: false,
                 #[cfg(target_arch = "wasm32")]
@@ -2400,9 +2400,9 @@ mod checked_cut_mode_tests {
         assert!(engine.linked_entries());
         assert!(engine.checked_cut_mode());
 
-        engine.environment = crate::runtime::Environment::Delegated;
+        engine.environment = crate::execution::runtime::Environment::Delegated;
         assert!(!engine.checked_cut_mode());
-        engine.environment = crate::runtime::Environment::Local;
+        engine.environment = crate::execution::runtime::Environment::Local;
         engine.memory.address_hook(Some(1));
         assert!(!engine.checked_cut_mode());
         engine.memory.address_hook(None);

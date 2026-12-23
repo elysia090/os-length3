@@ -28,7 +28,7 @@ pub(super) fn one_site(plan: &Plan) -> Option<usize> {
             writes |= 1u16.checked_shl(r.index.into())?;
         }
         if let Some((address, _)) = memory_operand(insn) {
-            if address.segment != crate::x86::Segment::Flat || site.replace((i, address)).is_some() {
+            if address.segment != crate::cpu::decode::Segment::Flat || site.replace((i, address)).is_some() {
                 return None;
             }
         }

@@ -1,7 +1,7 @@
 //! Record local accesses during emission. At an alternate entry, a fault or
 //! a short grant, even a write-only destination may retain its old value.
 use super::{Bytes, CPU, FLAGS, LAST, LEFT, MEMORY, PC, REGS, SCRATCH, START};
-use crate::{code::frame_offset, cpu::Cpu};
+use crate::{execution::compiled_code::frame_offset, cpu::Cpu};
 use core::mem::{offset_of, size_of};
 
 const FRAME: u32 = 0;
@@ -73,7 +73,7 @@ pub(super) fn string(
     use super::INDEX;
     let op = &prefix.plan.operations[i];
     let bias = prefix.offset + prefix.done.len();
-    use crate::x86::{Instruction, StringOp::*};
+    use crate::cpu::decode::{Instruction, StringOp::*};
     let Instruction::String { op: kind, .. } = op.rule.instruction else { unreachable!() };
     let indices = [(1, true), (6, matches!(kind, Move | Compare | Load)), (7, !matches!(kind, Load))];
     if matches!(kind, Store | Scan | Load) { store(b, CPU, 0, REGS); }
@@ -126,12 +126,12 @@ pub(super) fn string(
 // A zero debit is a refusal and leaves even a delayed status intact.
 pub(super) fn repeat(
     b: &mut Bytes, tail: usize, bias: usize, suffix: usize, effect: u64,
-    offer: &crate::runtime::stream::Offer, retry: u32,
+    offer: &crate::execution::runtime::stream::Offer, retry: u32,
     depth: u32, fallthrough: impl FnOnce(&mut Bytes),
 ) {
     use super::INDEX;
     const MIN_LAPS: u64 = 2;
-    use crate::runtime::stream::Bound;
+    use crate::execution::runtime::stream::Bound;
     match offer.distance {
         Bound::Counter(width, hi, lo, step) => {
             b.value(hi, width);
@@ -231,8 +231,8 @@ pub(super) struct Continuation {
 }
 
 impl super::Labels {
-    pub(super) fn caller(&self, op: &crate::region::Operation, plan: &crate::region::Plan) -> Option<Continuation> {
-        use crate::{region::Target, x86::{Instruction::*, System as S}};
+    pub(super) fn caller(&self, op: &crate::compiler::region::Operation, plan: &crate::compiler::region::Plan) -> Option<Continuation> {
+        use crate::{compiler::region::Target, cpu::decode::{Instruction::*, System as S}};
         let (kind, edge) = match op.rule.instruction {
             Call(_) if matches!(op.taken, Target::Inside(_)) => return None,
             Call(_) | Indirect(true, _) => (1, op.fallthrough),
@@ -250,8 +250,8 @@ impl super::Labels {
 }
 
 impl Bytes {
-    pub(super) fn control_transfer(&mut self, ins: crate::x86::Instruction, call: Option<Continuation>, base: u64) {
-        use crate::x86::{Instruction::*, System as S};
+    pub(super) fn control_transfer(&mut self, ins: crate::cpu::decode::Instruction, call: Option<Continuation>, base: u64) {
+        use crate::cpu::decode::{Instruction::*, System as S};
         let Some((flag, _)) = self.1.tail else { return };
         let tag = if let Some(site) = call {
             self.1.calls = true;
@@ -276,7 +276,7 @@ impl Bytes {
 
 fn transfer(b: &mut Bytes, flag: u32, resolve: u64) {
     use super::{INDEX, LOADED};
-    use crate::code::{Resolution as R, SLOT_MASK, frame_offset as f};
+    use crate::execution::compiled_code::{Resolution as R, SLOT_MASK, frame_offset as f};
     let load = |b: &mut Bytes, base, field, wide| {
         b.local(base);
         b.memarg(if wide { 0x29 } else { 0x28 }, if wide { 3 } else { 2 }, field as u32);
@@ -324,7 +324,7 @@ fn transfer(b: &mut Bytes, flag: u32, resolve: u64) {
     b.op(0xa7);
     b.local(PC);
     b.op(0xa7);
-    b.i32(crate::code::SLOT_BITS as i32);
+    b.i32(crate::execution::compiled_code::SLOT_BITS as i32);
     b.op(0x76);
     b.op(0x73);
     b.i32(SLOT_MASK as i32);
@@ -363,7 +363,7 @@ fn transfer(b: &mut Bytes, flag: u32, resolve: u64) {
     b.local(LEFT);
     b.memarg(0x36, 2, f::DST);
     b.local(FRAME);
-    b.i32(crate::code::NO_LINK as i32);
+    b.i32(crate::execution::compiled_code::NO_LINK as i32);
     b.op(0x10);
     b.u(resolve);
     b.0.extend([0x45, 0x0d, 2]); // no checked step: exit grant

@@ -7,7 +7,6 @@ pub(crate) mod word_fold;
 pub(crate) mod word_copy;
 pub(crate) mod fp_tape;
 #[cfg_attr(not(target_arch="wasm32"), allow(dead_code))]
-#[path = "../../execution/entry/mod.rs"]
 pub(crate) mod entry;
 mod bits;
 mod deferred;
@@ -29,8 +28,8 @@ pub(crate) mod template;
 
 use crate::{
     cpu::{AF, ARITHMETIC, CF, OF, PF, SF, ZF},
-    region::{Exit, ExitKind, Head, Plan, Target},
-    x86::{Address, Alu, BitOp, Instruction, Operand, Register, Width},
+    compiler::region::{Exit, ExitKind, Head, Plan, Target},
+    cpu::decode::{Address, Alu, BitOp, Instruction, Operand, Register, Width},
 };
 const REGS: u32 = 2;
 const FLAGS: u32 = 18;
@@ -430,7 +429,7 @@ pub fn supported(i: Instruction) -> bool {
 fn stack_address(displacement: i32) -> Address {
     Address {
         base: Some(4), index: None, scale: 0, displacement, rip: false,
-        segment: crate::x86::Segment::Flat, narrow: false,
+        segment: crate::cpu::decode::Segment::Flat, narrow: false,
     }
 }
 
@@ -473,12 +472,12 @@ fn owner_effect(i: Instruction) -> Option<Effect> {
     Some(match i {
         Call(_) | Return(_) | Indirect(..) => Effect::StackControl,
         String { repeat: 1.., .. } => Effect::Repeat,
-        Syscall | System(crate::x86::System::ReadSegment(_, _, Reg(_)) | crate::x86::System::PopFlags(_)
-            | crate::x86::System::Interrupt(_) | crate::x86::System::Tsc
-            | crate::x86::System::VerifySegment(_, Reg(_) | Mem(_)) | crate::x86::System::Sysret
-            | crate::x86::System::Breakpoint | crate::x86::System::InterruptReturn | crate::x86::System::SwapGs
-            | crate::x86::System::CpuId | crate::x86::System::Msr(_)
-            | crate::x86::System::Invalidate(_) | crate::x86::System::Control(_, 3, _)) => Effect::Control,
+        Syscall | System(crate::cpu::decode::System::ReadSegment(_, _, Reg(_)) | crate::cpu::decode::System::PopFlags(_)
+            | crate::cpu::decode::System::Interrupt(_) | crate::cpu::decode::System::Tsc
+            | crate::cpu::decode::System::VerifySegment(_, Reg(_) | Mem(_)) | crate::cpu::decode::System::Sysret
+            | crate::cpu::decode::System::Breakpoint | crate::cpu::decode::System::InterruptReturn | crate::cpu::decode::System::SwapGs
+            | crate::cpu::decode::System::CpuId | crate::cpu::decode::System::Msr(_)
+            | crate::cpu::decode::System::Invalidate(_) | crate::cpu::decode::System::Control(_, 3, _)) => Effect::Control,
         Exchange(w, Mem(a), Reg(src)) | ExchangeAdd(w, Mem(a), src)
         | CompareExchange(w, Mem(a), src) => Effect::Store(w, a, Reg(src)),
         Divide(_, w, src) | WideMultiply(_, w, src) => {
@@ -545,7 +544,7 @@ impl Effect {
                 b.i64(0);
             }
             Effect::Control => {
-                use crate::x86::System;
+                use crate::cpu::decode::System;
                 if matches!(instruction, Instruction::System(System::Sysret | System::InterruptReturn)) {
                     // The returning context may unmask interrupts. Give
                     // the owner the exact credit after this instruction.
@@ -553,7 +552,7 @@ impl Effect {
                     b.credit();
                     b.i32((prefix.offset + prefix.done.len() + 1) as i32);
                     b.op(0x6b);
-                    b.memarg(0x36, 2, crate::code::frame_offset::DST);
+                    b.memarg(0x36, 2, crate::execution::compiled_code::frame_offset::DST);
                 }
                 match instruction {
                     Instruction::System(System::VerifySegment(_, selector)) => b.value(selector, Width::Word),
@@ -635,7 +634,7 @@ impl Effect {
                 b.local(0);
                 b.op(0x29);
                 b.u(3);
-                b.u(crate::code::frame_offset::NEXT.into());
+                b.u(crate::execution::compiled_code::frame_offset::NEXT.into());
                 b.write(Register { index: 2, high: false }, w);
             }
         } else {
@@ -647,7 +646,7 @@ impl Effect {
                 b.set(REGS + 11);
             }
             if let Instruction::System(control) = instruction {
-                use crate::x86::System;
+                use crate::cpu::decode::System;
                 match control {
                     System::ReadSegment(_, w, Operand::Register(r)) => b.write_scratch(r, w),
                     System::Control(false, _, index) =>
@@ -669,7 +668,7 @@ impl Effect {
             if matches!(self, Effect::StackControl) {
                 b.write_scratch(Register { index: 4, high: false }, Width::Qword);
                 b.local(0);
-                b.memarg(0x29, 3, crate::code::frame_offset::NEXT);
+                b.memarg(0x29, 3, crate::execution::compiled_code::frame_offset::NEXT);
                 b.set(PC);
                 if stack { b.op(0x0b); }
                 return;
@@ -715,7 +714,7 @@ pub(crate) fn region_instruction(i: Instruction) -> bool {
             | VectorLow(true, 0..=15, Mem(_)) | VectorLow(_, 0..=15, Reg(Register { index: 0..=15, high: false }))
             | VectorScalar(true, Width::Dword | Width::Qword, 0..=15, Mem(_))
             | VectorShuffle(0, 0..=15, 0..=15, _)
-            | VectorBinary(crate::x86::VectorOp::UnpackLow(1|2|4|8) | crate::x86::VectorOp::UnpackHigh(1|2|4|8),
+            | VectorBinary(crate::cpu::decode::VectorOp::UnpackLow(1|2|4|8) | crate::cpu::decode::VectorOp::UnpackHigh(1|2|4|8),
                 0..=15, Reg(Register { index: 0..=15, high: false }))
             | ExtendHigh(Width::Word | Width::Dword | Width::Qword))
         || matches!(i, Multiply(_, _, a, b) if !matches!((a, b), (Mem(_), Mem(_))))
@@ -725,8 +724,8 @@ pub(crate) fn region_instruction(i: Instruction) -> bool {
         | Shift(_, _, Reg(_), Reg(_) | Imm(_)) | BitTest(BitOp::Test, _, Mem(_), Reg(_) | Imm(_))
         | BitTest(_, _, Reg(_), Reg(_) | Imm(_))
         | BitScan(..) | PopCount(..)
-        | Alu(crate::x86::Alu::Not, _, Reg(_), _)
-        | Alu(crate::x86::Alu::Compare | crate::x86::Alu::Test, _, Mem(_), Reg(_) | Imm(_))
+        | Alu(crate::cpu::decode::Alu::Not, _, Reg(_), _)
+        | Alu(crate::cpu::decode::Alu::Compare | crate::cpu::decode::Alu::Test, _, Mem(_), Reg(_) | Imm(_))
     )
 }
 
@@ -753,9 +752,9 @@ pub(crate) fn supported_at(i: Instruction, terminal: bool) -> bool {
         _ => !observed_only(i) && region_instruction(i),
     }
 }
-fn memory_operand(i: Instruction) -> Option<(crate::x86::Address, Width)> {
+fn memory_operand(i: Instruction) -> Option<(crate::cpu::decode::Address, Width)> {
     match i {
-        Instruction::System(crate::x86::System::VerifySegment(_, Operand::Memory(a))) => Some((a, Width::Word)),
+        Instruction::System(crate::cpu::decode::System::VerifySegment(_, Operand::Memory(a))) => Some((a, Width::Word)),
         Instruction::Pop(w @ Width::Qword, Operand::Register(_)) => Some((stack_address(0), w)),
         Instruction::VectorLow(true, _, Operand::Memory(a)) => Some((a, Width::Qword)),
         Instruction::Leave(w @ Width::Qword) => Some((Address { base: Some(5), ..stack_address(0) }, w)),
@@ -783,7 +782,7 @@ impl Bytes {
             self.op(0x7c);
         }
     }
-    fn address(&mut self, a: Address, o: &crate::region::Operation, entry: u64) {
+    fn address(&mut self, a: Address, o: &crate::compiler::region::Operation, entry: u64) {
         // Fold instruction-relative constants once. Emit a sum only
         // for the nonempty terms of the effective address.
         let displacement = a.displacement as i64 as u64;
@@ -825,8 +824,8 @@ impl Bytes {
             self.i64(u32::MAX as u64);
             self.op(0x83);
         }
-        if a.segment != crate::x86::Segment::Flat {
-            self.load(if a.segment == crate::x86::Segment::Fs { 144 } else { 152 });
+        if a.segment != crate::cpu::decode::Segment::Flat {
+            self.load(if a.segment == crate::cpu::decode::Segment::Fs { 144 } else { 152 });
             self.op(0x7c);
         }
     }
@@ -981,7 +980,7 @@ impl Prefix<'_> {
             b.i32(ordinal as i32 + 1);
             b.op(0x3b); // i32.store16
             b.u(1);
-            b.u(crate::code::frame_offset::SHORT.into());
+            b.u(crate::execution::compiled_code::frame_offset::SHORT.into());
             self.commit(b);
             b.exit(pc, self.plan.entry, depth + 1);
             b.op(0x0b);
@@ -1021,7 +1020,7 @@ struct Labels {
     stride: usize,
 }
 
-impl crate::region::Operation {
+impl crate::compiler::region::Operation {
     fn has_two_targets(&self) -> bool {
         matches!(self.rule.instruction, Instruction::Branch(..))
             || matches!(self.rule.instruction, Instruction::Call(_) | Instruction::Return(_) | Instruction::Indirect(..))
@@ -1069,7 +1068,7 @@ impl Labels {
             // a successor happens to be next in layout order.
             let branch = matches!(plan.operations[i].rule.instruction,
                 Instruction::Branch(..) | Instruction::Return(_) | Instruction::Indirect(..)
-                | Instruction::Call(_) | Instruction::Syscall | Instruction::System(crate::x86::System::Breakpoint));
+                | Instruction::Call(_) | Instruction::Syscall | Instruction::System(crate::cpu::decode::System::Breakpoint));
             for j in successors(i) {
                 head[j] |= branch || rank[j] != rank[i] + 1;
             }
@@ -1163,7 +1162,7 @@ impl Labels {
             b.local(INDEX);
             b.i32(1);
             b.op(0x6a);
-            b.memarg(0x3b, 1, crate::code::frame_offset::SHORT);
+            b.memarg(0x3b, 1, crate::execution::compiled_code::frame_offset::SHORT);
             b.0.extend([0x0c, 1, 0x0b]); // materialization exit
             if let Some(batch) = b.1.batch { batch.reserve(b, false); }
             b.local(LEFT);
@@ -1338,9 +1337,9 @@ impl Imports {
 
 fn guarded_operand(
     b: &mut Bytes,
-    a: crate::x86::Address,
+    a: crate::cpu::decode::Address,
     w: Width,
-    o: &crate::region::Operation,
+    o: &crate::compiler::region::Operation,
     entry: u64,
     guard: ReadGuard,
     check: impl FnOnce(&mut Bytes, u32),
@@ -1506,11 +1505,11 @@ impl BranchFlags {
     }
 }
 
-fn emit_pure(b: &mut Bytes, o: &crate::region::Operation, entry: u64) {
+fn emit_pure(b: &mut Bytes, o: &crate::compiler::region::Operation, entry: u64) {
     emit_value(b, o, entry, ARITHMETIC)
 }
 
-fn emit_value(b: &mut Bytes, o: &crate::region::Operation, entry: u64, live: u64) {
+fn emit_value(b: &mut Bytes, o: &crate::compiler::region::Operation, entry: u64, live: u64) {
     match o.rule.instruction {
         Instruction::Nop | Instruction::Branch(_, _) | Instruction::Jump(_) => {}
         Instruction::Carry(on) => {
@@ -1553,7 +1552,7 @@ fn emit_value(b: &mut Bytes, o: &crate::region::Operation, entry: u64, live: u64
         }
         Instruction::Shift(op, w, dst, count) => bits::shift(b, op, w, dst, count, None, live),
         Instruction::DoubleShift(right, w, dst, src, count) => {
-            let op = if right { crate::x86::Shift::Right } else { crate::x86::Shift::Left };
+            let op = if right { crate::cpu::decode::Shift::Right } else { crate::cpu::decode::Shift::Left };
             bits::shift(b, op, w, dst, count, Some(src), live);
         }
         Instruction::BitTest(op, w, dst, src) => bits::test(b, op, w, dst, src),
@@ -1565,7 +1564,7 @@ fn emit_value(b: &mut Bytes, o: &crate::region::Operation, entry: u64, live: u64
             b.write(r, Width::Byte);
         }
         Instruction::Lea(w, r, mut a) => {
-            a.segment = crate::x86::Segment::Flat;
+            a.segment = crate::cpu::decode::Segment::Flat;
             b.address(a, o, entry);
             b.write(r, w);
         }
@@ -1594,7 +1593,7 @@ pub(crate) enum SpanKernel {
 
 // Decode the forms common to word loops, not their alias or exit proofs.
 fn word_base(a: Address, displacement: i32) -> Option<u8> {
-    (a.index.is_none() && a.displacement == displacement && !a.rip && !a.narrow && a.segment == crate::x86::Segment::Flat)
+    (a.index.is_none() && a.displacement == displacement && !a.rip && !a.narrow && a.segment == crate::cpu::decode::Segment::Flat)
         .then_some(a.base?)
 }
 
@@ -1723,7 +1722,7 @@ impl Plan {
         for o in &self.operations {
             let ins = o.rule.instruction;
             let read = memory_operand(ins);
-            if matches!(ins, Instruction::Syscall | Instruction::System(crate::x86::System::Breakpoint)) && (!paged || heads.is_none()) { return None; }
+            if matches!(ins, Instruction::Syscall | Instruction::System(crate::cpu::decode::System::Breakpoint)) && (!paged || heads.is_none()) { return None; }
             repeats |= matches!(ins, Instruction::String { .. });
             imports.read |= read.is_some();
             imports.effect |= owner_effect(ins).is_some();
@@ -1744,10 +1743,10 @@ impl Plan {
         // standalone module has no owner to validate or apply a summary.
         let mut offers = Vec::new();
         if heads.is_some() && !local && block.is_none() && latch.is_none()
-            && n <= crate::region::OBSERVED_LIMIT {
+            && n <= crate::compiler::region::OBSERVED_LIMIT {
             for (i, op) in self.operations.iter().enumerate() {
                 if matches!(op.rule.instruction, Instruction::Branch(..))
-                    && let Some(lap) = crate::runtime::stream::Lap::at(self, i)
+                    && let Some(lap) = crate::execution::runtime::stream::Lap::at(self, i)
                     && let Some(offer) = lap.offer(paged)
                 {
                     offers.push((i, offer));
@@ -1768,8 +1767,8 @@ impl Plan {
         let auxiliary = !matches!(guard, ReadGuard::Ordinary);
         // Only a proved register lap can exceed a bounded graph walk.
 
-        if n > crate::runtime::Engine::SPAN_CAPACITY
-            || (n > crate::region::OBSERVED_LIMIT && block.is_none() && latch.is_none())
+        if n > crate::execution::runtime::Engine::SPAN_CAPACITY
+            || (n > crate::compiler::region::OBSERVED_LIMIT && block.is_none() && latch.is_none())
         {
             return None;
         }
@@ -1884,7 +1883,7 @@ impl Plan {
             b.local(0);
             b.op(0x29);
             b.u(3);
-            b.u(crate::code::frame_offset::LAST_PC.into());
+            b.u(crate::execution::compiled_code::frame_offset::LAST_PC.into());
             b.set(START);
             b.local(SCRATCH);
             b.op(0x28);
@@ -1898,7 +1897,7 @@ impl Plan {
             // A partial REP can consume the entire tail without retiring
             // its first operation. Keep the last real edge of the chain.
             b.local(0);
-            b.memarg(0x29, 3, crate::code::frame_offset::PRIOR);
+            b.memarg(0x29, 3, crate::execution::compiled_code::frame_offset::PRIOR);
             b.set(LAST);
         }
         if let Some(block) = block {
@@ -2013,7 +2012,7 @@ impl Plan {
                     if call.is_some() {
                         // A privilege transition changes the ticket during the effect.
                         b.local(0);
-                        b.memarg(0x29, 3, crate::code::frame_offset::TICKET);
+                        b.memarg(0x29, 3, crate::execution::compiled_code::frame_offset::TICKET);
                         b.set(CARRY);
                     }
                     if let Some(effect) = effect {
@@ -2075,7 +2074,7 @@ impl Plan {
                             }
                             Instruction::VectorMask(r, v) => xmm_loop::mask(&mut b, r, v),
                             Instruction::VectorLow(..) | Instruction::VectorScalar(..) => xmm_loop::scalar(&mut b, instruction),
-                            Instruction::VectorBinary(op @ (crate::x86::VectorOp::UnpackLow(_) | crate::x86::VectorOp::UnpackHigh(_)), dst, Operand::Register(src)) =>
+                            Instruction::VectorBinary(op @ (crate::cpu::decode::VectorOp::UnpackLow(_) | crate::cpu::decode::VectorOp::UnpackHigh(_)), dst, Operand::Register(src)) =>
                                 xmm_loop::unpack(&mut b, op, dst, src.index),
                             Instruction::VectorBinary(..) => xmm_loop::binary(instruction)?.emit(&mut b),
                             Instruction::ExtendHigh(w) => {
@@ -2103,11 +2102,11 @@ impl Plan {
                         b.byte(0x40);
                         if labels.reserve == 0 { prefix(k + 1).commit(&mut b); }
                         if matches!(effect, Some(Effect::StackControl))
-                            || matches!(instruction, Instruction::Syscall | Instruction::System(crate::x86::System::Breakpoint | crate::x86::System::InterruptReturn | crate::x86::System::Sysret))
+                            || matches!(instruction, Instruction::Syscall | Instruction::System(crate::cpu::decode::System::Breakpoint | crate::cpu::decode::System::InterruptReturn | crate::cpu::decode::System::Sysret))
                         {
                             if !matches!(effect, Some(Effect::StackControl)) {
                                 b.local(0);
-                                b.memarg(0x29, 3, crate::code::frame_offset::NEXT);
+                                b.memarg(0x29, 3, crate::execution::compiled_code::frame_offset::NEXT);
                                 b.set(PC);
                             }
                             if !matches!(instruction, Instruction::Call(_)) && o.has_two_targets()

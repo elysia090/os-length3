@@ -5,8 +5,8 @@ use super::{
     ARITHMETIC, CF, Cpu, OF,
     carry::{CarrySource, CarryWord},
 };
-use crate::x86::Instruction;
-use crate::x86::{Address, Alu, Operand, Register, Width};
+use crate::cpu::decode::Instruction;
+use crate::cpu::decode::{Address, Alu, Operand, Register, Width};
 
 #[derive(Clone, Copy)]
 pub(crate) enum RegisterValue {
@@ -179,7 +179,7 @@ impl RegisterEffect {
             Self::Carry(on) => cpu.flags = (cpu.flags & !CF) | u64::from(on),
             Self::Jump(r) => return Some(cpu.read(r, Width::Qword)),
             Self::Address(w, dst, mut a) => {
-                a.segment = crate::x86::Segment::Flat;
+                a.segment = crate::cpu::decode::Segment::Flat;
                 cpu.write(dst, w, cpu.address_with_stack(a, next, None));
             }
             Self::Move(w, dst, value) => cpu.write(dst, w, value.read(cpu, w)),

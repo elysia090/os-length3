@@ -1,6 +1,6 @@
 //! Cascaded 8259s, edge triggered, fixed priorities. Device edges are
 //! latched even when masked. Only a committed interrupt gate consumes one.
-use crate::runtime::Stop;
+use crate::execution::runtime::Stop;
 
 #[derive(Clone)]
 pub(super) struct Pic {

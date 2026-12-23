@@ -1,11 +1,11 @@
 //! Exercise the regular decoder, graph planner and Wasm emitter. The Node
 //! observer receives only guest bytes and emitted modules, never computed flags.
 use crate::{
-    cache::SpanIndex,
+    memory::index::SpanIndex,
     memory::{EXECUTE, Memory, READ},
-    region::{Graph, Plan},
-    tier::SpanKernel,
-    rule::{RuleStore, Work},
+    compiler::region::{Graph, Plan},
+    compiler::wasm::SpanKernel,
+    execution::instruction_rules::{RuleStore, Work},
 };
 use std::{
     fmt::Write as _,
@@ -116,7 +116,7 @@ fn register_loop_covers_every_supported_length() {
         .spawn()
         .expect("Node.js is required to execute the actual generated WebAssembly");
     let mut stdin = observer.stdin.take().unwrap();
-    for count in 2..=crate::region::REGION_LIMIT {
+    for count in 2..=crate::compiler::region::REGION_LIMIT {
         let mut bytes = [0x48, 0x83, 0xc0, 0x01].repeat(count - 1); // add $1,%rax
         let displacement = -(i32::try_from(bytes.len()).unwrap() + 6);
         bytes.extend_from_slice(&[0x0f, 0x85]); // jnz back to the loop entry
@@ -259,7 +259,7 @@ fn word_span_keeps_the_exact_peer_but_rejects_a_false_edge() {
 
 #[test]
 fn a_word_copy_must_use_each_pointer_before_its_own_advance() {
-    use crate::x86::{Address, Alu, Instruction, Operand, Width};
+    use crate::cpu::decode::{Address, Alu, Instruction, Operand, Width};
     let bytes = [
         0x48, 0x8b, 0x06,       // mov (%rsi), %rax
         0x48, 0x8d, 0x76, 0x08, // lea 8(%rsi), %rsi
@@ -289,7 +289,7 @@ fn a_word_copy_must_use_each_pointer_before_its_own_advance() {
 
 #[test]
 fn word_sum_needs_the_loaded_value_and_its_own_full_width_pointer() {
-    use crate::x86::{Address, Alu, Instruction, Operand, Register, Width};
+    use crate::cpu::decode::{Address, Alu, Instruction, Operand, Register, Width};
     let bytes = [
         0x48, 0x8b, 0x16,       // mov (%rsi), %rdx
         0x48, 0x8d, 0x76, 0x08, // lea 8(%rsi), %rsi

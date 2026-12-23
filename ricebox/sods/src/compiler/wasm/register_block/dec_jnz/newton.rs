@@ -2,7 +2,7 @@
 //! For T = I + D, stop only when the next difference vanishes on every
 //! basis column. The proof depends on ordered operations, never live values.
 use super::*;
-use crate::inline::InlineBuf;
+use crate::support::inline_storage::InlineBuf;
 
 const GPRS: usize = 16;
 const ONE: usize = GPRS;
@@ -350,13 +350,13 @@ pub(super) fn handoff_floor(latch: &DecLatch<'_>) -> Option<u32> {
     if let Some(limit) = p.byte_budget {
         p.bounded_prefix(latch, limit)?;
     }
-    Some(crate::hot::COLD_WORK.div_ceil(latch.cost() as u64) as u32)
+    Some(crate::execution::loop_observation::COLD_WORK.div_ceil(latch.cost() as u64) as u32)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::rule::Rule;
+    use crate::execution::instruction_rules::Rule;
 
     fn reg(index: u8) -> Operand {
         Operand::Register(Register { index, high: false })

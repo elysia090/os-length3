@@ -1,13 +1,13 @@
 use super::*;
-use crate::region::Operation;
-use crate::rule::Rule;
+use crate::compiler::region::Operation;
+use crate::execution::instruction_rules::Rule;
 
 fn reg(i: u8) -> Register { Register { index:i, high:false } }
 fn addr(base:u8) -> Address {
     Address { base:Some(base), index:None, scale:0, displacement:4,
-        rip:false, segment:crate::x86::Segment::Flat, narrow:false }
+        rip:false, segment:crate::cpu::decode::Segment::Flat, narrow:false }
 }
-use crate::x86::Address;
+use crate::cpu::decode::Address;
 fn load(a:Address) -> Instruction {
     Instruction::Mov(Width::Dword, Operand::Register(reg(0)), Operand::Memory(a))
 }
@@ -28,7 +28,7 @@ fn plan(sequence:&[Instruction]) -> Plan {
         assert_eq!(one_site(&plan(&[load(Address{base:None,index:Some(6),..a}),mutate])),None);
     }
     assert_eq!(one_site(&plan(&[load(a),load(a)])),None);
-    assert_eq!(one_site(&plan(&[load(Address{segment:crate::x86::Segment::Fs,..a}),add])),None);
+    assert_eq!(one_site(&plan(&[load(Address{segment:crate::cpu::decode::Segment::Fs,..a}),add])),None);
     assert_eq!(one_site(&plan(&[load(a),Instruction::Push(Width::Qword,Operand::Memory(a))])),None);
     assert_eq!(one_site(&plan(&[load(a),Instruction::Return(0)])),None);
     let mut p=plan(&[load(a),add,Instruction::Nop]);
