@@ -66,9 +66,12 @@ impl Board {
         self.long && flags & 512 != 0
     }
 
+    // Unmasking can deliver nothing inside the grant when no line is
+    // pending and no deadline falls before its end. An interrupt shadow
+    // only postpones delivery, so it never makes the answer unsafe.
     pub(crate) fn check_unmask(&mut self, now: u64, left: u32) -> bool {
-        self.inhibit_until <= now && self.ports.next(now).is_none()
-            && self.grant(512, now, left) == left
+        self.ports.next(now).is_none()
+            && self.ports.deadline().is_none_or(|end| end.saturating_sub(now) >= u64::from(left))
     }
 
     pub(crate) fn grant(&self, flags: u64, now: u64, limit: u32) -> u32 {

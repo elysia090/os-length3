@@ -2008,3 +2008,53 @@ fn large_leaf_reuse_obeys_ad_user_and_page_table_changes() {
     assert!(s.translate(0x17000, WRITE, true).is_err());
     assert_eq!(s.translate(0x10000, crate::mem::READ, true), Ok(0x210000));
 }
+
+#[test]
+fn translations_follow_each_root_and_keep_a_shared_upper_half() {
+    use crate::mem::READ;
+    const HIGH: u64 = 0xffff_ff80_0000_1000;
+    let (_, ram) = paged(&[0x90]);
+    let mut s = ram.0.borrow_mut();
+    // Root 0x4000 shares the upper half of root 0x1000 and maps its lower
+    // half elsewhere: PDPT 0x6000 -> PD 0x7000 -> 2 MiB at 0x200000.
+    // Shared entries are already accessed, as after each root's first walk.
+    for (a, v) in [(0x1000 + 4088, 0x2023u64), (0x4000 + 4088, 0x2023), (0x4000, 0x6003),
+                   (0x6000, 0x7003), (0x7000, 0x200083), (0x8000, 0x6003), (0x8000 + 4088, 0x6003)] {
+        s.put(a, &v.to_le_bytes());
+    }
+    assert_eq!(s.translate(HIGH, READ, true).unwrap(), 0x1000);
+    assert_eq!(s.translate(0x1000, READ, true).unwrap(), 0x1000);
+    s.reload_root(0x4000);
+    // The kernel half survives without a walk; the user half does not.
+    assert_eq!(s.cached_page(HIGH, READ), Some(1));
+    assert_eq!(s.cached_page(0x1000, READ), None);
+    assert_eq!(s.translate(0x1000, READ, true).unwrap(), 0x201000);
+    assert_eq!(s.translate(HIGH, READ, true).unwrap(), 0x1000);
+    // A write to the inactive root's upper half is seen at the next load.
+    s.put(0x1000 + 4088, &0x6003u64.to_le_bytes());
+    assert_eq!(s.translate(HIGH, READ, true).unwrap(), 0x1000);
+    s.reload_root(0x1000);
+    assert_eq!(s.translate(HIGH, READ, true).unwrap(), 0x201000);
+    // A root with a different upper half retires every translation.
+    s.put(0x1000 + 4088, &0x2003u64.to_le_bytes());
+    assert_eq!(s.translate(HIGH, READ, true).unwrap(), 0x1000);
+    s.reload_root(0x8000);
+    assert_eq!(s.cached_page(HIGH, READ), None);
+    assert_eq!(s.translate(HIGH, READ, true).unwrap(), 0x201000);
+    // A write to an entry the active root walked for the upper half.
+    s.reload_root(0x1000);
+    assert_eq!(s.translate(HIGH, READ, true).unwrap(), 0x1000);
+    s.put(0x3000, &0x200083u64.to_le_bytes());
+    assert_eq!(s.translate(HIGH, READ, true).unwrap(), 0x201000);
+    // Reloading the same root keeps the coherent cache whole.
+    s.reload_root(0x1000);
+    assert_eq!(s.cached_page(HIGH, READ), Some(0x201));
+}
+
+#[test]
+fn sti_keeps_the_grant_when_nothing_can_arrive_before_its_end() {
+    let (mut cpu, _) = paged(&[0x90]);
+    let board = cpu.board_mut().unwrap();
+    board.inhibit_until = 11;
+    assert!(board.check_unmask(10, 1_000));
+}

@@ -429,6 +429,10 @@ pub(super) unsafe extern "C" fn sods_region_effect(
                         let now = frame.chain.end.wrapping_sub(u64::from(frame.dst));
                         frame.chain.interrupts_checked = board.check_unmask(now, frame.dst);
                     }
+                    // STI receives the credit after itself.
+                    if enable && !frame.chain.interrupts_checked && control == System::Interrupt(true) {
+                        frame.chain.interrupts_checked = board.check_unmask(now, a as u32);
+                    }
                     if enable && !frame.chain.interrupts_checked
                         || (next ^ flags) & ((1 << 8) | (1 << 16) | (1 << 18)) != 0
                     {

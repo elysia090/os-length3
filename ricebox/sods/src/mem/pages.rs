@@ -374,9 +374,6 @@ pub(crate) trait PageWalk {
     ) -> Result<(usize, bool), Fault>;
     /// The physical page of the active top-level table, if any.
     fn root(&self) -> Option<usize> { None }
-    /// The upper generation advanced: a copy of the upper half that the
-    /// old generation described no longer identifies the current one.
-    fn forget_upper(&mut self) {}
 }
 
 #[repr(C)]
@@ -385,6 +382,9 @@ pub(crate) struct Paged<W: ?Sized> {
     translations: [Translation; SLOTS],
     displaced: [Translation; SLOTS],
     large: [Translation; LARGE_SLOTS],
+    // Upper-half entries stamped at or after this epoch, with the current
+    // privilege bit, are still live; a miss stamps them with the epoch.
+    upper_since: u64,
     pub(crate) pages: Pages,
     pub(crate) code_epoch: ExecutionClock,
     pub(crate) control: W,
@@ -460,6 +460,7 @@ impl<W: PageWalk> Paged<W> {
             displaced: [Translation::default(); SLOTS],
             large: [Translation::default(); LARGE_SLOTS],
             epoch: 2,
+            upper_since: 2,
             code_epoch: ExecutionClock::new(),
             control,
         }
@@ -468,8 +469,21 @@ impl<W: PageWalk> Paged<W> {
 
 impl<W: PageWalk + ?Sized> Paged<W> {
     pub(crate) fn flush_translations(&mut self) {
+        self.flush_lower();
+        self.upper_since = self.epoch & !1;
+    }
+
+    /// Retire lower-half translations only: the walks of upper-half
+    /// entries are unchanged, and their next lookup renews them.
+    pub(crate) fn flush_lower(&mut self) {
         self.pages.grants.revoke();
         self.epoch += 2;
+    }
+
+    #[inline]
+    fn live(&self, t: &Translation) -> bool {
+        t.epoch == self.epoch
+            || t.tag >> 63 != 0 && t.epoch & !1 >= self.upper_since && (t.epoch ^ self.epoch) & 1 == 0
     }
 
     pub fn invalidate(&mut self) {
@@ -546,20 +560,21 @@ impl<W: PageWalk + ?Sized> Paged<W> {
         // former table as a data buffer cannot invalidate every store.
         let touched = page.consume(offset, n);
         let changed_code = page.overlaps(offset, n);
-        if touched != 0 || changed_code { self.pages.grants.revoke(); }
-        if touched != 0 { self.epoch += 2; }
-        // An executable entry walked only for lower-half addresses cannot
-        // change upper-half code; kernel proofs survive user unmapping.
+        // An entry walked only for lower-half addresses cannot change an
+        // upper-half translation; kernel proofs survive user unmapping.
         // A top-level table other than the active root reaches the upper
         // half only through a later CR3 load, which compares that half.
         let inactive = touched & super::ROOT != 0 && self.control.root() != Some(at / PAGE);
-        if changed_code || !inactive && touched & (EXECUTE | super::UPPER) == EXECUTE | super::UPPER {
+        let upper = !inactive && touched & super::UPPER != 0;
+        if touched != 0 && !upper { self.flush_lower(); }
+        else if touched != 0 { self.flush_translations(); }
+        else if changed_code { self.pages.grants.revoke(); }
+        if changed_code || upper && touched & EXECUTE != 0 {
             self.code_epoch.advance();
-            self.control.forget_upper();
         } else if touched & EXECUTE != 0 {
             self.code_epoch.advance_lower();
         }
-        if changed_code { page.invalidate_code(); }
+        if changed_code { self.pages.state[at / PAGE].invalidate_code(); }
     }
 
     // No walk, watch consumption or code invalidation inside a granted loop.
@@ -574,7 +589,7 @@ impl<W: PageWalk + ?Sized> Paged<W> {
     pub(crate) fn cached_page(&self, va: u64, access: u8) -> Option<usize> {
         let (slot, tag) = Translation::key(va, access);
         [self.translations[slot], self.displaced[Translation::alternate(tag)]]
-            .into_iter().find(|t| t.epoch == self.epoch && t.tag == tag).map(|t| t.base / PAGE)
+            .into_iter().find(|t| t.tag == tag && self.live(t)).map(|t| t.base / PAGE)
     }
 
     #[inline]
@@ -592,14 +607,19 @@ impl<W: PageWalk + ?Sized> Paged<W> {
         &mut self, va: u64, access: u8, commit: bool, tag: u64, slot: usize, old: Translation,
     ) -> Result<usize, Fault> {
         let other = self.displaced[Translation::alternate(tag)];
-        let at = if other.epoch == self.epoch && other.tag == tag {
+        let at = if old.tag == tag && self.live(&old) {
+            // A surviving upper-half entry: renew it in place.
+            self.translations[slot].epoch = self.epoch;
+            return Ok(old.base | (va as usize & (PAGE - 1)));
+        } else if other.tag == tag && self.live(&other) {
             other.base | (va as usize & (PAGE - 1))
         } else {
             // Probing a permission never satisfies the first real access.
             // Publish only after the walk has installed accessed/dirty bits.
             let (wide, key) = Translation::large(va, access);
             let t = self.large[wide];
-            if t.epoch == self.epoch && t.tag == key {
+            if t.tag == key && self.live(&t) {
+                self.large[wide].epoch = self.epoch;
                 let at = t.base | (va as usize & (LARGE_PAGE - 1));
                 if !commit { return Ok(at); }
                 at
@@ -614,8 +634,8 @@ impl<W: PageWalk + ?Sized> Paged<W> {
                 at
             }
         };
-        if old.epoch == self.epoch {
-            self.displaced[Translation::alternate(old.tag)] = old;
+        if self.live(&old) {
+            self.displaced[Translation::alternate(old.tag)] = Translation { epoch: self.epoch, ..old };
         }
         self.translations[slot] = Translation { epoch: self.epoch, tag, base: at & !(PAGE - 1) };
         Ok(at)

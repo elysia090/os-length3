@@ -33,8 +33,6 @@ pub(super) struct Control {
     pub(super) batch: Option<(usize, usize)>,
     probes: [ExecuteProbe; PROBES],
     other_root: Option<u64>,
-    // The upper half of the root that the upper generation describes.
-    upper: Option<Box<[u8]>>,
     pub cr: [u64; 9],
     pub efer: u64,
     pub user: bool,
@@ -50,7 +48,6 @@ impl Ram {
                 batch: None,
                 probes: [ExecuteProbe::default(); PROBES],
                 other_root: None,
-                upper: None,
                 cr,
                 efer: 0,
                 user: false,
@@ -80,23 +77,24 @@ impl Space {
             self.select_privilege(user);
         }
     }
-    // A reload always drops committed translations. Only a return to
-    // the same page-table root can reuse a permission proof. Replacing
-    // either root or touching a watched PTE expires both generations.
+    // Every committed translation and proof is valid for the active root:
+    // each entry of its walk is watched, so the cache is coherent and a
+    // reload of the same root keeps it. A new root whose upper half equals
+    // the outgoing one keeps every upper-half translation and proof. Only
+    // a return to the other recent root can reuse a lower-half proof.
     pub(super) fn reload_root(&mut self, value: u64) {
         let old = std::mem::replace(&mut self.cr[3], value) & ADDRESS;
         let root = value & ADDRESS;
-        self.flush_translations();
         if old == root { return; }
-        if self.control.upper.is_none() {
-            self.control.upper = Some(self.pages.data(old as usize / PAGE)[PAGE / 2..].into());
-        }
-        let half = &self.pages.data(root as usize / PAGE)[PAGE / 2..];
-        if self.control.upper.as_deref() != Some(half) {
-            self.control.upper = Some(half.into());
+        let half = |at: u64| &self.pages.data(at as usize / PAGE)[PAGE / 2..];
+        if half(old) != half(root) {
+            self.flush_translations();
             self.code_epoch.advance();
         } else if self.other_root.is_some_and(|saved| saved != root) {
+            self.flush_lower();
             self.code_epoch.advance_lower();
+        } else {
+            self.flush_lower();
         }
         self.other_root = Some(old);
         self.code_epoch.switch_root();
@@ -132,7 +130,6 @@ impl PageWalk for Control {
     fn root(&self) -> Option<usize> {
         usize::try_from((self.cr[3] & ADDRESS) / PAGE as u64).ok()
     }
-    fn forget_upper(&mut self) { self.upper = None; }
     fn resolve(
         &self,
         pages: &mut Pages,
