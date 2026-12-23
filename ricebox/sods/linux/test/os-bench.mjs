@@ -28,12 +28,14 @@ async function machine(path) {
   const cpu = await startMachine(wasm, {image, rootfs, ramBytes: 64 << 20, bootUnits: 400_000_000n});
   const boot = {ms: +(performance.now() - start).toFixed(1), units: Number(cpu.work().units)};
   const once = async (op, n) => {
-    const units = cpu.work().units, t = performance.now();
+    const units = cpu.work().units, t = performance.now(), c = process.cpuUsage();
     const r = await cpu.runBatch(['/usr/local/bin/sods-bench', op, String(n)], new Uint8Array(0), 20_000_000_000n);
     const ms = performance.now() - t;
+    const used = process.cpuUsage(c);
+    const cpuMs = (used.user + used.system) / 1000;
     assert.deepEqual([r.exit, Buffer.from(r.stdout).toString().slice(0, 2), Buffer.from(r.stderr).toString()],
       [0, 'ok', ''], `${op} ${n}`);
-    return {ms, units: Number(cpu.work().units - units)};
+    return {ms, cpuMs, units: Number(cpu.work().units - units)};
   };
   // Warm until a run compiles nothing new: the kernel paths an
   // operation reaches are compiled over several requests.
@@ -54,7 +56,7 @@ try {
   for (const [op, [low, high]] of Object.entries(ops)) {
     if (only !== 'all' && !only.split(',').includes(op)) continue;
     for (const m of machines) await m.warm(op, high);
-    const per = machines.map(() => []), units = machines.map(() => []);
+    const per = machines.map(() => []), cpus = machines.map(() => []), units = machines.map(() => []);
     for (let i = 0; i < Number(runs); i++) {
       const order = i & 1 ? [...machines.keys()].reverse() : [...machines.keys()];
       for (const j of order) {
@@ -63,11 +65,13 @@ try {
         if (i & 1) { b = await m.once(op, high); a = await m.once(op, low); }
         else { a = await m.once(op, low); b = await m.once(op, high); }
         per[j].push((b.ms - a.ms) / (high - low) * 1000);
+        cpus[j].push((b.cpuMs - a.cpuMs) / (high - low) * 1000);
         units[j].push((b.units - a.units) / (high - low));
       }
     }
-    const row = {op, us: +median(per[0]).toFixed(3), min: +Math.min(...per[0]).toFixed(3), units: Math.round(median(units[0]))};
-    if (before) Object.assign(row, {beforeUs: +median(per[1]).toFixed(3), beforeMin: +Math.min(...per[1]).toFixed(3)});
+    // Wall and process CPU time; CPU time excludes preemption by the host.
+    const row = {op, us: +median(per[0]).toFixed(3), best: +Math.min(...per[0]).toFixed(3), cpu: +median(cpus[0]).toFixed(3), units: Math.round(median(units[0]))};
+    if (before) Object.assign(row, {beforeUs: +median(per[1]).toFixed(3), beforeBest: +Math.min(...per[1]).toFixed(3), beforeCpu: +median(cpus[1]).toFixed(3)});
     console.log(JSON.stringify(row));
   }
 } finally {

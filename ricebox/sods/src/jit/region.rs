@@ -1245,6 +1245,15 @@ impl Graph {
         let mut operations = Vec::new();
         let mut dependencies = Vec::new();
         let mut handoffs = 0;
+        // Continuations of calls in this plan. A return reached through a
+        // callee in the plan first tries the continuation of that call,
+        // then observed targets; the generated code still compares the
+        // actual return address and leaves on any other.
+        let mut continuations: Vec<NodeId> = Vec::new();
+        // For each queued node, the continuation of the innermost call
+        // through which the walk reached it.
+        let mut contexts: Vec<NodeId> = vec![NONE];
+        let paged = memory.is_some_and(|m| m.has_word_pages());
         let mut at = 0;
         while at < queue.len() {
             let id = queue[at];
@@ -1268,8 +1277,24 @@ impl Graph {
                 pc: next,
                 kind: ExitKind::Cold,
             }); 2];
-            let dynamic = [node.dynamic_to, node.alternate];
-            let count = match rule.instruction {
+            let mut dynamic = [node.dynamic_to, node.alternate];
+            let mut picked = None;
+            if paged && closing.is_none() && matches!(rule.instruction, Instruction::Return(_)) {
+                let mut picks = [NONE; 2];
+                let mut k = 0;
+                let observed = if node.repeated_target { &dynamic[..] } else { &[] };
+                let own = [contexts[at]];
+                for &d in own.iter().chain(observed).chain(continuations.iter().rev()) {
+                    if k == 2 { break; }
+                    if d != NONE && self.nodes[d as usize].mark == generation && !picks[..k].contains(&d) {
+                        picks[k] = d;
+                        k += 1;
+                    }
+                }
+                dynamic = picks;
+                picked = Some(k);
+            }
+            let count = if let Some(k) = picked { k } else { match rule.instruction {
                 // A SYSCALL may own a separately callable continuation.
                 // Returns supply their actual target at execution time.
                 Instruction::System(crate::arch::x86::decode::System::Sysret
@@ -1281,7 +1306,7 @@ impl Graph {
                     if node.repeated_target { 1 + usize::from(node.alternate != NONE) } else { 0 },
                 Instruction::Branch(..) => 2,
                 _ => 1,
-            };
+            } };
             for (side, target) in targets.iter_mut().enumerate().take(count) {
                 // For a call leaving the plan, the second arm can be
                 // the next instruction. It is only entered by the real RIP.
@@ -1392,8 +1417,11 @@ impl Graph {
                     n.mark = generation;
                     n.position = queue.len() as u16;
                     queue.push(edge);
+                    let call = side == 0 && matches!(rule.instruction, Instruction::Call(_));
+                    contexts.push(if call { self.lookup(next).unwrap_or(NONE) } else { contexts[at] });
                 }
                 *target = Target::Inside(u32::from(self.nodes[edge as usize].position));
+                if resume { continuations.push(edge); }
             }
             if closing.is_some() && !matches!(targets[0], Target::Inside(_)) {
                 return None;
