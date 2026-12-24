@@ -72,6 +72,9 @@ const kernelFunction = (i: number) => `g${i}: push %rbp
     ret`;
 // Make the code at a site hot before the lap's own loop is compiled.
 const early = (site: string) => `mov $5000,%r13\n 3: ${site}\n dec %r13\n jnz 3b`;
+// Distinct bytes in the data page, then a REP that restores %rdi.
+const bytes = 'xor %ecx,%ecx\n 2: mov %cl,(%rdi,%rcx)\n mov %ch,1024(%rdi,%rcx)\n inc %ecx\n cmp $2048,%ecx\n jb 2b';
+const string = (setup: string, op: string) => `mov %rdi,%r9\n ${setup}\n rep ${op}\n mov %r9,%rdi`;
 const cases: Case[] = [
   {area: 'control', name: 'register body', body: 'add %r12,%rax\n xor $5,%rbx'},
   {area: 'control', name: 'memory update', body: 'add %r12,(%rdi)'},
@@ -114,6 +117,7 @@ const cases: Case[] = [
   // The data page has never been written, so it has no backing yet.
   {area: 'paging', name: 'load from a page never written', body: 'mov 8(%rdi),%rbx\n add %rbx,%rax'},
   {area: 'paging', name: 'load from a written page', setup: 'movq $3,8(%rdi)', body: 'mov 8(%rdi),%rbx\n add %rbx,%rax'},
+  {area: 'paging', name: 'load from a page first written on the way', body: 'cmp $2048,%r12\n jne 1f\n movq $3,0xa0008\n 1: mov 0xa0008,%rbx\n add %rbx,%rax'},
   {area: 'interrupts', name: 'cli and sti', body: 'cli\n add $1,%rax\n sti'},
   {area: 'interrupts', name: 'pushf, cli, popf', body: 'pushfq\n cli\n add $1,%rax\n popfq'},
   {area: 'interrupts', name: 'irq save and restore', body: 'pushfq\n pop %rax\n cli\n add $1,%rbx\n push %rax\n popfq'},
@@ -137,6 +141,18 @@ const cases: Case[] = [
     'xor %eax,%eax\n rep stosq\n mov %r9,%rdi'},
   // The loader compares symbol names with SSE2: aligned 16-byte loads,
   // byte compares, a byte shift to realign, and a mask of the result.
+  // Lengths and overlaps at the edges of the shared string function. The
+  // data page starts with distinct bytes, so a wrong order would show.
+  {area: 'strings', name: 'rep stosb of 0 to 63 bytes', setup: bytes, body: string('lea 101(%r9),%rdi\n mov %r12d,%ecx\n and $63,%ecx\n mov %r12d,%eax', 'stosb')},
+  {area: 'strings', name: 'rep stosw of 0 to 31 words', setup: bytes, body: string('lea 200(%r9),%rdi\n mov %r12d,%ecx\n and $31,%ecx\n mov $0x10203,%eax', 'stosw')},
+  {area: 'strings', name: 'rep stosl of a pattern', setup: bytes, body: string('lea 300(%r9),%rdi\n mov $99,%ecx\n mov $0x1020304,%eax', 'stosl')},
+  {area: 'strings', name: 'rep movsb of 0 to 63 bytes', setup: bytes, body: string('lea 401(%r9),%rdi\n lea 1027(%r9),%rsi\n mov %r12d,%ecx\n and $63,%ecx', 'movsb')},
+  {area: 'strings', name: 'rep movsb down over itself', setup: bytes, body: string('lea 500(%r9),%rdi\n lea 503(%r9),%rsi\n mov $90,%ecx', 'movsb')},
+  {area: 'strings', name: 'rep movsb of 1000 down over itself', setup: bytes, body: string('lea 500(%r9),%rdi\n lea 503(%r9),%rsi\n mov $1000,%ecx', 'movsb')},
+  {area: 'strings', name: 'rep movsb repeating a prefix', setup: bytes, body: string('lea 703(%r9),%rdi\n lea 700(%r9),%rsi\n mov $90,%ecx', 'movsb')},
+  {area: 'strings', name: 'rep movsb backward', setup: bytes, body: string('std\n lea 900(%r9),%rdi\n lea 890(%r9),%rsi\n mov $40,%ecx', 'movsb') + '\n cld'},
+  {area: 'strings', name: 'rep movsb from across a page', setup: bytes, body: string('lea 100(%r9),%rdi\n lea 4090(%r9),%rsi\n mov $20,%ecx\n mov %r12,%rax', 'movsb') + '\n add 100(%rdi),%rbx'},
+  {area: 'strings', name: 'rep stosq across a page', setup: bytes, body: string('lea 4072(%r9),%rdi\n mov $6,%ecx\n mov %r12,%rax', 'stosq') + '\n mov 4112(%rdi),%rbx'},
   {area: 'strings', name: 'rep movsb of a page', body: 'mov %rdi,%r9\n mov $0x71000,%edi\n mov $0x72000,%esi\n mov $4096,%ecx\n' +
     ' rep movsb\n mov %r9,%rdi'},
   {area: 'strings', name: 'SSE2 compare of 16 bytes', body:
@@ -152,13 +168,14 @@ const cases: Case[] = [
   {area: 'system', name: 'pause', body: 'pause'},
 ];
 
-async function run(c: Case, n: number, grant: number) {
+async function run(c: Case, n: number, {compare = false, scalar = false} = {}) {
   const cpu = await startMachine(module, {image: longMode(loop(c, n)), ramBytes});
   try {
     const t = performance.now();
     for (;;) {
-      const stop = cpu.run(grant);
-      if (stop.code === STOP.compile) assert(await cpu.compilePending());
+      const stop = cpu.run(1 << 20);
+      // The scalar run leaves every offer unanswered.
+      if (stop.code === STOP.compile) assert(scalar || await cpu.compilePending());
       else if (stop.code !== STOP.budget) {
         assert.equal(stop.code, STOP.halt, `${c.name}: stop at 0x${stop.pc.toString(16)}`);
         break;
@@ -166,8 +183,10 @@ async function run(c: Case, n: number, grant: number) {
     }
     const ms = performance.now() - t;
     const w = cpu.work(), ctx = cpu.context();
-    const page = Buffer.from(Array.from({length: 2048}, (_, i) => cpu.physical8(BigInt(data + i))));
-    return {ms, retired: w.retired, scalar: w.retired - w.compiledRetired, ctx, page, bytes: Number(w.regionBytes), emitted: Number(w.emittedInstructions)};
+    // The data page, the two after it, and the page first written late.
+    const page = compare ? Buffer.from(Array.from({length: 4 * 4096}, (_, i) =>
+      cpu.physical8(BigInt(i < 3 * 4096 ? data + i : 0xa0000 + i - 3 * 4096)))) : Buffer.alloc(0);
+    return {ms, retired: w.retired, compiled: w.compiledRetired, scalar: w.retired - w.compiledRetired, ctx, page, bytes: Number(w.regionBytes), emitted: Number(w.emittedInstructions)};
   } finally { cpu.discard(); }
 }
 
@@ -180,7 +199,11 @@ for (const c of cases) {
   const label = `${c.area}: ${c.name}`;
   if (!label.includes(filter)) continue;
   // The compiled and scalar runs must agree on every register and byte.
-  const [fast, slow] = [await run(c, 64, 1 << 20), await run(c, 64, 1)];
+  // The size has to pass the 4,096 arrivals that start a compilation, or
+  // the comparison would only see the interpreter twice.
+  const laps = (1 << 13) >> (c.shift ?? 0);
+  const [fast, slow] = [await run(c, laps, {compare: true}), await run(c, laps, {compare: true, scalar: true})];
+  assert(fast.compiled > 0n && slow.compiled === 0n, `${c.name}: compiled ${fast.compiled}, scalar run compiled ${slow.compiled}`);
   const exact = fast.page.equals(slow.page) && fast.ctx.pc === slow.ctx.pc
     && fast.ctx.rflags === slow.ctx.rflags && fast.ctx.gpr.every((v, i) => v === slow.ctx.gpr[i]);
   if (!exact) failed++;
@@ -188,7 +211,7 @@ for (const c of cases) {
   const best = async (n: number) => {
     let ms = Infinity;
     for (let r = 0; r < 5; r++) {
-      const result = await run(c, n, 1 << 20);
+      const result = await run(c, n);
       ms = Math.min(ms, result.ms);
       code = result;
     }
@@ -203,7 +226,7 @@ for (const c of cases) {
   counting = true;
   const per = async (n: number) => {
     for (const k of Object.keys(calls) as (keyof typeof calls)[]) calls[k] = 0;
-    const r = await run(c, n, 1 << 20);
+    const r = await run(c, n);
     return {...calls, scalar: Number(r.scalar)};
   };
   const [a, b] = [await per((1 << 12) >> k), await per((1 << 17) >> k)];

@@ -69,13 +69,50 @@ pub(super) fn emit(header: &mut Bytes, body: &mut Bytes) {
 // elements. A partial transfer leaves its PC and the prior LAST intact.
 pub(super) fn string(
     b: &mut Bytes, prefix: super::Prefix<'_>, i: usize, suffix: usize, effect: u64, depth: u32,
+    lookup: Option<u64>,
 ) {
-    use super::INDEX;
+    use super::{INDEX, LOADED};
     let op = &prefix.plan.operations[i];
     let bias = prefix.offset + prefix.done.len();
     use crate::arch::x86::decode::{Instruction, StringOp::*};
     let Instruction::String { op: kind, .. } = op.rule.instruction else { unreachable!() };
     let indices = [(1, true), (6, matches!(kind, Move | Compare | Load)), (7, !matches!(kind, Load))];
+    let shared = lookup.zip(super::words::repeats(op.rule.instruction));
+    if let Some((lookup, (copy, w))) = shared {
+        let scale = (w.bits() / 8).ilog2();
+        b.local(FRAME);
+        b.i32((u32::from(copy) | scale << 1) as i32);
+        b.credit();
+        b.i32((bias + suffix) as i32);
+        b.op(0x6b);
+        for r in [FLAGS, REGS, REGS + 1, REGS + 6, REGS + 7] { b.local(r); }
+        b.op(0x10);
+        b.u(lookup + 1);
+        b.op(0x22);
+        b.u(INDEX.into());
+        b.likely(true);
+        b.0.extend([0x04, 0x40]);
+        for r in [6, 7] {
+            if r == 6 && !copy { continue; }
+            b.local(REGS + r);
+            b.local(REGS + 1);
+            b.i64(scale.into());
+            b.0.extend([0x86, 0x7c]);
+            b.set(REGS + r);
+        }
+        b.i64(0);
+        b.set(REGS + 1);
+        // Elements beyond the instruction's own unit.
+        b.local(INDEX);
+        b.i32(1);
+        b.op(0x6b);
+        b.op(0xad);
+        b.set(LOADED);
+        b.i32(1);
+        b.set(INDEX);
+        b.op(0x05);
+    }
+    let depth = depth + u32::from(shared.is_some());
     if matches!(kind, Store | Scan | Load) { store(b, CPU, 0, REGS); }
     for (r, used) in indices {
         if used { store(b, CPU, r * 8, REGS + r); }
@@ -98,9 +135,14 @@ pub(super) fn string(
     }
     if kind == Load { b.load(0); b.set(REGS); }
     if matches!(kind, Scan | Compare) { b.load(FLAG_OFFSET); b.set(FLAGS); }
-    b.credit();
     b.local(FRAME);
-    b.memarg(0x28, 2, frame_offset::SCRATCH);
+    b.memarg(0x29, 3, frame_offset::SCRATCH);
+    b.set(LOADED);
+    if shared.is_some() { b.op(0x0b); }
+    let depth = depth - u32::from(shared.is_some());
+    b.credit();
+    b.local(LOADED);
+    b.op(0xa7);
     b.op(0x6b);
     b.set(LEFT);
     if let Some(batch) = b.1.batch {

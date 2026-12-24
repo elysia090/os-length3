@@ -60,9 +60,9 @@ container move by about 2 ns between runs.
 | interrupts | cli and sti 6.6 ns, pushf, cli, popf 11.5 ns, irq save and restore 11.7 ns, popf restoring arithmetic flags 7.7 ns, nested popf with interrupts masked 15.1 ns | iretq to the same ring: one effect, 98 ns |
 | atomics | lock xadd 4.6 ns, lock cmpxchg 4.7 ns, xchg 4.1 ns, lock bts and btr 4.5 ns | |
 | per-cpu | gs-relative access 8.0 ns, swapgs pair 3.7 ns | |
-| strings | | rep stosq and rep movsq of 64 bytes, a page clear and rep movsb of a page: one effect each, 119–152 ns; an SSE2 compare of 16 bytes: two, 60 ns |
-| boundaries | call to a function compiled first from another site 23.1 ns, jump to a compiled block and back through a register 18.2 ns | a kernel-shaped function compiled first: 31.6 ns with one slow read (its data page was never written) |
-| paging | page-table entry write 8.4 ns, load from a written page 0.0 ns | invlpg: one effect, 18 ns; cr3 reload: two, 38 ns; load from a page never written: one slow read, 16.3 ns |
+| strings | rep stosq of 64 bytes 10.4 ns, rep movsq of 64 bytes 15.3 ns, a page clear 39.1 ns, rep movsb of a page 41.2 ns, 0 to 63 bytes 11.1–11.7 ns, a copy down over itself 14.6 ns, an SSE2 compare of 16 bytes 10.7 ns | a copy that repeats its prefix, a backward copy, an operand across a page: one effect each, 131–248 ns |
+| boundaries | call to a function compiled first from another site 20.8 ns, jump to a compiled block and back through a register 20.4 ns, a kernel-shaped function compiled first 23.8 ns | |
+| paging | page-table entry write 7.2 ns, load from a written page or from one never written 0.0 ns, a page first written on the way 4.7 ns | invlpg: one effect, 19 ns; cr3 reload: two, 30 ns |
 | system | pause 2.5 ns, rdtsc 3.7 ns | |
 
 POPF in ring 0 runs in generated code. It reads the stack word through
@@ -152,9 +152,28 @@ helper per module made the code smaller, but the fork took
 measured with one module per region. Repeated after packing, inlining
 still gave no gain: 768–891 µs against 699–770 µs (two runs each).
 
-A page that has never been written has no backing, and the generated
-read lookup leaves it to the owner, so every load from it is a slow
-read. Once the page is written, the same load costs nothing measurable.
+A page that has never been written has no backing. Its loads go to one
+shared zero frame through an ordinary read grant. The first store still
+goes to the owner, which allocates the backing and revokes every read
+grant. These loads used to be a slow read each, 16.3 ns.
+
+`rep stos` and `rep movs` with flat 64-bit addresses run in one more
+function shared by all regions of a module. It takes a forward REP that
+fits the grant and one page per operand, checks both page grants, and
+then writes everything; any other case goes to the owner before the
+first element. A 64-byte fill took 115 ns as an effect. Counted at the
+owner's imports, a fork went from 241 to 104 effects, an exec from 2,757
+to 1,543, and an mmap with munmap from 36 to 5. In `os-bench` the
+difference is inside the noise: at about 100 ns each it is about 14 µs
+of a fork.
+
+The comparison with the scalar run used to take 64 laps, which is below
+the 4,096 arrivals that start a compilation, so it compared the
+interpreter with itself. It now takes 8,192 laps, requires that the
+first run used generated code and that the second never did, and covers
+four pages. The string function had a wrong exit when only the source
+page was missing. The old comparison passed it, the new one does not,
+and a boot of Linux showed it as a corrupted user stack.
 
 The footprint cases also show the admission threshold: a start that
 is not in a batch image needs 4,096 arrivals before it is compiled, so
@@ -261,5 +280,6 @@ What still falls off, and the nearest proved rule:
 - `popf`, `iretq`, `invlpg` and `cr3` loads are owner operations.
   `popf` and `iretq` may unmask interrupts, which needs the deadline
   check; `invlpg` and `cr3` change translations.
-- REP strings are one effect per instruction by design: the transfer
+- A REP string that compares or scans, runs backward, crosses a page or
+  repeats its own output is one effect per instruction: the transfer
   is proved separately (ordered memory effects) and costs its bytes.

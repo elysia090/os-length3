@@ -1,11 +1,11 @@
 /** Linked regions packed into one module.
  *
  * Rust gives every linked region the same types and imports, puts the same
- * link and page lookup functions behind it, and marks the module with an
+ * link, page lookup and string functions behind it, and marks the module with an
  * empty `sods.linked.v1` section. No body names its own index, so bodies
  * from different modules can stand side by side unchanged. */
 type Bytes = Uint8Array<ArrayBuffer>;
-export interface LinkedBody { readonly hints?: Bytes; readonly code: Bytes; readonly link: Bytes; readonly lookup?: Bytes }
+export interface LinkedBody { readonly hints?: Bytes; readonly code: Bytes; readonly link: Bytes; readonly lookup?: Bytes; readonly strings?: Bytes }
 export interface LinkedImports {
   memory: WebAssembly.Memory; table: WebAssembly.Table;
   target: Function; read: Function; stack: Function; effect: Function;
@@ -38,11 +38,11 @@ export function readLinked(bytes: Uint8Array): LinkedBody | undefined {
     } else if (id === 10) {
       if (!linked) return;
       const count = number();
-      const [code, link, lookup] = Array.from({length: count}, () => {
+      const [code, link, lookup, strings] = Array.from({length: count}, () => {
         const size = number();
         return bytes.slice(at, at += size) as Bytes;
       });
-      return {code: code!, link: link!, ...(hints && {hints}), ...(lookup && {lookup})};
+      return {code: code!, link: link!, ...(hints && {hints}), ...(lookup && {lookup}), ...(strings && {strings})};
     }
     at = end;
   }
@@ -56,17 +56,18 @@ const u = (value: number) => {
 const text = (s: string) => [...u(s.length), ...Array.from(s, c => c.charCodeAt(0))];
 const I32 = 0x7f, I64 = 0x7e;
 const type = (...params: number[]) => [0x60, ...u(params.length), ...params, 1, I32];
-// The region, the read, stack and effect imports, the link, the page lookup.
+// The region, the read, stack and effect imports, the link, the page lookup, the strings.
 const types = [type(I32, I32), type(I32, I64, I32, I32), type(I32, I64, I64),
   type(I32, I32, I64, I64, I64),
-  type(I32, I32, I32, I32, I64), type(I32, I64, I32, I32, I32)];
+  type(I32, I32, I32, I32, I64), type(I32, I64, I32, I32, I32),
+  type(I32, I32, I32, I64, I64, I64, I64, I64)];
 const engine = text('engine');
 const imports = [
   [...text('memory'), 2, 0, 0], [...text('read'), 0, 1], [...text('stack'), 0, 2],
   [...text('effect'), 0, 3], [...text('target'), 0, 0], [...text('table'), 1, 0x70, 0, 0],
 ].flatMap(entry => [...engine, ...entry]);
-// Four imported functions, one region, the link, the lookup, more regions.
-const place = (i: number) => i ? 6 + i : 4;
+// Four imported functions, one region, the three shared ones, more regions.
+const place = (i: number) => i ? 7 + i : 4;
 
 /** One instance holding every body; the result keeps their order. */
 export function packLinked(list: readonly LinkedBody[], owner: LinkedImports): Function[] {
@@ -74,16 +75,16 @@ export function packLinked(list: readonly LinkedBody[], owner: LinkedImports): F
   const section = (id: number, content: ArrayLike<number>[]) => {
     parts.push([id, ...u(content.reduce((n, part) => n + part.length, 0))], ...content);
   };
-  // `unreachable` where no region reads memory through a page grant.
-  const lookup = list.find(body => body.lookup)?.lookup ?? [0, 0, 0x0b];
+  // `unreachable` where no region calls the function.
+  const shared = (name: 'lookup' | 'strings') => list.find(body => body[name])?.[name] ?? [0, 0, 0x0b];
   section(1, [u(types.length), ...types]);
   section(2, [u(6), imports]);
-  section(3, [u(list.length + 2), [0, 4, 5], new Uint8Array(list.length - 1)]);
+  section(3, [u(list.length + 3), [0, 4, 5, 6], new Uint8Array(list.length - 1)]);
   section(7, [u(list.length), ...list.map((_, i) => [...text('r' + i), 0, ...u(place(i))])]);
   const hinted = list.flatMap((body, i) => body.hints ? [u(place(i)), body.hints] : []);
   section(0, [text('metadata.code.branch_hint'), u(hinted.length / 2), ...hinted]);
   const [first, ...rest] = list.map(body => body.code);
-  const code = [first!, list[0]!.link, lookup, ...rest].map(body => [u(body.length), body]);
+  const code = [first!, list[0]!.link, shared('lookup'), shared('strings'), ...rest].map(body => [u(body.length), body]);
   section(10, [u(code.length), ...code.flat()]);
 
   const bytes = new Uint8Array(parts.reduce((n, part) => n + part.length, 0));

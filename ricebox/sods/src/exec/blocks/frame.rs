@@ -311,6 +311,7 @@ pub(crate) mod frame_offset {
     pub(crate) const EXPECTED_PC: u32 = 136;
     pub(crate) const CALLER: u32 = 144;
     pub(crate) const FUNCTION: u32 = 176;
+    pub(crate) const UNRETIRED: u32 = 252;
     pub(crate) const INTERRUPTS_CHECKED: u32 = 129;
     pub(crate) const END: u32 = 112;
 
@@ -341,6 +342,7 @@ pub(crate) mod frame_offset {
         assert!(offset_of!(CallFrame, chain.expected_pc) == EXPECTED_PC as usize);
         assert!(offset_of!(CallFrame, chain.caller) == CALLER as usize);
         assert!(offset_of!(CallFrame, chain.function) == FUNCTION as usize);
+        assert!(offset_of!(CallFrame, unretired) == UNRETIRED as usize);
     };
 }
 

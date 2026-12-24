@@ -62,10 +62,10 @@ function ([frame.rs](jit/frame.rs)). That function compares the 64-bit
 PC and the owner's ticket with the cached resolution, suspends the
 caller of a direct call, and enters the successor through the table.
 Every linked region has the same types and imports, carries the same
-link and page lookup functions, and never names its own index. The host
-can therefore copy bodies out of their modules and
+link, page lookup and string functions, and never names its own index.
+The host can therefore copy bodies out of their modules and
 [pack](sdk/linked.ts) them side by side into one, with one copy of
-both functions. A table slot keeps its meaning: the same body runs
+each shared function. A table slot keeps its meaning: the same body runs
 behind the same index, so no binding, ticket or cursor changes.
 
 [engine.ts](sdk/engine.ts) packs at the end of a drive, when no guest

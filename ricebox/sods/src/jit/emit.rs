@@ -342,7 +342,7 @@ impl Effect {
         }
         if lookup.is_some() && self.checked() { b.forget_words(); }
         if matches!(self, Effect::Repeat) {
-            return frame::string(b, prefix, i, suffix, import, depth);
+            return frame::string(b, prefix, i, suffix, import, depth, lookup);
         }
         b.local(0);
         b.i32(i as i32);
@@ -1160,6 +1160,8 @@ pub(super) struct Imports {
     pub(super) stack: bool,
     pub(super) effect: bool,
     pub(super) tail: bool,
+    /// Not an import: the module carries the shared string function.
+    pub(super) strings: bool,
 }
 
 impl Imports {

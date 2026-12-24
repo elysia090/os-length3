@@ -78,6 +78,7 @@ impl Plan {
         let mut imports = Imports::default();
         let mut words = false;
         let mut repeats = false;
+        let mut strings = false;
         for o in &self.operations {
             let ins = o.rule.instruction;
             let read = memory_operand(ins);
@@ -87,13 +88,15 @@ impl Plan {
             imports.effect |= owner_effect(ins).is_some();
             imports.stack |= matches!(ins, Instruction::Push(Width::Qword, Operand::Memory(_))
                 | Instruction::Pop(Width::Qword, Operand::Memory(_)));
-            words |= paged && (read.is_some() || single_word(ins) || imports.stack
+            strings |= words::repeats(ins).is_some();
+            words |= paged && (read.is_some() || single_word(ins) || imports.stack || strings
                 || matches!(ins, Instruction::System(crate::arch::x86::decode::System::Interrupt(_) | crate::arch::x86::decode::System::SwapGs
                     | crate::arch::x86::decode::System::Control(false, 2, _))));
         }
         // A standalone module has no owner to settle element charges.
         if repeats && heads.is_none() { return None; }
         imports.tail = paged && heads.is_some();
+        imports.strings = imports.tail && strings;
         if imports.tail {
             // Linked regions share one import layout, so the host can
             // place their bodies side by side in one module.
@@ -125,7 +128,7 @@ impl Plan {
         let registers = offers.iter().any(|(_, offer)| offer.register_only);
         imports.effect |= !offers.is_empty();
         let guard = if words {
-            // run follows the imports, then the link function and the word lookup.
+            // run follows the imports, then the link, word lookup and string functions.
             ReadGuard::Paged(imports.count() + 2 * u64::from(imports.tail) + 1)
         } else if direct_loops && !local && !imports.effect {
             scoped_read::one_site(self).map_or(ReadGuard::Ordinary, ReadGuard::Invariant)
@@ -642,7 +645,7 @@ impl Plan {
 
     pub(super) fn module_bytes(header: Bytes, b: Bytes, imports: Imports, guard: ReadGuard, cursor: bool) -> Vec<u8> {
         let helpers = imports.count();
-        let Imports { read: reads_memory, stack: stack_memory, effect: effects, tail } = imports;
+        let Imports { read: reads_memory, stack: stack_memory, effect: effects, tail, strings } = imports;
         let function = helpers + u64::from(tail);
         let lookup = guard.lookup().is_some();
         let mut module = Bytes::from(b"\0asm\x01\0\0\0".to_vec());
@@ -652,7 +655,7 @@ impl Plan {
             module.section(0, marker);
         }
         let mut ty = Bytes::default();
-        ty.u(1 + helpers + u64::from(tail) + u64::from(lookup));
+        ty.u(1 + helpers + u64::from(tail) + u64::from(lookup) + u64::from(strings));
         ty.byte(0x60);
         ty.u(2);
         ty.byte(0x7f);
@@ -678,6 +681,7 @@ impl Plan {
         if lookup {
             ty.0.extend([0x60, 5, 0x7f, 0x7e, 0x7f, 0x7f, 0x7f, 1, 0x7f]);
         }
+        if strings { ty.0.extend([0x60, 8, 0x7f, 0x7f, 0x7f, 0x7e, 0x7e, 0x7e, 0x7e, 0x7e, 1, 0x7f]); }
         module.section(1, ty);
         let mut imports = Bytes::default();
         imports.u(1 + function + u64::from(tail));
@@ -715,10 +719,11 @@ impl Plan {
         }
         module.section(2, imports);
         let mut functions = Bytes::default();
-        functions.u(1 + u64::from(tail) + u64::from(lookup));
+        functions.u(1 + u64::from(tail) + u64::from(lookup) + u64::from(strings));
         functions.u(0);
         if tail { functions.u(1 + helpers); }
         if lookup { functions.u(1 + helpers + u64::from(tail)); }
+        if strings { functions.u(2 + helpers + u64::from(tail)); }
         module.section(3, functions);
         let mut exports = Bytes::default();
         exports.u(1 + u64::from(cursor));
@@ -752,7 +757,7 @@ impl Plan {
             module.section(0, section);
         }
         let mut code = Bytes::default();
-        code.u(1 + u64::from(tail) + u64::from(lookup));
+        code.u(1 + u64::from(tail) + u64::from(lookup) + u64::from(strings));
         code.u((header.0.len() + b.0.len()) as u64);
         code.0.extend(header.0);
         code.0.extend(b.0);
@@ -763,6 +768,11 @@ impl Plan {
         }
         if lookup {
             let body = words::lookup();
+            code.u(body.0.len() as u64);
+            code.0.extend(body.0);
+        }
+        if strings {
+            let body = words::strings(guard.lookup().unwrap());
             code.u(body.0.len() as u64);
             code.0.extend(body.0);
         }

@@ -974,7 +974,7 @@ pub(super) fn lookup() -> Bytes {
     b.op(0x04);
     b.byte(0x40);
     b.local(PAGE_DESC);
-    b.memarg(0x2f, 1, 8); // observed code or first write since checkpoint
+    b.memarg(0x2f, 1, 8); // observed code, a checkpoint to save or no backing
     b.op(0x0d);
     b.u(1);
     // Endpoint checks suffice for at most eight bytes. A wider window
@@ -1011,10 +1011,7 @@ pub(super) fn lookup() -> Bytes {
 
     b.local(PAGE_DESC);
     b.memarg(0x28, 2, 0);
-    b.op(0x22);
-    b.u(DATA.into());
-    b.op(0x45);
-    b.reject(); // demand-zero backing remains the owner's responsibility
+    b.set(DATA); // the shared zero frame before the first store
     // A permission limited to this exact interval cannot evict a live grant.
     b.local(TABLE);
     b.op(0x45);
@@ -1082,6 +1079,234 @@ pub(super) fn lookup() -> Bytes {
     b.local(OFFSET);
     b.op(0x6a);
     b.op(0x0f);
+    b.op(0x0b);
+    b.i32(0);
+    b.op(0x0b);
+    b
+}
+
+/// Whether the shared string function can run this REP. It handles STOS
+/// and MOVS with flat 64-bit addresses.
+pub(super) fn repeats(ins: Instruction) -> Option<(bool, Width)> {
+    use crate::arch::x86::decode::{Segment, StringOp};
+    match ins {
+        Instruction::String { op: op @ (StringOp::Store | StringOp::Move), width, repeat: 1.., narrow: false, segment: Segment::Flat } =>
+            Some((op == StringOp::Move, width)),
+        _ => None,
+    }
+}
+
+// (frame, kind, limit, flags, rax, rcx, rsi, rdi) -> units paid or zero.
+// A forward REP that fits the grant and one page per operand completes
+// here; zero leaves every case, and every fault, to the owner. Kind is
+// one bit for a move and the log2 of the element above it.
+pub(super) fn strings(lookup: u64) -> Bytes {
+    use crate::exec::blocks::frame_offset::{TICKET, UNRETIRED};
+    const FRAME: u32 = 0;
+    const KIND: u32 = 1;
+    const LIMIT: u32 = 2;
+    const DIRECTION: u32 = 3;
+    const RAX: u32 = 4;
+    const RCX: u32 = 5;
+    const RSI: u32 = 6;
+    const RDI: u32 = 7;
+    const LEN: u32 = 8;
+    const DST: u32 = 9;
+    const SRC: u32 = 10;
+    const SLOT: u32 = 11;
+    // Below this many bytes a loop of vectors beats the bulk operation.
+    const BULK: i32 = 256;
+    let mut b = Bytes::default();
+    b.0.extend([1, 4, 0x7f, 0x02, 0x40]); // four i32 locals, owner block
+    b.local(DIRECTION);
+    b.i64(crate::arch::x86::DF);
+    b.0.extend([0x83, 0x50, 0x45]);
+    b.reject();
+    b.local(FRAME);
+    b.memarg(0x29, 3, TICKET);
+    b.op(0x50);
+    b.reject();
+    b.local(RCX);
+    b.0.extend([0x50, 0x04, 0x40]); // nothing to do, one unit
+    b.i32(1);
+    b.0.extend([0x0f, 0x0b]);
+    b.local(RCX);
+    b.i64(PAGE as u64);
+    b.op(0x56);
+    b.reject();
+    b.local(RCX);
+    b.op(0xa7);
+    b.local(LIMIT);
+    b.op(0x4a); // signed: a short grant has no room at all
+    b.reject();
+    b.local(RCX);
+    b.op(0xa7);
+    b.local(KIND);
+    b.i32(1);
+    b.0.extend([0x76, 0x74, 0x22]); // << (kind >> 1), tee
+    b.u(LEN.into());
+    b.i32(PAGE as i32);
+    b.op(0x4b);
+    b.reject();
+    // The same test as a word access, for a length known only here.
+    let grant = |b: &mut Bytes, va: u32, access: u8, out: u32, owner: u8| {
+        let bank = if access == WRITE { STREAMS as u32 * STRIDE } else { 0 };
+        b.local(va);
+        b.local(FRAME);
+        b.memarg(0x28, 2, WORDS + 12);
+        b.local(va);
+        b.op(0xa7);
+        b.i32((PAGE.ilog2() - STRIDE.ilog2()) as i32);
+        b.op(0x76);
+        b.i32(((STREAMS as u32 - 1) * STRIDE) as i32);
+        b.op(0x71);
+        b.op(0x6a);
+        b.i32(bank as i32);
+        b.0.extend([0x6a, 0x22]);
+        b.u(SLOT.into());
+        b.memarg(0x29, 3, WORD_PAGES);
+        b.op(0x7d);
+        b.i32(PAGE as i32);
+        b.local(LEN);
+        b.0.extend([0x6b, 0xad, 0x56, 0x04, 0x7f]);
+        b.local(FRAME);
+        b.local(va);
+        b.local(LEN);
+        b.i32(access.into());
+        b.local(SLOT);
+        b.op(0x10);
+        b.u(lookup);
+        b.op(0x05);
+        b.local(va);
+        b.op(0xa7);
+        b.local(SLOT);
+        b.memarg(0x28, 2, WORD_BIAS);
+        b.0.extend([0x6a, 0x0b, 0x22]);
+        b.u(out.into());
+        b.0.extend([0x45, 0x0d, owner]);
+    };
+    // Eight, four, two and one bytes left of a vector. Every offset is
+    // a multiple of the next piece, so a fill pattern stays in phase.
+    let tail = |b: &mut Bytes, piece: &dyn Fn(&mut Bytes, u32, i32)| {
+        for bytes in [8, 4, 2, 1] {
+            b.local(LEN);
+            b.i32(bytes);
+            b.0.extend([0x71, 0x04, 0x40]);
+            piece(b, match bytes { 8 => 0x37, 4 => 0x3e, 2 => 0x3d, _ => 0x3c }, bytes);
+            b.op(0x0b);
+        }
+    };
+    let bump = |b: &mut Bytes, local: u32, by: i32| {
+        b.local(local);
+        b.i32(by);
+        b.op(0x6a);
+        b.set(local);
+    };
+    let paid = |b: &mut Bytes| {
+        // All elements but the last are units without an instruction.
+        b.local(FRAME);
+        b.local(FRAME);
+        b.memarg(0x28, 2, UNRETIRED);
+        b.local(RCX);
+        b.op(0xa7);
+        b.i32(1);
+        b.0.extend([0x6b, 0x6a]);
+        b.memarg(0x36, 2, UNRETIRED);
+        b.local(RCX);
+        b.0.extend([0xa7, 0x0f]);
+    };
+    let vectors = |b: &mut Bytes, one: &dyn Fn(&mut Bytes)| {
+        b.0.extend([0x02, 0x40, 0x03, 0x40]);
+        b.local(LEN);
+        b.i32(16);
+        b.0.extend([0x49, 0x0d, 1]);
+        one(b);
+        bump(b, DST, 16);
+        bump(b, LEN, -16);
+        b.0.extend([0x0c, 0, 0x0b, 0x0b]);
+    };
+    grant(&mut b, RDI, WRITE, DST, 0);
+
+    b.local(KIND);
+    b.i32(1);
+    b.0.extend([0x71, 0x04, 0x40]);
+    grant(&mut b, RSI, READ, SRC, 1);
+    // A destination inside the source repeats earlier elements. Compare
+    // the backing, which also covers two addresses of one page.
+    b.local(DST);
+    b.local(SRC);
+    b.op(0x6b);
+    b.local(LEN);
+    b.op(0x49);
+    b.0.extend([0x0d, 1]);
+    b.local(LEN);
+    b.i32(BULK);
+    b.0.extend([0x4f, 0x04, 0x40]);
+    for local in [DST, SRC, LEN] { b.local(local); }
+    b.0.extend([0xfc, 10, 0, 0, 0x05]); // memory.copy
+    vectors(&mut b, &|b| {
+        b.local(DST);
+        b.local(SRC);
+        super::xmm_loop::simd(b, 0); // v128.load
+        b.0.extend([0, 0]);
+        super::xmm_loop::simd(b, 11); // v128.store
+        b.0.extend([0, 0]);
+        bump(b, SRC, 16);
+    });
+    tail(&mut b, &|b, store, bytes| {
+        b.local(DST);
+        b.local(SRC);
+        b.memarg(match bytes { 8 => 0x29, 4 => 0x35, 2 => 0x33, _ => 0x31 }, 0, 0);
+        b.memarg(store as u8, 0, 0);
+        bump(b, DST, bytes);
+        bump(b, SRC, bytes);
+    });
+    b.op(0x0b);
+    paid(&mut b);
+    b.op(0x0b);
+
+    // Repeat the element across a word.
+    b.0.extend([0x02, 0x40, 0x02, 0x40, 0x02, 0x40, 0x02, 0x40]);
+    b.local(KIND);
+    b.i32(1);
+    b.0.extend([0x76, 0x0e, 3, 0, 1, 2, 3, 0x0b]);
+    for (w, ones, out) in [(Width::Byte, 0x0101_0101_0101_0101, 2), (Width::Word, 0x0001_0001_0001_0001, 1), (Width::Dword, 0x1_0000_0001, 0)] {
+        b.local(RAX);
+        b.mask(w);
+        b.i64(ones);
+        b.op(0x7e);
+        b.set(RAX);
+        if out != 0 { b.0.extend([0x0c, out]); }
+        b.op(0x0b);
+    }
+    // Equal bytes take the bulk fill.
+    b.local(LEN);
+    b.i32(BULK);
+    b.op(0x4f);
+    b.local(RAX);
+    b.local(RAX);
+    b.i64(8);
+    b.0.extend([0x89, 0x51, 0x71, 0x04, 0x40]);
+    b.local(DST);
+    b.local(RAX);
+    b.op(0xa7);
+    b.local(LEN);
+    b.0.extend([0xfc, 11, 0, 0x05]); // memory.fill
+    vectors(&mut b, &|b| {
+        for at in [0, 8] {
+            b.local(DST);
+            b.local(RAX);
+            b.memarg(0x37, 0, at);
+        }
+    });
+    tail(&mut b, &|b, store, bytes| {
+        b.local(DST);
+        b.local(RAX);
+        b.memarg(store as u8, 0, 0);
+        bump(b, DST, bytes);
+    });
+    b.op(0x0b);
+    paid(&mut b);
     b.op(0x0b);
     b.i32(0);
     b.op(0x0b);

@@ -8,13 +8,14 @@ use std::{cell::RefCell, rc::Rc};
 #[derive(Default)]
 pub(crate) struct Page {
     // Only generated code consumes the address. The span owns the bytes
-    // and never moves them. A zero address still defers to the owner.
+    // and never moves them. Until then the address is the zero frame's.
     data: u32,
     // A byte of observed access classes per 8-byte page-table entry.
     // Allocated only on pages used for translation.
     table: Option<Box<[u8; PAGE / 8]>>,
     pub(crate) code: bool,
-    clean: bool,
+    // Why generated code may not store here yet: CLEAN, UNBACKED or both.
+    hold: u8,
     watched: u16,
     pub(crate) version: u32,
     lines: u64,
@@ -70,6 +71,12 @@ impl Page {
 const BANK: usize = 65536 / PAGE;
 type Frame = [u8; PAGE];
 
+// Every page without a bank reads this frame. A checkpoint wants the
+// contents saved before the next store; a missing bank must be allocated.
+static ZERO: Frame = [0; PAGE];
+const CLEAN: u8 = 1;
+const UNBACKED: u8 = 2;
+
 #[derive(Clone, Copy)]
 struct Location {
     span: usize,
@@ -123,8 +130,12 @@ impl Grants {
     }
 
     fn revoke(&mut self) {
-        for half in &mut self.filled { Self::clear(&mut self.read, &mut half[0]); }
+        self.revoke_reads();
         self.revoke_writes();
+    }
+
+    fn revoke_reads(&mut self) {
+        for half in &mut self.filled { Self::clear(&mut self.read, &mut half[0]); }
     }
 
     fn revoke_writes(&mut self) {
@@ -173,6 +184,7 @@ struct Rings([Grants; 2]);
 
 impl Rings {
     fn revoke(&mut self) { for g in &mut self.0 { g.revoke(); } }
+    fn revoke_reads(&mut self) { for g in &mut self.0 { g.revoke_reads(); } }
     fn revoke_writes(&mut self) { for g in &mut self.0 { g.revoke_writes(); } }
     fn revoke_lower(&mut self) { for g in &mut self.0 { g.revoke_lower(); } }
     fn revoke_page(&mut self, va: u64) { for g in &mut self.0 { g.revoke_page(va); } }
@@ -198,7 +210,7 @@ impl Pages {
     fn new(n: usize) -> Self {
         Self {
             grants: Rings([Grants::EMPTY; 2]),
-            state: (0..n).map(|_| Page::default()).collect(),
+            state: (0..n).map(|_| Page { data: ZERO.as_ptr() as u32, hold: UNBACKED, ..Page::default() }).collect(),
             banks: vec![None; n.div_ceil(BANK)],
             spans: Vec::new(),
             committed: 0,
@@ -215,7 +227,7 @@ impl Pages {
 
     #[inline]
     pub(crate) fn data(&self, i: usize) -> &[u8] {
-        let Some((span, at)) = self.location(i) else { return &[0; PAGE]; };
+        let Some((span, at)) = self.location(i) else { return &ZERO; };
         &self.spans[span][at]
     }
 
@@ -239,7 +251,7 @@ impl Pages {
     // The only paths to mutable backing are a scalar/host store, a transfer
     // and an A/D update. Wasm may grant a store only after this first write.
     fn prepare_write(&mut self, i: usize) {
-        if self.state[i].clean {
+        if self.state[i].hold & CLEAN != 0 {
             if self.dirty == self.undo.len() {
                 self.undo.push((i, self.data(i).into()));
             } else {
@@ -252,7 +264,7 @@ impl Pages {
                 }
             }
             self.dirty += 1;
-            self.state[i].clean = false;
+            self.state[i].hold &= !CLEAN;
         }
     }
 
@@ -267,7 +279,7 @@ impl Pages {
 
     pub(crate) fn checkpoint(&mut self) {
         self.grants.revoke_writes();
-        for page in &mut self.state { page.clean = true; }
+        for page in &mut self.state { page.hold |= CLEAN; }
     }
 
     pub(crate) fn rollback(&mut self) -> usize {
@@ -285,7 +297,7 @@ impl Pages {
                 page.watched = 0;
             }
             frame.copy_from_slice(&bytes[..]);
-            page.clean = true;
+            page.hold |= CLEAN;
         }
         count
     }
@@ -311,7 +323,10 @@ impl Pages {
         }
         for (page, frame) in self.state[bank * BANK..].iter_mut().zip(&frames[start..]) {
             page.data = frame.as_ptr() as u32;
+            page.hold &= !UNBACKED;
         }
+        // Loads of these pages went to the shared zero frame until now.
+        self.grants.revoke_reads();
         let at = Location { span, start };
         self.banks[bank] = Some(at);
         at
@@ -337,7 +352,7 @@ impl Pages {
         };
         let (a, dst) = self.destination(to);
         let Some((b, other)) = self.location(from) else {
-            return request.write(&mut self.spans[a][dst], Some(&[0; PAGE]));
+            return request.write(&mut self.spans[a][dst], Some(&ZERO));
         };
         if a == b {
             let [dst, src] = self.spans[a].get_disjoint_mut([dst, other]).unwrap();
@@ -482,7 +497,7 @@ const _: () = {
     assert!(LARGE_SLOTS.is_power_of_two() && LARGE_SLOTS <= 1 << (32 - LARGE_PAGE.ilog2()));
     assert!(offset_of!(Paged<()>, large) == 8 + 2 * SLOTS * 24);
     assert!(offset_of!(Paged<()>, upper_since) == UPPER_SINCE as usize);
-    assert!(offset_of!(Page, clean) == 9 && offset_of!(Page, aliases) == 24);
+    assert!(offset_of!(Page, hold) == 9 && offset_of!(Page, aliases) == 24);
     assert!(size_of::<Page>() == 32 && offset_of!(Page, data) == 0);
     assert!(offset_of!(Page, table) == 4 && offset_of!(Page, code) == 8);
     assert!(offset_of!(Page, watched) == 10);
