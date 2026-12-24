@@ -1,7 +1,7 @@
 //! The paged owner lends one live translation per page residue and
 //! access class. A caller retains no bytes or authority of its own.
 use super::*;
-use crate::exec::blocks::frame_offset::WORDS;
+use crate::{exec::blocks::frame_offset::WORDS, ir::Update};
 use crate::mem::{
     PAGE, READ, WRITE,
     pages::{FILLED, LARGE_PAGE, LARGE_SLOTS, LINE, SALT, SLOTS, STRIDE, STREAMS, WORD_BIAS, WORD_PAGES},
@@ -20,17 +20,11 @@ pub(super) fn enter(header: &mut Bytes) {
     header.set(GRANTS);
 }
 
-fn updates(ins: Instruction) -> bool {
-    matches!(ins, Instruction::Alu(..) | Instruction::BitTest(..) | Instruction::Shift(..)) || exchanges(ins)
-}
-
 /// On one CPU a locked update is the same single-word read, change and
-/// write as any other update of a plain page. Each leaves the previous
-/// memory value in the scratch word for the shared register tail.
-pub(super) fn exchanges(ins: Instruction) -> bool {
-    use Instruction::*;
-    matches!(ins, Exchange(_, Operand::Memory(_), Operand::Register(_))
-        | ExchangeAdd(_, Operand::Memory(_), _) | CompareExchange(_, Operand::Memory(_), _))
+/// write as any other update of a plain page. An exchange leaves the
+/// previous memory value in the scratch word for the shared register tail.
+fn updates(ins: Instruction) -> bool {
+    Update::memory(ins).is_some()
 }
 
 /// The first lap, last full lap and incomplete suffix always use the
@@ -765,14 +759,14 @@ impl Bytes {
     }
 
     pub(super) fn store_hit(&mut self, lookup: u64, window: Option<(Window, u32)>, w: Width, src: Operand, ins: Instruction) {
-        let update = updates(ins);
+        let update = Update::memory(ins);
         let offset = if let Some((win, disp)) = window {
             win.pointer(self, WRITE, lookup);
             self.0.extend([0x04, 0x7f]);
             self.local(win.ptr);
             disp
         } else {
-            if !update && let Some((_, a, _)) = word_store(ins)
+            if update.is_none() && let Some((_, a, _)) = word_store(ins)
                 && self.1.windows.row(a, WRITE).is_some() {
                 self.run_pointer(lookup, a, (w.bits() / 8) as i32, WRITE);
                 self.op(0x22);
@@ -785,36 +779,33 @@ impl Bytes {
             self.local(PTR);
             0
         };
-        if update {
+        if let Some((update, _, a, _)) = update {
+            let dst = Operand::Memory(a);
             self.load_word(w);
-            match ins {
-                Instruction::Alu(op, _, dst, _) =>
-                    arithmetic(self, op, w, dst, src, crate::ir::arithmetic_flags_written(op)),
-                Instruction::BitTest(op, _, dst, _) => bits::test(self, op, w, dst, src),
-                Instruction::Shift(op, _, dst, _) => bits::shift(self, op, w, dst, src, None, ARITHMETIC),
-                Instruction::Exchange(..) => {
+            match update {
+                Update::Arithmetic(op) => arithmetic(self, op, w, dst, src, crate::ir::arithmetic_flags_written(op)),
+                Update::Bit(op) => bits::test(self, op, w, dst, src),
+                Update::Shift(op) => bits::shift(self, op, w, dst, src, None, ARITHMETIC),
+                Update::Exchange => {
                     self.value(src, w);
                     self.set(RESULT);
                 }
-                Instruction::ExchangeAdd(_, dst, _) => {
-                    let add = crate::arch::x86::decode::Alu::Add;
-                    arithmetic(self, add, w, dst, src, crate::ir::arithmetic_flags_written(add));
-                }
-                Instruction::CompareExchange(_, dst, _) => {
+                Update::ExchangeAdd =>
+                    arithmetic(self, Alu::Add, w, dst, src, crate::ir::arithmetic_flags_written(Alu::Add)),
+                Update::CompareExchange => {
                     // Compare the accumulator with memory. Equal stores
                     // the source; otherwise memory keeps its value.
-                    let compare = crate::arch::x86::decode::Alu::Compare;
                     let ax = Operand::Register(crate::arch::x86::decode::Register { index: 0, high: false });
-                    arithmetic(self, compare, w, ax, dst, crate::ir::arithmetic_flags_written(compare));
+                    arithmetic(self, Alu::Compare, w, ax, dst, crate::ir::arithmetic_flags_written(Alu::Compare));
                     self.value(src, w);
                     self.local(LOADED);
                     condition(self, 4);
                     self.op(0x1b);
                     self.set(RESULT);
                 }
-                _ => unreachable!(),
+                Update::RotateCarry(_) => unreachable!("not in a region"),
             }
-            if exchanges(ins) {
+            if update.exchanges() {
                 self.local(SCRATCH);
                 self.local(LOADED);
                 self.memarg(0x37, 3, 0);

@@ -1,6 +1,6 @@
 //! Decoded instructions to `ir` operations: the register semantics of x86.
-use super::decode::{Instruction, Operand, Width};
-use crate::ir::{Op, Value};
+use super::decode::{Address, Instruction, Operand, Width};
+use crate::ir::{Op, Update, Value};
 
 impl Op {
     /// The operation an instruction performs, when all its operands are
@@ -44,6 +44,30 @@ impl Op {
             Self::ByteSwap(w, r) => Instruction::ByteSwap(w, r),
             Self::Branch { cc: Some(cc), displacement } => Instruction::Branch(cc, displacement),
             Self::Branch { cc: None, displacement } => Instruction::Jump(displacement),
+        }
+    }
+}
+
+impl Update {
+    /// The update an instruction makes to its destination, with the other operand.
+    pub(crate) fn lower(instruction: Instruction) -> Option<(Self, Width, Operand, Operand)> {
+        Some(match instruction {
+            Instruction::Alu(op, w, dst, src) => (Self::Arithmetic(op), w, dst, src),
+            Instruction::BitTest(op, w, dst, src) => (Self::Bit(op), w, dst, src),
+            Instruction::Shift(op, w, dst, src) => (Self::Shift(op), w, dst, src),
+            Instruction::RotateCarry(right, w, dst, src) => (Self::RotateCarry(right), w, dst, src),
+            Instruction::Exchange(w, dst, src) => (Self::Exchange, w, dst, src),
+            Instruction::ExchangeAdd(w, dst, src) => (Self::ExchangeAdd, w, dst, Operand::Register(src)),
+            Instruction::CompareExchange(w, dst, src) => (Self::CompareExchange, w, dst, Operand::Register(src)),
+            _ => return None,
+        })
+    }
+
+    /// The same, when the destination is a word of memory that it changes.
+    pub(crate) fn memory(instruction: Instruction) -> Option<(Self, Width, Address, Operand)> {
+        match Self::lower(instruction)? {
+            (update, w, Operand::Memory(a), src) if update.writes() => Some((update, w, a, src)),
+            _ => None,
         }
     }
 }

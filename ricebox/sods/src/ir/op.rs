@@ -2,8 +2,8 @@
 //! the interpreter evaluates them on a `Cpu`, the loop solver evaluates
 //! them on polynomial forms, and both read the same variant.
 use crate::arch::x86::{
-    ARITHMETIC, CF, OF, PF, SF, ZF,
-    decode::{Address, Alu, Operand, Register, Shift, Width},
+    ARITHMETIC, CF, Cpu, OF, PF, SF, ZF,
+    decode::{Address, Alu, BitOp, Operand, Register, Shift, Width},
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -49,6 +49,52 @@ pub(crate) enum Op {
     Shift(Shift, Width, Register, u8),
     ByteSwap(Width, Register),
     Branch { cc: Option<u8>, displacement: i64 },
+}
+
+/// One word read, changed and written back: the forms whose destination
+/// may be memory. `Update::result` is their only definition.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Update {
+    Arithmetic(Alu),
+    Bit(BitOp),
+    Shift(Shift),
+    /// RCL, or RCR when set.
+    RotateCarry(bool),
+    Exchange,
+    ExchangeAdd,
+    CompareExchange,
+}
+
+impl Update {
+    /// The new word and flags. Only `CompareExchange` reads `expected`,
+    /// the accumulator. When it differs, the old word is written back.
+    pub(crate) fn result(self, w: Width, flags: u64, old: u64, from: u64, expected: u64) -> (u64, u64) {
+        match self {
+            Self::Arithmetic(op) => Cpu::arithmetic_result(flags, op, w, old, from),
+            Self::Bit(op) => Cpu::bit_test(op, w, flags, old, from),
+            Self::Shift(op) => Cpu::shift_result(flags, op, w, old, from),
+            Self::RotateCarry(right) => Cpu::rotate_carry(flags, right, w, old, from),
+            Self::Exchange => (from, flags),
+            Self::ExchangeAdd => Cpu::arithmetic_result(flags, Alu::Add, w, old, from),
+            Self::CompareExchange => {
+                let (_, flags) = Cpu::arithmetic_result(flags, Alu::Compare, w, expected, old);
+                (if expected == old { from } else { old }, flags)
+            }
+        }
+    }
+
+    /// The old word goes to a register.
+    pub(crate) fn exchanges(self) -> bool {
+        matches!(self, Self::Exchange | Self::ExchangeAdd | Self::CompareExchange)
+    }
+
+    pub(crate) fn writes(self) -> bool {
+        match self {
+            Self::Arithmetic(op) => writes_destination(op),
+            Self::Bit(op) => op != BitOp::Test,
+            _ => true,
+        }
+    }
 }
 
 #[inline]

@@ -3,30 +3,20 @@ use crate::{
     mem::index::SpanIndex,
     arch::x86::{Cpu, packed},
     mem::Memory,
-    ir::writes_destination,
+    ir::{Update, writes_destination},
     exec::{Engine, Environment, Io, Stop},
-    arch::x86::decode::{Address, Alu, BitOp, Instruction, Mmx, Operand, Register, StringOp, Width},
+    arch::x86::decode::{Address, Alu, Instruction, Mmx, Operand, Register, StringOp, Width},
 };
 impl crate::mem::Memory {
-    /// XCHG, XADD and CMPXCHG all perform one checked read and one write.
-    /// Even a failed comparison writes the original memory value. The caller
-    /// publishes the old operand and flags only after the store commits.
-    pub(crate) fn exchange_word(
-        &mut self, op: Instruction, w: Width, at: u64, from: u64, expected: u64,
+    /// One checked read and one write. The caller publishes the old word
+    /// and the flags only after the store commits.
+    pub(crate) fn update(
+        &mut self, update: Update, w: Width, at: u64, from: u64, expected: u64,
         flags: u64, index: &mut crate::mem::index::SpanIndex,
     ) -> Result<(u64, u64), crate::mem::Fault> {
-        use crate::arch::x86::Cpu;
         let bytes = (w.bits() / 8) as usize;
         let old = self.read_for_update(at, bytes)?;
-        let (value, flags) = match op {
-            Instruction::Exchange(..) => (from, flags),
-            Instruction::ExchangeAdd(..) => Cpu::arithmetic_result(flags, Alu::Add, w, old, from),
-            Instruction::CompareExchange(..) => {
-                let (_, flags) = Cpu::arithmetic_result(flags, Alu::Compare, w, expected, old);
-                (if expected == old { from } else { old }, flags)
-            }
-            _ => unreachable!(),
-        };
+        let (value, flags) = update.result(w, flags, old, from, expected);
         self.write(at, bytes, value, index)?;
         Ok((old, flags))
     }
@@ -833,96 +823,62 @@ impl Core<'_> {
         Ok(())
     }
 
+    /// A register index of BT and its modifying forms selects a word
+    /// relative to a memory operand.
+    fn bit_word(&self, dst: Operand, src: Operand, w: Width, bit: u64, next: u64) -> Operand<u64> {
+        let (Operand::Memory(mut a), Operand::Register(_)) = (dst, src) else {
+            return dst.resolve(self.cpu, next);
+        };
+        let shift = 64 - w.bits();
+        let word = (((bit << shift) as i64) >> shift).div_euclid(w.bits().into());
+        let segment = self.cpu.segment_base(a.segment);
+        a.segment = crate::arch::x86::decode::Segment::Flat;
+        let mut at = self.address(a, next).wrapping_add_signed(word * i64::from(w.bits() / 8));
+        if a.narrow {
+            at = at as u32 as u64;
+        }
+        Operand::Memory(at.wrapping_add(segment))
+    }
+
+    fn update(&mut self, update: Update, w: Width, dst: Operand, src: Operand, next: u64) -> Result<(), Stop> {
+        let count = matches!(update, Update::Shift(_) | Update::RotateCarry(_));
+        let from = self.read(src, if count { Width::Byte } else { w }, next)?;
+        let dst = if matches!(update, Update::Bit(_)) {
+            self.bit_word(dst, src, w, from, next)
+        } else {
+            dst.resolve(self.cpu, next)
+        };
+        let old = dst.load(self.cpu, self.memory, w, update.writes())?;
+        let ax = Register { index: 0, high: false };
+        let expected = self.cpu.read(ax, w);
+        let (value, flags) = update.result(w, self.cpu.flags, old, from, expected);
+        let failed = update == Update::CompareExchange && expected != old;
+        let register = matches!(dst, Operand::Register(_));
+        if update.writes() && !register {
+            dst.store(self.cpu, self.memory, self.index, w, value)?;
+        }
+        if failed {
+            self.cpu.write(ax, w, old);
+        } else if matches!(update, Update::Exchange | Update::ExchangeAdd) && let Operand::Register(src) = src {
+            self.cpu.write(src, w, old);
+        }
+        // When both operands alias, the destination wins. A failed
+        // comparison leaves a register destination untouched.
+        if update.writes() && register && !failed {
+            dst.store(self.cpu, self.memory, self.index, w, value)?;
+        }
+        self.cpu.flags = flags;
+        Ok(())
+    }
+
     #[cold]
     #[inline(never)]
     pub(crate) fn step_scalar_rest(&mut self, instruction: &Instruction, next: u64) -> Result<(), Stop> {
         match *instruction {
-            Instruction::BitTest(op, width, operand, bit_operand) => {
-                let bits = width.bits();
-                let bit_value = self.read(bit_operand, width, next)?;
-                let memory_address = if let Operand::Memory(mut address) = operand {
-                    let offset = if matches!(bit_operand, Operand::Register(_)) {
-                        let signed = ((bit_value << (64 - bits)) as i64) >> (64 - bits);
-                        signed
-                            .div_euclid(bits as i64)
-                            .wrapping_mul((bits / 8) as i64)
-                    } else {
-                        0
-                    };
-                    let segment = self.cpu.segment_base(address.segment);
-                    address.segment = crate::arch::x86::decode::Segment::Flat;
-                    let mut at = self.address(address, next).wrapping_add(offset as u64);
-                    if address.narrow {
-                        at = at as u32 as u64;
-                    }
-                    Some(at.wrapping_add(segment))
-                } else {
-                    None
-                };
-                let old = if let Some(at) = memory_address {
-                    let bytes = (bits / 8) as usize;
-                    if op == BitOp::Test {
-                        self.memory.read(at, bytes)
-                    } else {
-                        self.memory.read_for_update(at, bytes)
-                    }.map_err(Stop::Fault)?
-                } else {
-                    self.read(operand, width, next)?
-                };
-                let (value, flags) = crate::arch::x86::Cpu::bit_test(op, width, self.cpu.flags, old, bit_value);
-                if op != BitOp::Test {
-                    if let Some(at) = memory_address {
-                        self.memory
-                            .write(at, (bits / 8) as usize, value, self.index)
-                            .map_err(Stop::Fault)?;
-                    } else {
-                        self.write(operand, width, next, value)?;
-                    }
-                }
-                self.cpu.flags = flags;
-            }
             Instruction::Direction(on) => {
                 self.cpu.flags = (self.cpu.flags & !crate::arch::x86::DF) | ((on as u64) * crate::arch::x86::DF)
             }
             Instruction::ComplementCarry => self.cpu.flags ^= crate::arch::x86::CF,
-            Instruction::Exchange(w, Operand::Memory(a), Operand::Register(src))
-            | Instruction::ExchangeAdd(w, Operand::Memory(a), src)
-            | Instruction::CompareExchange(w, Operand::Memory(a), src) => {
-                let ax = Register { index: 0, high: false };
-                let expected = self.cpu.read(ax, w);
-                let (old, flags) = self.memory.exchange_word(
-                    *instruction, w, self.address(a, next), self.cpu.read(src, w),
-                    expected, self.cpu.flags, self.index,
-                ).map_err(Stop::Fault)?;
-                if matches!(instruction, Instruction::CompareExchange(..)) {
-                    if expected != old { self.cpu.write(ax, w, old); }
-                } else {
-                    self.cpu.write(src, w, old);
-                }
-                self.cpu.flags = flags;
-            }
-            Instruction::ExchangeAdd(w, Operand::Register(dst), src) => {
-                let old = self.cpu.read(dst, w);
-                let from = self.cpu.read(src, w);
-                let result = self.cpu.arithmetic(Alu::Add, w, old, from);
-                // When both operands alias, the destination wins.
-                self.cpu.write(src, w, old);
-                self.cpu.write(dst, w, result);
-            }
-            Instruction::CompareExchange(w, Operand::Register(dst), src) => {
-                let ax = Register { index: 0, high: false };
-                let old = self.cpu.read(dst, w);
-                let expected = self.cpu.read(ax, w);
-                self.cpu.arithmetic(Alu::Compare, w, expected, old);
-                // Do not clear the high half of an untouched Dword register.
-                if expected == old {
-                    self.cpu.write(dst, w, self.cpu.read(src, w));
-                } else {
-                    self.cpu.write(ax, w, old);
-                }
-            }
-            Instruction::Exchange(..) | Instruction::ExchangeAdd(..) | Instruction::CompareExchange(..) =>
-                return Err(Stop::Unsupported),
             Instruction::Extend(w, sw, signed, r, src) => {
                 let value = self.read(src, sw, next)?;
                 let extended = if signed {
@@ -1016,23 +972,12 @@ impl Core<'_> {
                     return Err(stop);
                 }
             }
-            Instruction::RotateCarry(right, w, dst, count) => {
-                let dst = dst.resolve(self.cpu, next);
-                let a = dst.load(self.cpu, self.memory, w, true)?;
-                let n = self.read(count, Width::Byte, next)?;
-                let (value, flags) = crate::arch::x86::Cpu::rotate_carry(self.cpu.flags, right, w, a, n);
-                dst.store(self.cpu, self.memory, self.index, w, value)?;
-                self.cpu.flags = flags;
+            ins => {
+                let Some((update, w, dst, src)) = Update::lower(ins) else {
+                    unreachable!("instruction class selected by step")
+                };
+                self.update(update, w, dst, src, next)?;
             }
-            Instruction::Shift(op, w, dst, count) => {
-                let dst = dst.resolve(self.cpu, next);
-                let a = dst.load(self.cpu, self.memory, w, true)?;
-                let n = self.read(count, Width::Byte, next)?;
-                let (value, flags) = crate::arch::x86::Cpu::shift_result(self.cpu.flags, op, w, a, n);
-                dst.store(self.cpu, self.memory, self.index, w, value)?;
-                self.cpu.flags = flags;
-            }
-            _ => unreachable!("instruction class selected by step"),
         }
         Ok(())
     }

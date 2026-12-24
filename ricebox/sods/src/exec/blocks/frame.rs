@@ -384,7 +384,7 @@ pub unsafe extern "C" fn sods_region_scoped_read(
 pub(super) unsafe extern "C" fn sods_region_effect(
     frame: *mut CallFrame, ordinal: u32, a: u64, b: u64, flags: u64,
 ) -> u32 {
-    use crate::arch::x86::decode::{Instruction, Operand};
+    use crate::arch::x86::decode::Instruction;
     let frame = unsafe { &mut *frame };
     let version = frame.version;
     let Some(op) = version.plan.operations.get(ordinal as usize) else { return 0 };
@@ -548,20 +548,6 @@ pub(super) unsafe extern "C" fn sods_region_effect(
                 return 2;
             }
         }
-        ins @ (Instruction::Exchange(w, Operand::Memory(_), _)
-        | Instruction::ExchangeAdd(w, Operand::Memory(_), _)
-        | Instruction::CompareExchange(w, Operand::Memory(_), _)) => {
-            let memory = unsafe { &mut *frame.memory };
-            let index = unsafe { &mut *frame.index };
-            match memory.exchange_word(ins, w, a, b, frame.scratch, flags, index) {
-                Ok((old, next)) => {
-                    frame.scratch = old;
-                    unsafe { (*frame.cpu).flags = next; }
-                }
-                Err(fault) => { frame.fault = Some(crate::exec::Stop::Fault(fault)); return 0; }
-            }
-            return frame.committed(index, memory);
-        }
         Instruction::Divide(signed, w, _) => {
             // The final input carries DX. DIV preserves our incoming flags.
             let Some((q, r)) = Cpu::divide(signed, w, a, flags, b) else {
@@ -579,29 +565,20 @@ pub(super) unsafe extern "C" fn sods_region_effect(
             let Some((w, _, _)) = crate::jit::word_store(ins) else { return 0 };
             let memory = unsafe { &mut *frame.memory };
             let index = unsafe { &mut *frame.index };
-            let bytes = (w.bits() / 8) as usize;
-            let update = if matches!(ins, Instruction::Alu(..) | Instruction::BitTest(..) | Instruction::Shift(..)) {
-                let old = match memory.read_for_update(a, bytes) {
-                    Ok(v) => v,
-                    Err(fault) => { frame.fault = Some(crate::exec::Stop::Fault(fault)); return 0; }
-                };
-                Some(match ins {
-                    Instruction::Alu(kind, ..) => Cpu::arithmetic_result(flags, kind, w, old, b),
-                    Instruction::BitTest(kind, ..) => Cpu::bit_test(kind, w, flags, old, b),
-                    Instruction::Shift(kind, ..) => Cpu::shift_result(flags, kind, w, old, b),
-                    _ => unreachable!(),
+            let stored = if let Some((update, ..)) = crate::ir::Update::memory(ins) {
+                memory.update(update, w, a, b, frame.scratch, flags, index).map(|(old, flags)| {
+                    if update.exchanges() { frame.scratch = old; }
+                    unsafe { (*frame.cpu).flags = flags; }
                 })
-            } else { None };
-            let value = match op.rule.instruction {
-                Instruction::PushFlags(_) => flags & crate::arch::x86::PUSHF_MASK,
-                _ => update.map_or(b, |(v, _)| v),
+            } else {
+                let value = if matches!(ins, Instruction::PushFlags(_)) {
+                    flags & crate::arch::x86::PUSHF_MASK
+                } else { b };
+                memory.write(a, (w.bits() / 8) as usize, value, index)
             };
-            if let Err(fault) = memory.write(a, bytes, value, index) {
+            if let Err(fault) = stored {
                 frame.fault = Some(crate::exec::Stop::Fault(fault));
                 return 0;
-            }
-            if let Some((_, next)) = update {
-                unsafe { (*frame.cpu).flags = next; }
             }
             return frame.committed(index, memory);
         }

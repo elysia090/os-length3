@@ -3,6 +3,7 @@
 use super::*;
 use crate::{
     arch::x86::{AF, ARITHMETIC, CF, OF, PF, SF, ZF},
+    ir::Update,
     jit::region::{Head, Plan, Target},
     arch::x86::decode::{Address, Alu, BitOp, Instruction, Operand, Register, Width},
 };
@@ -256,17 +257,17 @@ pub(crate) fn word_store(i: Instruction) -> Option<(Width, Address, Operand)> {
     use Instruction::*;
     use Operand::{Immediate as Imm, Memory as Mem, Register as Reg};
     Some(match i {
-        Mov(w, Mem(a), src @ (Reg(_) | Imm(_)))
-        | Shift(_, w, Mem(a), src @ (Reg(_) | Imm(_))) => (w, a, src),
+        Mov(w, Mem(a), src @ (Reg(_) | Imm(_))) => (w, a, src),
         Set(_, Mem(a)) => (Width::Byte, a, Imm(0)),
         VectorLow(false, 0..=15, Mem(a)) => (Width::Qword, a, Imm(0)),
         VectorScalar(false, w @ (Width::Dword | Width::Qword), 0..=15, Mem(a)) => (w, a, Imm(0)),
-        BitTest(op, w, Mem(a), src @ (Reg(_) | Imm(_))) if op != BitOp::Test => (w, a, src),
-        Alu(op, w, Mem(a), src @ (Reg(_) | Imm(_))) if crate::ir::writes_destination(op) =>
-            (w, a, src),
         Push(w @ Width::Qword, src @ (Reg(_) | Imm(_))) => (w, stack_address(-8), src),
         PushFlags(w @ Width::Qword) => (w, stack_address(-8), Imm(0)),
-        _ => return None,
+        RotateCarry(..) => return None,
+        _ => match Update::memory(i)? {
+            (_, w, a, src @ (Reg(_) | Imm(_))) => (w, a, src),
+            _ => return None,
+        },
     })
 }
 
@@ -283,8 +284,6 @@ pub(super) fn owner_effect(i: Instruction) -> Option<Effect> {
             | crate::arch::x86::decode::System::CpuId | crate::arch::x86::decode::System::Msr(_)
             | crate::arch::x86::decode::System::Invalidate(_) | crate::arch::x86::decode::System::Control(_, 3, _)
             | crate::arch::x86::decode::System::Control(false, 2, _)) => Effect::Control,
-        Exchange(w, Mem(a), Reg(src)) | ExchangeAdd(w, Mem(a), src)
-        | CompareExchange(w, Mem(a), src) => Effect::Store(w, a, Reg(src)),
         Divide(_, w, src) | WideMultiply(_, w, src) => {
             let ax = Register { index: 0, high: false };
             Effect::Register(w, ax, Reg(ax), src)
@@ -303,7 +302,7 @@ pub(super) fn pushes_return_address(i: Instruction) -> bool {
 
 pub(super) fn single_word(i: Instruction) -> bool {
     pushes_return_address(i) || matches!(i, Instruction::Return(_) | Instruction::Indirect(..))
-        || word_store(i).is_some() || super::words::exchanges(i)
+        || word_store(i).is_some()
         || matches!(i, Instruction::VectorLoad(_, Operand::Memory(_), _) | Instruction::VectorStore(Operand::Memory(_), _, _))
 }
 
