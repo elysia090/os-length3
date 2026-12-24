@@ -37,7 +37,9 @@ impl Resident {
             (Target::Outside(x), Target::Outside(y)) => x.kind == y.kind && same_pc(x.pc, y.pc),
             _ => false,
         };
-        self.direct == direct && self.handoffs == plan.handoffs && self.ops.len() == plan.operations.len()
+        // A body with constant addresses does not move.
+        (delta == 0 || self.heads.is_empty() || !Plan::absolute(self.entry))
+            && self.direct == direct && self.handoffs == plan.handoffs && self.ops.len() == plan.operations.len()
             && self.ops.iter().zip(&plan.operations).all(|(x, y)| x.rule == y.rule && same_pc(x.pc, y.pc)
                 && same_target(x.taken, y.taken) && same_target(x.fallthrough, y.fallthrough))
     }

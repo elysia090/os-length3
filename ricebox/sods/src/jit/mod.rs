@@ -13,7 +13,7 @@ pub(crate) mod entry;
 mod bits;
 mod deferred;
 mod direct_dag;
-mod frame;
+pub(crate) mod frame;
 mod words;
 mod xmm_bitlap;
 pub(crate) mod xmm_loop;

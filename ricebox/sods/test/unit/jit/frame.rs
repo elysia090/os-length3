@@ -26,7 +26,7 @@ fn frame_code_matches_the_region_abi() {
     body.local(SCRATCH);
     for r in REGS..=FLAGS { body.set(r); }
     let end = body.0.len();
-    frame::emit(&mut header, &mut body);
+    frame::emit(&mut header, &mut body, 0);
     assert_eq!(header.0, head);
     assert_eq!(body.0[end..], tail);
 }
@@ -38,7 +38,7 @@ fn a_read_only_source_never_spills_and_a_write_only_destination_survives_a_cut()
     body.local(REGS + 1);
     body.set(REGS + 9);
     let end = body.0.len();
-    frame::emit(&mut header, &mut body);
+    frame::emit(&mut header, &mut body, 0);
     assert_eq!(header.0, [
         0x20, 0, 0x28, 2, 0, 0x21, 28,
         0x20, 28, 0x29, 3, 8, 0x21, 3,

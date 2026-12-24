@@ -21,8 +21,9 @@ fn store(b: &mut Bytes, base: u32, offset: u32, src: u32) {
     b.u(offset.into());
 }
 
-pub(super) fn emit(header: &mut Bytes, body: &mut Bytes) {
+pub(super) fn emit(header: &mut Bytes, body: &mut Bytes, entry: usize) {
     let used = body.1;
+    if used.suspends { header.0.splice(entry..entry, [0x03, 0x40]); }
     for (offset, local) in [(frame_offset::CPU, CPU), (frame_offset::MEMORY, MEMORY)] {
         if local == MEMORY && used.read & (1 << MEMORY) == 0 { continue; }
         header.local(FRAME);
@@ -57,11 +58,13 @@ pub(super) fn emit(header: &mut Bytes, body: &mut Bytes) {
     store(body, CPU, PC_OFFSET, PC);
     store(body, FRAME, frame_offset::LAST_PC, LAST);
     if let Some((flag, resolve)) = used.tail {
+        if used.suspends { suspend(body, flag, resolve); }
         transfer(body, flag, resolve);
     }
     body.local(GRANT);
     body.local(LEFT);
     body.op(0x6b);
+    if used.suspends { body.0.extend([0x0f, 0x0b, 0x00]); } // return, end loop
     body.op(0x0b);
 }
 
@@ -265,8 +268,14 @@ const MAX_DEPTH: i32 = 32;
 #[derive(Clone, Copy)]
 pub(super) struct Continuation {
     kind: i32,
+    operation: u32,
     pc: u64,
     selector: u64,
+}
+
+impl Continuation {
+    /// A call within one privilege keeps the ticket of its caller.
+    pub(super) fn near(&self) -> bool { self.kind == 1 }
 }
 
 impl super::Labels {
@@ -280,11 +289,105 @@ impl super::Labels {
             _ => return None,
         };
         let Target::Inside(j) = edge else { return None };
-        let j = j as usize;
         let pc = op.pc.wrapping_add(u64::from(op.rule.length));
-        if plan.operations[j].pc != pc || self.selectors[j] == u32::MAX { return None; }
-        let offset = self.starts[self.rank[j] as usize] as u64;
-        Some(Continuation { kind, pc, selector: offset << 16 | u64::from(self.selectors[j]) })
+        if plan.operations[j as usize].pc != pc { return None; }
+        Some(Continuation { kind, operation: j, pc, selector: self.selector(j as usize)? })
+    }
+
+    /// Call the link function where a near call stands and go on behind it.
+    /// Everything falls back to the common exit, whose dispatcher finds
+    /// the same continuation through its selector.
+    pub(super) fn resume(&self, b: &mut Bytes, site: Continuation, i: usize, prefix: super::Prefix<'_>,
+        depth: u32, words: bool) {
+        let (Some((read, written)), Some((flag, resolve))) = (b.1.masks, b.1.tail) else { return };
+        if !site.near() { return; }
+        // A call is not transparent to a delayed status: none is pending.
+        if let Some(batch) = b.1.batch {
+            // Hand back the prepaid turns, as the common exit does.
+            b.credit();
+            b.set(LEFT);
+            b.i32(0);
+            b.set(batch.turns);
+        }
+        for r in REGS..=FLAGS {
+            if written & (1 << r) != 0 { store(b, CPU, if r == FLAGS { FLAG_OFFSET } else { (r - REGS) * 8 }, r); }
+        }
+        store(b, CPU, PC_OFFSET, PC);
+        store(b, FRAME, frame_offset::LAST_PC, LAST);
+        for local in [FRAME, LEFT, GRANT, flag, PC] { b.local(local); }
+        b.op(0x10);
+        b.u(resolve + LINK);
+        b.op(0x22);
+        b.u(super::INDEX.into());
+        b.i32(RESUME);
+        b.op(0x47);
+        b.likely(false);
+        b.0.extend([0x04, 0x40]);
+        b.local(super::INDEX);
+        b.i32(MISSED);
+        b.0.extend([0x47, 0x04, 0x40]);
+        b.local(super::INDEX);
+        b.0.extend([0x0f, 0x0b]);
+        b.i32(TAIL);
+        b.set(flag);
+        b.op(0x0c);
+        b.u(u64::from(depth) + 3);
+        b.op(0x0b);
+        b.local(FRAME);
+        b.memarg(0x28, 2, frame_offset::DST);
+        b.op(0x22);
+        b.u(GRANT.into());
+        b.set(LEFT);
+        forget(b);
+        b.i64(0);
+        b.set(LAST);
+        for r in REGS..=FLAGS {
+            if (read | written) & (1 << r) != 0 {
+                b.load(if r == FLAGS { FLAG_OFFSET } else { (r - REGS) * 8 });
+                // Not a write of the region: the callee stored it.
+                b.op(0x21);
+                b.u(r.into());
+            }
+        }
+        if words { super::words::enter(b); }
+        let j = site.operation as usize;
+        let rank = self.rank[j] as usize;
+        self.resume_credit(b, j, prefix, depth + 1);
+        if rank > i {
+            b.op(0x0c);
+            b.u((rank - i) as u64 + u64::from(self.repeats[i]));
+        } else {
+            b.i32(self.selectors[j] as i32);
+            b.set(super::INDEX);
+            b.op(0x0c);
+            b.u(u64::from(depth) + 1);
+        }
+    }
+
+    /// The packed entry of an operation: its layout offset and selector.
+    fn selector(&self, j: usize) -> Option<u64> {
+        if self.selectors[j] == u32::MAX { return None; }
+        Some((self.starts[self.rank[j] as usize] as u64) << 16 | u64::from(self.selectors[j]))
+    }
+
+    /// Note where a call returns to when its callee runs inside this
+    /// region. If the callee then leaves through another region, the exit
+    /// suspends this one like any caller.
+    pub(super) fn inline(&self, b: &mut Bytes, op: &crate::jit::region::Operation, plan: &crate::jit::region::Plan) {
+        use crate::{jit::region::Target, arch::x86::decode::Instruction::*};
+        let Some(inlined) = b.1.inlined else { return };
+        if !matches!(op.rule.instruction, Call(_) | Indirect(true, _)) || !matches!(op.taken, Target::Inside(_)) { return; }
+        let pc = op.pc.wrapping_add(u64::from(op.rule.length));
+        let site = plan.operations.iter().position(|o| o.pc == pc).and_then(|j| self.selector(j));
+        // The displacement of the return address above its packed entry.
+        // Zero is no site.
+        let site = site.and_then(|selector| {
+            let distance = i32::try_from(pc.wrapping_sub(plan.entry) as i64).ok()?;
+            Some((distance as u32 as u64) << 32 | selector)
+        }).unwrap_or(0);
+        b.1.suspends |= site != 0;
+        b.i64(site);
+        b.set(inlined);
     }
 }
 
@@ -295,14 +398,16 @@ impl Bytes {
         let tag = if let Some(site) = call {
             // The link function keeps these while the callee runs.
             use frame_offset::CALLER;
+            self.1.suspends = true;
             self.local(FRAME);
             self.location(site.pc, base);
             self.memarg(0x37, 3, CALLER);
-            store(self, FRAME, CALLER + 8, super::START);
-            self.local(FRAME);
-            self.i64(site.selector);
-            self.memarg(0x37, 3, CALLER + 16);
-            store(self, FRAME, CALLER + 24, super::CARRY);
+            if !site.near() { store(self, FRAME, CALLER + 8, super::CARRY); }
+            // A call that goes on in place needs no packed entry.
+            if (self.1.masks.is_none() || !site.near()) && let Some(again) = self.1.again {
+                self.i64(site.selector);
+                self.set(again);
+            }
             site.kind
         } else {
             match ins {
@@ -328,6 +433,88 @@ fn transfer(b: &mut Bytes, flag: u32, resolve: u64) {
     b.op(0x0b);
 }
 
+/// A call keeps its caller on the native stack. When the matching return
+/// comes back under the same ticket, the caller starts over in place: the
+/// frame then holds what a new entry finds there.
+fn suspend(b: &mut Bytes, flag: u32, resolve: u64) {
+    if let Some(inlined) = b.1.inlined {
+        // An exit in the middle of an inlined callee.
+        b.local(flag);
+        b.i32(TAIL);
+        b.op(0x46);
+        b.local(inlined);
+        b.i64(0);
+        b.0.extend([0x52, 0x71, 0x04, 0x40]);
+        use frame_offset::CALLER;
+        b.local(FRAME);
+        b.local(super::START);
+        b.local(inlined);
+        b.i64(32);
+        b.0.extend([0x87, 0x7c]);
+        b.memarg(0x37, 3, CALLER);
+        b.local(inlined);
+        b.i64(u32::MAX.into());
+        b.op(0x83);
+        b.set(b.1.again.unwrap());
+        b.i64(0);
+        b.set(inlined);
+        b.i32(1);
+        b.set(flag);
+        b.op(0x0b);
+    }
+    b.local(flag);
+    b.i32(1);
+    b.op(0x6b);
+    b.i32(TAIL - 1);
+    b.0.extend([0x49, 0x04, 0x40]); // flag - 1 <u TAIL - 1
+    for local in [FRAME, LEFT, GRANT, flag, PC] { b.local(local); }
+    b.op(0x10);
+    b.u(resolve + LINK);
+    b.op(0x22);
+    b.u(super::INDEX.into());
+    b.i32(RESUME);
+    b.op(0x47);
+    b.likely(false);
+    b.0.extend([0x04, 0x40]);
+    b.local(super::INDEX);
+    b.i32(MISSED);
+    b.0.extend([0x47, 0x04, 0x40]);
+    b.local(super::INDEX);
+    b.0.extend([0x0f, 0x0b]);
+    // Nothing was suspended: leave like any other exit.
+    b.i32(TAIL);
+    b.set(flag);
+    b.0.extend([0x0c, 1, 0x0b]);
+    b.local(FRAME);
+    b.memarg(0x28, 2, frame_offset::DST);
+    b.set(GRANT);
+    store(b, FRAME, frame_offset::SCRATCH, b.1.again.unwrap());
+    store(b, FRAME, frame_offset::LAST_PC, super::START);
+    forget(b);
+    b.0.extend([0x0c, 1, 0x0b]);
+}
+
+/// Everything cached from memory is void after a callee.
+fn forget(b: &mut Bytes) {
+    let (extra, wide) = b.1.extra;
+    for i in 0..extra {
+        if b.1.inlined == Some(LAST + 1 + i) { continue; } // still inside that callee
+        if wide >> i & 1 != 0 { b.i64(0); } else { b.i32(0); }
+        b.set(LAST + 1 + i);
+    }
+}
+
+/// Whether a call that found no compiled target returned to its region.
+/// Only a suspended caller counts against the nesting bound, so a region
+/// must not wait on the native stack for anything else.
+const MISSED: i32 = -2;
+/// The largest grant: no paid count can equal RESUME or MISSED.
+pub(crate) const MAX_GRANT: u32 = MISSED as u32 - 1;
+
+/// What the link function returns to a caller that has to resume. No run
+/// pays this many units.
+const RESUME: i32 = -1;
+
 /// The link function stands two after the target import, behind the region.
 pub(super) const LINK: u64 = 2;
 
@@ -346,13 +533,13 @@ pub(super) fn link(resolve: u64) -> Bytes {
     const TICKET: u32 = 5;
     const EXPECTED: u32 = 6;
     const VERSION: u32 = 7;
-    const CALLER: u32 = 8; // its context, start, selector and first ticket
-    const INDEX: u32 = 12;
-    const TOKEN: u32 = 13;
-    const FUNCTION: u32 = 14;
+    const CALLER: u32 = 8; // the return address and its ticket
+    const INDEX: u32 = 10;
+    const TOKEN: u32 = 11;
+    const FUNCTION: u32 = 12;
     let mut out = Bytes::default();
     let b = &mut out;
-    b.0.extend([2, 7, 0x7e, 3, 0x7f]);
+    b.0.extend([2, 5, 0x7e, 3, 0x7f]);
     let load = |b: &mut Bytes, base, field, wide| {
         b.local(base);
         b.memarg(if wide { 0x29 } else { 0x28 }, if wide { 3 } else { 2 }, field as u32);
@@ -439,6 +626,13 @@ pub(super) fn link(resolve: u64) -> Bytes {
     b.memarg(0x3a, 0, f::MISSING);
     b.0.extend([0x0c, 2, 0x0b, 0x0b]);
     b.0.extend([0x0c, 2, 0x0b]); // br ready, end missing
+    b.local(FLAG);
+    b.i32(1);
+    b.op(0x6b);
+    b.i32(TAIL - 1);
+    b.0.extend([0x49, 0x04, 0x40]); // a call
+    b.i32(MISSED);
+    b.0.extend([0x0f, 0x0b]);
     b.local(FRAME);
     b.local(LEFT);
     b.memarg(0x36, 2, f::DST);
@@ -515,10 +709,15 @@ pub(super) fn link(resolve: u64) -> Bytes {
     b.i32(TAIL);
     b.0.extend([0x49, 0x04, 0x40]);
     // Keep the immutable binding and the parent token in Wasm locals.
-    for i in 0..4 {
-        load(b, FRAME, (f::CALLER + 8 * i) as usize, true);
-        b.set(CALLER + i);
-    }
+    load(b, FRAME, f::CALLER as usize, true);
+    b.set(CALLER);
+    // A privilege transition has already changed the ticket.
+    load(b, FRAME, f::CALLER as usize + 8, true);
+    b.local(TICKET);
+    b.local(FLAG);
+    b.i32(1);
+    b.0.extend([0x47, 0x1b]); // select
+    b.set(CALLER + 1);
     b.local(FRAME);
     b.local(TOKEN);
     b.i32(!3);
@@ -548,7 +747,7 @@ pub(super) fn link(resolve: u64) -> Bytes {
     b.local(EXPECTED);
     b.memarg(0x37, 3, f::EXPECTED_PC);
     load(b, FRAME, f::TICKET as usize, true);
-    b.local(CALLER + 3);
+    b.local(CALLER + 1);
     b.0.extend([0x52, 0x72]);
     b.likely(false);
     b.0.extend([0x04, 0x40]);
@@ -576,16 +775,8 @@ pub(super) fn link(resolve: u64) -> Bytes {
     b.local(FRAME);
     b.local(FUNCTION);
     b.memarg(0x36, 2, f::FUNCTION);
-    b.local(FRAME);
-    b.local(CALLER + 2);
-    b.memarg(0x37, 3, f::SCRATCH);
-    b.local(FRAME);
-    b.local(CALLER + 1);
-    b.memarg(0x37, 3, f::LAST_PC);
-    b.local(FRAME);
-    load(b, FRAME, f::DST as usize, false);
-    b.local(FUNCTION);
-    b.0.extend([0x13, 0, 0, 0x0b]); // return_call_indirect: the caller again
+    b.i32(RESUME);
+    b.0.extend([0x0f, 0x0b]); // return, end if
     b.local(FRAME);
     b.local(LEFT);
     load(b, INDEX, offset_of!(R, function), false);

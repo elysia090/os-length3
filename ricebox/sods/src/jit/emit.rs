@@ -606,6 +606,7 @@ pub(super) fn memory_operand(i: Instruction) -> Option<(crate::arch::x86::decode
 }
 impl Bytes {
     pub(super) fn location(&mut self, pc: u64, entry: u64) {
+        if self.1.absolute { return self.i64(pc); }
         self.local(START);
         if pc != entry {
             self.i64(pc.wrapping_sub(entry));
@@ -1070,17 +1071,32 @@ impl Labels {
         }
     }
 
+    /// Reserve the longest path from an operation out of the actual credit.
+    pub(super) fn renew(&self, b: &mut Bytes, j: usize, prefix: Prefix<'_>, depth: u32) {
+        let rank = self.rank[j] as usize;
+        let start = Prefix { done: &[], offset: 0, ..prefix };
+        start.fund(b, prefix.plan.operations[j].pc, self.selectors[j] as usize, self.longest[rank], depth);
+        if let Some(batch) = b.1.batch { batch.reserve(b, true); }
+        Prefix::skip(b, self.starts[rank] as i32);
+    }
+
+    /// The same behind a call, where one prepaid traversal is enough: the
+    /// next backedge settles the rest of the grant.
+    pub(super) fn resume_credit(&self, b: &mut Bytes, j: usize, prefix: Prefix<'_>, depth: u32) {
+        let Some(batch) = b.1.batch else { return self.renew(b, j, prefix, depth) };
+        let rank = self.rank[j] as usize;
+        let start = Prefix { done: &[], offset: 0, ..prefix };
+        start.fund(b, prefix.plan.operations[j].pc, self.selectors[j] as usize, self.longest[rank], depth);
+        b.i32(1);
+        b.set(batch.turns);
+        Prefix::skip(b, self.starts[rank] as i32 - batch.stride as i32);
+    }
+
     pub(super) fn restart(&self, b: &mut Bytes, j: u32, prefix: Prefix<'_>, depth: u32, nested: u32) {
         let j = j as usize;
         let rank = self.rank[j] as usize;
         if self.reserve != 0 {
             let offset = self.starts[rank] as i32;
-            let start = Prefix { done: &[], offset: 0, ..prefix };
-            let renew = |b: &mut Bytes, depth| {
-                start.fund(b, prefix.plan.operations[j].pc, self.selectors[j] as usize, self.longest[rank], depth);
-                if let Some(batch) = b.1.batch { batch.reserve(b, true); }
-                Prefix::skip(b, offset);
-            };
             if let Some(batch) = b.1.batch {
                 let end = (prefix.offset + prefix.done.len()) as i32;
                 Prefix::skip(b, batch.stride as i32 + offset - end);
@@ -1093,11 +1109,11 @@ impl Labels {
                 b.0.extend([0x45, 0x04, 0x40]);
                 if !observe { prefix.mark(b); }
                 Prefix::skip(b, -offset);
-                renew(b, depth + 1);
+                self.renew(b, j, prefix, depth + 1);
                 b.op(0x0b);
             } else {
                 prefix.commit(b);
-                renew(b, depth);
+                self.renew(b, j, prefix, depth);
             }
         }
         // A self-edge returns directly to its body. Other heads share

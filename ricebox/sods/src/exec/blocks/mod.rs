@@ -959,6 +959,7 @@ impl Code {
         if matches!(v.kernel,Some(SpanKernel::FloatTape(_))) && !memory.local_read_scope() {
             return None;
         }
+        let budget = budget.min(crate::jit::frame::MAX_GRANT);
         // Stable addresses still need a live ticket. Revoking a binding
         // or changing its executable context expires the borrowed link.
         let mut frame = CallFrame {

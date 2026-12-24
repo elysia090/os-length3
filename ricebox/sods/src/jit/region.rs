@@ -214,6 +214,14 @@ impl Plan {
     }
 
     /// The in-plan targets of operation i beyond its two arms.
+    /// An address that fits a signed 32-bit immediate costs less as a
+    /// constant than as an offset, which V8 computes for every exit when
+    /// the region starts. Such a body only runs where it was planned.
+    pub(crate) fn absolute(entry: u64) -> bool {
+        let entry = entry as i64;
+        (0..0x7000_0000).contains(&entry) || (-0x8000_0000..-0x1000_0000).contains(&entry)
+    }
+
     pub(crate) fn fanout(&self, i: usize) -> impl Iterator<Item = u32> + '_ {
         self.fanout.iter().filter(move |f| f.0 as usize == i).map(|f| f.1)
     }

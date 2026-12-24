@@ -62,6 +62,18 @@ impl Plan {
     pub(super) fn compile_region(
         &self, direct_loops: bool, allow_cursor: bool, paged: bool, heads: Option<&mut Vec<Head>>,
     ) -> Option<Vec<u8>> {
+        let mut heads = heads;
+        let (bytes, used) = self.compile_pass(direct_loops, allow_cursor, paged, heads.as_deref_mut(), None)?;
+        if !used.suspends { return Some(bytes); }
+        // What a call has to save and load is known only behind the last
+        // operation. Emit once more with that set.
+        let heads = heads.map(|h| { h.clear(); h });
+        Some(self.compile_pass(direct_loops, allow_cursor, paged, heads, Some((used.read, used.written)))?.0)
+    }
+
+    fn compile_pass(
+        &self, direct_loops: bool, allow_cursor: bool, paged: bool, heads: Option<&mut Vec<Head>>, masks: Option<(u32, u32)>,
+    ) -> Option<(Vec<u8>, module::Locals)> {
         let n = self.operations.len();
         if n == 0 {
             return None;
@@ -169,7 +181,9 @@ impl Plan {
             windows.dynamic = 0;
         }
         let mut b = Bytes::from(Vec::with_capacity(256));
-        b.u(5 + u64::from(windows.dynamic != 0) + u64::from(spans) + u64::from(auxiliary) + u64::from(guard.lookup().is_some())
+        let inlines = imports.tail && self.operations.iter().any(|op| matches!(op.taken, Target::Inside(_))
+            && matches!(op.rule.instruction, Instruction::Call(_) | Instruction::Indirect(true, _)));
+        b.u(5 + u64::from(imports.tail) + u64::from(inlines) + u64::from(windows.dynamic != 0) + u64::from(spans) + u64::from(auxiliary) + u64::from(guard.lookup().is_some())
             + u64::from(imports.tail) + u64::from(registers));
         b.u(17);
         b.byte(0x7e);
@@ -205,6 +219,9 @@ impl Plan {
             + u32::from(cyclic_region) + u32::from(registers);
         if spans { b.0.extend([3, 0x7f]); }
         if windows.dynamic != 0 { b.0.extend([windows.dynamic.count_ones() as u8, 0x7e]); }
+        if imports.tail { b.0.extend([1, 0x7e]); }
+        if inlines { b.0.extend([1, 0x7e]); }
+        b.1.extra = extra_locals(&b.0);
         if block.is_some() || latch.is_some() || dag.is_some() {
             // A zero grant has no effect: return before reading even a valid frame.
             b.local(1);
@@ -223,9 +240,16 @@ impl Plan {
         let heads = heads.filter(|_| !cursor && !local && block.is_none() && latch.is_none()
             && dag.is_none() && !matches!(guard, ReadGuard::Invariant(..)));
         let mut header = b;
+        let entry = header.0.len();
         if guard.lookup().is_some() { words::enter(&mut header); }
         let mut b = Bytes::from(Vec::with_capacity(256));
         b.1.projected = projection.is_some();
+        b.1.masks = masks;
+        b.1.absolute = imports.tail && bound && Plan::absolute(self.entry)
+            && self.operations.iter().all(|op| (op.pc.wrapping_sub(self.entry) as i64).unsigned_abs() < 1 << 27);
+        b.1.extra = header.1.extra;
+        b.1.again = imports.tail.then_some(LAST + header.1.extra.0 - u32::from(inlines));
+        b.1.inlined = inlines.then_some(LAST + header.1.extra.0);
         if imports.tail {
             b.1.cyclic = cyclic;
             b.1.windows = windows;
@@ -284,6 +308,7 @@ impl Plan {
         } else {
             let bound_labels = heads.is_some();
             let labels = Labels::new(self, cursor, heads, b.1.projected);
+            if labels.reserve == 0 { b.1.masks = None; }
             let mut demand = vec![ARITHMETIC; n];
             // A forward successor is paid, so only the bits it observes
             // can be live here. Every other edge may expose all flags.
@@ -396,7 +421,7 @@ impl Plan {
                     let checked = effect.is_some_and(Effect::checked) || matches!(instruction,
                         Instruction::Push(_, Operand::Memory(_)) | Instruction::Pop(_, Operand::Memory(_)));
                     let call = bound_labels.then(|| labels.caller(o, self)).flatten();
-                    if call.is_some() {
+                    if call.is_some_and(|c| !c.near()) {
                         // A privilege transition changes the ticket during the effect.
                         b.local(0);
                         b.memarg(0x29, 3, crate::exec::blocks::frame_offset::TICKET);
@@ -516,6 +541,10 @@ impl Plan {
                         }
                     }
                     if let Some(d) = &deferred { d.record(&mut b, i); }
+                    if let Some(inlined) = b.1.inlined && matches!(instruction, Instruction::Return(_)) {
+                        b.i64(0);
+                        b.set(inlined);
+                    }
                     if checked {
                         b.local(INDEX);
                         b.i32(1);
@@ -564,6 +593,7 @@ impl Plan {
                             }
                             if labels.reserve != 0 { prefix(k + 1).commit(&mut b); }
                             b.control_transfer(instruction, call, self.entry);
+                            if let Some(site) = call { labels.resume(&mut b, site, pos, prefix(k + 1), depth, guard.lookup().is_some()); }
                             b.op(0x0c);
                             b.u(u64::from(depth) + 2);
                         } else {
@@ -578,6 +608,7 @@ impl Plan {
                 let end = prefix(block.len());
                 if labels.reserve == 0 { end.commit(&mut b); }
                 let o = &self.operations[*block.last().unwrap()];
+                if bound_labels { labels.inline(&mut b, o, self); }
                 if let Instruction::Branch(cc, _) = o.rule.instruction {
                     if let Some(flags) = pending { flags.emit(&mut b, cc, delayed); }
                     else { predicate(&mut b, cc); }
@@ -639,8 +670,9 @@ impl Plan {
             }
             if let Some(d) = deferred { d.finish(&mut b); }
         }
-        frame::emit(&mut header, &mut b);
-        Some(Self::module_bytes(header, b, imports, guard, cursor))
+        frame::emit(&mut header, &mut b, entry);
+        let used = b.1;
+        Some((Self::module_bytes(header, b, imports, guard, cursor), used))
     }
 
     pub(super) fn module_bytes(header: Bytes, b: Bytes, imports: Imports, guard: ReadGuard, cursor: bool) -> Vec<u8> {
@@ -793,4 +825,18 @@ fn stack_run(plan: &Plan, ops: &[usize]) -> Option<usize> {
     let first = kind(*ops.first()?)?;
     let count = ops.iter().take_while(|&&i| kind(i) == Some(first)).count().min(crate::mem::PAGE / 8);
     (count >= 2).then_some(count)
+}
+
+/// How many locals follow LAST in a declaration, and which are i64.
+fn extra_locals(bytes: &[u8]) -> (u32, u64) {
+    // Every count is below 128: one byte each.
+    let (mut at, mut wide) = (0, 0);
+    for group in bytes[1..].chunks_exact(2) {
+        for _ in 0..group[0] {
+            if group[1] == 0x7e { wide |= 1u64 << at; }
+            at += 1;
+        }
+    }
+    let first = LAST + 1 - 2; // two parameters precede the declaration
+    (at - first, wide >> first)
 }

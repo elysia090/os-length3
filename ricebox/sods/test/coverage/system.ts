@@ -114,6 +114,16 @@ const cases: Case[] = [
     body: 'lea 1f(%rip),%r9\n jmp pj\n 1:', after: 'pj: add $1,%rax\n jmp *%r9'},
   {area: 'boundaries', name: 'call to a compiled kernel function', setup: early('call g1'),
     body: 'call g1', after: kernelFunction(1)},
+  // A suspended caller waits on the native stack for one return address.
+  // These callees leave another way, or come back somewhere else.
+  {area: 'returns', name: 'inlined callee ends in a compiled block', setup: early('call pt'),
+    body: 'call ph\n add %rax,%rbx', after: 'pt: add $1,%rax\n ret\n ph: add $3,%rbx\n test $1,%r12b\n jne pt\n jmp pt'},
+  {area: 'returns', name: 'callee that drops its return address', setup: early('call pf'),
+    body: 'lea 1f(%rip),%r9\n call drop\n add $7,%rbx\n 1: call pf', after: 'pf: add $1,%rax\n ret\n drop: add $8,%rsp\n jmp *%r9'},
+  {area: 'returns', name: 'callee that returns past its call', setup: early('call past\n add $7,%rbx'),
+    body: 'call past\n add $7,%rbx\n add $1,%rcx', after: 'past: testb $1,%r12b\n je 1f\n addq $4,(%rsp)\n 1: ret'},
+  {area: 'returns', name: 'recursion of 40 levels', shift: 3, setup: 'mov $300,%r13\n 3: mov $40,%ecx\n call deep\n dec %r13\n jnz 3b',
+    body: 'mov $40,%ecx\n call deep', after: 'deep: push %rbx\n add %rcx,%rax\n dec %ecx\n jz 1f\n call deep\n 1: pop %rbx\n add $1,%rbx\n ret'},
   // The data page has never been written, so it has no backing yet.
   {area: 'paging', name: 'load from a page never written', body: 'mov 8(%rdi),%rbx\n add %rbx,%rax'},
   {area: 'paging', name: 'load from a written page', setup: 'movq $3,8(%rdi)', body: 'mov 8(%rdi),%rbx\n add %rbx,%rax'},
@@ -190,6 +200,39 @@ async function run(c: Case, n: number, {compare = false, scalar = false} = {}) {
   } finally { cpu.discard(); }
 }
 
+// The footprint cases keep compiling for their first thousand laps, so a
+// difference between two sizes mostly measures that. Run one machine
+// until nothing compiles, then time whole grants: the best one has the
+// least interference. The falls are counted over the same grants.
+async function steady(c: Case) {
+  const cpu = await startMachine(module, {image: longMode(loop(c, 2 ** 31 - 1)), ramBytes});
+  const grant = async () => {
+    for (let ms = 0; ;) {
+      const t = performance.now(), stop = cpu.run(1 << 20);
+      ms += performance.now() - t;
+      if (stop.code !== STOP.compile) { assert.equal(stop.code, STOP.budget); return ms; }
+      await cpu.compilePending();
+    }
+  };
+  // V8 needs idle turns to install its optimized code.
+  const grants = async (n: number) => {
+    let best = Infinity;
+    for (let i = 0; i < n; i++) {
+      const before = cpu.work().retired, ms = await grant();
+      best = Math.min(best, ms * 1e6 / Number(cpu.work().retired - before));
+      if (i % 8 === 0) await new Promise(done => setTimeout(done, 1));
+    }
+    return best;
+  };
+  await grants(700);
+  for (const k of Object.keys(calls) as (keyof typeof calls)[]) calls[k] = 0;
+  const start = cpu.work(), best = await grants(300), end = cpu.work();
+  const retired = Number(end.retired - start.retired);
+  const result = {ns: best, retired, falls: {...calls, scalar: retired - Number(end.compiledRetired - start.compiledRetired)}};
+  cpu.discard();
+  return result;
+}
+
 const filter = process.argv[2] ?? '';
 // Wide sizes and the best of five keep tier-up and compile time out of
 // the marginal cost; transitions are counted at the narrower pair.
@@ -217,6 +260,18 @@ for (const c of cases) {
     }
     return ms;
   };
+  if (c.area === 'footprint') {
+    // A lap is 256 calls of 17 instructions and one CALL each, and its loop.
+    const lap = 256 * 18 + 4, {ns} = await steady(c);
+    counting = true;
+    const {falls, retired} = await steady(c);
+    counting = false;
+    code = await run(c, laps);
+    console.log(`${label.padEnd(42)} ${exact ? 'exact   ' : 'MISMATCH'} ${(ns * lap).toFixed(1).padStart(8)} ns/lap ` +
+      `${(code.bytes / code.emitted).toFixed(0).padStart(5)} B/ins  ${(ns * lap / 256).toFixed(1)} ns/call, falls: ` +
+      Object.entries(falls).map(([k, v]) => `${k} ${(v * lap / retired).toFixed(2)}`).join(', '));
+    continue;
+  }
   const k = c.shift ?? 0;
   const ns = ((await best(large >> k)) - (await best(small >> k))) * 1e6 / ((large - small) >> k);
   // Generated Wasm bytes per emitted guest instruction, a deterministic

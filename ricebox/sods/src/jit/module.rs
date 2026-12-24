@@ -34,6 +34,19 @@ pub(super) struct Locals {
     pub(super) cyclic: bool,
     pub(super) windows: words::Windows,
     pub(super) projected: bool,
+    /// The region suspends itself at some call and may resume there.
+    pub(super) suspends: bool,
+    /// Registers the finished region reads and writes, once known: a call
+    /// can then suspend and resume the region where it stands.
+    pub(super) masks: Option<(u32, u32)>,
+    /// Every address of the region is a constant, not an offset from START.
+    pub(super) absolute: bool,
+    /// The local that holds the packed entry a suspended region resumes at.
+    pub(super) again: Option<u32>,
+    /// The local that holds where the innermost inlined call returns to.
+    pub(super) inlined: Option<u32>,
+    /// The declared locals behind LAST: how many, and which are i64.
+    pub(super) extra: (u32, u64),
     pub(super) batch: Option<Batch>,
 }
 impl From<Vec<u8>> for Bytes {
