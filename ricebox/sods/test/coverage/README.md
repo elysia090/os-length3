@@ -69,6 +69,13 @@ first, and nothing commits unless that read and the pushed word both
 hit; a miss takes the owner as before. Through memory they used to take
 an effect each, 70 ns, and a jump through a register 19 ns.
 
+The dynamic loader compares symbol names with SSE2. Its byte shifts
+(`pslldq`, `psrldq`) had no generated form, so every region holding one
+stepped each instruction on the host, about 2,200 instructions per
+exec. Packed shifts now compile as Wasm shuffles and lane shifts with
+the x86 out-of-range result, and 16-byte moves go through one page grant.
+Host-stepped instructions per exec fell from 2,944 to 891.
+
 What still falls off, and the nearest proved rule:
 
 - A jump table's targets do not become compiled starts. A node keeps

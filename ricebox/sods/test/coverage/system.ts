@@ -81,6 +81,13 @@ const cases: Case[] = [
     'mov $8,%ecx\n rep movsq\n mov %r9,%rdi'},
   {area: 'strings', name: 'clear one page', body: 'mov %rdi,%r9\n mov $0x71000,%edi\n mov $512,%ecx\n' +
     'xor %eax,%eax\n rep stosq\n mov %r9,%rdi'},
+  // The loader compares symbol names with SSE2: aligned 16-byte loads,
+  // byte compares, a byte shift to realign, and a mask of the result.
+  {area: 'strings', name: 'SSE2 compare of 16 bytes', body:
+    'movdqa (%rdi),%xmm2\n movdqa 16(%rdi),%xmm1\n pxor %xmm0,%xmm0\n movdqa %xmm2,%xmm4\n' +
+    ' psrldq $11,%xmm3\n pslldq $5,%xmm2\n por %xmm3,%xmm2\n pcmpeqb %xmm1,%xmm0\n' +
+    ' pcmpeqb %xmm2,%xmm1\n psubb %xmm0,%xmm1\n pmovmskb %xmm1,%edx\n sub $0xffff,%edx\n' +
+    ' movdqa %xmm4,%xmm3\n add %rdx,%rbx'},
   {area: 'paging', name: 'page-table entry write', body: 'mov %r12,%rax\n and $1,%eax\n shl $21,%rax\n' +
     'or $0x400087,%rax\n mov %rax,0x3020'},
   {area: 'paging', name: 'invlpg', body: 'invlpg (%rdi)'},

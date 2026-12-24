@@ -429,6 +429,55 @@ test('indirect calls and jumps through memory and registers follow every target'
   assert.equal(result.context.gpr[3], 8000n * 6n + 8000n * 3n);
 });
 
+test('packed shifts and vector moves through pages match the owner', async () => {
+  // Byte and lane shifts cover counts inside, at and beyond the lane,
+  // and the vector moves cover aligned, unaligned and page-crossing words.
+  const out = [0x70100, 0x70108, 0x70110, 0x70118, 0x70120, 0x70128, 0x70130, 0x70138,
+    0x70140, 0x70148, 0x70ff8, 0x71000];
+  const result = await runWords(`
+    mov $0x70000,%edi
+    movabs $0x0123456789abcdef,%rax
+    mov %rax,(%rdi)
+    movabs $0xfedcba9876543210,%rax
+    mov %rax,8(%rdi)
+    mov %rax,16(%rdi)
+  again:
+    movdqa (%rdi),%xmm0
+    movdqu 3(%rdi),%xmm1
+    movdqa %xmm0,%xmm2
+    pslldq $5,%xmm2
+    movdqa %xmm1,%xmm3
+    psrldq $11,%xmm3
+    por %xmm3,%xmm2
+    movdqa %xmm2,0x100(%rdi)
+    movdqa %xmm0,%xmm4
+    psrldq $16,%xmm4
+    pxor %xmm4,%xmm2
+    movdqu %xmm2,0x111(%rdi)
+    movdqa %xmm1,%xmm5
+    psrlw $3,%xmm5
+    psllq $17,%xmm5
+    psrad $31,%xmm5
+    movdqa %xmm5,0x120(%rdi)
+    movdqa %xmm0,%xmm6
+    psllq $64,%xmm6
+    psrld $40,%xmm1
+    por %xmm6,%xmm1
+    movdqa %xmm1,0x130(%rdi)
+    movdqu %xmm0,0xffc(%rdi)
+    movdqu 0xffc(%rdi),%xmm7
+    pmovmskb %xmm7,%eax
+    add %rax,%rbx
+    pmovmskb %xmm5,%eax
+    add %rax,%rbx
+    movq %xmm2,%rax
+    add %rax,(%rdi)
+    dec %ecx
+    jnz again
+  `, out, 7, 101);
+  assert.notEqual(result.context.gpr[3], 0n);
+});
+
 test('a funded diamond charges only the selected arm before a clock read', async () => {
   // Adding the skipped arm to a full u32 grant can wrap the biased local.
   const result = await runWords(`

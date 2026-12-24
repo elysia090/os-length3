@@ -479,7 +479,7 @@ impl Plan {
                             Instruction::VectorLow(..) | Instruction::VectorScalar(..) => xmm_loop::scalar(&mut b, instruction),
                             Instruction::VectorBinary(op @ (crate::arch::x86::decode::VectorOp::UnpackLow(_) | crate::arch::x86::decode::VectorOp::UnpackHigh(_)), dst, Operand::Register(src)) =>
                                 xmm_loop::unpack(&mut b, op, dst, src.index),
-                            Instruction::VectorBinary(..) => xmm_loop::binary(instruction)?.emit(&mut b),
+                            Instruction::VectorBinary(..) | Instruction::VectorShift(..) => xmm_loop::binary(instruction)?.emit(&mut b),
                             Instruction::ExtendHigh(w) => {
                                 b.local(REGS);
                                 b.sign_extend(w);

@@ -1,11 +1,12 @@
 //! SIMD instructions for observed regions and closed register tapes.
 use super::*;
-use crate::{jit::region::Operation, arch::x86::decode::VectorOp};
+use crate::{jit::region::Operation, arch::x86::decode::{Shift, VectorOp}};
 
 pub(crate) enum OperationKind {
     Packed { dst: u8, src: u8, opcode: u8, swap: bool },
     ShuffleDwords { dst: u8, src: u8, control: u8 },
     FromI32 { dst: u8, src: u8 },
+    Shift { reg: u8, kind: Shift, width: u8, count: u8 },
 }
 
 pub(crate) fn decode(insn: Instruction) -> Option<OperationKind> {
@@ -40,6 +41,9 @@ pub(crate) fn decode(insn: Instruction) -> Option<OperationKind> {
 /// Open regions can use the same SIMD emitter without requiring a
 /// closed tape. Extra lane operations never enter the tape evaluator.
 pub(super) fn binary(insn: Instruction) -> Option<OperationKind> {
+    if let Instruction::VectorShift(kind, width @ (2 | 4 | 8 | 16), reg @ 0..=15, count) = insn {
+        return Some(OperationKind::Shift { reg, kind, width, count });
+    }
     let Instruction::VectorBinary(op, dst, Operand::Register(src)) = insn else { return None };
     if dst >= 16 || src.index >= 16 || src.high { return None; }
     let opcode = match op {
@@ -148,7 +152,7 @@ pub(crate) fn closed(ops: &[Operation]) -> bool {
         })
 }
 
-fn offset(reg: u8) -> u64 {
+pub(super) fn offset(reg: u8) -> u64 {
     core::mem::offset_of!(crate::arch::x86::Cpu, vectors) as u64 + 16 * u64::from(reg)
 }
 
@@ -162,6 +166,11 @@ fn load_vector(b: &mut Bytes, reg: u8) {
     simd(b, 0); // v128.load
     b.u(0);
     b.u(offset(reg));
+}
+
+fn zero_vector(b: &mut Bytes) {
+    simd(b, 12); // v128.const
+    b.0.extend([0; 16]);
 }
 
 fn store_vector(b: &mut Bytes, reg: u8) {
@@ -203,6 +212,33 @@ impl OperationKind {
                 load_vector(b, src);
                 shuffle(b, control);
                 store_vector(b, dst);
+            }
+            Self::Shift { reg, kind, width, count } => {
+                let bits = 8 * u32::from(width);
+                let count = u32::from(count);
+                if width == 16 {
+                    // PSLLDQ and PSRLDQ move whole bytes; lanes past the end
+                    // come from a zero vector, as in an x86 count above 15.
+                    let by = count.min(16) as u8;
+                    load_vector(b, reg);
+                    zero_vector(b);
+                    simd(b, 13); // i8x16.shuffle
+                    for i in 0..16u8 {
+                        b.byte(match kind {
+                            Shift::Left => if i < by { 16 } else { i - by },
+                            _ => if i + by < 16 { i + by } else { 16 },
+                        });
+                    }
+                } else if kind != Shift::Arithmetic && count >= bits {
+                    // Wasm takes the count modulo the lane width; x86 clears.
+                    zero_vector(b);
+                } else {
+                    load_vector(b, reg);
+                    b.i32(count.min(bits - 1) as i32);
+                    let base = match width { 2 => 0x8b, 4 => 0xab, _ => 0xcb };
+                    simd(b, base + match kind { Shift::Left => 0, Shift::Arithmetic => 1, _ => 2 });
+                }
+                store_vector(b, reg);
             }
             Self::FromI32 { dst, src } => {
                 // Every signed i32 is exact in f64. A narrow store preserves

@@ -303,6 +303,7 @@ pub(super) fn pushes_return_address(i: Instruction) -> bool {
 pub(super) fn single_word(i: Instruction) -> bool {
     pushes_return_address(i) || matches!(i, Instruction::Return(_) | Instruction::Indirect(..))
         || word_store(i).is_some() || super::words::exchanges(i)
+        || matches!(i, Instruction::VectorLoad(_, Operand::Memory(_), _) | Instruction::VectorStore(Operand::Memory(_), _, _))
 }
 
 impl Effect {
@@ -329,7 +330,12 @@ impl Effect {
                     }
                     b.store_hit(f, window, w, src, instruction);
                 }
-                Effect::Register(..) | Effect::Control | Effect::Repeat | Effect::Vector(_) => unreachable!(),
+                Effect::Vector(a) => {
+                    b.address(a, o, plan.entry);
+                    b.set(LOADED);
+                    b.vector_hit(f, instruction);
+                }
+                Effect::Register(..) | Effect::Control | Effect::Repeat => unreachable!(),
             }
         }
         if lookup.is_some() && self.checked() { b.forget_words(); }
@@ -546,7 +552,7 @@ pub(crate) fn observed_only(i: Instruction) -> bool {
     matches!(i, Exchange(_, Operand::Register(_), _) | Shift(_, _, Operand::Memory(_), _)
         | DoubleShift(_, _, _, _, Operand::Register(_))
         | String { .. } | Syscall | System(_) | Leave(_) | VectorScalar(..) | VectorLow(..) | VectorShuffle(..) | ExtendHigh(..) | ByteSwap(..) | VectorLoad(..) | VectorStore(..)
-        | VectorHalf(..) | VectorBinary(..) | VectorMask(..))
+        | VectorHalf(..) | VectorBinary(..) | VectorShift(..) | VectorMask(..))
 }
 
 /// Portable records keep their previous terminal-return contract.

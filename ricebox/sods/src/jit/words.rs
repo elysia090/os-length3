@@ -569,6 +569,49 @@ impl Bytes {
         }
     }
 
+    /// A whole vector moves through one page grant. An aligned form also
+    /// needs an aligned address; the owner raises #GP for the others.
+    pub(super) fn vector_hit(&mut self, lookup: u64, ins: Instruction) {
+        let (reg, aligned, store) = match ins {
+            Instruction::VectorLoad(r, Operand::Memory(_), aligned) => (r, aligned, false),
+            Instruction::VectorStore(Operand::Memory(_), r, aligned) => (r, aligned, true),
+            _ => unreachable!(),
+        };
+        let at = super::xmm_loop::offset(reg);
+        self.pointer(lookup, 16, if store { WRITE } else { READ }, None);
+        self.op(0x22);
+        self.u(PTR.into());
+        if aligned {
+            self.0.extend([0x45, 0x45]);
+            self.local(LOADED);
+            self.op(0xa7);
+            self.i32(15);
+            self.0.extend([0x71, 0x45, 0x71]);
+        }
+        self.0.extend([0x04, 0x7f]);
+        if store {
+            self.local(PTR);
+            self.local(CPU);
+            super::xmm_loop::simd(self, 0); // v128.load
+            self.u(0);
+            self.u(at);
+            super::xmm_loop::simd(self, 11); // v128.store
+            self.u(0);
+            self.u(0);
+        } else {
+            self.local(CPU);
+            self.local(PTR);
+            super::xmm_loop::simd(self, 0);
+            self.u(0);
+            self.u(0);
+            super::xmm_loop::simd(self, 11);
+            self.u(0);
+            self.u(at);
+        }
+        self.i32(1); // committed, no watch
+        self.op(0x05);
+    }
+
     pub(super) fn store_hit(&mut self, lookup: u64, window: Option<(Window, u32)>, w: Width, src: Operand, ins: Instruction) {
         let update = updates(ins);
         let offset = if let Some((win, disp)) = window {
