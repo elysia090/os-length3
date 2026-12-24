@@ -49,80 +49,126 @@ impl History {
 // Only sampled edges pay for profiling. A collision forgets evidence;
 // it cannot authorize a transfer. Size is independent of address span.
 #[derive(Default)]
-struct Profile {
-    counts: Vec<(Edge, u16)>,
-    best: Option<(u64, u16)>,
-}
+struct Profile(Vec<Heat>);
+
+/// How often one edge left the plan of `entry`, and how much of that an
+/// earlier tree has already used.
+#[derive(Default, Clone, Copy)]
+struct Heat { edge: Edge, entry: u64, count: u32, spent: u32 }
 
 impl Profile {
-    const HOT: u16 = 32;
+    const HOT: u32 = 32;
+    const SLOTS: usize = 4096;
     fn slot((from, to): Edge) -> usize {
-        (from ^ to.rotate_left(7) ^ (to >> 12)) as usize & 1023
+        (from ^ to.rotate_left(7) ^ (to >> 12)) as usize & (Self::SLOTS - 1)
     }
 
     fn observe(&mut self, entry: u64, from: u64, to: u64) {
-        if self.counts.is_empty() { self.counts.resize(1024, Default::default()); }
+        if self.0.is_empty() { self.0.resize(Self::SLOTS, Heat::default()); }
         let edge = (from, to);
-        let (key, count) = &mut self.counts[Self::slot(edge)];
-        if *key != edge { *key = edge; *count = 0; }
-        *count = count.saturating_add(1);
-        // Failed attempts require exponentially more new evidence.
-        if *count >= Self::HOT && count.is_power_of_two() && self.best.is_none_or(|(_, n)| *count > n) {
-            self.best = Some((entry, *count));
-        }
+        let heat = &mut self.0[Self::slot(edge)];
+        if heat.edge != edge { *heat = Heat { edge, ..Heat::default() }; }
+        heat.entry = entry;
+        heat.count = heat.count.saturating_add(1);
     }
 
-    fn hot(&self, edge: Edge) -> bool {
-        self.counts.get(Self::slot(edge)).is_some_and(|&(e, count)| e == edge && count >= Self::HOT / 2)
+    fn count(&self, edge: Edge) -> u32 {
+        self.0.get(Self::slot(edge)).filter(|h| h.edge == edge).map_or(0, |h| h.count)
+    }
+
+    /// The hottest edge no tree has used yet. A used edge returns only
+    /// with twice the evidence, whether or not the attempt succeeded.
+    fn take(&mut self) -> Option<(u64, u32)> {
+        let heat = self.0.iter_mut().filter(|h| h.count >= Self::HOT.max(2 * h.spent)).max_by_key(|h| h.count)?;
+        heat.spent = heat.count;
+        Some((heat.entry, heat.count))
+    }
+
+    fn spend(&mut self, edges: &[Edge]) {
+        for &edge in edges {
+            let heat = &mut self.0[Self::slot(edge)];
+            if heat.edge == edge { heat.spent = heat.count; }
+        }
     }
 }
 
-/// Walk the selected graph once. A location is an ordinal in a source
-/// plan, so a shared suffix, a loop and two occurrences of the same RIP
-/// retain the same meaning as before fusion. Page boundaries only enter
-/// the executable receipts collected by the ordinary binder.
-fn fuse<'a>(root: &'a Plan, profile: &Profile,
+/// One operation of a source plan, under the calls that lead to it.
+type Place<'a> = (&'a Plan, usize, usize);
+/// The most calls a tree follows into each other.
+const DEEP: usize = 4;
+
+/// Walk the selected graph once, along edges seen at least `least` times.
+/// A location is an ordinal in a source plan under the calls that lead to
+/// it, so a shared suffix, a loop and two occurrences of the same RIP
+/// retain the same meaning as before fusion. A return continues behind its
+/// own call. That is a guess like any other: the generated code compares
+/// the actual address, which is all `Execution.tree_eq` needs. Page
+/// boundaries only enter the receipts collected by the ordinary binder.
+fn fuse<'a>(root: &'a Plan, profile: &Profile, least: u32, used: &mut Vec<Edge>,
     target: impl Fn(u64) -> Option<(&'a Plan, usize)>) -> Option<Plan> {
     use Target::{Inside, Outside};
-    let mut queue = vec![(root, 0usize)];
-    let mut seen = std::collections::HashMap::from([((root.entry, 0usize), 0u32)]);
+    let mut queue: Vec<Place<'a>> = vec![(root, 0, 0)];
+    let mut seen = std::collections::HashMap::from([((root.entry, 0usize, 0usize), 0u32)]);
+    // Calls on the way to a place: where the return goes, and the depth.
+    let mut calls: Vec<(Option<Place<'a>>, usize)> = vec![(None, 0)];
+    let mut known = std::collections::HashMap::new();
     let mut out = Plan { entry: root.entry, operations: vec![], dependencies: vec![], handoffs: 0, fanout: Vec::new() };
-    let mut crossed = false;
+    let find = |pc| target(pc).filter(|(p, i)| p.operations.get(*i).is_some_and(|op| op.pc == pc));
+    used.clear();
     while out.operations.len() < queue.len() {
-        let (source, ordinal) = queue[out.operations.len()];
+        let at = out.operations.len();
+        let (source, ordinal, call) = queue[at];
         let mut op = *source.operations.get(ordinal)?;
-        for (taken, edge) in [(true, &mut op.taken), (false, &mut op.fallthrough)] {
-            let next = match *edge {
-                Inside(i) => Some((source, i as usize)),
-                Outside(exit) => {
-                    // Only a real control successor can replace a side exit.
-                    // Keep return predictions and call continuations intact.
-                    let direct = match op.rule.instruction {
-                        Instruction::Branch(..) => true,
-                        Instruction::Jump(_) | Instruction::Call(_) => taken,
-                        _ => taken && op.rule.flags & crate::arch::x86::decode::RULE_SEQ != 0,
-                    };
-                    let dst = (direct && profile.hot((op.pc, exit.pc)))
-                        .then(|| target(exit.pc)).flatten()
-                        .filter(|(p, i)| p.operations.get(*i).is_some_and(|op| op.pc == exit.pc));
-                    crossed |= dst.is_some_and(|(p, _)| p.entry != source.entry);
-                    if dst.is_none() && exit.kind == ExitKind::Handoff { out.handoffs += 1; }
-                    dst
-                }
+        let next = op.pc.wrapping_add(u64::from(op.rule.length));
+        let calling = matches!(op.rule.instruction, Instruction::Call(_) | Instruction::Indirect(true, _));
+        let inner = if calling && calls[call].1 < DEEP {
+            let behind = match op.fallthrough {
+                Inside(i) if source.operations[i as usize].pc == next => Some((source, i as usize)),
+                _ => find(next),
             };
-            if let Some((plan, i)) = next {
-                let label = seen.entry((plan.entry, i)).or_insert_with(|| {
-                    queue.push((plan, i));
-                    (queue.len() - 1) as u32
-                });
-                if queue.len() > OBSERVED_LIMIT / 2 { return None; }
-                *edge = Inside(*label);
+            behind.map(|(p, i)| *known.entry((source.entry, ordinal, call)).or_insert_with(|| {
+                calls.push((Some((p, i, call)), calls[call].1 + 1));
+                calls.len() - 1
+            })).unwrap_or(0)
+        } else { 0 };
+        let returns = matches!(op.rule.instruction, Instruction::Return(_)).then(|| calls[call].0).flatten();
+        let mut label = |place: Place<'a>| {
+            *seen.entry((place.0.entry, place.1, place.2)).or_insert_with(|| {
+                queue.push(place);
+                (queue.len() - 1) as u32
+            })
+        };
+        if let Some(place) = returns {
+            op.taken = Inside(label(place));
+            op.fallthrough = Outside(Exit { pc: next, kind: ExitKind::Cold });
+        } else {
+            for (taken, edge) in [(true, &mut op.taken), (false, &mut op.fallthrough)] {
+                let below = if calling && taken { inner } else { call };
+                let place = match *edge {
+                    Inside(i) => Some((source, i as usize, below)),
+                    Outside(exit) => {
+                        // Only a real control successor can replace a side exit.
+                        let direct = match op.rule.instruction {
+                            Instruction::Branch(..) => true,
+                            Instruction::Jump(_) | Instruction::Call(_) => taken,
+                            _ => taken && op.rule.flags & crate::arch::x86::decode::RULE_SEQ != 0,
+                        };
+                        let place = (direct && profile.count((op.pc, exit.pc)) >= least)
+                            .then(|| find(exit.pc)).flatten().map(|(p, i)| (p, i, below));
+                        if place.is_some() { used.push((op.pc, exit.pc)); }
+                        else if exit.kind == ExitKind::Handoff { out.handoffs += 1; }
+                        place
+                    }
+                };
+                if let Some(place) = place { *edge = Inside(label(place)); }
             }
+            for j in source.fanout(ordinal) { let j = label((source, j as usize, call)); out.fanout.push((at as u32, j)); }
         }
+        if queue.len() > OBSERVED_LIMIT { return None; }
         out.operations.push(op);
         out.dependencies.push(*source.dependencies.get(ordinal)?);
     }
-    crossed.then_some(out)
+    (!used.is_empty()).then_some(out)
 }
 
 // Compare actual destinations. Different arms can leave through different
@@ -153,31 +199,36 @@ impl Code {
             self.returns.edges.get_mut().clear();
             return None;
         }
-        let candidate = self.returns.profile.get_mut().best.take();
-        if memory.has_word_pages() && let Some((entry, _)) = candidate
-            && let Some(tree) = self.tree(entry, parked)
-        {
-            self.returns.edges.get_mut().clear();
-            return Some(tree);
+        while memory.has_word_pages() && let Some((entry, count)) = self.returns.profile.get_mut().take() {
+            if let Some(tree) = self.tree(entry, count, parked) {
+                self.returns.edges.get_mut().clear();
+                return Some(tree);
+            }
         }
         self.review_returns(graph, index, memory, parked)
     }
 
     #[cold]
-    fn tree(&self, entry: u64, parked: &[Box<crate::exec::Window>]) -> Option<Plan> {
+    fn tree(&self, entry: u64, count: u32, parked: &[Box<crate::exec::Window>]) -> Option<Plan> {
         let root = &self.entries[self.root(entry)? as usize];
-        if root.trace.as_ref().is_some_and(|t| !t.retired.get()) { return None; }
         let v = root.version.as_ref()?;
         if v.kernel.is_some() { return None; }
-        let profile = self.returns.profile.borrow();
-        fuse(&v.plan, &profile, |pc| {
+        let mut profile = self.returns.profile.borrow_mut();
+        let mut used = Vec::new();
+        let find = |pc| {
             let code = self.owner(pc, parked)?;
             let (id, start) = code.target(pc)?;
             let v = code.entries[id as usize].version.as_ref()?;
             if v.kernel.is_some() { return None; }
             let at = if start == 0 { 0 } else { usize::from(v.heads.get(start as u16 as usize)?.ordinal) };
             Some((&v.plan, at))
-        })
+        };
+        // The hottest edges that fit in one body together.
+        let plan = (Profile::HOT.ilog2() - 1..=count.ilog2())
+            .find_map(|n| fuse(&v.plan, &profile, 1 << n, &mut used, find))?;
+        profile.spend(&used);
+        let old = root.trace.as_ref().filter(|t| !t.retired.get());
+        old.is_none_or(|t| t.span.plan.operations.len() < plan.operations.len()).then_some(plan)
     }
 
     #[cold]
@@ -336,6 +387,51 @@ mod tests {
         assert_eq!(period(&edges), Some(lap.len()));
         edges[1].1 = 5;
         assert_eq!(period(&edges), None);
+    }
+
+    #[test]
+    fn a_tree_returns_behind_the_call_it_followed_and_keeps_the_hottest_edges() {
+        let mut index = SpanIndex::new(64);
+        let cold = |pc| Outside(Exit { pc, kind: ExitKind::Cold });
+        let mut plan = |ops: Vec<(u64, Instruction, Target, Target)>| {
+            let operations: Vec<_> = ops.into_iter().map(|(pc, ins, taken, fallthrough)|
+                Operation { pc, rule: Rule::new(ins, 1), taken, fallthrough }).collect();
+            let dependencies = operations.iter().map(|op| {
+                index.insert(op.pc, 0, &[ByteSource { frame: 0, offset: op.pc as u16, mapping: 0 }]).unwrap()
+            }).collect();
+            Plan { entry: operations[0].pc, operations, dependencies, handoffs: 0, fanout: Vec::new() }
+        };
+        // Two calls of one callee, then a branch to a rare place.
+        let root = plan(vec![
+            (1, Instruction::Call(18), cold(20), Inside(1)),
+            (2, Instruction::Call(17), cold(20), Inside(2)),
+            (3, Instruction::Branch(4, 26), cold(30), cold(4)),
+        ]);
+        let callee = plan(vec![(20, Instruction::Nop, Inside(1), cold(21)), (21, Instruction::Return(0), cold(2), cold(3))]);
+        let rare = plan(vec![(30, Instruction::Nop, cold(31), cold(31))]);
+        let mut profile = Profile::default();
+        for (edge, count) in [((1, 20), 64), ((2, 20), 64), ((3, 30), 16)] {
+            for _ in 0..count { profile.observe(1, edge.0, edge.1); }
+        }
+        let find = |pc| [&root, &callee, &rare].into_iter().find(|p| p.entry == pc).map(|p| (p, 0));
+        let mut used = Vec::new();
+        let tree = fuse(&root, &profile, 32, &mut used, find).unwrap();
+        let at = |edge| if let Inside(i) = edge { i as usize } else { panic!() };
+        let ops = &tree.operations;
+        // Each copy of the callee returns to its own caller.
+        for call in 0..2u64 {
+            let i = ops.iter().position(|op| op.pc == 1 + call).unwrap();
+            let ret = at(ops[at(ops[i].taken)].taken);
+            assert_eq!((ops[ret].pc, ops[at(ops[ret].taken)].pc), (21, 2 + call));
+        }
+        assert_eq!((ops.len(), &used[..]), (7, &[(1, 20), (2, 20)][..]));
+        assert_eq!(fuse(&root, &profile, 16, &mut used, find).unwrap().operations.len(), 8);
+        // A spent edge needs twice the evidence.
+        profile.spend(&used);
+        assert_eq!(profile.take(), None);
+        for _ in 0..64 { profile.observe(1, 2, 20); }
+        assert_eq!(profile.take(), Some((1, 128)));
+        assert_eq!(profile.take(), None);
     }
 
     #[test]

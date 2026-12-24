@@ -74,6 +74,7 @@ Each file explains itself in its first doc comment.
 | A region exit asks the host for its successor | [`jit/frame.rs`](src/jit/frame.rs): a link function in Wasm looks the PC up in a table in linear memory. Only a miss leaves Wasm. |
 | A call loses its caller's registers and place | The caller stays on the native stack and goes on when the matching return comes back. Another return takes the table. |
 | Every guest load and store asks the host | [`jit/words.rs`](src/jit/words.rs) reads a page grant inline. Only a miss reaches the owner. |
+| Hot code leaves one region for the next | [`exec/blocks/returns.rs`](src/exec/blocks/returns.rs) fuses the regions behind the hottest edges into one tree and gives each followed call its own copy of the callee's return. The proof's `tree_eq` shows that a wrong guess only ends the run early. |
 | Compilation is repeated | [`cache`](src/cache/mod.rs) shares learned entries and compiled bytes between processes of one Image. |
 | A request starts from a boot | [`system/pc/batch.rs`](src/system/pc/batch.rs) keeps one checkpoint and restores only the frames a request changed. |
 | Repeated requests never stop translating | `exec/replay.rs` reviews evidence from earlier requests only at powers of two. The proof bounds the added wait by a factor of two. |
@@ -97,7 +98,7 @@ Each file explains itself in its first doc comment.
 ## Verification
 
 - [`proof/Execution.lean`](proof/Execution.lean) proves the step and cut
-  model, the reuse of a prefix that does not look at its input, root finding, compressed root trees, the coset partition and
+  model, the reuse of a prefix that does not look at its input, fused trees, root finding, compressed root trees, the coset partition and
   the linear bridge. `make check-proof` checks it.
 - Unit tests sit next to each module. Each solver is checked against a
   direct lap-by-lap oracle.

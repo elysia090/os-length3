@@ -243,6 +243,70 @@ theorem review_wait (n c : Nat) (hn : 0 < n) (hc : 0 < c) :
   calc c * 2^k < c * (2 * n) := Nat.mul_lt_mul_of_pos_left hi hc
     _ = 2 * (c * n) := Nat.mul_left_comm c 2 n
 
+/-! ### Fused trees
+
+A tree is a graph of labels. Each label stands for one instruction address and
+may occur many times, for example once per call that leads to it. After an
+instruction the tree guesses the next label, from profiles or from the calls it
+followed, and goes on only if that label's address is the actual one. The guess
+decides how long a run stays inside, never what it computes. -/
+
+/-- One instruction at the address the state holds. -/
+def plain (code : P → S → S) (pc : S → P) (s : S) : S := code (pc s) s
+
+def plainRun (code : P → S → S) (pc : S → P) : Nat → S → S
+  | 0, s => s
+  | n+1, s => plainRun code pc n (plain code pc s)
+
+/-- Run from label l with n paid instructions: how many ran, and the state. -/
+def tree [DecidableEq P] (code : P → S → S) (pc : S → P) (address : L → P)
+    (guess : L → S → Option L) : Nat → L → S → Nat × S
+  | 0, _, s => (0, s)
+  | n+1, l, s =>
+    let t := code (address l) s
+    match guess l t with
+    | none => (1, t)
+    | some m =>
+      if address m = pc t then
+        let r := tree code pc address guess n m t
+        (r.1 + 1, r.2)
+      else (1, t)
+
+/-- Whatever a tree guesses, it runs a prefix of the plain execution and never
+more than was paid. -/
+theorem tree_eq [DecidableEq P] (code : P → S → S) (pc : S → P) (address : L → P)
+    (guess : L → S → Option L) (n : Nat) (l : L) (s : S) (h : address l = pc s) :
+    (tree code pc address guess n l s).2
+        = plainRun code pc (tree code pc address guess n l s).1 s
+      ∧ (tree code pc address guess n l s).1 ≤ n := by
+  induction n generalizing l s with
+  | zero => exact ⟨rfl, Nat.le_refl 0⟩
+  | succ n ih =>
+    simp only [tree]
+    cases guess l (code (address l) s) with
+    | none => exact ⟨by simp [plainRun, plain, h], by simp⟩
+    | some m =>
+      by_cases hm : address m = pc (code (address l) s)
+      · have := ih m (code (address l) s) hm
+        simp only [hm, ite_true]
+        refine ⟨?_, Nat.succ_le_succ this.2⟩
+        rw [this.1]
+        simp [plainRun, plain, h]
+      · simp only [hm, ite_false]
+        exact ⟨by simp [plainRun, plain, h], by simp⟩
+
+/-- Evidence a i allows attempt i. The first needs `hot` observations and each
+further one twice the evidence of the last, so N observations of an edge pay
+for at most log2 (N / hot) + 1 attempts. -/
+theorem tree_attempts (a : Nat → Nat) (hot : Nat) (first : hot ≤ a 0)
+    (again : ∀ i, 2 * a i ≤ a (i+1)) (i : Nat) : hot * 2^i ≤ a i := by
+  induction i with
+  | zero => simpa using first
+  | succ i ih =>
+    have := again i
+    rw [Nat.pow_succ, ← Nat.mul_assoc]
+    omega
+
 /-! ## 3. Choosing the interval length
 
 If the condition first holds at position i, it never holds in the first k steps

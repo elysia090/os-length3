@@ -91,3 +91,10 @@ test("misaligned REP STOSD retires only complete words before the guard in eithe
     assert.deepEqual(Buffer.from(e.memory.buffer,offset,3*P),expected);
   }
 });
+
+test("a file mapping looks its descriptor up before the length, protection and sharing, and touches nothing",async()=>{
+  assert.equal(await agrees(fixture(`${size(2*P)}; movb $77,(%r12); mov $1000,%r13d
+    ${guard(0,P,{flags:0x12})}; ${expect(-9)}; ${guard(0,0,{flags:0x11})}; ${expect(-9)}
+    ${guard(0,P,{flags:0x12,offset:1})}; ${expect(-22)}
+    movzbl (%r12),%r8d; cmp $77,%r8d; jne fail`)),37);
+});

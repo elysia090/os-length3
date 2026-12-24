@@ -477,13 +477,16 @@ impl LinuxProcessState {
                 // mappings, growth, locking, huge pages, fixed-no-replace, ...)
                 // must not silently become ordinary mappings.
                 const SUPPORTED_FLAGS: u64 = 0x2 | 0x10 | 0x20 | 0x20000;
-                if flags & !SUPPORTED_FLAGS != 0 || flags & 0x20 == 0 {
-                    return Unsupported;
+                if flags & 0x20 == 0 {
+                    // Linux looks up the file after the offset's alignment
+                    // and before everything else.
+                    if offset & 4095 != 0 { return Value(-22); }
+                    return self.files.flags(fd as u32 as u64).map_or_else(Value, |_| Unsupported);
                 }
+                if flags & !SUPPORTED_FLAGS != 0 { return Unsupported; }
                 if flags & 3 != 2 || offset & 4095 != 0 || b == 0 || c & !7 != 0 {
                     return Value(-22);
                 }
-                let _ = fd;
                 if b > 256 * 1024 * 1024 {
                     return Value(-12);
                 }
