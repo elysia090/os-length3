@@ -87,7 +87,8 @@ impl Plan {
             imports.effect |= owner_effect(ins).is_some();
             imports.stack |= matches!(ins, Instruction::Push(Width::Qword, Operand::Memory(_))
                 | Instruction::Pop(Width::Qword, Operand::Memory(_)));
-            words |= paged && (read.is_some() || single_word(ins) || imports.stack);
+            words |= paged && (read.is_some() || single_word(ins) || imports.stack
+                || matches!(ins, Instruction::System(crate::arch::x86::decode::System::Interrupt(_) | crate::arch::x86::decode::System::SwapGs)));
         }
         // A standalone module has no owner to settle element charges.
         if repeats && heads.is_none() { return None; }
@@ -289,6 +290,7 @@ impl Plan {
                     };
                     let mut live = outgoing(tail.taken);
                     if tail.has_two_targets() { live |= outgoing(tail.fallthrough); }
+                    for j in self.fanout(*block.last().unwrap()) { live |= outgoing(Target::Inside(j)); }
                     for &i in block.iter().rev() {
                         demand[i] = live;
                         live = flags_before(self.operations[i].rule.instruction, live);
@@ -533,6 +535,18 @@ impl Plan {
                                 b.op(0x71);
                                 b.0.extend([0x04, 0x40]);
                                 labels.edge(&mut b, pos, o.fallthrough, prefix(k + 1), 2);
+                                b.op(0x0b);
+                            }
+                            for j in self.fanout(i) {
+                                b.local(INDEX);
+                                b.i32(2);
+                                b.op(0x46);
+                                b.local(PC);
+                                b.location(self.operations[j as usize].pc, self.entry);
+                                b.op(0x51);
+                                b.op(0x71);
+                                b.0.extend([0x04, 0x40]);
+                                labels.edge(&mut b, pos, Target::Inside(j), prefix(k + 1), 2);
                                 b.op(0x0b);
                             }
                             if labels.reserve != 0 { prefix(k + 1).commit(&mut b); }

@@ -63,7 +63,7 @@ fn layout_groups_linear_arms_and_preserves_resume_ordinals() {
     };
     // The observed queue alternates between the two arms, then joins.
     let plan = Plan {
-        entry: 0, dependencies: vec![], handoffs: 0,
+        entry: 0, dependencies: vec![], handoffs: 0, fanout: Vec::new(),
         operations: vec![
             op(0, Instruction::Branch(4, 7), 1, 2),
             op(8, Instruction::Nop, 3, 3),
@@ -105,7 +105,7 @@ fn a_single_return_prepays_complete_laps() {
             pc: i as u64, rule: Rule::new(ins, 1),
             taken: Target::Inside(1 - i as u32), fallthrough: Target::Inside(0),
         }).collect();
-    let plan = Plan { entry: 0, operations, dependencies: vec![], handoffs: 0 };
+    let plan = Plan { entry: 0, operations, dependencies: vec![], handoffs: 0, fanout: Vec::new() };
     let layout = Labels::new(&plan, false, Some(&mut vec![]), false);
     assert_eq!(layout.starts, [0, 2]);
     assert_eq!((layout.reserve, layout.stride), (2, 2));
@@ -127,7 +127,7 @@ fn a_long_fallthrough_only_encodes_one_budget_test() {
             taken: if i + 1 == n { exit } else { Target::Inside(i as u32 + 1) },
             fallthrough: exit,
         }).collect();
-        let plan = Plan { entry: 0, operations, dependencies: vec![], handoffs: 0 };
+        let plan = Plan { entry: 0, operations, dependencies: vec![], handoffs: 0, fanout: Vec::new() };
         assert_eq!(Labels::new(&plan, false, None, false).starts, [0, n]);
         plan.compile_for(false, false, true, Some(&mut vec![])).unwrap().len()
     };

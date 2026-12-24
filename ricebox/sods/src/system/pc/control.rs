@@ -42,7 +42,7 @@ impl Board {
             0xc0000084 => &mut self.mask,
             0xc0000100 => &mut cpu.fs_base,
             0xc0000101 => &mut cpu.gs_base,
-            0xc0000102 => &mut self.kernel_gs,
+            0xc0000102 => &mut cpu.kernel_gs,
             0x1a0 if !write => &mut misc_enable,
             // The virtual CPU has a closed register file. Probing an
             // absent MSR raises #GP(0) through the active guest IDT.
@@ -78,9 +78,9 @@ impl Board {
         Ok(flags | IF)
     }
 
-    pub(crate) fn swap_gs(&mut self, gs: &mut u64) -> Result<(), Stop> {
+    pub(crate) fn swap_gs(&mut self, cpu: &mut crate::arch::x86::Cpu) -> Result<(), Stop> {
         if self.ram.0.borrow().user { return Err(Stop::GeneralProtection); }
-        std::mem::swap(gs, &mut self.kernel_gs);
+        std::mem::swap(&mut cpu.gs_base, &mut cpu.kernel_gs);
         Ok(())
     }
 
@@ -525,7 +525,7 @@ impl Engine {
             }
             SwapGs => {
                 let Environment::Guest(b) = &mut self.environment else { unreachable!() };
-                b.swap_gs(&mut self.cpu.gs_base)?;
+                b.swap_gs(&mut self.cpu)?;
             }
             Port(write, width, imm) => {
                 let port = imm.map_or(self.cpu.registers[2] as u16, u16::from);

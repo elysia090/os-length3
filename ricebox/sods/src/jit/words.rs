@@ -553,6 +553,91 @@ impl Bytes {
         self.op(0x05);
     }
 
+    /// CLI, STI, SWAPGS and RDTSC without the owner, when nothing else
+    /// can observe them. Opens the hit arm of an `if (result i32)`, with
+    /// the owner call in the else arm. Returns false if no arm opened.
+    pub(super) fn control_hit(&mut self, ins: Instruction, paged: bool, followed: bool, prefix: Prefix<'_>) -> bool {
+        use crate::arch::x86::{decode::System, Cpu, IF};
+        use crate::exec::blocks::frame_offset::{END, INTERRUPTS_CHECKED, SCRATCH};
+        use core::mem::offset_of;
+        match ins {
+            // The owner computes the counter from the credit left after
+            // this instruction, exactly as below.
+            Instruction::System(System::Tsc) => {
+                self.i32(1);
+                self.0.extend([0x04, 0x7f]);
+                self.local(0);
+                self.local(0);
+                self.memarg(0x29, 3, END);
+                self.credit();
+                self.i32((prefix.offset + prefix.done.len() + 1) as i32);
+                self.op(0x6b);
+                self.op(0xad);
+                self.op(0x7d);
+                self.memarg(0x37, 3, SCRATCH);
+            }
+            Instruction::System(System::SwapGs) if paged => {
+                self.ring0();
+                self.0.extend([0x04, 0x7f]);
+                let (gs, kernel) = (offset_of!(Cpu, gs_base) as u32, offset_of!(Cpu, kernel_gs) as u32);
+                self.load(gs);
+                self.set(A);
+                self.local(CPU);
+                self.load(kernel);
+                self.memarg(0x37, 3, gs);
+                self.local(CPU);
+                self.local(A);
+                self.memarg(0x37, 3, kernel);
+            }
+            // STI unmasks only when its successor runs before any boundary,
+            // which keeps its one-instruction interrupt shadow, and only
+            // while no interrupt is due within the checked grant.
+            Instruction::System(System::Interrupt(on)) if paged && (!on || followed) => {
+                self.ring0();
+                if on {
+                    self.local(FLAGS);
+                    self.i64(IF);
+                    self.0.extend([0x83, 0x50, 0x45]); // IF already set
+                    self.local(0);
+                    self.memarg(0x2d, 0, INTERRUPTS_CHECKED);
+                    self.0.extend([0x72, 0x71]); // i32.or, i32.and
+                }
+                self.0.extend([0x04, 0x7f]);
+                self.local(FLAGS);
+                self.i64(if on { IF } else { !IF });
+                self.op(if on { 0x84 } else { 0x83 });
+                self.set(FLAGS);
+            }
+            _ => return false,
+        }
+        // The common tail reloads the flags the owner would store.
+        self.local(CPU);
+        self.local(FLAGS);
+        self.memarg(0x37, 3, super::frame::FLAG_OFFSET);
+        self.i32(1);
+        self.op(0x05);
+        true
+    }
+
+    /// Whether the CPU is in ring 0. The word view's clock is the live
+    /// execution epoch, whose low bit is the current privilege; a
+    /// disabled view has no clock and answers no.
+    fn ring0(&mut self) {
+        self.local(0);
+        self.memarg(0x28, 2, WORDS + 8);
+        self.op(0x22);
+        self.u(PTR.into());
+        self.op(0x45);
+        self.0.extend([0x04, 0x7f]);
+        self.i32(0);
+        self.op(0x05);
+        self.local(PTR);
+        self.memarg(0x29, 3, 0);
+        self.i64(1);
+        self.0.extend([0x83, 0x50]);
+        self.op(0x0b);
+    }
+
     pub(super) fn store_input(&mut self, ins: Instruction, src: Operand, w: Width) {
         match ins {
             Instruction::Set(cc, _) => {

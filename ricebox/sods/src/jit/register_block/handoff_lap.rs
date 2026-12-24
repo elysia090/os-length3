@@ -28,7 +28,7 @@ fn join_linear<'a>(
         entry: root,
         operations: Vec::new(),
         dependencies: Vec::new(),
-        handoffs: 0,
+        handoffs: 0, fanout: Vec::new(),
     };
     let mut source_entries = vec![root];
     let mut fragment = lookup(root)?;
@@ -106,7 +106,7 @@ mod tests {
         let add = |a, b| Instruction::Alu(Alu::Add, Width::Qword, reg(a), reg(b));
         let dec = Instruction::Alu(Alu::Dec, Width::Dword, reg(1), Operand::Immediate(1));
         let mut block = |entry, ops: &[(u64, u8, Instruction, Target)]| {
-            let mut plan = Plan { entry, operations: Vec::new(), dependencies: Vec::new(), handoffs: 1 };
+            let mut plan = Plan { entry, operations: Vec::new(), dependencies: Vec::new(), handoffs: 1, fanout: Vec::new() };
             for &(pc, length, ins, taken) in ops {
                 let source: Vec<_> = (0..length).map(|i| ByteSource { frame: 0, offset: pc as u16 + i as u16, mapping: 0 }).collect();
                 plan.dependencies.push(index.insert(pc, 0, &source).unwrap());

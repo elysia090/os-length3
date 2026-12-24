@@ -247,6 +247,8 @@ pub(crate) mod frame_offset {
     pub(crate) const MISSING: u32 = 128;
     pub(crate) const CONTINUATION: u32 = 130;
     pub(crate) const EXPECTED_PC: u32 = 136;
+    pub(crate) const INTERRUPTS_CHECKED: u32 = 129;
+    pub(crate) const END: u32 = 112;
 
     // The generated code addresses the frame with 32-bit Wasm pointers.
     #[cfg(target_arch = "wasm32")]
@@ -269,6 +271,8 @@ pub(crate) mod frame_offset {
         assert!(offset_of!(CallFrame, chain.ticket) == TICKET as usize);
         assert!(offset_of!(CallFrame, chain.slots) == SLOTS as usize);
         assert!(offset_of!(CallFrame, chain.missing) == MISSING as usize);
+        assert!(offset_of!(CallFrame, chain.interrupts_checked) == INTERRUPTS_CHECKED as usize);
+        assert!(offset_of!(CallFrame, chain.end) == END as usize);
         assert!(offset_of!(CallFrame, chain.continuation) == CONTINUATION as usize);
         assert!(offset_of!(CallFrame, chain.expected_pc) == EXPECTED_PC as usize);
     };
@@ -405,7 +409,7 @@ pub(super) unsafe extern "C" fn sods_region_effect(
                     })
                 }
                 System::Interrupt(true) => board.enable_interrupts(flags, now).map(|f| (0, f)),
-                System::SwapGs => board.swap_gs(unsafe { &mut (*frame.cpu).gs_base }).map(|()| (0, flags)),
+                System::SwapGs => board.swap_gs(unsafe { &mut *frame.cpu }).map(|()| (0, flags)),
                 System::CpuId => {
                     crate::system::pc::Board::cpuid(unsafe { &mut *frame.cpu }, a as u32);
                     Ok((0, flags))

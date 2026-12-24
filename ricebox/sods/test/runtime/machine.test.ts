@@ -429,6 +429,93 @@ test('indirect calls and jumps through memory and registers follow every target'
   assert.equal(result.context.gpr[3], 8000n * 6n + 8000n * 3n);
 });
 
+test('a jump table with more than two targets stays inside one plan', async () => {
+  // Four destinations in turn: none of them repeats on consecutive laps,
+  // so only the table of observed targets keeps them in the plan. Each
+  // rotates the sum first, so taking any wrong destination shows.
+  const result = await runWords(`
+    mov $0x70000,%edi
+    lea t0(%rip),%rax
+    mov %rax,(%rdi)
+    lea t1(%rip),%rax
+    mov %rax,8(%rdi)
+    lea t2(%rip),%rax
+    mov %rax,16(%rdi)
+    lea t3(%rip),%rax
+    mov %rax,24(%rdi)
+    xor %ebx,%ebx
+  again:
+    mov %ecx,%eax
+    and $3,%eax
+    rol $5,%rbx
+    jmp *(%rdi,%rax,8)
+  t0:
+    add $1,%rbx
+    jmp next
+  t1:
+    add $10,%rbx
+    jmp next
+  t2:
+    add $100,%rbx
+    jmp next
+  t3:
+    add $1000,%rbx
+  next:
+    dec %ecx
+    jnz again
+  `, [0x70000]);
+  let sum = 0n;
+  const mask = (1n << 64n) - 1n;
+  for (let n = 16000; n > 0; n--) {
+    sum = ((sum << 5n) | (sum >> 59n)) & mask;
+    sum = (sum + [1n, 10n, 100n, 1000n][n & 3]) & mask;
+  }
+  assert.equal(result.context.gpr[3], sum);
+});
+
+test('cli, sti, swapgs and rdtsc in generated code match the owner', async () => {
+  // Every lap masks interrupts, reads through the other GS base and
+  // sums the time stamp counter, which counts retired instructions.
+  const result = await runWords(`
+    mov $0xc0000101,%ecx
+    mov $0x70000,%eax
+    xor %edx,%edx
+    wrmsr
+    mov $0xc0000102,%ecx
+    mov $0x70100,%eax
+    wrmsr
+    movq $3,0x70000
+    movq $5,0x70100
+    xor %ebx,%ebx
+    xor %r9d,%r9d
+    mov $16000,%r10d
+  again:
+    cli
+    pushfq
+    pop %rax
+    add %rax,%r9
+    swapgs
+    add %gs:0,%rbx
+    swapgs
+    sti
+    add %gs:0,%rbx
+    rdtsc
+    shl $32,%rdx
+    or %rdx,%rax
+    add %rax,%r9
+    pushfq
+    pop %rax
+    add %rax,%r9
+    dec %r10d
+    jnz again
+    mov $0xc0000102,%ecx
+    rdmsr
+    mov %eax,%r11d
+  `, [0x70000]);
+  assert.equal(result.context.gpr[3], 16000n * 8n);
+  assert.equal(result.context.gpr[11], 0x70100n);
+});
+
 test('packed shifts and vector moves through pages match the owner', async () => {
   // Byte and lane shifts cover counts inside, at and beyond the lane,
   // and the vector moves cover aligned, unaligned and page-crossing words.

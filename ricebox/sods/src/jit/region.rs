@@ -18,6 +18,8 @@ use crate::support::limits::START_LIMIT;
 // dependency, and no cold successor is explored to form it.
 pub(crate) const REGION_LIMIT: usize = 128;
 pub(crate) const OBSERVED_LIMIT: usize = 512;
+/// Destinations remembered for one indirect jump beyond its two newest.
+const TABLE: usize = 8;
 // Earn work in groups, with no credit for instructions outside the grant.
 const WORK_CHUNK: u32 = 4;
 #[derive(Default, Clone, Copy, Debug)]
@@ -191,12 +193,15 @@ pub struct Plan {
     pub operations: Vec<Operation>,
     pub dependencies: Vec<SpanHandle>,
     pub handoffs: usize,
+    /// Further observed targets of an indirect jump inside this plan, as
+    /// (jump, target) operation indices. Its two arms hold the first two.
+    pub fanout: Vec<(u32, u32)>,
 }
 impl Plan {
     pub(crate) fn returns_to_entry(&self) -> bool {
         self.operations.iter().any(|op| {
             matches!(op.taken, Target::Inside(0)) || matches!(op.fallthrough, Target::Inside(0))
-        })
+        }) || self.fanout.iter().any(|f| f.1 == 0)
     }
 
     /// An internal edge can cross the current instruction ordinal. A
@@ -205,7 +210,12 @@ impl Plan {
         self.operations.iter().enumerate().any(|(i, op)| {
             [op.taken, op.fallthrough].iter()
                 .any(|edge| matches!(edge, Target::Inside(j) if *j as usize <= i))
-        })
+        }) || self.fanout.iter().any(|f| f.1 <= f.0)
+    }
+
+    /// The in-plan targets of operation i beyond its two arms.
+    pub(crate) fn fanout(&self, i: usize) -> impl Iterator<Item = u32> + '_ {
+        self.fanout.iter().filter(move |f| f.0 as usize == i).map(|f| f.1)
     }
 }
 
@@ -307,6 +317,9 @@ pub struct Graph {
     links: Vec<Links>,
     previous: Option<Reached>,
     waiting: std::collections::BTreeMap<(NodeId, usize), std::collections::BTreeSet<NodeId>>,
+    // Destinations of indirect jumps that cycle among more than two
+    // targets, as a jump table does: (target, arrivals), at most TABLE.
+    tables: std::collections::HashMap<NodeId, [(NodeId, u8); TABLE]>,
     generation: u64,
     pub work: Work,
 }
@@ -320,6 +333,7 @@ impl Graph {
             links: Vec::new(),
             previous: None,
             waiting: Default::default(),
+            tables: Default::default(),
             generation: 0,
             work: Work::default(),
         }
@@ -336,6 +350,7 @@ impl Graph {
         self.links.clear();
         self.previous = None;
         self.waiting.clear();
+        self.tables.clear();
         self.generation = 0;
     }
 
@@ -395,7 +410,21 @@ impl Graph {
         // address is evidence for dispatch, never a static edge.
         let slot = match &self.rows[from as usize].step {
             Step::Decoded(_, Instruction::Return(_) | Instruction::Indirect(..)) => {
-                self.nodes[from as usize].observe(to);
+                let node = &mut self.nodes[from as usize];
+                // Arrivals at the newest target never reach this point.
+                if matches!(self.rows[from as usize].step, Step::Decoded(_, Instruction::Indirect(false, _)))
+                    && node.dynamic_to != NONE && node.alternate != NONE && node.alternate != to
+                {
+                    self.tables.entry(from).or_insert([(NONE, 0); TABLE]);
+                }
+                node.observe(to);
+                if let Some(table) = self.tables.get_mut(&from) {
+                    // Keep counted targets; replace the least seen one.
+                    let slot = table.iter().position(|e| e.0 == to)
+                        .unwrap_or_else(|| (0..TABLE).min_by_key(|&k| table[k].1).unwrap());
+                    if table[slot].0 != to { table[slot] = (to, 0); }
+                    table[slot].1 = table[slot].1.saturating_add(1);
+                }
                 return;
             }
             Step::Branch { target, .. } if pc == *target => 0,
@@ -431,6 +460,7 @@ impl Graph {
         let mut kept = 0;
         self.previous = None;
         self.waiting.clear();
+        let tables = std::mem::take(&mut self.tables);
         self.by_pc = IdImage::new(self.by_pc.extent());
         for (i, slot) in base.iter_mut().enumerate() {
             let mut word = self.links[i];
@@ -463,6 +493,12 @@ impl Graph {
             node.dynamic_to = remap(node.dynamic_to);
             node.alternate = remap(node.alternate);
             node.repeated_target &= node.dynamic_to != NONE;
+        }
+        for (from, mut table) in tables {
+            let from = remap(from);
+            if from == NONE { continue; }
+            for e in &mut table { e.0 = remap(e.0); if e.0 == NONE { e.1 = 0; } }
+            self.tables.insert(from, table);
         }
     }
 
@@ -608,6 +644,7 @@ impl Graph {
             n.dynamic_to = NONE;
             n.alternate = NONE;
             n.repeated_target = false;
+            self.tables.remove(&id);
             n.request = Request::Open;
             n.owner = 0;
             if !same_rule {
@@ -1153,7 +1190,7 @@ impl Graph {
             entry,
             operations: ops.to_vec(),
             dependencies: deps.to_vec(),
-            handoffs,
+            handoffs, fanout: Vec::new(),
         })
     }
 
@@ -1275,6 +1312,7 @@ impl Graph {
         // For each queued node, the continuation of the innermost call
         // through which the walk reached it.
         let mut contexts: Vec<NodeId> = vec![NONE];
+        let mut fanout = Vec::new();
         let paged = memory.is_some_and(|m| m.has_word_pages());
         let mut at = 0;
         while at < queue.len() {
@@ -1298,9 +1336,22 @@ impl Graph {
             let mut targets = [Target::Outside(Exit {
                 pc: next,
                 kind: ExitKind::Cold,
-            }); 2];
-            let mut dynamic = [node.dynamic_to, node.alternate];
+            }); 2 + TABLE];
+            let mut dynamic = [NONE; 2 + TABLE];
+            dynamic[..2].copy_from_slice(&[node.dynamic_to, node.alternate]);
             let mut picked = None;
+            // A jump cycling among more than two destinations keeps every
+            // recurring one, most frequent first. Each still compares.
+            if closing.is_none() && matches!(rule.instruction, Instruction::Indirect(false, _))
+                && let Some(table) = self.tables.get(&id)
+            {
+                let mut seen: Vec<_> = table.iter().filter(|e| e.0 != NONE && e.1 >= 2).copied().collect();
+                if seen.len() > 2 {
+                    seen.sort_by_key(|e| std::cmp::Reverse(e.1));
+                    for (d, e) in dynamic.iter_mut().zip(&seen) { *d = e.0; }
+                    picked = Some(seen.len());
+                }
+            }
             if paged && closing.is_none() && matches!(rule.instruction, Instruction::Return(_)) {
                 let mut picks = [NONE; 2];
                 let mut k = 0;
@@ -1313,7 +1364,7 @@ impl Graph {
                         k += 1;
                     }
                 }
-                dynamic = picks;
+                dynamic[..2].copy_from_slice(&picks);
                 picked = Some(k);
             }
             let count = if let Some(k) = picked { k } else { match rule.instruction {
@@ -1397,6 +1448,8 @@ impl Graph {
                     if closing.is_some() {
                         return None;
                     }
+                    // Further table targets have no arm to hand off from.
+                    if side >= 2 { continue; }
                     *target = Target::Outside(Exit {
                         pc,
                         kind: ExitKind::Handoff,
@@ -1443,6 +1496,7 @@ impl Graph {
                     contexts.push(if call { self.lookup(next).unwrap_or(NONE) } else { contexts[at] });
                 }
                 *target = Target::Inside(u32::from(self.nodes[edge as usize].position));
+                if side >= 2 { fanout.push((operations.len() as u32, u32::from(self.nodes[edge as usize].position))); }
                 if resume { continuations.push(edge); }
             }
             if closing.is_some() && !matches!(targets[0], Target::Inside(_)) {
@@ -1470,7 +1524,7 @@ impl Graph {
             entry,
             operations,
             dependencies,
-            handoffs,
+            handoffs, fanout,
         })
     }
 }

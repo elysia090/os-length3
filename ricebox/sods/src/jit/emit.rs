@@ -318,6 +318,7 @@ impl Effect {
         let instruction = o.rule.instruction;
         let divide = matches!(instruction, Instruction::Divide(..));
         let guarded = lookup.filter(|_| single_word(instruction));
+        let inline = matches!(self, Effect::Control) && b.control_hit(instruction, lookup.is_some(), suffix > 0, prefix);
         let mut window = None;
         if let Some(f) = guarded {
             match self {
@@ -427,7 +428,7 @@ impl Effect {
         b.op(0x10);
         b.u(import);
         let stack = matches!(self, Effect::StackControl) && guarded.is_some();
-        if guarded.is_some() && !stack { b.op(0x0b); }
+        if (guarded.is_some() || inline) && !stack { b.op(0x0b); }
         if self.checked() || divide {
             if self.checked() {
                 b.op(0x22); // preserve disposition until retirement
@@ -847,6 +848,7 @@ impl Labels {
             let branch = op.has_two_targets();
             [op.taken, op.fallthrough].into_iter().take(if branch { 2 } else { 1 })
                 .filter_map(|t| if let Target::Inside(j) = t { Some(j as usize) } else { None })
+                .chain(plan.fanout(i).map(|j| j as usize))
         };
         // Discovery order interleaves sibling paths. Reverse postorder
         // makes every acyclic join a forward br, including the return

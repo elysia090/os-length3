@@ -127,7 +127,7 @@ pub(super) fn join<'a>(
         entry: root,
         operations: Vec::with_capacity(operations.len()),
         dependencies: Vec::with_capacity(operations.len()),
-        handoffs: 0,
+        handoffs: 0, fanout: Vec::new(),
     };
     let positions: BTreeMap<_, _> = operations.keys().enumerate().map(|(i, &pc)| (pc, i as u32)).collect();
     let mut previous_end = root;
@@ -246,7 +246,7 @@ mod tests {
                 }).collect();
                 dependencies.push(spans.insert(pc, 0, &fetch).unwrap());
             }
-            Plan { entry, operations, dependencies, handoffs: 1 }
+            Plan { entry, operations, dependencies, handoffs: 1, fanout: Vec::new() }
         };
         let mut plans = [
             plan(0x20, &[

@@ -56,7 +56,7 @@ impl PlanRecord {
             entry: self.entry,
             operations: self.operations.iter().map(|(op, _)| *op).collect(),
             dependencies: Vec::with_capacity(self.operations.len()),
-            handoffs: self.handoffs,
+            handoffs: self.handoffs, fanout: Vec::new(),
         }
     }
 }

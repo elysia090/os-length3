@@ -13,7 +13,7 @@ fn load(a:Address) -> Instruction {
 }
 fn plan(sequence:&[Instruction]) -> Plan {
     let n=sequence.len();
-    Plan{entry:4096,dependencies:vec![],handoffs:0,operations:sequence.iter().enumerate().map(|(i,insn)| {
+    Plan{entry:4096,dependencies:vec![],handoffs:0, fanout: Vec::new(),operations:sequence.iter().enumerate().map(|(i,insn)| {
         let target=Target::Inside(((i+1)%n) as u32);
         Operation{pc:4096+i as u64,rule:Rule::new(*insn,1),taken:target,fallthrough:target}
     }).collect()}

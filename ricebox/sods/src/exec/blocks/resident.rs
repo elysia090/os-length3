@@ -87,6 +87,6 @@ impl super::Code {
             ops.push(Operation { pc: target, rule: op.rule,
                 taken: relocate(op.taken)?, fallthrough: relocate(op.fallthrough)? });
         }
-        Some(Plan { entry: pc, operations: ops, dependencies: deps, handoffs: saved.handoffs })
+        Some(Plan { entry: pc, operations: ops, dependencies: deps, handoffs: saved.handoffs, fanout: Vec::new() })
     }
 }

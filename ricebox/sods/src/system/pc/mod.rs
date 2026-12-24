@@ -39,7 +39,6 @@ pub(crate) struct Board {
     star: u64,
     lstar: u64,
     mask: u64,
-    kernel_gs: u64,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -131,7 +130,6 @@ impl Engine {
             star: 0,
             lstar: 0,
             mask: 0,
-            kernel_gs: 0,
         }));
         e.cpu = Cpu { pc, flags: 2, ..Cpu::default() };
         e.cpu.registers[6] = PARAMS as u64;

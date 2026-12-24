@@ -86,7 +86,7 @@ fn fuse<'a>(root: &'a Plan, profile: &Profile,
     use Target::{Inside, Outside};
     let mut queue = vec![(root, 0usize)];
     let mut seen = std::collections::HashMap::from([((root.entry, 0usize), 0u32)]);
-    let mut out = Plan { entry: root.entry, operations: vec![], dependencies: vec![], handoffs: 0 };
+    let mut out = Plan { entry: root.entry, operations: vec![], dependencies: vec![], handoffs: 0, fanout: Vec::new() };
     let mut crossed = false;
     while out.operations.len() < queue.len() {
         let (source, ordinal) = queue[out.operations.len()];
@@ -197,7 +197,7 @@ impl Code {
 
         // Rotate to the same head on every observation. The next actual
         // departure ends this occurrence, even for a shared call target.
-        let mut plan = Plan { entry, operations: Vec::new(), dependencies: Vec::new(), handoffs: 0 };
+        let mut plan = Plan { entry, operations: Vec::new(), dependencies: Vec::new(), handoffs: 0, fanout: Vec::new() };
         let mut owner = None;
         let mut crossed = false;
         for i in 0..n {
@@ -350,8 +350,8 @@ mod tests {
         let dependencies = operations.iter().map(|op| {
             index.insert(op.pc, 0, &[ByteSource { frame: 0, offset: op.pc as u16, mapping: 0 }]).unwrap()
         }).collect();
-        let source = Plan { entry: 1, operations, dependencies, handoffs: 0 };
-        let mut out = Plan { entry: 1, operations: vec![], dependencies: vec![], handoffs: 0 };
+        let source = Plan { entry: 1, operations, dependencies, handoffs: 0, fanout: Vec::new() };
+        let mut out = Plan { entry: 1, operations: vec![], dependencies: vec![], handoffs: 0, fanout: Vec::new() };
         append(&mut out, &source, 0, 3, 4, false).unwrap();
         append(&mut out, &source, 3, 4, 3, false).unwrap();
         append(&mut out, &source, 2, 3, 1, true).unwrap();
@@ -370,7 +370,7 @@ mod tests {
         let mut source = source;
         source.operations[1] = fragment(2, Instruction::Jump(-2), boundary(1), boundary(3));
         source.operations[2] = fragment(3, Instruction::Jump(-3), boundary(1), boundary(4));
-        let mut joined = Plan { entry: 1, operations: vec![], dependencies: vec![], handoffs: 0 };
+        let mut joined = Plan { entry: 1, operations: vec![], dependencies: vec![], handoffs: 0, fanout: Vec::new() };
         append(&mut joined, &source, 0, 3, 1, true).unwrap();
         assert_eq!(joined.operations.len(), 3);
         assert!(joined.operations[1..].iter().all(|op| matches!(op.taken, Inside(0))));

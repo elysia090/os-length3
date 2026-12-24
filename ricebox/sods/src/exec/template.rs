@@ -66,7 +66,7 @@ impl Engine {
             entry,
             operations,
             dependencies,
-            handoffs: 0,
+            handoffs: 0, fanout: Vec::new(),
         })
     }
 }

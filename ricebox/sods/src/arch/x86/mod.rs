@@ -16,6 +16,7 @@ pub const PF: u64 = 4;
 pub const AF: u64 = 16;
 pub const ZF: u64 = 64;
 pub const SF: u64 = 128;
+pub const IF: u64 = 512;
 pub const DF: u64 = 1024;
 pub const OF: u64 = 2048;
 pub const ARITHMETIC: u64 = CF | PF | AF | ZF | SF | OF;
@@ -83,6 +84,8 @@ pub struct Cpu {
     // The low 64 bits of each physical x87 register alias MM0..MM7.
     pub fp: [[u8; 10]; 8],
     pub fp_tags: u8,
+    /// The GS base SWAPGS exchanges with gs_base (IA32_KERNEL_GS_BASE).
+    pub kernel_gs: u64,
 }
 impl Default for Cpu {
     fn default() -> Self {
@@ -96,6 +99,7 @@ impl Default for Cpu {
             mxcsr: 0x1f80,
             fp: [[0; 10]; 8],
             fp_tags: 0,
+            kernel_gs: 0,
         }
     }
 }

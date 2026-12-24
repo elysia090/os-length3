@@ -49,13 +49,13 @@ generated code (`scalar`). A case with none stays on the fastest path.
 | Area | Compiled | Falls off, per lap |
 |---|---|---|
 | control | register body 1.4 ns, memory update 6.3 ns, push and pop 2.3 ns | |
-| calls | direct call 6.4 ns, chain of three 51.6 ns, indirect call in a register 12.8 ns, indirect call through memory 10.7 ns, jump through a register 2.1 ns | jump table in a called function: one target lookup and two host-stepped instructions, 92 ns |
-| interrupts | | cli and sti: two effects, 33 ns; pushf, cli, popf: two, 47 ns; iretq to the same ring: one, 113 ns |
+| calls | direct call 6.4 ns, chain of three 51.6 ns, indirect call in a register 12.8 ns, indirect call through memory 10.7 ns, jump through a register 2.1 ns, jump table in a called function 31 ns | |
+| interrupts | cli and sti 10.3 ns | pushf, cli, popf: one effect, 30 ns; iretq to the same ring: one, 122 ns |
 | atomics | lock xadd 14.6 ns, lock cmpxchg 7.9 ns, xchg 5.0 ns, lock bts and btr 8.9 ns | |
-| per-cpu | gs-relative access 8.7 ns | swapgs pair: two effects, 24 ns |
+| per-cpu | gs-relative access 8.7 ns, swapgs pair 8.0 ns | |
 | strings | | rep stosq and rep movsq of 64 bytes and a page clear: one effect each, 134–152 ns |
 | paging | page-table entry write 13.9 ns | invlpg: one effect, 19 ns; cr3 reload: two, 35 ns |
-| system | pause 2.9 ns | rdtsc: one effect, 10.5 ns |
+| system | pause 2.9 ns, rdtsc 2.3 ns | |
 
 Locked updates of memory use the same single-word read, change and
 write as any other update of a plain page: one CPU makes the lock
@@ -85,18 +85,31 @@ no plan stayed marked as offered and is now open again. And `cld`, which
 begins the page fault entry and string routines, had no generated form,
 so the walk there found nothing to offer.
 
+A jump table cycles among more than two destinations, so its jump
+never showed a repeated target and its plan held none of them. An
+indirect jump that reaches a third destination now counts up to eight
+in a small table; every destination seen at least twice becomes an
+in-plan label, and the generated code compares the actual target with
+each in turn before it leaves.
+
+`cli`, `sti`, `swapgs` and `rdtsc` no longer call the owner on the
+common path. The word view's clock is the live execution epoch, whose
+low bit is the privilege, so generated code knows it runs in ring 0
+before it masks interrupts or swaps the GS bases (the kernel GS base
+now lives in the CPU state). `sti` unmasks in generated code only when
+the grant began unmasked and has already checked its interrupt
+deadline, or interrupts were never masked, and only when the next
+instruction runs before any boundary, which keeps its interrupt shadow.
+`rdtsc` computes the same count from the grant's end and the remaining
+credit. In the real kernel, owner calls per fork fell from 617 to 262
+and per exec from 3,538 to 2,323: no `cli` or `swapgs` calls remain,
+and 14 of 161 `sti` per fork still need the owner. Each call was only
+tens of nanoseconds, so wall time per operation stayed within noise.
+
 What still falls off, and the nearest proved rule:
 
-- A jump table's targets do not become compiled starts. A node keeps
-  only its two most recent dynamic targets, so a table of four never
-  shows a repeated target and the plan includes none of them; each
-  target then resolves as a known missing start and its instructions
-  are stepped on the host. Following observed control flow compares an
-  indirect PC outside the slice; several observed targets need the same
-  comparison against several in-plan labels.
-- Interrupt masking, `swapgs`, `rdtsc`, `invlpg` and `cr3` loads are
-  owner operations. Masking cannot shorten a grant (preserving a
-  device deadline), so `cli` needs no owner in ring 0; `sti` needs one
-  only when the grant has not checked its deadline yet.
+- `popf`, `iretq`, `invlpg` and `cr3` loads are owner operations.
+  `popf` and `iretq` may unmask interrupts, which needs the deadline
+  check; `invlpg` and `cr3` change translations.
 - REP strings are one effect per instruction by design: the transfer
   is proved separately (ordered memory effects) and costs its bytes.

@@ -59,7 +59,7 @@ fn a_new_binding_expires_only_its_own_negative_entry_hint() {
     let plan = |entry| {
         let exit = Target::Outside(Exit { pc: entry + 1, kind: ExitKind::Cold });
         Plan {
-            entry, handoffs: 0, dependencies: vec![],
+            entry, handoffs: 0, fanout: Vec::new(), dependencies: vec![],
             operations: vec![Operation { pc: entry, rule, taken: exit, fallthrough: exit }],
         }
     };
@@ -407,7 +407,7 @@ fn publication_and_replacement_cut_only_the_affected_links() {
         graph.arrive(edge, now, now, &index, |_, _| panic!(), || false).unwrap();
     }
     let exit = Target::Outside(Exit { pc: 4, kind: ExitKind::Cold });
-    graph.compiled(1, &Plan { entry: 3, dependencies: vec![h], handoffs: 0,
+    graph.compiled(1, &Plan { entry: 3, dependencies: vec![h], handoffs: 0, fanout: Vec::new(),
         operations: vec![Operation { pc: 3, rule: nop, taken: exit, fallthrough: exit }] }, &[]);
     assert_eq!(graph.end(0, now, 6), 2);
     assert_eq!(graph.end(3, now, 6), 5);
@@ -860,4 +860,36 @@ fn recurring_lap_keeps_the_detached_return_arm_and_excludes_the_caller() {
     assert_eq!(limit, 0);
     index.invalidate(g.nodes[side as usize].dependency);
     assert_eq!(plan(&mut g, &index).operations.len(), 3);
+}
+
+#[test]
+fn a_jump_cycling_among_four_targets_keeps_every_recurring_one() {
+    use crate::arch::x86::decode::{Operand, Register};
+    let mut graph = Graph::new(0, 4096);
+    let mut index = SpanIndex::new(8);
+    let rax = Operand::Register(Register { index: 0, high: false });
+    let jump = graph.admit(0, Rule::new(Instruction::Indirect(false, rax), 2), dependency(&mut index, 0, 2)).unwrap();
+    let targets: Vec<_> = (0..4u64).map(|k| {
+        graph.admit(8 + k, Rule::new(Instruction::Nop, 1), dependency(&mut index, 8 + k, 1)).unwrap()
+    }).collect();
+    // No destination follows itself, so no pair ever repeats in order.
+    for _ in 0..3 {
+        for &t in &targets { graph.reach(jump, graph.nodes[t as usize].pc, &mut None); }
+    }
+    assert!(!graph.nodes[jump as usize].repeated_target);
+    let plan = graph.plan(0, &index, |_| false).unwrap();
+    assert_eq!(plan.operations.len(), 5);
+    assert!(matches!(plan.operations[0].taken, Target::Inside(_)));
+    assert!(matches!(plan.operations[0].fallthrough, Target::Inside(_)));
+    let mut reached: Vec<_> = [plan.operations[0].taken, plan.operations[0].fallthrough].iter()
+        .map(|t| if let Target::Inside(j) = t { plan.operations[*j as usize].pc } else { 0 })
+        .chain(plan.fanout(0).map(|j| plan.operations[j as usize].pc)).collect();
+    reached.sort();
+    assert_eq!(reached, [8, 9, 10, 11]);
+    // A destination seen only once is no evidence.
+    let rare = graph.admit(16, Rule::new(Instruction::Nop, 1), dependency(&mut index, 16, 1)).unwrap();
+    graph.reach(jump, 16, &mut None);
+    let plan = graph.plan(0, &index, |_| false).unwrap();
+    assert!(plan.operations.iter().all(|o| o.pc != 16));
+    assert_eq!(graph.nodes[rare as usize].pc, 16);
 }
