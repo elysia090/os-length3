@@ -490,6 +490,12 @@ impl SpanIndex {
         (self.slot(h)?.epoch == epoch || self.fetched(h, epoch, memory)).then_some(h.rule)
     }
 
+    /// No executable translation of the paged owner covers `pc` now, so no
+    /// execution can observe its bytes until a later mapping refetches them.
+    pub(crate) fn absent(memory: &Memory, pc: u64) -> bool {
+        memory.has_word_pages() && memory.check(pc, 1, crate::mem::EXECUTE).is_err()
+    }
+
     pub(crate) fn refresh(&mut self, h: SpanHandle, epoch: u64, memory: &mut Memory) -> Option<u32> {
         let slot = self.slot(h)?;
         if slot.epoch == epoch {
@@ -497,7 +503,10 @@ impl SpanIndex {
             return Some(h.rule);
         }
         if self.runs(h, |a, s, n| memory.refetch(epoch, a, s, n)).is_none() {
-            self.invalidate(h);
+            // Nothing executes at an untranslated address. Keep the slot:
+            // a new process demand-faults the same shared text again, and
+            // the next refresh compares the bytes once they are mapped.
+            if !Self::absent(memory, self.slots[h.slot as usize].pc + u64::from(h.offset)) { self.invalidate(h); }
             return None;
         }
         self.slots[h.slot as usize].epoch = epoch;

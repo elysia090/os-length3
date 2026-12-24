@@ -416,6 +416,14 @@ impl Code {
             return false;
         };
         if v.authorized(index, memory, &mut self.work.dependency_checks) { return true; }
+        // An entry that is not mapped now cannot run. While every source
+        // span is live, keep the binding for the same bytes mapped again;
+        // the next entry checks them.
+        if SpanIndex::absent(memory, v.plan.entry)
+            && v.plan.dependencies.iter().all(|&h| index.get(h).is_some())
+        {
+            return false;
+        }
         release(&mut self.released, e.version.take().unwrap().function);
         if let Some(t) = e.trace.take() { release(&mut self.released, t.span.function); }
         self.work.publication += 1;

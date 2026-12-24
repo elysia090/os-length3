@@ -2143,3 +2143,67 @@ fn sti_keeps_the_grant_when_nothing_can_arrive_before_its_end() {
     board.inhibit_until = 11;
     assert!(board.check_unmask(10, 1_000));
 }
+
+#[test]
+fn an_unmapped_placement_survives_until_its_address_maps_other_bytes() {
+    use crate::{mem::index::SpanIndex, exec::rules::{RuleStore, Work}};
+    let (mut cpu, ram) = paged(&[0x90, 0x90]);
+    let mut index = SpanIndex::with_watches(4, false);
+    let mut rules = RuleStore::default();
+    let pc = START as u64;
+    let d = rules.resolve(&cpu.memory, pc, &mut Work::default()).unwrap();
+    let h = index.place(pc, &d, ram.epoch(), &cpu.memory).unwrap();
+    let map = |entry: u64| {
+        ram.0.borrow_mut().put(0x3000, &entry.to_le_bytes());
+        ram.0.borrow_mut().invalidate();
+    };
+    // Unmapped: nothing can execute there, so the bytes are kept.
+    map(0);
+    assert_eq!(index.refresh(h, ram.epoch(), &mut cpu.memory), None);
+    assert_eq!(index.get(h), Some(d.id));
+    // The same frame mapped again is the same instruction.
+    map(0x83);
+    assert_eq!(index.refresh(h, ram.epoch(), &mut cpu.memory), Some(d.id));
+    // Other bytes at the address retire it.
+    map(0x200083);
+    assert_eq!(index.refresh(h, ram.epoch(), &mut cpu.memory), None);
+    assert_eq!(index.get(h), None);
+}
+
+#[test]
+fn an_unmapped_compiled_entry_keeps_its_binding_for_the_same_bytes() {
+    use crate::{
+        mem::index::SpanIndex,
+        exec::{blocks::Code, rules::{Rule, RuleStore, Work}},
+        jit::region::{Exit, ExitKind, Operation, Plan, Target},
+        arch::x86::decode::Instruction,
+    };
+    let (cpu, ram) = paged(&[0x90]);
+    let mut index = SpanIndex::with_watches(4, false);
+    let mut rules = RuleStore::default();
+    let pc = START as u64;
+    let d = rules.resolve(&cpu.memory, pc, &mut Work::default()).unwrap();
+    let h = index.place(pc, &d, ram.epoch(), &cpu.memory).unwrap();
+    let exit = Target::Outside(Exit { pc: pc + 1, kind: ExitKind::Cold });
+    let plan = Plan {
+        entry: pc,
+        operations: vec![Operation { pc, rule: Rule::new(Instruction::Nop, 1), taken: exit, fallthrough: exit }],
+        dependencies: vec![h],
+        handoffs: 0,
+    };
+    let mut code = Code::new(pc, 4096);
+    assert!(code.prepare(plan));
+    assert!(code.bind(code.request(), 5, &mut index, &cpu.memory, false));
+    let map = |entry: u64| {
+        ram.0.borrow_mut().put(0x3000, &entry.to_le_bytes());
+        ram.0.borrow_mut().invalidate();
+    };
+    map(0);
+    assert!(!code.ready(pc, &index, &cpu.memory));
+    assert_eq!(code.released(), None);
+    map(0x83);
+    assert!(code.ready(pc, &index, &cpu.memory));
+    map(0x200083);
+    assert!(!code.ready(pc, &index, &cpu.memory));
+    assert_eq!(code.released(), Some(5));
+}

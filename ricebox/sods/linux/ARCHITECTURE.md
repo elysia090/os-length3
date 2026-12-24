@@ -194,7 +194,7 @@ fastest run in parentheses:
 | pipe write and read | 1,689 | 15.6 (12.9) | 14.7 (11.2) |
 | pipe round trip | 6,163 | 177 (61) | 68 (42) |
 | fork, exit, wait | 137,851 | 2,835 (2,020) | 2,221 (1,636) |
-| fork, exec, wait | 611,618 | 14,716 (13,191) | 12,043 (11,559) |
+| fork, exec, wait | 611,618 | 16,660 (15,119) | 12,116 (10,812) |
 | open and close | 5,370 | 31.6 (29.6) | 29.8 (27.3) |
 | stat | 2,474 | 14.7 (12.5) | 12.6 (10.8) |
 | first touch | 2,906 | 16.7 (12.6) | 13.9 (9.2) |
@@ -204,9 +204,13 @@ fastest run in parentheses:
 
 "Before" is the tree before kernel proofs and translations were kept
 across address spaces. "After" also lets dormant watches of other roots
-go and copies through cached translations without a walk. Medians
+go, copies through cached translations without a walk, and keeps code
+whose address is unmapped. Medians
 spread by up to 30% between runs on a shared host; `cpu` in the
-output, the process CPU time, is steadier.
+output, the process CPU time, is steadier. The exec row comes from a
+later interleaved run on a busier host. A separate interleaved run
+against the tree just before unmapped code was kept gave 16,258
+before and 13,151 after.
 
 What the counts show: a compiled user body runs at about one
 nanosecond per instruction (`mix`), and a call that stays inside one
@@ -232,6 +236,16 @@ the next load of that root compares its half; such writes now cost
 nothing. Interpreter dispatches per fork fell to 36. Transfers whose
 translations are cached also skip the page walk unless the destination
 page holds an entry of either endpoint's walk.
+
+Exec discarded the code of the dynamic loader and the C library on
+every run. The exiting process unmaps them, the next entry fails to
+fetch, and the placement and compiled region were both dropped and
+re-planned, 18 code pages per exec. Nothing executes at an
+address with no execute translation, so a failed fetch there keeps the
+placement and the binding while their byte sources stay live; the next
+entry fetches again and compares the frame, and a different frame
+retires them as before. Region requests per exec fell from 28 to under
+one, and dependency checks from 8,838 to 2,959.
 
 ```sh
 mkdir -p "$build/bench/usr/local/bin"
