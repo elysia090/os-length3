@@ -136,6 +136,34 @@ region and back measured 13.4–13.9 ns before the three changes and
 19.1–19.8 ns after (two runs each). It pays off once the regions no
 longer fit in the cache, which is how a kernel path runs.
 
+A profile of 12,000 forks after these changes splits a fork into 56.8%
+regions, 12.3% link function, 14.3% engine code in Rust, 9.4% host and
+1.5% page lookup and string functions. Within generated code, moving
+between regions and calling are the largest part: link function 16.9%,
+calls 8.7%, returns 5.7%, function entry, prologue and exit 13.4%.
+Page-grant checks take 16.2%, block dispatch and budget checks 8.7%.
+Half of the link function's time waits for one load, the cached
+resolution of the target.
+
+Four other suspects were tested on this tree and are not the limit.
+All fork times are the best of 16 batches.
+
+- Page-grant checks. A prototype without the safety proofs kept guest
+  RAM contiguous and reached the kernel's direct map and image with a
+  subtraction, one bound and an addition. Of the checked accesses, 96%
+  took that path (35,698 a fork, 1,586 did not). A fork took
+  595–688 µs, against 574–694 µs with grants (five runs each). The
+  processor runs the checks beside the work, so direct access to
+  Wasm memory was not built.
+- Data TLB misses: 594–599 µs with guest memory on huge pages,
+  602–709 µs without (three runs each).
+- Instruction TLB misses. Moving all generated code to huge pages in a
+  running process left the median batch where an untouched process
+  also ended: 565–652 µs against 602–610 µs.
+- V8's tiers. About a fifth of the time in regions is still baseline
+  code, but tiering up 13 or 130 times earlier gave 516–594 µs against
+  554–574 µs (three runs each).
+
 Page grants are also kept per privilege. A system call used to clear
 the whole table twice, and a fork refilled it 1,274 times, 1,227 of
 them for kernel addresses. A switch now selects the other table, and a
