@@ -319,7 +319,7 @@ impl Effect {
         let instruction = o.rule.instruction;
         let divide = matches!(instruction, Instruction::Divide(..));
         let guarded = lookup.filter(|_| single_word(instruction));
-        let inline = matches!(self, Effect::Control) && b.control_hit(instruction, lookup.is_some(), suffix > 0, prefix);
+        let inline = matches!(self, Effect::Control) && b.control_hit(instruction, lookup, suffix > 0, prefix);
         let mut window = None;
         if let Some(f) = guarded {
             match self {
@@ -429,7 +429,24 @@ impl Effect {
         b.op(0x10);
         b.u(import);
         let stack = matches!(self, Effect::StackControl) && guarded.is_some();
-        if (guarded.is_some() || inline) && !stack { b.op(0x0b); }
+        let reload = !divide && !matches!(self, Effect::Vector(_))
+            && !matches!(instruction, Instruction::Mov(..) | Instruction::VectorScalar(..) | Instruction::VectorLow(..) | Instruction::Set(..) | Instruction::Push(..) | Instruction::PushFlags(_));
+        // A hit arm keeps the flags local current. Only an owner that
+        // retired the instruction stored new flags; a fault exits with
+        // the flags from before it.
+        let split = (guarded.is_some() || inline) && !stack;
+        if split {
+            if reload {
+                b.op(0x22);
+                b.u(INDEX.into());
+                b.0.extend([0x04, 0x40]);
+                b.load(frame::FLAG_OFFSET);
+                b.set(FLAGS);
+                b.op(0x0b);
+                b.local(INDEX);
+            }
+            b.op(0x0b);
+        }
         if self.checked() || divide {
             if self.checked() {
                 b.op(0x22); // preserve disposition until retirement
@@ -493,7 +510,7 @@ impl Effect {
                 b.set(REGS + 4);
             }
         }
-        if !divide && !matches!(instruction, Instruction::Mov(..) | Instruction::VectorScalar(..) | Instruction::VectorLow(..) | Instruction::Set(..) | Instruction::Push(..) | Instruction::PushFlags(_)) {
+        if reload && !split {
             b.load(frame::FLAG_OFFSET);
             b.set(FLAGS);
         }

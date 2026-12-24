@@ -32,7 +32,8 @@ WebAssembly.Instance = function (m: WebAssembly.Module, imports?: WebAssembly.Im
 } as unknown as typeof WebAssembly.Instance;
 WebAssembly.Instance.prototype = Native.prototype;
 
-type Case = {area: string; name: string; setup?: string; body: string; after?: string};
+// `shift` divides both sizes by a power of two for laps that make many calls.
+type Case = {area: string; name: string; setup?: string; body: string; after?: string; shift?: number};
 const data = 0x70000;
 // Every loop counts down %r12 with %rdi at a data page and a valid stack.
 const loop = (c: Case, n: number) => `
@@ -48,6 +49,27 @@ const loop = (c: Case, n: number) => `
     ${c.after ?? ''}`;
 
 const f1 = 'f1: add $1,%rax\n ret';
+// Every start needs 4,096 arrivals before it is compiled. Both sizes
+// first make that many calls, so the difference is the steady state.
+const warm = 'mov $4200,%r13\n warm: call all\n dec %r13\n jnz warm';
+// A typical small kernel function: a frame, two saved registers, a load,
+// a compare and branch, an update of memory and a returned status.
+const kernelFunction = (i: number) => `g${i}: push %rbp
+    mov %rsp,%rbp
+    push %rbx
+    push %r12
+    mov ${8 * (i % 64)}(%rdi),%rbx
+    lea 1(%rbx),%r12
+    cmp $${i},%rbx
+    jb 1f
+    addq $1,${8 * (i % 64)}(%rdi)
+  1:
+    mov %r12,%rax
+    and $7,%eax
+    pop %r12
+    pop %rbx
+    pop %rbp
+    ret`;
 const cases: Case[] = [
   {area: 'control', name: 'register body', body: 'add %r12,%rax\n xor $5,%rbx'},
   {area: 'control', name: 'memory update', body: 'add %r12,(%rdi)'},
@@ -63,8 +85,27 @@ const cases: Case[] = [
   {area: 'calls', name: 'jump table', body: 'mov %r12,%rax\n and $3,%eax\n call switch',
     after: 'switch: jmp *table(,%rax,8)\n j0: add $1,%rbx\n ret\n j1: add $2,%rbx\n ret\n' +
       'j2: add $3,%rbx\n ret\n j3: add $4,%rbx\n ret\n .p2align 3\n table: .quad j0, j1, j2, j3'},
+  {area: 'calls', name: 'function with saved registers', body: 'call saved',
+    after: 'saved: push %rbp\n mov %rsp,%rbp\n push %rbx\n push %r12\n mov %rdi,%rbx\n addq $1,(%rbx)\n' +
+      ' pop %r12\n pop %rbx\n pop %rbp\n ret'},
+  {area: 'calls', name: 'returned value tested', body: 'call zero\n test %eax,%eax\n jne skip\n add $1,%rbx\n skip:',
+    after: 'zero: xor %eax,%eax\n ret'},
+  {area: 'calls', name: 'call to another page', body: 'call far', after: '.balign 4096\n far: add $1,%rax\n ret'},
+  {area: 'calls', name: 'stack frame locals', body: 'call locals',
+    after: 'locals: sub $24,%rsp\n mov %r12,8(%rsp)\n mov 8(%rsp),%rax\n add %rax,16(%rsp)\n add $24,%rsp\n ret'},
+  // Kernel paths run thousands of distinct functions a few times each, so
+  // their cost includes the size of the generated code. The same body in
+  // one function and in 256 copies shows what the footprint adds.
+  {area: 'footprint', name: 'one function called 256 times', shift: 6, setup: warm,
+    body: 'call all', after: 'all: ' + Array.from({length: 256}, () => 'call g0').join('\n') + '\n ret\n' + kernelFunction(0)},
+  {area: 'footprint', name: '256 distinct functions', shift: 6, setup: warm,
+    body: 'call all', after: 'all: ' + Array.from({length: 256}, (_, i) => `call g${i}`).join('\n') + '\n ret\n' +
+      Array.from({length: 256}, (_, i) => kernelFunction(i)).join('\n')},
   {area: 'interrupts', name: 'cli and sti', body: 'cli\n add $1,%rax\n sti'},
   {area: 'interrupts', name: 'pushf, cli, popf', body: 'pushfq\n cli\n add $1,%rax\n popfq'},
+  {area: 'interrupts', name: 'irq save and restore', body: 'pushfq\n pop %rax\n cli\n add $1,%rbx\n push %rax\n popfq'},
+  {area: 'interrupts', name: 'popf restores arithmetic flags', body: 'cmp $5,%r12\n pushfq\n xor %eax,%eax\n popfq\n adc $0,%rbx'},
+  {area: 'interrupts', name: 'popf with interrupts still masked', body: 'pushfq\n cli\n pushfq\n popfq\n add $1,%rbx\n popfq'},
   {area: 'interrupts', name: 'iretq to the same ring', body: 'mov %rsp,%rax\n push $0x18\n push %rax\n pushfq\n' +
     'push $0x10\n lea 1f(%rip),%rax\n push %rax\n iretq\n 1:'},
   {area: 'atomics', name: 'lock xadd', body: 'mov $1,%ebx\n lock xadd %rbx,(%rdi)'},
@@ -83,6 +124,8 @@ const cases: Case[] = [
     'xor %eax,%eax\n rep stosq\n mov %r9,%rdi'},
   // The loader compares symbol names with SSE2: aligned 16-byte loads,
   // byte compares, a byte shift to realign, and a mask of the result.
+  {area: 'strings', name: 'rep movsb of a page', body: 'mov %rdi,%r9\n mov $0x71000,%edi\n mov $0x72000,%esi\n mov $4096,%ecx\n' +
+    ' rep movsb\n mov %r9,%rdi'},
   {area: 'strings', name: 'SSE2 compare of 16 bytes', body:
     'movdqa (%rdi),%xmm2\n movdqa 16(%rdi),%xmm1\n pxor %xmm0,%xmm0\n movdqa %xmm2,%xmm4\n' +
     ' psrldq $11,%xmm3\n pslldq $5,%xmm2\n por %xmm3,%xmm2\n pcmpeqb %xmm1,%xmm0\n' +
@@ -111,12 +154,14 @@ async function run(c: Case, n: number, grant: number) {
     const ms = performance.now() - t;
     const w = cpu.work(), ctx = cpu.context();
     const page = Buffer.from(Array.from({length: 2048}, (_, i) => cpu.physical8(BigInt(data + i))));
-    return {ms, retired: w.retired, scalar: w.retired - w.compiledRetired, ctx, page};
+    return {ms, retired: w.retired, scalar: w.retired - w.compiledRetired, ctx, page, bytes: Number(w.regionBytes), emitted: Number(w.emittedInstructions)};
   } finally { cpu.discard(); }
 }
 
 const filter = process.argv[2] ?? '';
-const [small, large] = [1 << 12, 1 << 17];
+// Wide sizes and the best of five keep tier-up and compile time out of
+// the marginal cost; transitions are counted at the narrower pair.
+const [small, large] = [1 << 14, 1 << 20];
 let failed = 0;
 for (const c of cases) {
   const label = `${c.area}: ${c.name}`;
@@ -126,12 +171,21 @@ for (const c of cases) {
   const exact = fast.page.equals(slow.page) && fast.ctx.pc === slow.ctx.pc
     && fast.ctx.rflags === slow.ctx.rflags && fast.ctx.gpr.every((v, i) => v === slow.ctx.gpr[i]);
   if (!exact) failed++;
+  let code = {bytes: 0, emitted: 0};
   const best = async (n: number) => {
     let ms = Infinity;
-    for (let r = 0; r < 3; r++) ms = Math.min(ms, (await run(c, n, 1 << 20)).ms);
+    for (let r = 0; r < 5; r++) {
+      const result = await run(c, n, 1 << 20);
+      ms = Math.min(ms, result.ms);
+      code = result;
+    }
     return ms;
   };
-  const ns = ((await best(large)) - (await best(small))) * 1e6 / (large - small);
+  const k = c.shift ?? 0;
+  const ns = ((await best(large >> k)) - (await best(small >> k))) * 1e6 / ((large - small) >> k);
+  // Generated Wasm bytes per emitted guest instruction, a deterministic
+  // measure of the code a cold path has to load.
+  const size = code.emitted ? (code.bytes / code.emitted).toFixed(0) : '-';
   // Host transitions per lap, from the difference between two sizes.
   counting = true;
   const per = async (n: number) => {
@@ -139,12 +193,12 @@ for (const c of cases) {
     const r = await run(c, n, 1 << 20);
     return {...calls, scalar: Number(r.scalar)};
   };
-  const [a, b] = [await per(small), await per(large)];
+  const [a, b] = [await per((1 << 12) >> k), await per((1 << 17) >> k)];
   counting = false;
-  const lap = Object.fromEntries(Object.keys(a).map(k =>
-    [k, ((b as Record<string, number>)[k]! - (a as Record<string, number>)[k]!) / (large - small)]));
+  const lap = Object.fromEntries(Object.keys(a).map(key =>
+    [key, ((b as Record<string, number>)[key]! - (a as Record<string, number>)[key]!) / (((1 << 17) - (1 << 12)) >> k)]));
   const falls = Object.entries(lap).filter(([, v]) => v >= 0.01).map(([k, v]) => `${k} ${v.toFixed(2)}`);
-  console.log(`${label.padEnd(42)} ${exact ? 'exact   ' : 'MISMATCH'} ${ns.toFixed(1).padStart(8)} ns/lap  ` +
+  console.log(`${label.padEnd(42)} ${exact ? 'exact   ' : 'MISMATCH'} ${ns.toFixed(1).padStart(8)} ns/lap ${size.padStart(5)} B/ins  ` +
     (falls.length ? 'falls: ' + falls.join(', ') : 'compiled'));
 }
 process.exitCode = failed ? 1 : 0;

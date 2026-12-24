@@ -369,20 +369,13 @@ impl Bytes {
         self.op(0x0b);
     }
 
-    fn probe(&mut self, lookup: u64, w: Width, access: u8, update: bool) {
+    // A paged write grant is a present, writable leaf: x86 has no
+    // write-only page, so the same backing also grants the read of an
+    // update. The write probe alone covers both.
+    fn probe(&mut self, lookup: u64, w: Width, access: u8) {
         self.pointer(lookup, (w.bits() / 8) as i32, access, None);
         self.op(0x22);
         self.u(PTR.into());
-        if update {
-            // Both permissions must resolve to the same live backing
-            // before the first byte is touched. Neither probe walks RAM.
-            self.op(0x45);
-            self.op(0x45);
-            self.pointer(lookup, (w.bits() / 8) as i32, READ, None);
-            self.local(PTR);
-            self.op(0x46);
-            self.op(0x71);
-        }
         self.op(0x04);
     }
 
@@ -553,14 +546,74 @@ impl Bytes {
         self.op(0x05);
     }
 
-    /// CLI, STI, SWAPGS and RDTSC without the owner, when nothing else
-    /// can observe them. Opens the hit arm of an `if (result i32)`, with
-    /// the owner call in the else arm. Returns false if no arm opened.
-    pub(super) fn control_hit(&mut self, ins: Instruction, paged: bool, followed: bool, prefix: Prefix<'_>) -> bool {
+    /// CLI, STI, POPF, SWAPGS and RDTSC without the owner, when nothing
+    /// else can observe them. Opens the hit arm of an `if (result i32)`,
+    /// with the owner call in the else arm. Returns false if no arm opened.
+    pub(super) fn control_hit(&mut self, ins: Instruction, lookup: Option<u64>, followed: bool, prefix: Prefix<'_>) -> bool {
         use crate::arch::x86::{decode::System, Cpu, IF};
         use crate::exec::blocks::frame_offset::{END, INTERRUPTS_CHECKED, SCRATCH};
         use core::mem::offset_of;
+        let paged = lookup.is_some();
         match ins {
+            // POPF in ring 0 reads the stack through its page grant. The
+            // owner keeps a miss, a change of TF, RF or AC, and an IF that
+            // turns on before interrupts were checked for this grant.
+            Instruction::System(System::PopFlags(Width::Qword)) if paged => {
+                let lookup = lookup.unwrap_or_default();
+                const WRITABLE: u64 = 0x257fd5;
+                const TRAPS: u64 = (1 << 8) | (1 << 16) | (1 << 18);
+                self.ring0();
+                self.0.extend([0x04, 0x7f]);
+                self.local(REGS + 4);
+                self.set(LOADED);
+                self.pointer(lookup, 8, READ, None);
+                self.op(0x22);
+                self.u(PTR.into());
+                self.op(0x45);
+                self.0.extend([0x04, 0x7f]);
+                self.i32(0);
+                self.op(0x05);
+                self.local(PTR);
+                self.memarg(0x29, 0, 0);
+                self.i64(WRITABLE);
+                self.op(0x83);
+                self.local(FLAGS);
+                self.i64(!WRITABLE & !0x10000);
+                self.op(0x83);
+                self.op(0x84);
+                self.i64(2);
+                self.op(0x84);
+                self.op(0x22);
+                self.u(B.into());
+                self.local(FLAGS);
+                self.op(0x85);
+                self.i64(TRAPS);
+                self.op(0x83);
+                self.op(0x50);
+                self.local(B);
+                self.local(FLAGS);
+                self.i64(u64::MAX);
+                self.op(0x85);
+                self.op(0x83);
+                self.i64(IF);
+                self.op(0x83);
+                self.op(0x50);
+                self.local(0);
+                self.memarg(0x2d, 0, INTERRUPTS_CHECKED);
+                self.0.extend([0x72, 0x71]); // i32.or, i32.and
+                self.op(0x0b);
+                self.op(0x05);
+                self.i32(0);
+                self.op(0x0b);
+                self.0.extend([0x04, 0x7f]);
+                self.local(B);
+                self.set(FLAGS);
+                self.local(0);
+                self.local(REGS + 4);
+                self.i64(8);
+                self.op(0x7c);
+                self.memarg(0x37, 3, SCRATCH);
+            }
             // The owner computes the counter from the credit left after
             // this instruction, exactly as below.
             Instruction::System(System::Tsc) => {
@@ -619,10 +672,8 @@ impl Bytes {
             }
             _ => return false,
         }
-        // The common tail reloads the flags the owner would store.
-        self.local(CPU);
-        self.local(FLAGS);
-        self.memarg(0x37, 3, super::frame::FLAG_OFFSET);
+        // The hit arm keeps the flags in their local; only the owner arm
+        // reloads what the owner stored.
         self.i32(1);
         self.op(0x05);
         true
@@ -721,7 +772,7 @@ impl Bytes {
                 self.u(PTR.into());
                 self.op(0x04);
             } else {
-                self.probe(lookup, w, WRITE, update);
+                self.probe(lookup, w, WRITE);
             }
             self.byte(0x7f);
             self.local(PTR);
@@ -761,9 +812,6 @@ impl Bytes {
                 self.local(LOADED);
                 self.memarg(0x37, 3, 0);
             }
-            self.local(CPU);
-            self.local(FLAGS);
-            self.memarg(0x37, 3, frame::FLAG_OFFSET);
             self.local(RESULT);
         } else {
             self.store_input(ins, src, w);

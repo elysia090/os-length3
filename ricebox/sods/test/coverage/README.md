@@ -37,25 +37,69 @@ only).
 ## Operating system patterns
 
 `system.ts` runs the patterns a kernel takes on every system call as
-kernel-mode loops on the bare board, at 2^12 and 2^17 laps. Each case
-must end with the same registers, flags and data page as the scalar
-run. The runner reports the marginal cost of a lap and every host
-transition a lap still takes: an owner effect, a region target lookup,
-a slow read, a stack transfer, or an instruction retired outside
-generated code (`scalar`). A case with none stays on the fastest path.
+kernel-mode loops on the bare board. The marginal cost of a lap is the
+difference between 2^14 and 2^20 laps, the best of five runs each;
+host transitions are counted between 2^12 and 2^17 laps. Cases that
+make many calls per lap divide both sizes by 2^6. Each case must end
+with the same registers, flags and data page as the scalar run. The
+runner reports the marginal cost of a lap, the generated Wasm bytes per
+emitted guest instruction (`B/ins`, deterministic; it includes the
+loop's own budget and dispatch), and every host transition a lap still
+takes: an owner effect, a region target lookup, a slow read, a stack
+transfer, or an instruction retired outside generated code (`scalar`).
+A case with none stays on the fastest path. Timings on this 4-core
+container move by about 2 ns between runs.
 
     SODS_WASM=compiler.wasm node test/coverage/system.ts [filter]
 
 | Area | Compiled | Falls off, per lap |
 |---|---|---|
-| control | register body 1.4 ns, memory update 6.3 ns, push and pop 2.3 ns | |
-| calls | direct call 6.4 ns, chain of three 51.6 ns, indirect call in a register 12.8 ns, indirect call through memory 10.7 ns, jump through a register 2.1 ns, jump table in a called function 31 ns | |
-| interrupts | cli and sti 10.3 ns | pushf, cli, popf: one effect, 30 ns; iretq to the same ring: one, 122 ns |
-| atomics | lock xadd 14.6 ns, lock cmpxchg 7.9 ns, xchg 5.0 ns, lock bts and btr 8.9 ns | |
-| per-cpu | gs-relative access 8.7 ns, swapgs pair 8.0 ns | |
-| strings | | rep stosq and rep movsq of 64 bytes and a page clear: one effect each, 134–152 ns |
-| paging | page-table entry write 13.9 ns | invlpg: one effect, 19 ns; cr3 reload: two, 35 ns |
-| system | pause 2.9 ns, rdtsc 2.3 ns | |
+| control | register body 0.2 ns, memory update 6.0 ns, push and pop 4.7 ns | |
+| calls | direct call 9.6 ns, chain of three 24.2 ns, indirect call in a register 9.2 ns, indirect call through memory 10.3 ns, jump through a register 2.4 ns, jump table in a called function 23.1 ns, function with a frame and two saved registers 21.4 ns, returned value tested 5.6 ns, call to another page 7.8 ns, stack frame locals 21.1 ns | |
+| footprint | | one kernel-shaped function called 256 times: 8.6 µs, 34 ns a call, 259 B/ins; 256 distinct copies: 15.2 µs, 59 ns a call, 172 B/ins, with 5.5 target lookups and 15.8 scalar instructions a lap |
+| interrupts | cli and sti 6.6 ns, pushf, cli, popf 11.5 ns, irq save and restore 11.7 ns, popf restoring arithmetic flags 7.7 ns, nested popf with interrupts masked 15.1 ns | iretq to the same ring: one effect, 98 ns |
+| atomics | lock xadd 4.6 ns, lock cmpxchg 4.7 ns, xchg 4.1 ns, lock bts and btr 4.5 ns | |
+| per-cpu | gs-relative access 8.0 ns, swapgs pair 3.7 ns | |
+| strings | | rep stosq and rep movsq of 64 bytes, a page clear and rep movsb of a page: one effect each, 119–152 ns; an SSE2 compare of 16 bytes: two, 60 ns |
+| paging | page-table entry write 8.4 ns | invlpg: one effect, 18 ns; cr3 reload: two, 38 ns |
+| system | pause 2.5 ns, rdtsc 3.7 ns | |
+
+POPF in ring 0 runs in generated code. It reads the stack word through
+its page grant and writes the flags it may change; the owner keeps a
+miss, a change of TF, RF or AC, and an IF that turns on before
+interrupts were checked for the grant. The kernel saves and restores
+the interrupt flag this way around every lock it takes with interrupts
+off (`pushf; pop; cli` ... `push; popf`). Each restore used to be an
+owner effect: pushf, cli, popf measured 30 ns.
+
+An update of memory (`add`, `adc`, `inc`, locked or not, and the
+exchanges) checks only the write grant. A paged write grant is a
+present, writable leaf; x86 has no write-only page, so the same backing
+also grants the read, and the separate read probe is gone. The hit arm
+also keeps the flags in their local instead of storing them to the CPU
+and loading them back; only an owner that retired the instruction
+reloads them, and a fault exits with the flags from before it. Before:
+memory update 10.0 ns, lock xadd 9.7 ns, xchg 6.5 ns, lock bts and btr
+7.3 ns, page-table entry write 14.1 ns, measured with the same runner
+at the earlier sizes. End to end the change is inside the noise of
+`os-bench`: a fork makes a few thousand such updates.
+
+What the footprint cases expose, and the loops above do not, is the
+cost of a call between regions. A kernel path runs thousands of
+distinct functions a few times each. A callee that already owns its
+region is not inlined: each `call` leaves the caller's region and
+enters the callee's, and each `ret` comes back the same way, so a
+16-instruction function costs 34 ns hot and 59 ns across 256 copies,
+against 21 ns for the same body inlined into its caller. Call and
+return code is a fifth of the bytes a fork executes. Making a call
+between regions a direct Wasm call is the open item here.
+
+The footprint cases also show the admission threshold: a start that
+is not in a batch image needs 4,096 arrivals before it is compiled, so
+both sizes first call every function 4,200 times. Kernel text is not in
+the batch image, but this threshold does not hold back a fork: after
+2,000 forks a fork retires about 18,500 instructions outside generated
+code, and after 6,000 forks the same number.
 
 Locked updates of memory use the same single-word read, change and
 write as any other update of a plain page: one CPU makes the lock
