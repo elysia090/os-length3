@@ -6,48 +6,32 @@ use crate::arch::x86::{
     decode::{Address, Alu, BitOp, Operand, Register, Shift, Width},
 };
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum Value {
-    Register(Register),
-    Immediate(u64),
-}
-
-impl Value {
-    pub(crate) fn register_or_immediate(operand: Operand) -> Option<Self> {
-        match operand {
-            Operand::Register(r) => Some(Self::Register(r)),
-            Operand::Immediate(v) => Some(Self::Immediate(v)),
-            Operand::Memory(_) => None,
-        }
-    }
-
-    pub(crate) fn operand(self) -> Operand {
-        match self {
-            Self::Register(r) => Operand::Register(r),
-            Self::Immediate(v) => Operand::Immediate(v),
-        }
-    }
-}
-
-/// One register-level operation. Memory operands stay in the decoded
-/// instruction until the memory operations join this set.
+/// One operation on the registers. Its source may be one word of memory,
+/// which the caller reads first; the operation itself cannot fault.
 #[derive(Clone, Copy, Debug)]
 pub(crate) enum Op {
     Nop,
     Carry(bool),
     Jump(Register),
     Address(Width, Register, Address),
-    Move(Width, Register, Value),
-    Arithmetic(Alu, Width, Register, Value),
-    Product(Width, Register, Value, Value),
+    Move(Width, Register, Operand),
+    Arithmetic(Alu, Width, Register, Operand),
+    Product(Width, Register, Operand, Operand),
     /// Both registers take the other's old value. When they alias, the
     /// first operand's write wins.
     Exchange(Width, Register, Register),
     /// `width`-bit destination from a `from`-bit source, zero or sign filled.
-    Extend { width: Width, from: Width, signed: bool, dst: Register, src: Register },
+    Extend { width: Width, from: Width, signed: bool, dst: Register, src: Operand },
     /// A shift or rotate by a decoded count, already masked as x86 does.
     Shift(Shift, Width, Register, u8),
     ByteSwap(Width, Register),
+    /// The source if the condition holds, otherwise the old word.
+    Select(u8, Width, Register, Operand),
+    /// One byte: the condition.
+    Set(u8, Register),
+    /// The lowest set bit, or the highest. Zero keeps the destination.
+    BitScan(bool, Width, Register, Operand),
+    PopCount(Width, Register, Operand),
     Branch { cc: Option<u8>, displacement: i64 },
 }
 
@@ -125,17 +109,39 @@ pub(crate) fn shift_flags_written(op: Shift, count: u8) -> u64 {
 }
 
 impl Op {
+    /// The word of memory this operation reads.
+    #[inline(always)]
+    pub(crate) fn load(self) -> Option<(Width, Address)> {
+        match self {
+            Self::Move(w, _, Operand::Memory(a))
+            | Self::Arithmetic(_, w, _, Operand::Memory(a))
+            | Self::Product(w, _, Operand::Memory(a), _)
+            | Self::Product(w, _, _, Operand::Memory(a))
+            | Self::Extend { from: w, src: Operand::Memory(a), .. }
+            | Self::Select(_, w, _, Operand::Memory(a))
+            | Self::BitScan(_, w, _, Operand::Memory(a))
+            | Self::PopCount(w, _, Operand::Memory(a)) => Some((w, a)),
+            _ => None,
+        }
+    }
+
     /// All operands, including destinations. A missing read here would
     /// allow a projected or independent register to escape its domain.
     pub(crate) fn registers(self) -> u16 {
         let bit = |r: Register| 1u16 << r.index;
-        let from = |v| if let Value::Register(r) = v { bit(r) } else { 0 };
+        let address = |a: Address| a.base.map_or(0, |i| 1 << i) | a.index.map_or(0, |i| 1 << i);
+        let from = |v| match v {
+            Operand::Register(r) => bit(r),
+            Operand::Memory(a) => address(a),
+            Operand::Immediate(_) => 0,
+        };
         match self {
-            Self::Arithmetic(_, _, r, v) | Self::Move(_, r, v) => bit(r) | from(v),
+            Self::Arithmetic(_, _, r, v) | Self::Move(_, r, v) | Self::Select(_, _, r, v)
+            | Self::BitScan(_, _, r, v) | Self::PopCount(_, r, v) | Self::Extend { dst: r, src: v, .. } => bit(r) | from(v),
             Self::Product(_, r, a, b) => bit(r) | from(a) | from(b),
-            Self::Address(_, r, a) => bit(r) | a.base.map_or(0, |i| 1 << i) | a.index.map_or(0, |i| 1 << i),
-            Self::Exchange(_, a, b) | Self::Extend { dst: a, src: b, .. } => bit(a) | bit(b),
-            Self::Jump(r) | Self::Shift(_, _, r, _) | Self::ByteSwap(_, r) => bit(r),
+            Self::Address(_, r, a) => bit(r) | address(a),
+            Self::Exchange(_, a, b) => bit(a) | bit(b),
+            Self::Jump(r) | Self::Shift(_, _, r, _) | Self::ByteSwap(_, r) | Self::Set(_, r) => bit(r),
             Self::Nop | Self::Carry(_) | Self::Branch { .. } => 0,
         }
     }
@@ -146,15 +152,17 @@ impl Op {
             Self::Arithmetic(op, ..) => arithmetic_flags_written(op),
             Self::Product(..) => PRODUCT_FLAGS,
             Self::Shift(op, _, _, n) => shift_flags_written(op, n),
+            Self::BitScan(..) => ZF,
+            Self::PopCount(..) => ARITHMETIC,
             Self::Nop | Self::Jump(_) | Self::Address(..) | Self::Move(..) | Self::Branch { .. }
-            | Self::Exchange(..) | Self::Extend { .. } | Self::ByteSwap(..) => 0,
+            | Self::Exchange(..) | Self::Extend { .. } | Self::ByteSwap(..) | Self::Select(..) | Self::Set(..) => 0,
         }
     }
 
     /// The flags the operation reads.
     pub(crate) fn read_flags(self) -> u64 {
         match self {
-            Self::Branch { cc: Some(cc), .. } => crate::arch::x86::FlagTest::for_condition(cc).mask(),
+            Self::Branch { cc: Some(cc), .. } | Self::Select(cc, ..) | Self::Set(cc, _) => crate::arch::x86::FlagTest::for_condition(cc).mask(),
             Self::Arithmetic(Alu::Adc | Alu::Sbb, ..) => CF,
             _ => 0,
         }

@@ -1,5 +1,5 @@
 use super::*;
-use crate::{arch::x86::CF, ir::{Op, Value as Source}, arch::x86::decode::{Alu, Register}};
+use crate::{arch::x86::CF, ir::Op, arch::x86::decode::{Alu, Operand as Source, Register}};
 
 #[test]
 fn periodic_byte_scan_stops_at_first_bad_or_partial_instruction() {

@@ -4,7 +4,7 @@
 //! rest of the budget reduces modulo the period, as in a list cycle.
 use crate::{
     arch::x86::{Cpu, decode::{Alu, Instruction as I, Operand, Segment, Width}},
-    ir::{Op, Value},
+    ir::Op,
     jit::region::{Plan, Target},
     mem::{Memory, PAGE, READ},
 };
@@ -66,7 +66,7 @@ impl Chase {
                 }
                 I::Jump(_) | I::Nop => {}
                 i => {
-                    let op = Op::lower(i)?;
+                    let op = Op::lower(i).filter(|op| op.load().is_none())?;
                     if !matches!(op, Op::Address(..) | Op::Move(..) | Op::Product(..) | Op::Exchange(..)
                         | Op::Extend { .. } | Op::Shift(..) | Op::ByteSwap(..) | Op::Nop)
                         && !matches!(op, Op::Arithmetic(a, ..) if !matches!(a, Alu::Adc | Alu::Sbb)) {
@@ -94,8 +94,8 @@ impl Chase {
                 let delta = match (op, src) {
                     (Alu::Inc, _) => 1,
                     (Alu::Dec, _) => u64::MAX,
-                    (Alu::Add, Value::Immediate(c)) => c,
-                    (Alu::Sub, Value::Immediate(c)) => c.wrapping_neg(),
+                    (Alu::Add, Operand::Immediate(c)) => c,
+                    (Alu::Sub, Operand::Immediate(c)) => c.wrapping_neg(),
                     _ => continue,
                 };
                 let bit = 1u16 << r.index;

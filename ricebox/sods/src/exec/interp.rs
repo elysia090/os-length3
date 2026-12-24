@@ -3,7 +3,7 @@ use crate::{
     mem::index::SpanIndex,
     arch::x86::{Cpu, packed},
     mem::Memory,
-    ir::{Update, writes_destination},
+    ir::{Op, Update},
     exec::{Engine, Environment, Io, Stop},
     arch::x86::decode::{Address, Alu, Instruction, Mmx, Operand, Register, StringOp, Width},
 };
@@ -134,34 +134,6 @@ impl Operand<u64> {
             Operand::Immediate(_) => return Err(Stop::Unsupported),
         }
         Ok(())
-    }
-}
-
-impl Instruction {
-    // Operands may fault. Publish arithmetic flags only after the write commits.
-    // A data access cannot replace the graph, so the caller can keep its slice.
-    #[inline(always)]
-    pub(crate) fn transfer(&self, cpu: &mut Cpu, memory: &mut Memory,
-                           index: &mut SpanIndex, next: u64) -> Result<(), Stop> {
-        match *self {
-            Self::Mov(w, dst, src) => {
-                let value = src.resolve(cpu, next).load(cpu, memory, w, false)?;
-                dst.resolve(cpu, next).store(cpu, memory, index, w, value)
-            }
-            Self::Alu(op, w, dst, src) => {
-                let dst = dst.resolve(cpu, next);
-                let writes = writes_destination(op);
-                let a = dst.load(cpu, memory, w, writes)?;
-                let b = src.resolve(cpu, next).load(cpu, memory, w, false)?;
-                let (value, flags) = Cpu::arithmetic_result(cpu.flags, op, w, a, b);
-                if writes {
-                    dst.store(cpu, memory, index, w, value)?;
-                }
-                cpu.flags = flags;
-                Ok(())
-            }
-            _ => unreachable!(),
-        }
     }
 }
 
@@ -823,6 +795,28 @@ impl Core<'_> {
         Ok(())
     }
 
+    /// A load faults before its operation changes anything.
+    #[inline(always)]
+    pub(crate) fn load(&mut self, op: Op, next: u64) -> Result<(), Stop> {
+        let Some((w, a)) = op.load() else { unreachable!() };
+        let word = self.read(Operand::Memory(a), w, next)?;
+        op.apply_with(self.cpu, next, word);
+        Ok(())
+    }
+
+    /// Stores and arithmetic on memory.
+    #[inline(always)]
+    pub(crate) fn transfer(&mut self, ins: &Instruction, next: u64) -> Result<(), Stop> {
+        match *ins {
+            Instruction::Mov(w, dst, src) => {
+                let value = self.read(src, w, next)?;
+                self.write(dst, w, next, value)
+            }
+            Instruction::Alu(op, w, dst, src) => self.update(Update::Arithmetic(op), w, dst, src, next),
+            _ => unreachable!(),
+        }
+    }
+
     /// A register index of BT and its modifying forms selects a word
     /// relative to a memory operand.
     fn bit_word(&self, dst: Operand, src: Operand, w: Width, bit: u64, next: u64) -> Operand<u64> {
@@ -840,6 +834,7 @@ impl Core<'_> {
         Operand::Memory(at.wrapping_add(segment))
     }
 
+    #[inline(always)]
     fn update(&mut self, update: Update, w: Width, dst: Operand, src: Operand, next: u64) -> Result<(), Stop> {
         let count = matches!(update, Update::Shift(_) | Update::RotateCarry(_));
         let from = self.read(src, if count { Width::Byte } else { w }, next)?;
@@ -879,31 +874,8 @@ impl Core<'_> {
                 self.cpu.flags = (self.cpu.flags & !crate::arch::x86::DF) | ((on as u64) * crate::arch::x86::DF)
             }
             Instruction::ComplementCarry => self.cpu.flags ^= crate::arch::x86::CF,
-            Instruction::Extend(w, sw, signed, r, src) => {
-                let value = self.read(src, sw, next)?;
-                let extended = if signed {
-                    (((value << (64 - sw.bits())) as i64) >> (64 - sw.bits())) as u64
-                } else {
-                    value
-                };
-                self.cpu.write(r, w, extended);
-            }
-            Instruction::Conditional(cc, w, r, src) => {
-                let value = self.read(src, w, next)?;
-                let chosen = if self.cpu.condition(cc) {
-                    value
-                } else {
-                    self.cpu.read(r, w)
-                };
-                self.cpu.write(r, w, chosen);
-            }
             Instruction::Set(cc, dst) => {
                 self.write(dst, Width::Byte, next, u64::from(self.cpu.condition(cc)))?
-            }
-            Instruction::Multiply(w, r, a, b) => {
-                let a = self.read(a, w, next)?;
-                let b = self.read(b, w, next)?;
-                self.cpu.write_signed_product(r, w, a, b);
             }
             Instruction::WideMultiply(signed, w, src) => {
                 let b = self.read(src, w, next)?;
@@ -942,20 +914,6 @@ impl Core<'_> {
                         0
                     },
                 );
-            }
-            Instruction::PopCount(w, dst, src) => {
-                let value = self.read(src, w, next)?;
-                let (count, flags) = crate::arch::x86::Cpu::pop_count(self.cpu.flags, value);
-                self.cpu.write(dst, w, count);
-                self.cpu.flags = flags;
-            }
-            Instruction::BitScan(reverse, w, dst, src) => {
-                let value = self.read(src, w, next)?;
-                let (bit, flags) = crate::arch::x86::Cpu::bit_scan(
-                    self.cpu.flags, reverse, self.cpu.read(dst, w), value,
-                );
-                self.cpu.write(dst, w, bit);
-                self.cpu.flags = flags;
             }
             Instruction::DoubleShift(right, w, dst, src, count) => {
                 let dst = dst.resolve(self.cpu, next);

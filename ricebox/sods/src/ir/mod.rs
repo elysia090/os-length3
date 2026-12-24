@@ -3,4 +3,4 @@
 //! solver reads the same `Op` symbolically.
 mod eval;
 mod op;
-pub(crate) use op::*;
+pub(crate) use {eval::read, op::*};

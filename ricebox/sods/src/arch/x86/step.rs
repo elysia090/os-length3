@@ -6,6 +6,8 @@ use crate::{arch::x86::decode::Instruction, exec::rules::Rule, ir::Op};
 pub(crate) enum Step {
     /// A register operation, evaluated by `ir`.
     Register(Op),
+    /// The same, after one load.
+    Load(Op),
     Branch { cc: Option<u8>, target: u64 },
     Decoded(Family, Instruction),
 }
@@ -28,6 +30,7 @@ impl Step {
         match Op::lower(rule.instruction) {
             Some(Op::Branch { cc, displacement }) => Self::Branch { cc, target: next.wrapping_add_signed(displacement) },
             Some(Op::Jump(_)) | None => Self::Decoded(family(rule.instruction), rule.instruction),
+            Some(op) if op.load().is_some() => Self::Load(op),
             Some(op) => Self::Register(op),
         }
     }
@@ -36,7 +39,7 @@ impl Step {
     /// of its operands is stored in the execution row.
     pub(crate) fn instruction(self, next: u64) -> Instruction {
         match self {
-            Self::Register(op) => op.instruction(),
+            Self::Register(op) | Self::Load(op) => op.instruction(),
             Self::Branch { cc, target } => {
                 let d = target.wrapping_sub(next) as i64;
                 cc.map_or(Instruction::Jump(d), |cc| Instruction::Branch(cc, d))
@@ -46,12 +49,14 @@ impl Step {
     }
 }
 
-/// The interpreter routine for an instruction with a memory operand or
-/// an effect outside `ir`.
+/// The interpreter routine for an instruction that stores or has an
+/// effect outside `ir::Op`.
 fn family(instruction: Instruction) -> Family {
     match instruction {
         Instruction::Mov(..) | Instruction::Alu(..) => Family::Operands,
         Instruction::Nop | Instruction::Carry(..) | Instruction::Lea(..) | Instruction::ByteSwap(..)
+        | Instruction::Extend(..) | Instruction::Conditional(..) | Instruction::Multiply(..)
+        | Instruction::BitScan(..) | Instruction::PopCount(..)
         | Instruction::Jump(..) | Instruction::Branch(..)
         | Instruction::System(..) | Instruction::Syscall | Instruction::String { .. } => unreachable!(),
         Instruction::Mmx(..)
@@ -88,15 +93,10 @@ fn family(instruction: Instruction) -> Family {
         | Instruction::Exchange(..)
         | Instruction::CompareExchange(..)
         | Instruction::ExchangeAdd(..)
-        | Instruction::Extend(..)
-        | Instruction::Conditional(..)
         | Instruction::Set(..)
-        | Instruction::Multiply(..)
         | Instruction::WideMultiply(..)
         | Instruction::Divide(..)
         | Instruction::ExtendHigh(..)
-        | Instruction::BitScan(..)
-        | Instruction::PopCount(..)
         | Instruction::DoubleShift(..)
         | Instruction::RotateCarry(..)
         | Instruction::Shift(..) => Family::Scalar,

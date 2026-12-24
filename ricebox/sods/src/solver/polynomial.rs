@@ -4,14 +4,13 @@ use super::{
     observation::{Event, Grant, Window},
 };
 use crate::{
-    ir::{Op, Value, writes_destination},
+    ir::{Op, writes_destination},
     arch::x86::{
         Cpu, FlagTest, ZF,
-
     },
     support::inline_storage::InlineBuf,
     exec::rules::EntryDecode,
-    arch::x86::decode::{Alu, Instruction, Register, Width},
+    arch::x86::decode::{Alu, Instruction, Operand, Register, Width},
 };
 use std::cell::{Cell, Ref, RefCell};
 mod forms;
@@ -496,8 +495,8 @@ fn exit_writes(mut pc: u64, written: u16, decode: impl Fn(u64) -> Option<(Instru
         if length == 0 || matches!(effect, Op::Branch { .. } | Op::Jump(_)) { break; }
         let full = |w: Width| matches!(w, Width::Dword | Width::Qword);
         let (target, source) = match effect {
-            Op::Move(w, d, src) if full(w) => (Some(d), match src { Value::Register(r) => 1 << r.index, _ => 0 }),
-            Op::Arithmetic(Alu::Xor | Alu::Sub, w, d, Value::Register(r)) if full(w) && r == d => (Some(d), 0),
+            Op::Move(w, d, src) if full(w) => (Some(d), match src { Operand::Register(r) => 1 << r.index, _ => 0 }),
+            Op::Arithmetic(Alu::Xor | Alu::Sub, w, d, Operand::Register(r)) if full(w) && r == d => (Some(d), 0),
             e => (None, e.registers()),
         };
         read |= source;
@@ -560,7 +559,7 @@ impl Step {
         {
             if writes_destination(op) {
                 let a = cpu.read(dst, w);
-                let b = src.read(cpu, w);
+                let b = crate::ir::read(cpu, src, w, 0);
                 cpu.write(dst, w, Cpu::arithmetic_result(cpu.flags, op, w, a, b).0);
             }
             cpu.pc = next;
@@ -576,10 +575,11 @@ impl Step {
 fn low_word(r: Register) -> bool {
     !r.high && r.index < 16
 }
-fn plain(value: Value) -> bool {
+fn plain(value: Operand) -> bool {
     match value {
-        Value::Register(r) => low_word(r),
-        Value::Immediate(_) => true,
+        Operand::Register(r) => low_word(r),
+        Operand::Immediate(_) => true,
+        Operand::Memory(_) => false,
     }
 }
 

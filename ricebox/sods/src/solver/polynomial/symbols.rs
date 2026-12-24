@@ -1,6 +1,6 @@
 //! Interpret the same register effects symbolically for every branch.
 use super::{
-    Alu, Divergence, FlagTest, Form, ONE, ObservedForm, OrderTest, Register, Op, Value, Step,
+    Alu, Divergence, FlagTest, Form, ONE, ObservedForm, OrderTest, Register, Op, Operand, Step,
     Width, ZF, forms,
 };
 
@@ -126,13 +126,13 @@ impl Symbols {
             }
             return Some(());
         }
-        let mut read = |w: Width, src: Value| {
-            if let Value::Register(r) = src {
+        let mut read = |w: Width, src: Operand| {
+            if let Operand::Register(r) = src {
                 self.read |= 1 << r.index;
             }
             let f = Form::read(src, &self.forms);
             if w == Width::Qword
-                && let Value::Register(r) = src
+                && let Operand::Register(r) = src
                 && self.narrow & (1 << r.index) != 0
             {
                 let overflow = OrderTest { bias: 0, reverse: false, want_less: true };
@@ -145,7 +145,7 @@ impl Symbols {
             Op::Nop | Op::Jump(_) => return Some(()),
             Op::Carry(_) => return None,
             Op::Address(w, dst, a) => {
-                let reg = |index| Value::Register(Register { index, high: false });
+                let reg = |index| Operand::Register(Register { index, high: false });
                 let mut result = Form::single(ONE, a.displacement as i64 as u64);
                 if a.rip {
                     result.add(ONE, step.end());
@@ -158,7 +158,7 @@ impl Symbols {
                 (w, dst, result)
             }
             Op::Exchange(w, a, b) => {
-                let (x, y) = (read(w, Value::Register(a)), read(w, Value::Register(b)));
+                let (x, y) = (read(w, Operand::Register(a)), read(w, Operand::Register(b)));
                 self.forms[usize::from(b.index)] = x;
                 self.width(b, w);
                 (w, a, y)
@@ -166,10 +166,10 @@ impl Symbols {
             Op::Move(w, dst, src) => (w, dst, read(w, src)),
             Op::Product(w, dst, a, b) => (w, dst, read(w, a).multiply(&read(w, b))?),
             Op::Arithmetic(op, w, dst, src) => {
-                let mut lhs = read(w, Value::Register(dst));
+                let mut lhs = read(w, Operand::Register(dst));
                 let mut rhs = read(w, src);
                 let prior = step.count - 1;
-                let same = matches!(src, Value::Register(r) if r == dst);
+                let same = matches!(src, Operand::Register(r) if r == dst);
                 if prior != 0 {
                     match (op, same) {
                         (Alu::Compare | Alu::Test | Alu::And | Alu::Or, _) => {}
@@ -239,7 +239,8 @@ impl Symbols {
                 (w, dst, lhs)
             }
             Op::Branch { .. } => return Some(()),
-            Op::Extend { .. } | Op::Shift(..) | Op::ByteSwap(..) => return None,
+            Op::Extend { .. } | Op::Shift(..) | Op::ByteSwap(..) | Op::Select(..) | Op::Set(..)
+            | Op::BitScan(..) | Op::PopCount(..) => return None,
         };
         if result.0.len() > forms::CAPACITY {
             return None;
@@ -255,8 +256,8 @@ impl Symbols {
         let Op::Arithmetic(op, w, dst, src) = step.effect else { return None };
         let reverse = self.projected & (1 << dst.index) == 0;
         let (reg, other) = if reverse {
-            let Value::Register(r) = src else { return None };
-            (r, Value::Register(dst))
+            let Operand::Register(r) = src else { return None };
+            (r, Operand::Register(dst))
         } else {
             (dst, src)
         };
@@ -265,7 +266,7 @@ impl Symbols {
         if mask >= w.mask() {
             return None;
         }
-        if let Value::Register(r) = other {
+        if let Operand::Register(r) = other {
             if self.written & (1 << r.index) != 0 {
                 return None;
             }

@@ -15,12 +15,13 @@ are not yet separate, [Open structure](#open-structure) says so.
 
 ## The model in five sentences
 
-1. `arch/x86` turns bytes into instructions and lowers the register
-   instructions into `ir` operations.
-2. `ir` defines one meaning for each of those operations. The
-   interpreter evaluates it, the loop solver reads it symbolically and
-   the compiler emits it. Memory, floating point and system
-   instructions are still handled by each tier from the decoded form.
+1. `arch/x86` turns bytes into instructions and lowers the integer
+   instructions into `ir`: an `Op` on registers whose source may be one
+   word of memory, or an `Update` that reads, changes and writes a word.
+2. `ir` defines one meaning for each of them. The interpreter evaluates
+   it, the loop solver reads it symbolically and the compiler emits it.
+   Stack, vector, floating point and system instructions are still
+   handled by each tier from the decoded form.
 3. `exec` spends a grant of work units. At each PC it uses the fastest
    valid tier: a solved loop, a compiled region or the interpreter. It
    stops at the first device deadline, fault or effect.
@@ -34,7 +35,7 @@ are not yet separate, [Open structure](#open-structure) says so.
 ```
 src/
   arch/x86/   decoding, architectural state, flags, lowering to ir
-  ir/         the shared register operations and their evaluation
+  ir/         the shared integer operations and their evaluation
   exec/       the engine: grants, the interpreter, finding code to compile
     blocks/   bindings of compiled code, its frame, handoff and returns
     profile/  observations that promote code
@@ -57,8 +58,9 @@ Each file explains itself in its first doc comment.
 
 ## Open structure
 
-- `ir` covers register operations only. Memory operands stay in the
-  decoded instruction, so their semantics exist once per tier.
+- `ir` covers integer operations and their memory operands. Stack
+  transfers, vectors, floating point and system instructions stay
+  decoded, so their semantics exist once per tier.
 - `exec` and `jit` depend on each other, and `exec`, `mem` and `jit`
   each name `system`. `mem` also names `exec`. The boundaries that are
   traits today are `Io`, `ExternalMemory`, `PageWalk` and

@@ -1,7 +1,7 @@
 //! A coordinate disjoint from the guard and the other updates need not
 //! be polynomial. Close its own transfer under repetition. Never discard
 //! a dependency merely because the destination is absent from a guard.
-use super::{Alu, Cpu, Register, Op as Effect, Value, Step, Width};
+use super::{Alu, Cpu, Register, Op as Effect, Operand, Step, Width};
 use crate::arch::x86::CF;
 
 /// An isolated bitwise prefix and a whole lap use the same affine bit map.
@@ -42,7 +42,7 @@ impl Independent {
         matches!(
             effect,
             Effect::Arithmetic(Alu::Adc | Alu::Sbb, ..)
-                | Effect::Arithmetic(Alu::And | Alu::Or | Alu::Xor, _, _, Value::Immediate(_))
+                | Effect::Arithmetic(Alu::And | Alu::Or | Alu::Xor, _, _, Operand::Immediate(_))
         )
     }
 
@@ -68,14 +68,14 @@ impl Independent {
             let Effect::Arithmetic(op, width, dst, src) = step.effect else { unreachable!() };
             separate |= 1 << dst.index;
             if matches!(op, Alu::Adc | Alu::Sbb) {
-                if carry || matches!(src, Value::Register(r) if r != dst && written & (1 << r.index) != 0) {
+                if carry || matches!(src, Operand::Register(r) if r != dst && written & (1 << r.index) != 0) {
                     return None;
                 }
                 carry = true;
                 parts.push(Self::Carry { effect: step.effect, count: step.count });
                 continue;
             }
-            let Value::Immediate(x) = src else { return None };
+            let Operand::Immediate(x) = src else { return None };
             let i = parts.iter().position(|p| matches!(p, Self::Bits {dst: r, ..} if *r == dst)).unwrap_or_else(
                 || {
                     parts.push(Self::Bits { dst, width, map: Bits::identity(width) });
@@ -155,8 +155,8 @@ impl Gf2 {
     pub(super) fn of(steps: &[Step]) -> Option<Self> {
         use crate::arch::x86::decode::Shift as S;
         let linear = |e: Effect| match e {
-            Effect::Move(w, _, Value::Register(_)) | Effect::Shift(S::Left | S::Right | S::Arithmetic | S::RotateLeft | S::RotateRight, w, ..)
-            | Effect::Arithmetic(Alu::Xor, w, _, _) | Effect::Arithmetic(Alu::And | Alu::Or, w, _, Value::Immediate(_)) =>
+            Effect::Move(w, _, Operand::Register(_)) | Effect::Shift(S::Left | S::Right | S::Arithmetic | S::RotateLeft | S::RotateRight, w, ..)
+            | Effect::Arithmetic(Alu::Xor, w, _, _) | Effect::Arithmetic(Alu::And | Alu::Or, w, _, Operand::Immediate(_)) =>
                 matches!(w, Width::Dword | Width::Qword),
             _ => false,
         };
@@ -202,12 +202,12 @@ impl Gf2 {
             self.rows[i * 64..i * 64 + 64].to_vec()
         };
         let mut new: Vec<Vec<u64>> = match e {
-            Effect::Move(_, _, Value::Register(s)) => source(s),
-            Effect::Arithmetic(Alu::Xor, _, _, Value::Register(s)) => {
+            Effect::Move(_, _, Operand::Register(s)) => source(s),
+            Effect::Arithmetic(Alu::Xor, _, _, Operand::Register(s)) => {
                 let s = source(s);
                 old.iter().zip(&s).map(|(a, b)| a.iter().zip(b).map(|(x, y)| x ^ y).collect()).collect()
             }
-            Effect::Arithmetic(op, _, _, Value::Immediate(c)) => (0..64).map(|i| {
+            Effect::Arithmetic(op, _, _, Operand::Immediate(c)) => (0..64).map(|i| {
                 let on = c >> i & 1 == 1;
                 match (op, on) {
                     (Alu::Xor, true) => { let mut r = old[i].clone(); r[constant / 64] ^= 1 << (constant % 64); r }
@@ -337,7 +337,7 @@ impl Cyclic {
         // A register stepped only by a constant has period 2^64 / gcd:
         // no group holding one repeats within the limit.
         let stepped = |r: u8| touching.iter().filter(|s| s.effect.registers() & (1 << r) != 0).all(|s| matches!(s.effect,
-            Effect::Arithmetic(Alu::Add | Alu::Sub | Alu::Inc | Alu::Dec, _, d, Value::Immediate(_)) if d.index == r));
+            Effect::Arithmetic(Alu::Add | Alu::Sub | Alu::Inc | Alu::Dec, _, d, Operand::Immediate(_)) if d.index == r));
         if (0..16).any(|r| group & (1 << r) != 0 && stepped(r)) { return None; }
         let mut stale = 0u64;
         for s in steps.iter().chain(steps) {

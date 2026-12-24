@@ -589,18 +589,10 @@ pub(super) fn memory_operand(i: Instruction) -> Option<(crate::arch::x86::decode
         Instruction::Leave(w @ Width::Qword) => Some((Address { base: Some(5), ..stack_address(0) }, w)),
         Instruction::BitTest(BitOp::Test, w, Operand::Memory(a), _)
         | Instruction::VectorScalar(true, w, _, Operand::Memory(a))
-        | Instruction::BitScan(_, w, _, Operand::Memory(a))
-        | Instruction::PopCount(w, _, Operand::Memory(a))
         | Instruction::Divide(_, w, Operand::Memory(a))
         | Instruction::WideMultiply(_, w, Operand::Memory(a))
-        | Instruction::Multiply(w, _, Operand::Memory(a), _)
-        | Instruction::Multiply(w, _, _, Operand::Memory(a))
-        | Instruction::Extend(_, w, _, _, Operand::Memory(a))
-        | Instruction::Conditional(_, w, _, Operand::Memory(a))
-        | Instruction::Alu(Alu::Compare | Alu::Test, w, Operand::Memory(a), _)
-        | Instruction::Mov(w, _, Operand::Memory(a))
-        | Instruction::Alu(_, w, _, Operand::Memory(a)) => Some((a, w)),
-        _ => None,
+        | Instruction::Alu(Alu::Compare | Alu::Test, w, Operand::Memory(a), _) => Some((a, w)),
+        _ => crate::ir::Op::lower(i)?.load().map(|(w, a)| (a, w)),
     }
 }
 impl Bytes {
@@ -1245,8 +1237,7 @@ pub(super) fn flags_before(ins: Instruction, live: u64) -> u64 {
         Some(crate::ir::Op::Shift(..)) => live,
         Some(op) => live & !op.written_arithmetic_flags() | op.read_flags(),
         None => match ins {
-            Instruction::Conditional(cc, ..) | Instruction::Set(cc, _) => live | crate::arch::x86::FlagTest::for_condition(cc).mask(),
-            Instruction::Extend(..) | Instruction::Shift(..) | Instruction::DoubleShift(..) => live,
+            Instruction::Shift(..) | Instruction::DoubleShift(..) => live,
             _ => ARITHMETIC,
         },
     }
@@ -1361,50 +1352,18 @@ pub(super) fn emit_value(b: &mut Bytes, o: &crate::jit::region::Operation, entry
     if let Some(op) = crate::ir::Op::lower(o.rule.instruction) {
         return emit_op(b, op, o, entry, live);
     }
-    // Memory operands and the forms outside `ir::Op`.
+    // The forms outside `ir::Op`.
     match o.rule.instruction {
-        Instruction::Mov(w, Operand::Register(r), source) => {
-            b.value(source, w);
-            b.mask(w);
-            b.write_lane(r, w);
-        }
-        Instruction::Extend(w, source, signed, r, v) => {
-            b.value(v, source);
-            if signed {
-                b.sign_extend(source);
-            }
-            b.write(r, w);
-        }
-        Instruction::Conditional(cc, w, r, v) => {
-            b.value(v, w);
-            b.value(Operand::Register(r), w);
-            predicate(b, cc);
-            b.op(0x1b);
-            if matches!(v, Operand::Memory(_)) { b.mask(w); }
-            b.write_lane(r, w);
-        }
-        Instruction::Multiply(w, r, lhs, rhs) => bits::multiply(b, w, r, lhs, rhs, live),
         Instruction::Shift(op, w, dst, count) => bits::shift(b, op, w, dst, count, None, live),
         Instruction::DoubleShift(right, w, dst, src, count) => {
             let op = if right { crate::arch::x86::decode::Shift::Right } else { crate::arch::x86::decode::Shift::Left };
             bits::shift(b, op, w, dst, count, Some(src), live);
         }
         Instruction::BitTest(op, w, dst, src) => bits::test(b, op, w, dst, src),
-        Instruction::BitScan(back, w, r, src) => bits::scan(b, Some(back), w, r, src),
-        Instruction::PopCount(w, r, src) => bits::scan(b, None, w, r, src),
-        Instruction::Set(cc, Operand::Register(r)) => {
-            condition(b, cc);
-            b.op(0xad);
-            b.write(r, Width::Byte);
-        }
+        // Only CMP and TEST read a memory destination here.
         Instruction::Alu(op, w, dst, src) => {
             let flags = live & crate::ir::arithmetic_flags_written(op);
-            if flags != 0 {
-                arithmetic(b, op, w, dst, src, flags);
-            } else if let Operand::Register(dst) = dst && crate::ir::writes_destination(op) {
-                alu_result(b, op, w, Operand::Register(dst), src, false);
-                b.write_lane(dst, w);
-            }
+            if flags != 0 { arithmetic(b, op, w, dst, src, flags); }
         }
         _ => unreachable!(),
     }
@@ -1428,7 +1387,8 @@ fn emit_op(b: &mut Bytes, op: crate::ir::Op, o: &crate::jit::region::Operation, 
             b.set(FLAGS);
         }
         Op::Move(w, r, v) => {
-            b.value(v.operand(), w);
+            b.value(v, w);
+            if matches!(v, Operand::Memory(_)) { b.mask(w); }
             b.write_lane(r, w);
         }
         Op::Address(w, r, mut a) => {
@@ -1439,13 +1399,13 @@ fn emit_op(b: &mut Bytes, op: crate::ir::Op, o: &crate::jit::region::Operation, 
         Op::Arithmetic(alu, w, dst, src) => {
             let flags = live & crate::ir::arithmetic_flags_written(alu);
             if flags != 0 {
-                arithmetic(b, alu, w, reg(dst), src.operand(), flags);
+                arithmetic(b, alu, w, reg(dst), src, flags);
             } else if crate::ir::writes_destination(alu) {
-                alu_result(b, alu, w, reg(dst), src.operand(), false);
+                alu_result(b, alu, w, reg(dst), src, false);
                 b.write_lane(dst, w);
             }
         }
-        Op::Product(w, r, lhs, rhs) => bits::multiply(b, w, r, lhs.operand(), rhs.operand(), live),
+        Op::Product(w, r, lhs, rhs) => bits::multiply(b, w, r, lhs, rhs, live),
         Op::Exchange(w, dst, src) => {
             // Read both operands before the first write, including AH/AL aliases.
             b.value(reg(src), w);
@@ -1454,7 +1414,7 @@ fn emit_op(b: &mut Bytes, op: crate::ir::Op, o: &crate::jit::region::Operation, 
             b.write_lane(dst, w);
         }
         Op::Extend { width, from, signed, dst, src } => {
-            b.value(reg(src), from);
+            b.value(src, from);
             if signed {
                 b.sign_extend(from);
             }
@@ -1462,6 +1422,21 @@ fn emit_op(b: &mut Bytes, op: crate::ir::Op, o: &crate::jit::region::Operation, 
         }
         Op::Shift(kind, w, r, n) => bits::shift(b, kind, w, reg(r), Operand::Immediate(n.into()), None, live),
         Op::ByteSwap(w, r) => xmm_loop::byte_swap(b, w, r),
+        Op::Select(cc, w, r, v) => {
+            b.value(v, w);
+            b.value(reg(r), w);
+            predicate(b, cc);
+            b.op(0x1b);
+            if matches!(v, Operand::Memory(_)) { b.mask(w); }
+            b.write_lane(r, w);
+        }
+        Op::Set(cc, r) => {
+            condition(b, cc);
+            b.op(0xad);
+            b.write(r, Width::Byte);
+        }
+        Op::BitScan(back, w, r, src) => bits::scan(b, Some(back), w, r, src),
+        Op::PopCount(w, r, src) => bits::scan(b, None, w, r, src),
         Op::Jump(_) => unreachable!(),
     }
 }

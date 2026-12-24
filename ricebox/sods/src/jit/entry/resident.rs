@@ -15,7 +15,7 @@ use crate::{
 // Only effects with no change of control and an exact repetition law
 // can be grouped on this straight-line prefix.
 fn lower(ins: Instruction) -> Option<Op> {
-    let effect = Op::lower(ins)?;
+    let effect = Op::lower(ins).filter(|op| op.load().is_none())?;
     match effect {
         Op::Address(_, _, Address { rip: true, base: None, index: None, narrow: false, .. })
         | Op::Nop | Op::Carry(_)

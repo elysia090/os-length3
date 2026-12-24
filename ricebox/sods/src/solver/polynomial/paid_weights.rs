@@ -1,7 +1,7 @@
 //! The cost of n laps is length*n minus the work omitted at proved joins.
 //! Without a join the saving is zero. Admission and restoration are shared.
 use super::{
-    Alu, Cpu, Form, ONE, ObservedForm, Op, Value, Step, Symbols, Width,
+    Alu, Cpu, Form, ONE, ObservedForm, Op, Operand, Step, Symbols, Width,
     independent::Bits,
     orbit::{Guard, Orbit},
     order_clock,
@@ -116,13 +116,14 @@ impl Outputs {
             Arithmetic(op, _, _, src) if symbols.projected & (1 << j) != 0 => {
                 let mut sum = match prior { Some(Word::Projected(s)) => *s, _ => Sum::INPUT };
                 let value = match src {
-                    Value::Immediate(x) => x,
-                    Value::Register(r) => state[r.index as usize],
+                    Operand::Immediate(x) => x,
+                    Operand::Register(r) => state[r.index as usize],
+                    Operand::Memory(_) => unreachable!("the solver has no loads"),
                 };
                 sum.append(op, w, value, step.count);
                 Word::Projected(sum)
             }
-            Arithmetic(op @ (Alu::And | Alu::Or | Alu::Xor), _, _, Value::Immediate(x)) => {
+            Arithmetic(op @ (Alu::And | Alu::Or | Alu::Xor), _, _, Operand::Immediate(x)) => {
                 let mut map = match prior { Some(Word::Isolated(m)) => *m, _ => Bits::identity(w) };
                 map.append(op, w, x, step.count);
                 Word::Isolated(map)

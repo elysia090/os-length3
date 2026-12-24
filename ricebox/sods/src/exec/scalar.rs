@@ -70,7 +70,7 @@ impl Engine {
                         flags: crate::arch::x86::decode::RULE_CTRL, step: Ok(None),
                     };
                 }
-                Step::Decoded(family, ref ins) => {
+                Step::Load(_) | Step::Decoded(..) => {
                     // Only an observation needs the node ordinal. The PC is
                     // exact even on a fault half way through the grant.
                     let at = end - rows.len() as u32;
@@ -80,14 +80,17 @@ impl Engine {
                         hot: &mut self.hot, environment: &mut self.environment,
                         static_process: self.static_process,
                     };
-                    if matches!(family, Family::Boundary) {
+                    if let Step::Decoded(Family::Boundary, instruction) = *op {
                         debug_assert_eq!(at, end);
                         self.cpu.pc = pc;
-                        let instruction = *ins;
                         let step = self.step_boundary(instruction, next, io);
                         return Endpoint { flow: Flow::Boundary, at, pc, next, flags, step };
                     }
-                    let result = core.apply_decoded(family, ins, next);
+                    let result = match *op {
+                        Step::Load(op) => core.load(op, next).map(|()| next),
+                        Step::Decoded(family, ref ins) => core.apply_decoded(family, ins, next),
+                        _ => unreachable!(),
+                    };
                     match result {
                         Err(stop) => {
                             self.cpu.pc = pc;
@@ -95,7 +98,7 @@ impl Engine {
                         }
                         Ok(dest) if at == end || active != Stamp::current(&self.memory, &self.index) => {
                             self.cpu.pc = dest;
-                            if matches!(ins, crate::arch::x86::decode::Instruction::Indirect(..)) {
+                            if matches!(op, Step::Decoded(_, crate::arch::x86::decode::Instruction::Indirect(..))) {
                                 flow = Flow::Indirect;
                             }
                             return Endpoint { flow, at, pc, next, flags, step: Ok(None) };
@@ -126,6 +129,7 @@ impl Step {
             }
             Step::Decoded(Family::Boundary, _) => return None,
             Step::Decoded(family, ref decoded) => core.apply_decoded(family, decoded, next).map(|pc| (pc, false)),
+            Step::Load(op) => core.load(op, next).map(|()| (next, false)),
             Step::Register(_) => { self.apply_register(core.cpu, next); Ok((next, false)) }
         })
     }
@@ -145,7 +149,7 @@ impl crate::exec::interp::Core<'_> {
         &mut self, action: Family, ins: &crate::arch::x86::decode::Instruction, next: u64,
     ) -> Result<u64, Stop> {
         match action {
-            Family::Operands => ins.transfer(self.cpu, self.memory, self.index, next)?,
+            Family::Operands => self.transfer(ins, next)?,
             Family::Stack => return self.step_stack_ctrl(ins, next),
             Family::Vector => self.step_vector(ins, next)?,
             Family::Scalar => self.step_scalar_rest(ins, next)?,
