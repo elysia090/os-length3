@@ -49,7 +49,7 @@ generated code (`scalar`). A case with none stays on the fastest path.
 | Area | Compiled | Falls off, per lap |
 |---|---|---|
 | control | register body 1.4 ns, memory update 6.3 ns, push and pop 2.3 ns | |
-| calls | direct call 17.5 ns, chain of three 32.6 ns, indirect call in a register 12.3 ns | indirect call through memory: one effect, 70 ns; jump through a register: one effect, 19 ns; jump table: 6.75 scalar instructions, 195 ns |
+| calls | direct call 6.4 ns, chain of three 51.6 ns, indirect call in a register 12.8 ns, indirect call through memory 10.7 ns, jump through a register 2.1 ns | jump table in a called function: one target lookup and two host-stepped instructions, 92 ns |
 | interrupts | | cli and sti: two effects, 33 ns; pushf, cli, popf: two, 47 ns; iretq to the same ring: one, 113 ns |
 | atomics | lock xadd 14.6 ns, lock cmpxchg 7.9 ns, xchg 5.0 ns, lock bts and btr 8.9 ns | |
 | per-cpu | gs-relative access 8.7 ns | swapgs pair: two effects, 24 ns |
@@ -63,15 +63,21 @@ prefix an ordering no other observer can see. They used to take an
 effect each, and a plan whose only memory access was an exchange had
 no page lookup at all.
 
+Indirect calls and jumps share the generated stack transfer of a
+register call. A target in memory is read through its own page grant
+first, and nothing commits unless that read and the pushed word both
+hit; a miss takes the owner as before. Through memory they used to take
+an effect each, 70 ns, and a jump through a register 19 ns.
+
 What still falls off, and the nearest proved rule:
 
-- A jump table's targets are not compiled starts, so every lap misses
-  its link and is stepped on the host. Following observed control flow
-  compares an indirect PC outside the slice; several observed targets
-  need the same comparison against several in-plan labels.
-- An indirect transfer through memory, and any indirect jump, still
-  call the owner. The register call already resolves its stack word
-  through the page lookup; the memory form needs one more guarded read.
+- A jump table's targets do not become compiled starts. A node keeps
+  only its two most recent dynamic targets, so a table of four never
+  shows a repeated target and the plan includes none of them; each
+  target then resolves as a known missing start and its instructions
+  are stepped on the host. Following observed control flow compares an
+  indirect PC outside the slice; several observed targets need the same
+  comparison against several in-plan labels.
 - Interrupt masking, `swapgs`, `rdtsc`, `invlpg` and `cr3` loads are
   owner operations. Masking cannot shorten a grant (preserving a
   device deadline), so `cli` needs no owner in ring 0; `sti` needs one

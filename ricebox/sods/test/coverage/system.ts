@@ -59,9 +59,10 @@ const cases: Case[] = [
   {area: 'calls', name: 'indirect call in memory', setup: 'lea f1(%rip),%rax\n mov %rax,8(%rdi)',
     body: 'call *8(%rdi)', after: f1},
   {area: 'calls', name: 'jump in register', setup: 'lea joined(%rip),%r8', body: 'jmp *%r8\n joined:'},
-  {area: 'calls', name: 'jump table', body: 'mov %r12,%rax\n and $3,%eax\n jmp *table(,%rax,8)\n' +
-    'j0: add $1,%rbx\n jmp joined\n j1: add $2,%rbx\n jmp joined\n j2: add $3,%rbx\n jmp joined\n' +
-    'j3: add $4,%rbx\n joined:', after: '.p2align 3\n table: .quad j0, j1, j2, j3'},
+  // A kernel switch: the table jump sits in a called function.
+  {area: 'calls', name: 'jump table', body: 'mov %r12,%rax\n and $3,%eax\n call switch',
+    after: 'switch: jmp *table(,%rax,8)\n j0: add $1,%rbx\n ret\n j1: add $2,%rbx\n ret\n' +
+      'j2: add $3,%rbx\n ret\n j3: add $4,%rbx\n ret\n .p2align 3\n table: .quad j0, j1, j2, j3'},
   {area: 'interrupts', name: 'cli and sti', body: 'cli\n add $1,%rax\n sti'},
   {area: 'interrupts', name: 'pushf, cli, popf', body: 'pushfq\n cli\n add $1,%rax\n popfq'},
   {area: 'interrupts', name: 'iretq to the same ring', body: 'mov %rsp,%rax\n push $0x18\n push %rax\n pushfq\n' +

@@ -389,6 +389,46 @@ test('locked exchanges update paged words in generated code like the owner', asy
   assert.equal(result.words[4], 1n);
 });
 
+test('indirect calls and jumps through memory and registers follow every target', async () => {
+  // The table alternates its targets, so both the predicted arm and
+  // the transfer to another target run in generated code.
+  const result = await runWords(`
+    mov $0x70000,%edi
+    lea one(%rip),%rax
+    mov %rax,(%rdi)
+    lea two(%rip),%rax
+    mov %rax,8(%rdi)
+    lea back(%rip),%rax
+    mov %rax,16(%rdi)
+    lea next(%rip),%rax
+    mov %rax,24(%rdi)
+    xor %ebx,%ebx
+  again:
+    mov %ecx,%eax
+    and $1,%eax
+    call *(%rdi,%rax,8)
+    lea skip(%rip),%r8
+    jmp *%r8
+  skip:
+    jmp *16(%rdi,%rax,8)
+  back:
+    add $5,%rbx
+  next:
+    dec %ecx
+    jnz again
+    jmp done
+  one:
+    add $1,%rbx
+    ret
+  two:
+    add $3,%rbx
+    ret
+  done:
+  `, [0x70000]);
+  // 8000 even laps take one and back, 8000 odd laps two and next.
+  assert.equal(result.context.gpr[3], 8000n * 6n + 8000n * 3n);
+});
+
 test('a funded diamond charges only the selected arm before a clock read', async () => {
   // Adding the skipped arm to a full u32 grant can wrap the biased local.
   const result = await runWords(`

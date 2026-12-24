@@ -468,13 +468,49 @@ impl Bytes {
         let next = op.pc.wrapping_add(u64::from(op.rule.length));
         let sp = REGS + 4;
         let pop = matches!(op.rule.instruction, Instruction::Return(_));
+        let jump = matches!(op.rule.instruction, Instruction::Indirect(false, _));
+        // A target in memory is read first, through its own grant. Both
+        // reads and the pushed word must hit before anything commits.
+        if let Instruction::Indirect(_, Operand::Memory(a)) = op.rule.instruction {
+            self.address(a, op, plan.entry);
+            self.set(LOADED);
+            self.pointer(lookup, 8, READ, None);
+            self.op(0x22);
+            self.u(PTR.into());
+            self.0.extend([0x04, 0x7e]);
+            self.local(PTR);
+            self.memarg(0x29, 0, 0);
+            self.op(0x05);
+            self.i64(0);
+            self.op(0x0b);
+            self.set(A);
+            self.local(PTR);
+            self.op(0x45);
+            self.op(0x45);
+            self.set(INDEX);
+        } else {
+            self.i32(1);
+            self.set(INDEX);
+        }
         self.local(sp);
-        if !pop {
+        if !pop && !jump {
             self.i64(8);
             self.op(0x7d);
         }
         self.set(LOADED);
-        self.probe(lookup, Width::Qword, if pop { READ } else { WRITE }, false);
+        if jump {
+            self.local(INDEX);
+            self.op(0x04);
+        } else {
+            self.pointer(lookup, 8, if pop { READ } else { WRITE }, None);
+            self.op(0x22);
+            self.u(PTR.into());
+            self.op(0x45);
+            self.op(0x45);
+            self.local(INDEX);
+            self.op(0x71);
+            self.op(0x04);
+        }
         self.byte(0x40);
         self.local(0);
         self.i32(1);
@@ -485,12 +521,15 @@ impl Bytes {
             self.local(PTR);
             self.memarg(0x29, 0, 0);
         } else {
-            self.local(PTR);
-            self.location(next, plan.entry);
-            self.memarg(0x37, 0, 0);
+            if !jump {
+                self.local(PTR);
+                self.location(next, plan.entry);
+                self.memarg(0x37, 0, 0);
+            }
             match op.rule.instruction {
                 Instruction::Call(d) => self.location(next.wrapping_add(d as u64), plan.entry),
-                Instruction::Indirect(true, src) => self.value(src, Width::Qword),
+                Instruction::Indirect(_, Operand::Memory(_)) => self.local(A),
+                Instruction::Indirect(_, src) => self.value(src, Width::Qword),
                 _ => unreachable!(),
             }
         }
