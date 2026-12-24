@@ -85,6 +85,20 @@ The default RAM size is 32 MiB. Each standard stream holds up to 4096
 bytes. Each machine accepts one request at a time. A work limit bounds
 guest units and includes repeated instruction elements.
 
+To skip the boot and the translation, save a machine that has already
+served the requests you expect, and distribute the copy:
+
+```js
+const {state, code} = vm.save();          // two Uint8Arrays, between two requests
+const copy = await resumeMachine(compiler, {state, code});
+```
+
+`code` is an ordinary Wasm module, and may be passed as a compiled
+`WebAssembly.Module`. The copy accepts only the compiler build that saved
+it. It runs with the compiler's authority, so take it from the same
+source, and it contains the last request and its result. Each request
+still gets fresh entropy. A resumed machine cannot itself be saved.
+
 For manual control, omit `rootfs`. A raw boot accepts a Linux protocol
 2.12+ bzImage or a fixed x86-64 ELF vmlinux with a physical entry.
 It starts with zero work charged. The [Debian test](test/debian/README.md) checks two real prompts,

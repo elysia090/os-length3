@@ -76,6 +76,7 @@ Each file explains itself in its first doc comment.
 | Every guest load and store asks the host | [`jit/words.rs`](src/jit/words.rs) reads a page grant inline. Only a miss reaches the owner. |
 | Compilation is repeated | [`cache`](src/cache/mod.rs) shares learned entries and compiled bytes between processes of one Image. |
 | A request starts from a boot | [`system/pc/batch.rs`](src/system/pc/batch.rs) keeps one checkpoint and restores only the frames a request changed. |
+| A new instance starts from a boot and translates again | [`sdk/machine.ts`](src/sdk/machine.ts) saves linear memory, the table slots and all linked bodies as one module. The engine keeps no other state between runs. |
 | The interpreter decodes each instruction each time | A decoded rule is kept with its placement until its source bytes change. |
 | A loop runs lap by lap | `solver` jumps to the first exit of a loop whose observed state closes. |
 

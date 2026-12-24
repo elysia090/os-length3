@@ -5,7 +5,7 @@ empty :=
 space := $(empty) $(empty)
 ABS_BUILD = $(if $(filter /%,$(firstword $(BUILD))),$(BUILD),$(CURDIR)/$(BUILD))
 WASM_TARGET = $(subst $(space),\$(space),$(BUILD))/sods.wasm
-NATIVE_TESTS = $(filter-out test/browser-worker.test.mjs,$(sort $(wildcard test/*.test.mjs test/*.test.ts))) ../tslinux/test/file-process.test.mjs ../tslinux/test/launch-input.test.mjs ../tslinux/test/mapped-task-stop.test.mjs test/runtime/verified-cut.test.ts
+NATIVE_TESTS = $(filter-out test/browser-worker.test.mjs,$(sort $(wildcard test/*.test.mjs test/*.test.ts))) ../tslinux/test/file-process.test.mjs ../tslinux/test/launch-input.test.mjs ../tslinux/test/mapped-task-stop.test.mjs test/runtime/verified-cut.test.ts test/runtime/saved-machine.test.ts
 
 .DEFAULT_GOAL := compiler
 .PHONY: check-proof diagnose-debian check-debian check-debian-direct

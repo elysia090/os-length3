@@ -165,6 +165,29 @@ resources, work and restored pages, and its output. Subtract the boot
 values from each line to get instruction counts. Compilation counts are
 the difference from the previous line.
 
+## Starting from a saved machine
+
+[saved.mjs](test/saved.mjs) measures from the compiler and its inputs in
+memory to the end of the first request. Each sample is a fresh Node 22.24
+process with 64 MiB of guest RAM. The resumed machine was saved after
+the request compiled nothing new, or after 40 repetitions. Median ms:
+
+| Request | Boot | First request | Total | Resume | First request | Total |
+|---|---:|---:|---:|---:|---:|---:|
+| 20 forks (`sods-bench fork 20`) | 573 | 250 | 824 | 38 | 139 | 175 |
+| `sh` with `ls`, `wc` and `tr` | 650 | 430 | 1092 | 52 | 295 | 347 |
+| `python3 -c "print(sum(range(1000)))"` | 731 | 2000 | 2753 | 94 | 1324 | 1425 |
+
+Five samples each, three for Python. Compressed with gzip, the saved
+copies are 12.1, 15.1 and 46.8 MB including the kernel and the root file
+system. The resumed first request still includes the host's own
+compilation of the Wasm code, because Node keeps no compiled modules
+between processes.
+
+```sh
+node linux/test/saved.mjs compiler.wasm "$kernel" "$build/images/core" '["true"]' 5
+```
+
 ## Operating system costs
 
 [bench.c](test/bench.c) runs N of one operation per request: getppid,

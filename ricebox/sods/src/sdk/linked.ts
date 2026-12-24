@@ -71,10 +71,20 @@ const place = (i: number) => i ? 7 + i : 4;
 
 /** One instance holding every body; the result keeps their order. */
 export function packLinked(list: readonly LinkedBody[], owner: LinkedImports): Function[] {
+  return placeLinked(new WebAssembly.Module(linkedModule(list)), list.length, owner);
+}
+export function placeLinked(module: WebAssembly.Module, count: number, owner: LinkedImports): Function[] {
+  const {exports} = new WebAssembly.Instance(module, {engine: {...owner}});
+  return Array.from({length: count}, (_, i) => exports['r' + i] as Function);
+}
+
+/** The module `placeLinked` accepts. It names nothing of its engine. */
+export function linkedModule(list: readonly LinkedBody[]): Bytes {
   const parts: ArrayLike<number>[] = [[0, 0x61, 0x73, 0x6d, 1, 0, 0, 0]];
   const section = (id: number, content: ArrayLike<number>[]) => {
     parts.push([id, ...u(content.reduce((n, part) => n + part.length, 0))], ...content);
   };
+  if (!list.length) return Uint8Array.from(parts[0]!);
   // `unreachable` where no region calls the function.
   const shared = (name: 'lookup' | 'strings') => list.find(body => body[name])?.[name] ?? [0, 0, 0x0b];
   section(1, [u(types.length), ...types]);
@@ -90,6 +100,5 @@ export function packLinked(list: readonly LinkedBody[], owner: LinkedImports): F
   const bytes = new Uint8Array(parts.reduce((n, part) => n + part.length, 0));
   let at = 0;
   for (const part of parts) { bytes.set(part, at); at += part.length; }
-  const {exports} = new WebAssembly.Instance(new WebAssembly.Module(bytes), {engine: {...owner}});
-  return list.map((_, i) => exports['r' + i] as Function);
+  return bytes;
 }

@@ -2,7 +2,7 @@ import {memoryBridge,bindingNames,memoryBindings,type MemoryObserver} from './ma
 import type {EngineExports, StopCode} from './abi.ts';
 import type {Bytes, OutputSink, ProcessInput} from './contracts.ts';
 import {localModules,type PreparationCache} from './learning.ts';
-import {linkedBody,readLinked,rememberLinked,packLinked,type LinkedBody} from './linked.ts';
+import {linkedBody,readLinked,rememberLinked,linkedModule,packLinked,placeLinked,type LinkedBody} from './linked.ts';
 import type {WorkSnapshot} from './work.ts';
 import type {MappedContext, MappedSpace} from '../mapped.d.mts';
 import type {UserMemory} from '../../userspace.d.mts';
@@ -14,7 +14,10 @@ interface EngineOptions {
   realtimeMilliseconds?: () => number;
   privateCatalog?: boolean;
   directSnapshot?: boolean;
+  saved?: SavedTable & {module: WebAssembly.Module};
 }
+/** The translated part of the function table, in the order of its module. */
+export interface SavedTable { length: number; slots: readonly number[]; free: readonly number[] }
 // The host handles these resident ABI stops. All other codes keep their diagnostics.
 export const STOP = Object.freeze({
   budget: 0, exit: 1, compile: 6, syscall: 10, catalog: 11, cutRefused: 12, halt: 13,
@@ -148,7 +151,7 @@ export function instantiate(module: WebAssembly.Module, write: OutputSink, { rea
     observeFirst && nativeClock!==undefined && realtimeMilliseconds===nativeClock);
 }
 /** Attach transport to an already-created root without replacing its CPU/RAM. */
-export function attach(e: EngineExports, {realtimeMilliseconds = Date.now, privateCatalog = false, directSnapshot = false}: EngineOptions = {}, learning?: PreparationCache, onCompiled?: () => void, observeFirst=false) {
+export function attach(e: EngineExports, {realtimeMilliseconds = Date.now, privateCatalog = false, directSnapshot = false, saved}: EngineOptions = {}, learning?: PreparationCache, onCompiled?: () => void, observeFirst=false) {
   const memory = e.memory;
   const templates=learning?.templates && e.sods_template_contract?.()===learning.templates
     && typeof e.sods_enable_templates==='function' ? learning.templates : 0;
@@ -191,6 +194,17 @@ export function attach(e: EngineExports, {realtimeMilliseconds = Date.now, priva
   // those still in a module of their own.
   const packed = new Map<number, LinkedBody>(), loose = new Map<number, LinkedBody>();
   let boundAt = 0n;
+  const regionImports = {memory, table: e.__indirect_function_table, target: e.sods_region_target!,
+    read: e.sods_region_read, stack: e.sods_region_stack, effect: e.sods_region_effect!};
+  if (saved) {
+    // The memory this engine was given already names these slots.
+    e.__indirect_function_table.grow(saved.length - e.__indirect_function_table.length);
+    placeLinked(saved.module, saved.slots.length, regionImports).forEach((region, i) => {
+      e.__indirect_function_table.set(saved.slots[i]!, region);
+      ownedSlots.add(saved.slots[i]!);
+    });
+    freeSlots.push(...saved.free);
+  }
   function release(slot: number) {
     e.__indirect_function_table.set(slot, null);
     ownedSlots.delete(slot);
@@ -341,13 +355,23 @@ export function attach(e: EngineExports, {realtimeMilliseconds = Date.now, priva
     const settled = BigInt.asUintN(64, e.sods_work(10) - boundAt) >= PACK_SETTLED;
     if (loose.size < (settled ? packed.size / 8 : Math.max(256, packed.size))) return;
     const all = [...packed, ...loose].slice(0, PACK_LIMIT);
-    const functions = packLinked(all.map(([, body]) => body), {memory, table: e.__indirect_function_table,
-      target: e.sods_region_target!, read: e.sods_region_read, stack: e.sods_region_stack, effect: e.sods_region_effect!});
+    const functions = packLinked(all.map(([, body]) => body), regionImports);
     all.forEach(([slot, body], i) => {
       e.__indirect_function_table.set(slot, functions[i]!);
       loose.delete(slot);
       packed.set(slot, body);
     });
+  }
+  /** All live translated code, for an engine that starts from a copy of this memory. */
+  function saveCode(): {table: SavedTable; code: Bytes} {
+    if (e.sods_loop_request() !== 0n) throw new Error('a compilation is pending');
+    drainReleased();
+    const live = [...packed, ...loose];
+    if (live.length !== ownedSlots.size) throw new Error('this engine holds code it cannot save');
+    return {
+      table: {length: e.__indirect_function_table.length, slots: live.map(([slot]) => slot), free: [...freeSlots]},
+      code: linkedModule(live.map(([, body]) => body)),
+    };
   }
   const advance = copiedRun ? (fuel: number) => copiedRun(fuel, 0, snapshotSlot) : e.sods_run;
   const cooperate = copiedRun ? (fuel: number) => copiedRun(fuel, 1, snapshotSlot) : e.sods_run_cooperative;
@@ -400,7 +424,7 @@ export function attach(e: EngineExports, {realtimeMilliseconds = Date.now, priva
     } as RunResult;
   }
   return {
-    start, restoreLearning, collect, serviceCatalog,
+    start, restoreLearning, collect, serviceCatalog, saveCode,
     enableEntry() {
       if (e.sods_entry_enable && e.sods_entry_enable() !== 1) throw Error('entry not available');
     },

@@ -1,5 +1,6 @@
 // Keep the resident CPU and the image-local metadata store in one offline
 // distribution, but never instantiate a guest CPU merely to hold an index.
+import {createHash} from 'node:crypto';
 import {readFile,writeFile} from 'node:fs/promises';
 const [residentPath,outputPath,directoryPath,mode]=process.argv.slice(2);
 if (mode!==undefined && mode!=='--direct') throw Error('invalid compiler format');
@@ -14,6 +15,8 @@ if(WebAssembly.Module.customSections(new WebAssembly.Module(resident),'sods.engi
 const parts=[resident];
 if (mode!=='--direct') parts.push(...section('sods.engine',resident));
 parts.push(...section('sods.directory',directory));
+// A saved machine belongs to the exact resident that laid out its memory.
+parts.push(...section('sods.build',new TextEncoder().encode(createHash('sha256').update(resident).digest('hex'))));
 const result=new Uint8Array(parts.reduce((n,b)=>n+b.length,0));
 let at=0;for(const bytes of parts){result.set(bytes,at);at+=bytes.length;}
 await writeFile(outputPath,result);

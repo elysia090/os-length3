@@ -1,0 +1,88 @@
+import assert from 'node:assert/strict';
+import {test} from 'node:test';
+import {resumeMachine, startMachine} from '../../src/sdk/index.ts';
+import {STOP} from '../../src/sdk/engine.ts';
+import {module} from './support.ts';
+import {longMode, ramBytes} from './long-mode.ts';
+
+type Machine = Awaited<ReturnType<typeof startMachine>>;
+
+// Hot loops that call, read and write, so that linked regions exist.
+const image = longMode(`
+  mov $0x90000,%esp
+  mov $40000,%ecx
+  xor %eax,%eax
+again:
+  call step
+  dec %ecx
+  jnz again
+  hlt
+step:
+  add %rcx,%rax
+  mov %rax,0x80000(,%rcx,1)
+  testb $1,%cl
+  jz even
+  xorq $0x55,0x80000(,%rcx,1)
+even:
+  add 0x80000(,%rcx,1),%rax
+  ret
+`);
+
+async function advance(cpu: Machine, units: bigint) {
+  while (cpu.work().units < units) {
+    const stop = cpu.run(Math.min(4096, Number(units - cpu.work().units)));
+    if (stop.code === STOP.compile) await cpu.compilePending();
+    else if (stop.code === STOP.halt) return true;
+    else assert.equal(stop.code, STOP.budget, `stop at 0x${stop.pc.toString(16)}`);
+  }
+  return false;
+}
+function observe(cpu: Machine) {
+  const memory = Uint8Array.from({length: 4096}, (_, i) => cpu.physical8(BigInt(0x80000 + i)));
+  const {units, retired} = cpu.work();
+  return {context: cpu.context(), memory, units, retired};
+}
+
+test('a saved machine continues exactly where the original does, with its translated code', async () => {
+  const original = await startMachine(module, {image, ramBytes});
+  try {
+    assert.equal(await advance(original, 120_000n), false);
+    const saved = original.save();
+    const before = observe(original);
+    assert(original.resources().compilations > 0);
+    const copy = await resumeMachine(module, saved);
+    // The copy owns its state: the original runs on without it.
+    assert.equal(await advance(original, 10_000_000n), true);
+    try {
+      assert.deepEqual(observe(copy), before);
+      const entries = copy.work().compiledEntries;
+      assert.equal(await advance(copy, 130_000n), false);
+      assert(copy.work().compiledEntries > entries, 'saved code runs');
+      assert.equal(copy.resources().compilations, 0);
+      assert.equal(await advance(copy, 10_000_000n), true);
+      assert.deepEqual(observe(copy), observe(original));
+    } finally { copy.discard(); }
+    // One saved state starts any number of machines.
+    const again = await resumeMachine(module, {state: saved.state, code: new WebAssembly.Module(saved.code)});
+    try { assert.deepEqual(observe(again), before); } finally { again.discard(); }
+  } finally { original.discard(); }
+});
+
+test('a machine saved before any translation resumes', async () => {
+  const original = await startMachine(module, {image, ramBytes});
+  const saved = original.save();
+  original.discard();
+  const copy = await resumeMachine(module, saved);
+  try { assert.equal(await advance(copy, 10_000_000n), true); } finally { copy.discard(); }
+});
+
+test('a saved machine is refused when damaged or from another compiler', async () => {
+  const cpu = await startMachine(module, {image, ramBytes});
+  const {state, code} = cpu.save();
+  cpu.discard();
+  await assert.rejects(resumeMachine(module, {state: state.slice(0, -4096), code}), RangeError);
+  await assert.rejects(resumeMachine(module, {state: state.slice(1), code}), TypeError);
+  const other = state.slice(), at = Buffer.from(other).indexOf('"build":"') + 9;
+  other[at] = other[at] === 48 ? 49 : 48;
+  await assert.rejects(resumeMachine(module, {state: other, code}), /another compiler/);
+});
