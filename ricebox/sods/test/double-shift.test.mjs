@@ -1,7 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import {assemble, compare, guest, halt, translate, agrees} from "./native-oracle.mjs";
-import {run} from "../src/index.mjs";
+import {assemble, compare, guest, halt, agrees} from "./native-oracle.mjs";
 const exit="mov $37,%edi; "+halt, dst=0xa162ec5880195aa9n,src=0x2e478f013b086017n;
 const suf={16:"w",32:"l",64:"q"};
 function ref(left,bits,imm,d,s,oldFlags){
@@ -34,10 +33,15 @@ for(const op of ["shld","shrd"])test(op+" register immediates: full registers an
   const out=await compare(f);assert.equal(out.status,37);const bytes=Buffer.concat(out.output[0]);
   assert.equal(bytes.length,n);expected.forEach((row,i)=>assert.deepEqual(row.map((_,j)=>bytes.readBigUInt64LE(24*i+j*8)),row));
 });
-test("a double shift by CL and into memory agrees with the CPU; a count past a word is refused",async()=>{
+test("a double shift by CL, into memory and past a word agrees with the CPU",async()=>{
   const make=(op,skip)=>assemble(guest(`lea dat(%rip),%rsi; mov $1,%ecx; ${skip?"jmp after;":""} ${op}; after: ${exit}`,'.data\ndat:.quad 0'));
   for(const op of ['shldq %cl,%rbx,%r12','shrdq $1,%rbx,(%rsi)'])for(const skip of [false,true])assert.equal(await agrees(make(op,skip)),37);
-  // The manual leaves this result undefined.
-  for(const op of ['shldw $17,%bx,%r12w','shrdw $31,%bx,%r12w'])
-    await assert.rejects(run(translate(make(op).elf),()=>assert.fail()),WebAssembly.RuntimeError);
+  // The manual leaves these results undefined, but the CPUs have one answer.
+  const code=[];
+  for(const op of ['shld','shrd'])for(let n=17;n<32;n++)for(const [a,b] of [[0x8001,0x1234],[0,0xffff],[0x4000,0]])
+    code.push(`mov $${a},%r12d; mov $${b},%ebx; mov $${n},%ecx; ${op}w ${n&1?'%cl':'$'+n},%bx,%r12w
+      pushf; pop %rax; and $0xc5,%eax; mov %r12w,(%r14); mov %al,2(%r14); add $3,%r14`);
+  const out=await compare(assemble(guest(`lea rows(%rip),%r14; ${code.join('\n')}
+    mov $1,%edi; lea rows(%rip),%rsi; mov $${3*code.length},%edx; mov $1,%eax; syscall; ${exit}`,'.data\nrows:.zero '+3*code.length)));
+  assert.equal(out.status,37);
 });

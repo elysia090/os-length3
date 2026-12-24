@@ -79,7 +79,7 @@ test("ordinary launches acquire no timestamp before the first request and resamp
     assert.deepEqual(words(out,0),parts(1001));assert.deepEqual(words(out,24),parts(-1001));
   }finally{Date.now=snapshot;}
 });
-test("unsupported IDs and absent physical clocks cannot fabricate a time; write transport is never a clock fallback",async()=>{
+test("unsupported IDs and invalid physical clocks cannot fabricate a time; write transport is never a clock fallback",async()=>{
   const supported=translate(records(1).elf);
   for(const value of [0.125,NaN,Infinity,Number.MAX_SAFE_INTEGER+1,Promise.resolve(0),0n]){
     // JS callers can cross the typed clock boundary with the wrong result.
@@ -88,8 +88,20 @@ test("unsupported IDs and absent physical clocks cannot fabricate a time; write 
   const fault=new Error("clock offline");await assert.rejects(run(supported,()=>assert.fail(),{realtimeMilliseconds:()=>{throw fault;}}),e=>e===fault);
   const raw=(await WebAssembly.instantiate(supported.bytes,{io:{write(){assert.fail();}}})).instance.exports;
   assert.throws(()=>wasmNumber(raw,'run',1,0,1,0n,0n),WebAssembly.RuntimeError);
-  // CLOCK_MONOTONIC is real on Linux but outside this profile; never silently substitute realtime for it.
-  const alt=assemble(guest(`${clock("record","1")}; ${end}`,'.data\nrecord:.zero 16'));assert.equal(native(alt).status,37);
+  // CPU time is real on Linux but not available here. Never substitute another clock.
+  const alt=assemble(guest(`${clock("record","2")}; ${end}`,'.data\nrecord:.zero 16'));assert.equal(native(alt).status,37);
   let calls=0;await assert.rejects(run(translate(alt.elf),()=>assert.fail(),{realtimeMilliseconds:()=>++calls}),WebAssembly.RuntimeError);
   assert.equal(calls,0);
+});
+test("the monotonic clocks have their own source, and unknown IDs fail as on Linux",async()=>{
+  const ids=["1","4","6","7","10","12","16","99"];
+  const f=assemble(guest(`${ids.map((id,i)=>`${clock("record+"+24*i,id)}; mov %rax,record+${24*i+16}(%rip)`).join("\n")}; ${put("record",24*ids.length)}; ${end}`,
+    '.data\nrecord:.zero '+24*ids.length));
+  let calls=0;const before=performance.now(),out=await execute(translate(f.elf),()=>++calls),raw=native(f).stdout;
+  assert.equal(calls,0,'a realtime source does not set the monotonic clock');
+  for(let i=0;i<ids.length;i++){
+    const [seconds,ns,result]=words(out,24*i),ms=Number(seconds)*1000+Number(ns)/1e6;
+    assert.equal(result,words(raw,24*i)[2],"clock "+ids[i]);
+    if(result===0n)assert.ok(ms>=Math.floor(before)&&ms<=performance.now());
+  }
 });

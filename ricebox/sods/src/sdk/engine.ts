@@ -178,6 +178,8 @@ export function attach(e: EngineExports, {realtimeMilliseconds = Date.now, priva
   const clock = new WebAssembly.Instance(clockBridge(), { host: { snapshot: snapshot ?? (() => {
     throw new Error("raw output has no SDK snapshot receiver");
   }), clock(kind: number) {
+    // CLOCK_MONOTONIC never follows a realtime source the host supplied.
+    if (kind === 1) return BigInt(Math.floor(performance.now()));
     if (kind !== 0) throw new TypeError("unsupported clock source");
     const value = realtimeMilliseconds();
     if (!Number.isSafeInteger(value)) throw new TypeError("invalid realtime milliseconds");

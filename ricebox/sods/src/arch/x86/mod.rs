@@ -280,17 +280,18 @@ impl Cpu {
         dst: u64,
         src: u64,
         count: u64,
-    ) -> Option<u64> {
+    ) -> u64 {
         let bits = w.bits();
         let n = (count & if bits == 64 { 63 } else { 31 }) as u32;
-        let a = dst & w.mask();
-        let b = src & w.mask();
+        let (mut a, mut b, mut n) = (dst & w.mask(), src & w.mask(), n);
         if n == 0 {
-            return Some(a);
+            return a;
         }
-        // For a 16-bit operand the architecture does not define counts >16.
+        let single = n == 1;
+        // The manual leaves counts above 16 undefined for a word. The CPUs
+        // go on shifting: after the source comes the destination again.
         if n > bits {
-            return None;
+            (a, b, n) = (b, a, n - bits);
         }
         let r = if right {
             ((a as u128 >> n) | ((b as u128) << (bits - n))) as u64
@@ -307,10 +308,10 @@ impl Cpu {
             } else {
                 0
             };
-        if n == 1 {
+        if single {
             self.flags = (self.flags & !OF) | (((a ^ r) >> (bits - 1) & 1) << 11);
         }
-        Some(r)
+        r
     }
     /// Rotate the value and CF together, a word of one more bit.
     pub(crate) fn rotate_carry(flags: u64, right: bool, w: Width, value: u64, count: u64) -> (u64, u64) {

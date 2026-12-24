@@ -28,13 +28,13 @@ test('every byte prefix before an unmapped page is visible, and the single sampl
   }
 });
 
-test('clock IDs use signed low32 bits; every other declared clock is refused before sampling',async()=>{
-  for(const id of ['0','0x100000000','0x8000000000000000','0xffffffff00000000']){
+test('clock IDs use signed low32 bits; a clock without a source is refused before sampling',async()=>{
+  for(const id of ['0','5','0x100000000','0x8000000000000000','0xffffffff00000000']){
     const f=assemble(guest(`${clock('record',id)}; mov %rax,record+16(%rip); ${put('record',24)}; ${end}`,'.data\nrecord:.zero 24'));
     const n=native(f);assert.equal(n.status,37);assert.equal(n.stdout.readBigInt64LE(16),0n);
     let calls=0;const out=await output(translate(f.elf),()=>{calls++;return -1001;});assert.equal(calls,1);assert.deepEqual(out.subarray(0,16),timespec(-1001));assert.equal(out.readBigInt64LE(16),0n);
   }
-  for(const id of ['1','4','5','6','0xffffffff','0x80000000','0x100000001']){
+  for(const id of ['2','3','8','9','11','0xffffffff','0x80000000','0x100000002']){
     const f=assemble(guest(`${clock('record',id)}; ${end}`,'.data\nrecord:.fill 16,1,0x5a'));
     let calls=0;await assert.rejects(run(translate(f.elf),()=>assert.fail(),{realtimeMilliseconds:()=>{calls++;return 123;}}),WebAssembly.RuntimeError);assert.equal(calls,0);
   }

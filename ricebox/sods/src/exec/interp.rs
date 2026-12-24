@@ -923,8 +923,7 @@ impl Core<'_> {
                 let flags = self.cpu.flags;
                 let value = self
                     .cpu
-                    .double_shift(right, w, a, b, count)
-                    .ok_or(Stop::Unsupported)?;
+                    .double_shift(right, w, a, b, count);
                 if let Err(stop) = dst.store(self.cpu, self.memory, self.index, w, value) {
                     self.cpu.flags = flags;
                     return Err(stop);

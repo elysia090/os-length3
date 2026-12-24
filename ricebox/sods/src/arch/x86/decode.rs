@@ -956,6 +956,17 @@ fn decode_extended(
                 _ => unreachable!(),
             }
         }
+        // MOVSLDUP and MOVSHDUP are fixed dword shuffles.
+        op @ (0x12 | 0x16) if repeat == 0xf3 && !lock => {
+            let m = f.byte()?;
+            let dst = ((m >> 3) & 7) + ((rex & 4) << 1);
+            let control = if op == 0x12 { 0xa0 } else { 0xf5 };
+            match operand(f, m, rex, false, segment, narrow)? {
+                Operand::Register(r) => Instruction::VectorShuffle(0, dst, r.index, control),
+                Operand::Memory(a) => Instruction::ShuffleMemory(0, dst, a, control),
+                _ => unreachable!(),
+            }
+        }
         op @ (0x12 | 0x13 | 0x16 | 0x17) if repeat == 0 => {
             let m = f.byte()?;
             let o = operand(f, m, rex, false, segment, narrow)?;

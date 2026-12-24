@@ -173,17 +173,32 @@ test("a sole task writes the intact word and exits via either syscall",async()=>
   }
 });
 
-test("one supported prctl operation is not general prctl, futex, or thread support",async()=>{
-  for(const body of ["mov $3,%edi; mov $157,%eax; syscall", // PR_GET_DUMPABLE
-    "lea cell(%rip),%rdi; mov $1,%esi; mov $1,%edx; mov $202,%eax; syscall"]) { // FUTEX_WAKE
-    const f=assemble(guest(`${body}; ${exit37}`,".data\ncell: .long 0"));
-    const n=spawnSync(f.file,[],{timeout:1000}); assert.ifError(n.error); assert.equal(n.status,37);
-    await assert.rejects(run(translate(f.elf).bytes,()=>assert.fail("no transport")),WebAssembly.RuntimeError);
-  }
+test("a futex and the dumpable attribute of the only task answer as Linux does",async()=>{
+  // [syscall, rdi, rsi, rdx, r10, r9]; a string is an address.
+  const calls: [number, ...(number|string)[]][]=[
+    [202,"cell",1,1],[202,"cell",129,1],[202,"cell+1",1,1],[202,8192,1,1],[202,8192,129,1],[202,"cell",257,1],
+    [202,"cell",10,1,0,0],[202,"cell",10,1,0,1],[202,"cell",0,7],[202,"cell",128,7],[202,"cell",137,7,0,1],[202,"cell",9,7,0,0],
+    [202,8192,0,7],[202,"cell",0,7,8192],[202,"cell",0,7,"late"],[202,"cell",0,7,"soon"],
+    [157,3],[157,4,2],[157,4,0],[157,3],[157,4,1],[157,3]];
+  const registers=["rdi","rsi","rdx","r10","r9"];
+  const body=calls.map(([nr,...args],i)=>registers.map((r,j)=>{
+    const v=args[j]??0;
+    return typeof v==="string"?`lea ${v}(%rip),%${r}`:`mov $${v},%${r}`;
+  }).join("; ")+`; mov $${nr},%eax; syscall; mov %rax,res+${8*i}(%rip)`).join("\n");
+  const f=assemble(guest(`${body}; mov $1,%eax; mov $1,%edi; lea res(%rip),%rsi; mov $${8*calls.length},%edx; syscall; ${exit37}`,
+    `.data\n.balign 8\ncell:.quad 5\nlate:.quad 0,1000000000\nsoon:.quad 1,0\nres:.zero ${8*calls.length}`));
+  const native=spawnSync(f.file,[],{timeout:1000}),output: Buffer[]=[]; assert.ifError(native.error); assert.equal(native.status,37);
+  assert.equal(await run(translate(f.elf).bytes,(_fd,bytes)=>{output.push(Buffer.from(bytes));return bytes.length;}),37);
+  const values=(b: Buffer)=>calls.map((_,i)=>Number(b.readBigInt64LE(8*i)));
+  assert.deepEqual(values(Buffer.concat(output)),values(native.stdout));
+  // Nothing could ever wake this wait.
+  const stuck=assemble(guest(`lea cell(%rip),%rdi; xor %esi,%esi; mov $5,%edx; xor %r10d,%r10d; mov $202,%eax; syscall; ${exit37}`,".data\ncell:.long 5"));
+  await assert.rejects(run(translate(stuck.elf).bytes,()=>assert.fail("no transport")),WebAssembly.RuntimeError);
 });
 
 const identityElf=()=>assemble(guest(`mov $39,%eax; syscall; mov %rax,ids(%rip); mov $186,%eax; syscall; mov %rax,ids+8(%rip)
     movabs $0x10000006e,%rax; syscall; mov %rax,ids+16(%rip); ${put("ids",24)}; ${exit37}`,".data\nids:.zero 24"));
+
 test("the sole guest has no visible parent, unlike an ordinary native child",async()=>{
   const f=identityElf(),child=spawnSync(f.file,[],{timeout:2000});
   assert.ifError(child.error);assert.equal(child.status,37);

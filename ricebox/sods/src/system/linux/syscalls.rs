@@ -18,6 +18,9 @@ pub(crate) struct LinuxProcessState {
     mmap_next: u64,
     signal_mask: u64,
     signal_actions: Vec<[u64; 4]>,
+    /// Base, flags and size, as sigaltstack keeps them. Size 0 means none.
+    signal_stack: (u64, u32, u64),
+    undumpable: bool,
 }
 /// The most one read or write moves, whatever the caller asks for.
 const MAX_RW_COUNT: u64 = (i32::MAX as u64) & !(crate::mem::PAGE as u64 - 1);
@@ -127,10 +130,10 @@ impl LinuxProcessState {
             0 | 2 | 3 | 4 | 5 | 6 | 8 | 16 | 21 | 32 | 33 | 40 | 72 | 79 | 80 | 81 | 257
             | 262 | 269 | 292 | 439 => self.sys_fs(number, cpu, memory, index, io),
             9 | 10 | 11 | 12 => self.sys_mm(number, cpu, memory, index),
-            13 | 14 => self.sys_signal(number, cpu, memory, index),
+            13 | 14 | 127 | 131 => self.sys_signal(number, cpu, memory, index),
             96 | 201 | 228 => self.sys_time(number, cpu, memory, index, io),
             39 | 63 | 97 | 102 | 104 | 107 | 108 | 109 | 110 | 111 | 112 | 115 | 118 | 120
-            | 121 | 124 | 157 | 158 | 186 | 218 | 302 => self.sys_process(number, cpu, memory, index),
+            | 121 | 124 | 157 | 158 | 186 | 202 | 218 | 302 => self.sys_process(number, cpu, memory, index),
             _ => SyscallOutcome::Unsupported,
         }
     }
@@ -592,6 +595,47 @@ impl LinuxProcessState {
                 }
                 Value(if c == 0 || memory.copy_to_user(c, &old.to_le_bytes(), index).is_ok() { 0 } else { -14 })
             }
+            // Nothing sends this process a signal, so none is ever pending.
+            127 => {
+                if b > 8 {
+                    return Value(-22);
+                }
+                Value(if memory.copy_to_user(a, &[0; 8][..b as usize], index).is_ok() { 0 } else { -14 })
+            }
+            131 => {
+                const ONSTACK: u32 = 1;
+                const DISABLE: u32 = 2;
+                const AUTODISARM: u32 = 1 << 31;
+                let new = if a == 0 { None } else {
+                    let Ok(bytes) = memory.block::<24>(a) else { return Value(-14) };
+                    let word = |i: usize| u64::from_le_bytes(bytes[i..][..8].try_into().unwrap());
+                    Some((word(0), word(8) as u32, word(16)))
+                };
+                let (base, flags, size) = self.signal_stack;
+                let inside = cpu.registers[4].wrapping_sub(base);
+                let state = if size == 0 { DISABLE } else { u32::from(inside != 0 && inside <= size) * ONSTACK };
+                if let Some(new) = new {
+                    let mode = new.1 & !AUTODISARM;
+                    if state == ONSTACK && flags & AUTODISARM == 0 {
+                        return Value(-1);
+                    }
+                    if !matches!(mode, 0 | ONSTACK | DISABLE) {
+                        return Value(-22);
+                    }
+                    self.signal_stack = if mode == DISABLE {
+                        (0, new.1, 0)
+                    } else if new.2 < 2048 {
+                        return Value(-12);
+                    } else {
+                        new
+                    };
+                }
+                let mut old = [0; 24];
+                old[..8].copy_from_slice(&base.to_le_bytes());
+                old[8..12].copy_from_slice(&(state | flags & AUTODISARM).to_le_bytes());
+                old[16..].copy_from_slice(&size.to_le_bytes());
+                Value(if b == 0 || memory.copy_to_user(b, &old, index).is_ok() { 0 } else { -14 })
+            }
             _ => Unsupported,
         }
     }
@@ -611,11 +655,16 @@ impl LinuxProcessState {
         match number {
             228 => {
                 // clockid_t is a signed Linux int, not the full register.
-                // This process profile supplies only physical CLOCK_REALTIME.
-                if a as i32 != 0 {
-                    return Unsupported;
-                }
-                let Some(time) = io.clock(0) else {
+                // The host has a realtime and a monotonic source. The raw, coarse
+                // and boot-time clocks are the same time here. CPU time, alarm
+                // and TAI clocks are not provided.
+                let source = match a as i32 {
+                    0 | 5 => 0,
+                    1 | 4 | 6 | 7 => 1,
+                    10 | 12.. => return Value(-22),
+                    _ => return Unsupported,
+                };
+                let Some(time) = io.clock(source) else {
                     return Unsupported;
                 };
                 let mut bytes = [0; 16];
@@ -716,6 +765,57 @@ impl LinuxProcessState {
             218 => {
                 self.tid_address = a;
                 Value(1)
+            }
+            // Only one task exists, so a wake finds no waiter. A wait returns
+            // at once if the word has changed, and would never return otherwise.
+            202 => {
+                const WAIT: u32 = 0;
+                const WAKE: u32 = 1;
+                const WAIT_BITSET: u32 = 9;
+                const WAKE_BITSET: u32 = 10;
+                const PRIVATE: u32 = 128;
+                const REALTIME: u32 = 256;
+                let operation = b as u32 & !(PRIVATE | REALTIME);
+                let waits = matches!(operation, WAIT | WAIT_BITSET);
+                if !waits && !matches!(operation, WAKE | WAKE_BITSET) {
+                    return Unsupported;
+                }
+                // Linux reads the timeout first, whatever the word holds.
+                if waits && cpu.registers[10] != 0 {
+                    let Ok(time) = memory.block::<16>(cpu.registers[10]) else { return Value(-14) };
+                    let word = |i: usize| i64::from_le_bytes(time[i..][..8].try_into().unwrap());
+                    if word(0) < 0 || !(0..1_000_000_000).contains(&word(8)) {
+                        return Value(-22);
+                    }
+                }
+                if b as u32 & REALTIME != 0 && !waits {
+                    return Value(-38);
+                }
+                let bitset = matches!(operation, WAIT_BITSET | WAKE_BITSET);
+                if bitset && cpu.registers[9] as u32 == 0 || a & 3 != 0 {
+                    return Value(-22);
+                }
+                if a >= USER_END {
+                    return Value(-14);
+                }
+                if !waits && b as u32 & PRIVATE != 0 {
+                    return Value(0);
+                }
+                match memory.read(a, 4) {
+                    Err(_) => Value(-14),
+                    Ok(_) if !waits => Value(0),
+                    Ok(value) if value as u32 != c as u32 => Value(-11),
+                    Ok(_) => Unsupported,
+                }
+            }
+            // PR_GET_DUMPABLE and PR_SET_DUMPABLE.
+            157 if a as i32 == 3 => Value(i64::from(!self.undumpable)),
+            157 if a as i32 == 4 => {
+                if b > 1 {
+                    return Value(-22);
+                }
+                self.undumpable = b == 0;
+                Value(0)
             }
             // PR_GET_TID_ADDRESS. Other options are not provided.
             157 if a as i32 == 40 => {

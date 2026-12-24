@@ -59,18 +59,28 @@ test("full eight-byte permission precedes commit; FS applies before the check",a
   }
 });
 
-test("register stores, double-register prefixes, and unrelated F3 duplication are not accepted as lane moves",async()=>{
-  for(const [insn,legal] of [[".byte 0x0f,0x13,0xc1",false],[".byte 0x0f,0x17,0xc1",false],
-    [".byte 0x66,0x0f,0x12,0xc1",false],[".byte 0x66,0x0f,0x16,0xc1",false],
-    [".byte 0xf0,0x0f,0x16,0xc1",false],["movshdup %xmm1,%xmm0",true],["movsldup %xmm1,%xmm0",true]]){
+test("register stores and double-register prefixes are not accepted as lane moves",async()=>{
+  for(const insn of [".byte 0x0f,0x13,0xc1",".byte 0x0f,0x17,0xc1",
+    ".byte 0x66,0x0f,0x12,0xc1",".byte 0x66,0x0f,0x16,0xc1",
+    ".byte 0xf0,0x0f,0x16,0xc1"]){
     for(const select of [0,1]){
       const f=assemble(guest(`mov $${select},%eax; test %eax,%eax; je done; ${insn}; done: ${exit}`));
       const n=spawnSync(f.file,[],{timeout:1000});assert.ifError(n.error);
-      if(select&&!legal)assert.equal(n.signal,"SIGILL");else assert.equal(n.status,37);
+      if(select)assert.equal(n.signal,"SIGILL");else assert.equal(n.status,37);
       if(select)await assert.rejects(run(translate(f.elf).bytes,()=>assert.fail()),WebAssembly.RuntimeError);
       else assert.equal(await run(translate(f.elf).bytes,()=>assert.fail()),37);
     }
   }
+});
+
+test("dword duplication from a register, itself and memory agrees with the CPU",async()=>{
+  const forms=['movsldup %xmm9,%xmm2','movshdup %xmm9,%xmm2','movsldup %xmm9,%xmm9','movshdup %xmm9,%xmm9','movsldup seed(%rip),%xmm2','movshdup seed(%rip),%xmm2'];
+  const body=forms.map((op,i)=>`movaps seed(%rip),%xmm9; xorps %xmm2,%xmm2; ${op}
+    movups %xmm2,out+${32*i}(%rip); movups %xmm9,out+${32*i+16}(%rip)`).join('\n');
+  const out=await compare(assemble(guest(`${body}; mov $1,%edi; lea out(%rip),%rsi; mov $${32*forms.length},%edx; mov $1,%eax; syscall; ${exit}`,
+    `.data\n.balign 16\nseed:.long 1,0x80000002,3,0xfffffff4\nout:.zero ${32*forms.length}`)));
+  assert.equal(out.status,37);
+  assert.deepEqual([0,1,2,3].map(i=>Buffer.concat(out.output[0]).readUInt32LE(4*i)),[1,1,3,3]);
 });
 
 test("an FS-relative m64 load preserves the incoming flags before any following arithmetic",async()=>{

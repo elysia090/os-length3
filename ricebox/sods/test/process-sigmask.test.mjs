@@ -81,12 +81,24 @@ test("masks are per instance, not inherited from a previously running or nested 
   }
 });
 
-test("mask bookkeeping does not silently provide an alternate stack or pending-signal service",async()=>{
-  for(const [nr,setup] of [[131,"xor %edi,%edi; xor %esi,%esi"],[127,"lea out(%rip),%rdi; mov $8,%esi"]]){
-    const f=assemble(guest(`${setup}; mov $8,%r10d; mov $${nr},%eax; syscall; ${exit}`,".data\nout:.quad 0"));
-    const n=spawnSync(f.file,[],{timeout:1000});assert.ifError(n.error);assert.equal(n.status,37);
-    await assert.rejects(run(translate(f.elf).bytes,()=>assert.fail("no I/O")),WebAssembly.RuntimeError);
-  }
+test("pending signals and the alternate stack keep Linux's checks, order and records",async()=>{
+  const old=i=>`old+${24*i}`, calls=[
+    [127,"pend",8],[127,"pend+8",3],[127,"pend+16",9],[127,1,8],[127,1,0],
+    [131,0,old(0)],[131,"bad",old(1)],[131,"small",old(2)],[131,1,old(3)],[131,"stack",old(4)],
+    [131,0,1],[131,"stack",0],[131,"disarm",old(5)],[131,"off",old(6)],[131,0,old(7)],[131,0,0]];
+  const load=(v,reg)=>typeof v==="string"?`lea ${v}(%rip),%${reg}`:`mov $${v},%${reg}`;
+  const call=([nr,a,b],i)=>`${load(a,"rdi")}; ${load(b,"rsi")}; mov $${nr},%eax; syscall; mov %rax,res+${8*i}(%rip)`;
+  // With the stack pointer inside the alternate stack, only a query succeeds.
+  const inside=[[131,0,old(8)],[131,"stack",0],[131,"disarm",old(9)]], n=calls.length, count=n+1+inside.length;
+  const f=assemble(guest([...calls.map(call),call([131,"stack",0],n),"mov %rsp,%r15; lea area+4096(%rip),%rsp",
+    ...inside.map((c,i)=>call(c,n+1+i)),"mov %r15,%rsp",
+    put("res",8*count),put("pend",24),put("old",240),exit].join("\n"),
+    `.data\nres:.zero ${8*count}\npend:.fill 24,1,0xa5\nold:.fill 240,1,0xa5
+      bad:.quad area,4,8192\nsmall:.quad area,0,2047\nstack:.quad area,0,8192\ndisarm:.quad area,0x80000000,8192\noff:.quad area,2,8192
+      area:.zero 8192`));
+  const out=await compare(f);assert.equal(out.status,37);
+  assert.deepEqual(words(Buffer.concat(out.output[0]).subarray(0,8*count)),
+    [0,0,-22,-14,0,0,-22,-12,-14,0,-14,0,0,0,0,0,0,0,-1,-1].map(errno));
 });
 
 test("user copies obey permissions on both sides of an adjacent PT_LOAD boundary",async()=>{
