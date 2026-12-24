@@ -21,7 +21,16 @@ pub(super) fn enter(header: &mut Bytes) {
 }
 
 fn updates(ins: Instruction) -> bool {
-    matches!(ins, Instruction::Alu(..) | Instruction::BitTest(..) | Instruction::Shift(..))
+    matches!(ins, Instruction::Alu(..) | Instruction::BitTest(..) | Instruction::Shift(..)) || exchanges(ins)
+}
+
+/// On one CPU a locked update is the same single-word read, change and
+/// write as any other update of a plain page. Each leaves the previous
+/// memory value in the scratch word for the shared register tail.
+pub(super) fn exchanges(ins: Instruction) -> bool {
+    use Instruction::*;
+    matches!(ins, Exchange(_, Operand::Memory(_), Operand::Register(_))
+        | ExchangeAdd(_, Operand::Memory(_), _) | CompareExchange(_, Operand::Memory(_), _))
 }
 
 /// The first lap, last full lap and incomplete suffix always use the
@@ -549,7 +558,32 @@ impl Bytes {
                     arithmetic(self, op, w, dst, src, crate::ir::arithmetic_flags_written(op)),
                 Instruction::BitTest(op, _, dst, _) => bits::test(self, op, w, dst, src),
                 Instruction::Shift(op, _, dst, _) => bits::shift(self, op, w, dst, src, None, ARITHMETIC),
+                Instruction::Exchange(..) => {
+                    self.value(src, w);
+                    self.set(RESULT);
+                }
+                Instruction::ExchangeAdd(_, dst, _) => {
+                    let add = crate::arch::x86::decode::Alu::Add;
+                    arithmetic(self, add, w, dst, src, crate::ir::arithmetic_flags_written(add));
+                }
+                Instruction::CompareExchange(_, dst, _) => {
+                    // Compare the accumulator with memory. Equal stores
+                    // the source; otherwise memory keeps its value.
+                    let compare = crate::arch::x86::decode::Alu::Compare;
+                    let ax = Operand::Register(crate::arch::x86::decode::Register { index: 0, high: false });
+                    arithmetic(self, compare, w, ax, dst, crate::ir::arithmetic_flags_written(compare));
+                    self.value(src, w);
+                    self.local(LOADED);
+                    condition(self, 4);
+                    self.op(0x1b);
+                    self.set(RESULT);
+                }
                 _ => unreachable!(),
+            }
+            if exchanges(ins) {
+                self.local(SCRATCH);
+                self.local(LOADED);
+                self.memarg(0x37, 3, 0);
             }
             self.local(CPU);
             self.local(FLAGS);

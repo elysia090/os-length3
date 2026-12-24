@@ -302,6 +302,7 @@ pub(super) fn pushes_return_address(i: Instruction) -> bool {
 
 pub(super) fn single_word(i: Instruction) -> bool {
     pushes_return_address(i) || matches!(i, Instruction::Return(_)) || word_store(i).is_some()
+        || super::words::exchanges(i)
 }
 
 impl Effect {

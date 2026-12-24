@@ -33,3 +33,48 @@ every memory loop runs as a page transfer, linear in its bytes at
 each output or system call, and about half a millisecond to set up a
 guard on memory that the solver cannot read (measured at 2^12 laps
 only).
+
+## Operating system patterns
+
+`system.ts` runs the patterns a kernel takes on every system call as
+kernel-mode loops on the bare board, at 2^12 and 2^17 laps. Each case
+must end with the same registers, flags and data page as the scalar
+run. The runner reports the marginal cost of a lap and every host
+transition a lap still takes: an owner effect, a region target lookup,
+a slow read, a stack transfer, or an instruction retired outside
+generated code (`scalar`). A case with none stays on the fastest path.
+
+    SODS_WASM=compiler.wasm node test/coverage/system.ts [filter]
+
+| Area | Compiled | Falls off, per lap |
+|---|---|---|
+| control | register body 1.4 ns, memory update 6.3 ns, push and pop 2.3 ns | |
+| calls | direct call 17.5 ns, chain of three 32.6 ns, indirect call in a register 12.3 ns | indirect call through memory: one effect, 70 ns; jump through a register: one effect, 19 ns; jump table: 6.75 scalar instructions, 195 ns |
+| interrupts | | cli and sti: two effects, 33 ns; pushf, cli, popf: two, 47 ns; iretq to the same ring: one, 113 ns |
+| atomics | lock xadd 14.6 ns, lock cmpxchg 7.9 ns, xchg 5.0 ns, lock bts and btr 8.9 ns | |
+| per-cpu | gs-relative access 8.7 ns | swapgs pair: two effects, 24 ns |
+| strings | | rep stosq and rep movsq of 64 bytes and a page clear: one effect each, 134–152 ns |
+| paging | page-table entry write 13.9 ns | invlpg: one effect, 19 ns; cr3 reload: two, 35 ns |
+| system | pause 2.9 ns | rdtsc: one effect, 10.5 ns |
+
+Locked updates of memory use the same single-word read, change and
+write as any other update of a plain page: one CPU makes the lock
+prefix an ordering no other observer can see. They used to take an
+effect each, and a plan whose only memory access was an exchange had
+no page lookup at all.
+
+What still falls off, and the nearest proved rule:
+
+- A jump table's targets are not compiled starts, so every lap misses
+  its link and is stepped on the host. Following observed control flow
+  compares an indirect PC outside the slice; several observed targets
+  need the same comparison against several in-plan labels.
+- An indirect transfer through memory, and any indirect jump, still
+  call the owner. The register call already resolves its stack word
+  through the page lookup; the memory form needs one more guarded read.
+- Interrupt masking, `swapgs`, `rdtsc`, `invlpg` and `cr3` loads are
+  owner operations. Masking cannot shorten a grant (preserving a
+  device deadline), so `cli` needs no owner in ring 0; `sti` needs one
+  only when the grant has not checked its deadline yet.
+- REP strings are one effect per instruction by design: the transfer
+  is proved separately (ordered memory effects) and costs its bytes.

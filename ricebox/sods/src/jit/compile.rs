@@ -87,8 +87,7 @@ impl Plan {
             imports.effect |= owner_effect(ins).is_some();
             imports.stack |= matches!(ins, Instruction::Push(Width::Qword, Operand::Memory(_))
                 | Instruction::Pop(Width::Qword, Operand::Memory(_)));
-            words |= paged && (read.is_some() || word_store(ins).is_some() || imports.stack
-                || matches!(ins, Instruction::Return(_)) || pushes_return_address(ins));
+            words |= paged && (read.is_some() || single_word(ins) || imports.stack);
         }
         // A standalone module has no owner to settle element charges.
         if repeats && heads.is_none() { return None; }
