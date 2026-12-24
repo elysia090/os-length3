@@ -5,7 +5,7 @@ use super::*;
 impl Engine {
     pub(super) fn resolve(&mut self, pc: u64) -> Result<(crate::exec::rules::Rule, SpanHandle), Stop> {
         let offset = self.relative_pc(pc).ok_or(Stop::Unsupported)?;
-        self.resolve_at(pc, offset, self.memory.code_epoch(), None)
+        self.resolve_at(pc, offset, self.memory.fetch_epoch(pc), None)
     }
     #[inline]
     pub(super) fn relative_pc(&self, pc: u64) -> Option<u32> {
@@ -74,7 +74,7 @@ impl Engine {
     pub(super) fn bind_image(&mut self, pc: u64) -> bool {
         let Environment::Guest(board) = &self.environment else { return false };
         let Some(plan) = self.code.image_plan(pc, board, &self.rules, &mut self.index,
-                                              self.memory.code_epoch()) else { return false };
+                                              self.memory.fetch_epoch(pc)) else { return false };
         let Ok((ticket, slot, cursor)) = self.code.reuse_observed(plan, &self.index, &self.memory)
             else { return false };
         self.bind(ticket, slot, cursor)
@@ -125,7 +125,7 @@ impl Engine {
             } else {
                 self.index.on_page(handle, next, at, id, rule.length)
             }) else { break };
-            if crossing && stamp != Stamp::current(&self.memory, &self.index) { break; }
+            if crossing && stamp != Stamp::current(&self.memory, &self.index, pc) { break; }
             let Some(to) = self.window.graph.extend_linear(node, next, offset, rule, h, stamp) else { break };
             if matches!(rule.instruction, Instruction::Syscall) {
                 terminal = true;

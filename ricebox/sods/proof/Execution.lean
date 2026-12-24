@@ -307,6 +307,88 @@ theorem tree_attempts (a : Nat → Nat) (hot : Nat) (first : hot ≤ a 0)
     rw [Nat.pow_succ, ← Nat.mul_assoc]
     omega
 
+/-! ## 2a. Keeping a result that was found by following pointers
+
+A page walk, or any chain of pointers, reads a cell and lets its value choose
+the next one. The result depends on nothing but the cells it read. So it
+still holds in another state, even with those cells at other addresses, as
+long as each has the value it had.
+-/
+
+inductive Walk (A V R : Type) where
+  | done : R → Walk A V R
+  | read : A → (V → Walk A V R) → Walk A V R
+
+namespace Walk
+variable {A V R : Type}
+
+def run (m : A → V) : Walk A V R → R
+  | done r => r
+  | read a next => run m (next (m a))
+
+/-- The cells read, in order. -/
+def cells (m : A → V) : Walk A V R → List A
+  | done _ => []
+  | read a next => a :: cells m (next (m a))
+
+/-- The same walk with each cell a at address f a. -/
+def move (f : A → A) : Walk A V R → Walk A V R
+  | done r => done r
+  | read a next => read (f a) fun v => move f (next v)
+
+end Walk
+
+/-- With f = id the walk runs again after a rollback or a store. With f
+    taking one top-level table to another it runs from another root. -/
+theorem walk_moved {A V R : Type} (f : A → A) (m m' : A → V) (w : Walk A V R)
+    (same : ∀ a ∈ w.cells m, m' (f a) = m a) :
+    (w.move f).run m' = w.run m ∧ (w.move f).cells m' = (w.cells m).map f := by
+  induction w with
+  | done r => exact ⟨rfl, rfl⟩
+  | read a next ih =>
+    have first : m' (f a) = m a := same a (by simp [Walk.cells])
+    have rest := ih (m a) fun b hb => same b (by simp [Walk.cells, hb])
+    simp only [Walk.move, Walk.run, Walk.cells, first, List.map_cons]
+    exact ⟨rest.1, by rw [rest.2]⟩
+
+/-- One number answers for all walks. Each step either leaves every watched
+    cell alone or advances the generation. Then an equal generation is proof
+    enough that a walk whose cells were watched still gives its result. -/
+theorem generation_keeps_walk {A V R : Type} (m : Nat → A → V) (g : Nat → Nat)
+    (watched : Nat → A → Prop) (w : Walk A V R) (i j : Nat) (hij : i ≤ j)
+    (forward : ∀ n, g n ≤ g (n+1))
+    (step : ∀ n, g (n+1) = g n →
+      ∀ a, watched n a → watched (n+1) a ∧ m (n+1) a = m n a)
+    (seen : ∀ a ∈ w.cells (m i), watched i a) (equal : g j = g i) :
+    w.run (m j) = w.run (m i) := by
+  have grows : ∀ k, g i ≤ g (i+k) := by
+    intro k
+    induction k with
+    | zero => exact Nat.le_refl _
+    | succ k ih => exact Nat.le_trans ih (forward (i+k))
+  have kept : ∀ k, g (i+k) = g i →
+      ∀ a, watched i a → watched (i+k) a ∧ m (i+k) a = m i a := by
+    intro k
+    induction k with
+    | zero => intro _ a h; exact ⟨h, rfl⟩
+    | succ k ih =>
+      intro h a ha
+      have up := forward (i+k)
+      have low := grows k
+      have h' : g (i+k+1) = g i := h
+      have now : g (i+k) = g i := by omega
+      have old := ih now a ha
+      have new := step (i+k) (by omega) a old.1
+      exact ⟨new.1, new.2.trans old.2⟩
+  obtain ⟨k, rfl⟩ := Nat.exists_eq_add_of_le hij
+  have id_move : ∀ w : Walk A V R, w.move id = w := by
+    intro w
+    induction w with
+    | done r => rfl
+    | read a next ih => simp only [Walk.move, id, ih]
+  have h := (walk_moved id (m i) (m (i+k)) w fun a ha => (kept k equal a (seen a ha)).2).1
+  rwa [id_move] at h
+
 /-! ## 3. Choosing the interval length
 
 If the condition first holds at position i, it never holds in the first k steps

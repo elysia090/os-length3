@@ -284,24 +284,45 @@ impl Pages {
         for page in &mut self.state { page.hold |= CLEAN; }
     }
 
-    pub(crate) fn rollback(&mut self) -> usize {
+    /// Restore every frame written since the checkpoint. This is a store
+    /// like any other to the proofs of the upper half: they read only
+    /// watched entries, so they survive when all of those keep their value.
+    /// Returns the number of frames and whether they did. The caller
+    /// compares the top-level tables, retires lower-half proofs and drops
+    /// every data translation.
+    pub(crate) fn rollback(&mut self) -> (usize, bool) {
         self.grants.revoke();
+        let mut kept = true;
         let count = std::mem::take(&mut self.dirty);
         for &(i, ref bytes) in &self.undo[..count] {
             let (bank, at) = self.location(i).unwrap();
             let frame = &mut self.spans[bank][at];
             let page = &mut self.state[i];
-            if page.code && frame[..] != bytes[..] { page.invalidate_code(); }
-            // The restored address space has no live translations. A
+            if page.code && frame[..] != bytes[..] {
+                page.invalidate_code();
+                kept = false;
+            }
+            // Only upper-half execution proofs outlive the rollback. A
             // recycled page-table frame may now contain ordinary data.
             if page.watched != 0 {
-                page.table.as_mut().unwrap().fill(0);
                 page.watched = 0;
+                for (at, mark) in page.table.as_mut().unwrap().iter_mut().enumerate() {
+                    let entry = at * 8..at * 8 + 8;
+                    if *mark & super::UPPER == 0 || *mark & super::EXECUTE == 0 {
+                        *mark = 0;
+                    } else if frame[entry.clone()] != bytes[entry] {
+                        kept &= super::live_mark(*mark, false) == 0;
+                        *mark = 0;
+                    } else {
+                        *mark &= !(super::READ | super::WRITE);
+                        page.watched += 1;
+                    }
+                }
             }
             frame.copy_from_slice(&bytes[..]);
             page.hold |= CLEAN;
         }
-        count
+        (count, kept)
     }
 
     #[cold]

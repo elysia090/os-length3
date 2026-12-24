@@ -211,6 +211,26 @@ fn moving_dependencies_preserves_watches_and_rejects_stale_generations() {
 }
 
 #[test]
+fn only_an_upper_half_placement_expires_upper_half_links() {
+    let memory = Memory::default();
+    let mut ix = SpanIndex::new(4);
+    let source = |frame| ByteSource { frame, offset: 0, mapping: 0 };
+    let low = ix.insert(0x1000, 0, &[source(1)]).unwrap();
+    let high = ix.insert(crate::mem::UPPER_HALF, 0, &[source(2)]).unwrap();
+    for h in [low, high] { ix.bind(&[h], &memory).unwrap(); }
+    let seen = |ix: &SpanIndex| [true, false].map(|upper| SpanIndex::epoch_for(ix.code_epoch(), upper));
+    let first = seen(&ix);
+    ix.invalidate(low);
+    let second = seen(&ix);
+    assert_eq!(second[0], first[0]);
+    assert_ne!(second[1], first[1]);
+    ix.invalidate(high);
+    let third = seen(&ix);
+    assert_ne!(third[0], second[0]);
+    assert_ne!(third[1], second[1]);
+}
+
+#[test]
 fn a_protected_ring_alone_cannot_block_progress_or_displace_a_lease() {
     let mut ix = SpanIndex::new(5);
     let lease = ix.insert_code_page(0, byte(11)).unwrap();

@@ -133,7 +133,7 @@ impl LinuxProcessState {
             13 | 14 | 127 | 131 => self.sys_signal(number, cpu, memory, index),
             96 | 201 | 228 => self.sys_time(number, cpu, memory, index, io),
             39 | 63 | 97 | 102 | 104 | 107 | 108 | 109 | 110 | 111 | 112 | 115 | 118 | 120
-            | 121 | 124 | 157 | 158 | 186 | 202 | 218 | 302 => self.sys_process(number, cpu, memory, index),
+            | 41 | 121 | 124 | 157 | 158 | 186 | 202 | 218 | 302 => self.sys_process(number, cpu, memory, index),
             _ => SyscallOutcome::Unsupported,
         }
     }
@@ -393,8 +393,7 @@ impl LinuxProcessState {
             }
             16 => match self.files.flags(fd) {
                 Err(e) => Value(e),
-                Ok(_) if matches!(b as u32, 0x5413 | 0x540f) => Value(-25),
-                Ok(_) => Unsupported,
+                Ok(status) => self.ioctl(fd, status, b as u32, c, memory, index),
             },
             72 => {
                 if let Err(e) = self.files.descriptor_flags(fd) {
@@ -415,11 +414,50 @@ impl LinuxProcessState {
                         .descriptor_flags(fd)
                         .map_or_else(Value, |v| Value(v as i64)),
                     3 => self.files.flags(fd).map_or_else(Value, |v| Value(v as i64)),
+                    4 => Value(self.files.set_flags(fd, c as u32).unwrap_or_else(|e| e)),
+                    1032 => Value(self.files.pipe_size(fd).unwrap_or_else(|e| e)),
                     _ => Unsupported,
                 }
             }
             _ => Unsupported,
         }
+    }
+
+    /// Commands every file has, then those of its driver. No descriptor
+    /// here is a terminal, a socket or a device, so another driver's
+    /// command gets the answer Linux gives: ENOTTY.
+    #[cold]
+    #[inline(never)]
+    fn ioctl(
+        &mut self, fd: u64, status: u32, command: u32, argument: u64,
+        memory: &mut Memory, index: &mut SpanIndex,
+    ) -> SyscallOutcome {
+        use SyscallOutcome::*;
+        const NONBLOCK: u32 = 0x800;
+        Value(match command {
+            // FIONCLEX and FIOCLEX.
+            0x5450 | 0x5451 => self.files.set_descriptor_flags(fd, command & 1).map_or_else(|e| e, |()| 0),
+            // FIONBIO.
+            0x5421 => match memory.read(argument, 4) {
+                Err(_) => -14,
+                Ok(on) => {
+                    let on = if on as u32 != 0 { NONBLOCK } else { 0 };
+                    self.files.set_flags(fd, status & !NONBLOCK | on).unwrap_or_else(|e| e)
+                }
+            },
+            // FIONREAD.
+            0x541b => match self.files.available(fd) {
+                Err(e) => e,
+                Ok(n) if memory.write(argument, 4, u64::from(n as u32), index).is_ok() => 0,
+                Ok(_) => -14,
+            },
+            // FIOASYNC, FIOQSIZE and the commands of file systems, pipes
+            // and block devices (FIBMAP, FIGETBSZ, 'W', 'X', 'f', 0x12,
+            // 0x15 and 0x94).
+            1 | 2 | 0x5452 | 0x5460 => return Unsupported,
+            _ if matches!((command >> 8) as u8, 0x12 | 0x15 | b'W' | b'X' | b'f' | 0x94) => return Unsupported,
+            _ => -25,
+        })
     }
 
     #[inline(never)]
@@ -472,26 +510,35 @@ impl LinuxProcessState {
                 let flags = cpu.registers[10];
                 let fd = cpu.registers[8];
                 let offset = cpu.registers[9];
-                // Only private anonymous maps are implemented. MAP_STACK is
-                // an accepted no-op in Linux; flags with other effects (shared
-                // mappings, growth, locking, huge pages, fixed-no-replace, ...)
-                // must not silently become ordinary mappings.
-                const SUPPORTED_FLAGS: u64 = 0x2 | 0x10 | 0x20 | 0x20000;
-                if flags & 0x20 == 0 {
-                    // Linux looks up the file after the offset's alignment
-                    // and before everything else.
-                    if offset & 4095 != 0 { return Value(-22); }
-                    return self.files.flags(fd as u32 as u64).map_or_else(Value, |_| Unsupported);
-                }
-                if flags & !SUPPORTED_FLAGS != 0 { return Unsupported; }
-                if flags & 3 != 2 || offset & 4095 != 0 || b == 0 || c & !7 != 0 {
+                const SHARED: u64 = 0x1;
+                const PRIVATE: u64 = 0x2;
+                const FIXED: u64 = 0x10;
+                const ANONYMOUS: u64 = 0x20;
+                const NOREPLACE: u64 = 0x100000;
+                // DENYWRITE, EXECUTABLE, NORESERVE, POPULATE, NONBLOCK and
+                // STACK change nothing a program can see. Growth, locking,
+                // huge pages and the low 2 GiB must not silently become
+                // ordinary mappings.
+                const HINTS: u64 = 0x800 | 0x1000 | 0x4000 | 0x8000 | 0x10000 | 0x20000;
+                let anonymous = flags & ANONYMOUS != 0;
+                if offset & 4095 != 0 { return Value(-22); }
+                // Linux looks up the file after the offset's alignment and
+                // before everything else.
+                if !anonymous && let Err(e) = self.files.flags(fd as u32 as u64) { return Value(e); }
+                if flags & !(SHARED | PRIVATE | FIXED | ANONYMOUS | NOREPLACE | HINTS) != 0 { return Unsupported; }
+                // Nobody else can map the memory of the only process, so a
+                // shared anonymous mapping is a private one. A shared file
+                // mapping also limits later mprotect calls.
+                if !anonymous && flags & SHARED != 0 { return Unsupported; }
+                if !matches!(flags & (SHARED | PRIVATE), SHARED | PRIVATE) || b == 0 || c & !7 != 0 {
                     return Value(-22);
                 }
+                let fixed = flags & (FIXED | NOREPLACE) != 0;
                 if b > 256 * 1024 * 1024 {
                     return Value(-12);
                 }
                 let length = (b + 4095) & !4095;
-                let mut address = if flags & 0x10 != 0 {
+                let mut address = if fixed {
                     a
                 } else if a >= 4096 {
                     a & !4095
@@ -505,15 +552,31 @@ impl LinuxProcessState {
                 {
                     return Value(-22);
                 }
-                if flags & 0x10 == 0 {
+                if flags & NOREPLACE != 0 && memory.overlaps(address, address + length) {
+                    return Value(-17);
+                }
+                let content = if anonymous { &[] } else {
+                    match self.files.mapped(fd as u32 as u64) {
+                        Err(e) => return Value(e),
+                        // A page wholly past the end raises SIGBUS.
+                        Ok(bytes) if offset + length > (bytes.len() as u64).next_multiple_of(4096) => return Unsupported,
+                        Ok(bytes) => &bytes[offset as usize..bytes.len().min((offset + length) as usize)],
+                    }
+                };
+                if !fixed {
                     let Some(free) = memory.vacant(address, length, USER_END) else { return Value(-12) };
                     address = free;
                 }
-                if memory
-                    .anonymous(address, length, crate::mem::page_rights(c as u8), false, index)
-                    .is_err()
-                {
+                let rights = crate::mem::page_rights(c as u8);
+                let first = if content.is_empty() { rights } else { crate::mem::READ | crate::mem::WRITE };
+                if memory.anonymous(address, length, first, false, index).is_err() {
                     return Value(-12);
+                }
+                if first != rights || !content.is_empty() {
+                    let n = memory.write_file_prefix(address, content, index);
+                    debug_assert_eq!(n, content.len());
+                    memory.protect_pages(address >> 12, (address + length) >> 12, rights, index)
+                        .expect("the mapping was just made");
                 }
                 self.mmap_next = (address + length).max(self.mmap_next);
                 Value(address as i64)
@@ -823,6 +886,13 @@ impl LinuxProcessState {
             // PR_GET_TID_ADDRESS. Other options are not provided.
             157 if a as i32 == 40 => {
                 Value(if memory.write(b, 8, self.tid_address, index).is_ok() { 0 } else { -14 })
+            }
+            // socket, as in a kernel with no protocol family. Linux checks
+            // the flags, the range of families, the type, then the family.
+            41 => {
+                let kind = b as u32;
+                let range = (0..46).contains(&(a as i32));
+                Value(if kind & !(0xf | 0x80000 | 0x800) != 0 || range && kind & 0xf >= 11 { -22 } else { -97 })
             }
             39 | 186 | 111 => Value(1),
             110 => Value(0),

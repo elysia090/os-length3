@@ -821,7 +821,7 @@ fn one_current_fetch_renews_only_an_intact_same_page_run() {
     let mut graph = Graph::new(0, u32::MAX);
     let mut index = SpanIndex::with_watches(4, false);
     let pc = START as u64;
-    let before = Stamp::current(&cpu.memory, &index);
+    let before = Stamp::current(&cpu.memory, &index, pc);
     let nop = Rule::new(Instruction::Nop, 1);
     let mut handles = Vec::new();
     for (i, rule) in [nop, nop, Rule::new(Instruction::Jump(-4), 2)].into_iter().enumerate() {
@@ -842,7 +842,7 @@ fn one_current_fetch_renews_only_an_intact_same_page_run() {
     assert!(handles[0].shares_grant(handles[2]));
     assert_eq!(graph.end(0, before, 3), 2);
     ram.0.borrow_mut().invalidate();
-    let now = Stamp::current(&cpu.memory, &index);
+    let now = Stamp::current(&cpu.memory, &index, pc);
     assert_ne!(graph.stamp(0), now);
     let source = ram.fetch(pc).unwrap().1;
     assert!(cpu.memory.authorized(pc, source));
@@ -852,7 +852,7 @@ fn one_current_fetch_renews_only_an_intact_same_page_run() {
     assert!(index.fetched(handles[2], now.epoch, &cpu.memory));
     assert_eq!(graph.end(0, now, 3), 2);
     index.invalidate(handles[1]);
-    assert_ne!(graph.stamp(0), Stamp::current(&cpu.memory, &index));
+    assert_ne!(graph.stamp(0), Stamp::current(&cpu.memory, &index, pc));
     assert_eq!(index.refresh(handles[0], now.epoch, &mut cpu.memory), None);
 }
 
@@ -1729,6 +1729,79 @@ fn rewriting_a_walked_entry_with_its_value_keeps_every_proof() {
 }
 
 #[test]
+fn a_rollback_keeps_exactly_the_kernel_proofs_whose_walk_is_unchanged() {
+    use crate::mem::ExternalMemory;
+    let high = 0xffff_ff80_0000_0000 | START as u64;
+    type Change = fn(&mut super::memory::Space);
+    let nothing: Change = |_| {};
+    let cases: [(&str, bool, Change); 8] = [
+        ("nothing", true, nothing),
+        ("another process and its data", true, |s| {
+            // The fetch below has set the accessed bit.
+            s.put(0x4000 + 4088, &0x2023u64.to_le_bytes());
+            s.put(0x208000, &[7]);
+            s.reload_root(0x4000);
+        }),
+        ("a page table entry, put back by the rollback", false, |s| s.put(0x3000, &0x200083u64.to_le_bytes())),
+        ("the active upper half", false, |s| s.put(0x1000 + 4088, &0x9003u64.to_le_bytes())),
+        ("a root with another upper half", false, |s| {
+            s.put(0x4000 + 4088, &0x9003u64.to_le_bytes());
+            s.reload_root(0x4000);
+        }),
+        ("translated code", false, |s| s.put(START, &[0xf4])),
+        ("cr4", false, |s| s.cr[4] ^= 0x80),
+        ("cr0", false, |s| s.cr[0] ^= 0x10000),
+    ];
+    for (name, keeps, change) in cases {
+        let (cpu, ram) = paged(&[0x90; 4]);
+        ram.0.borrow_mut().put(0x1000 + 4088, &0x2003u64.to_le_bytes());
+        let source = ram.fetch(high).unwrap().1;
+        ram.0.borrow_mut().pages.mark_code(START / 4096, 0, 4);
+        let saved = {
+            let mut s = ram.0.borrow_mut();
+            s.pages.checkpoint();
+            s.control.clone()
+        };
+        let (upper, lower) = (cpu.memory.fetch_epoch(high), cpu.memory.fetch_epoch(START as u64));
+        change(&mut ram.0.borrow_mut());
+        ram.0.borrow_mut().roll_back(&saved);
+        assert_eq!(cpu.memory.fetch_epoch(high) == upper, keeps, "{name}");
+        assert_ne!(cpu.memory.fetch_epoch(START as u64), lower, "{name}");
+        // Page tables are restored to what was proved. Restored code is
+        // a new version of its frame.
+        assert_eq!(ram.authorized(high, source), name != "translated code", "{name}");
+        // A kept proof is still watched after the rollback.
+        let kept = cpu.memory.fetch_epoch(high);
+        ram.0.borrow_mut().put(0x3000, &0x200083u64.to_le_bytes());
+        assert_ne!(cpu.memory.fetch_epoch(high), kept, "{name}");
+    }
+}
+
+#[test]
+fn a_kernel_fetch_outlives_a_new_process_but_not_a_change_of_privilege() {
+    let (cpu, ram) = paged(&[0x90; 8]);
+    let high = 0xffff_ff80_0000_0000 | START as u64;
+    for root in [0x1000, 0x4000, 0x5000] {
+        ram.0.borrow_mut().put(root + 4088, &0x2023u64.to_le_bytes());
+    }
+    let _ = ram.fetch(high).unwrap();
+    let epoch = |pc| cpu.memory.fetch_epoch(pc);
+    let (kernel, user, wrapping) = (epoch(high), epoch(START as u64), epoch(u64::MAX - 14));
+    for root in [0x4000, 0x5000] { ram.0.borrow_mut().reload_root(root); }
+    assert_eq!(epoch(high), kernel);
+    assert_eq!(epoch(u64::MAX - 15), kernel);
+    assert_ne!(epoch(START as u64), user);
+    // Up to 15 bytes from here reach address 0.
+    assert_ne!(epoch(u64::MAX - 14), wrapping);
+    ram.0.borrow_mut().set_user(true);
+    assert_ne!(epoch(high), kernel);
+    ram.0.borrow_mut().set_user(false);
+    assert_eq!(epoch(high), kernel);
+    ram.0.borrow_mut().put(0x3000, &0x200083u64.to_le_bytes());
+    assert_ne!(epoch(high), kernel);
+}
+
+#[test]
 fn an_inactive_top_level_table_cannot_expire_upper_half_code() {
     let (_, ram) = paged(&[0x90]);
     // Walk an upper-half address for execution through root 0x1000, then
@@ -2030,7 +2103,7 @@ fn rollback_restores_guest_page_walk_accessed_and_dirty_bits() {
     assert_eq!(s.translate(START as u64, WRITE, true).unwrap(), START);
     assert_eq!(s.byte(0x1000), Some(0x23));
     assert_eq!(s.byte(0x3000), Some(0xe3));
-    assert_eq!(s.pages.rollback(), 3);
+    assert_eq!(s.pages.rollback().0, 3);
     s.invalidate();
     assert_eq!(s.byte(0x1000), Some(3));
     assert_eq!(s.byte(0x3000), Some(0x83));

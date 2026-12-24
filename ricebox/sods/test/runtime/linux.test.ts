@@ -388,9 +388,8 @@ empty: .asciz ""`,
 test(
     'unsupported mapping effects refuse explicitly instead of mapping with changed semantics',
     async () => {
-      // These are distinct Linux options, not bad pointers or adversarial programs.
-      // The current userspace profile deliberately implements none of their effects.
-      for (const flag of [0x1, 0x100, 0x2000, 0x4000, 0x8000, 0x100000, 0x40000]) {
+      // Below 2 GiB, growing, locked and huge: each changes what the program sees.
+      for (const flag of [0x40, 0x100, 0x2000, 0x40000]) {
         const input = await assemble(
             `mov $9,%eax
 xor %edi,%edi

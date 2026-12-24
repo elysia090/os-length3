@@ -66,6 +66,8 @@ pub const WRITE: u8 = 2;
 pub(crate) fn page_rights(asked: u8) -> u8 {
     if asked & !READ == 0 { asked } else { asked | READ }
 }
+/// The first canonical address of the upper (kernel) half.
+pub(crate) const UPPER_HALF: u64 = 0xffff_8000_0000_0000;
 /// A watch mark only: the walk translated an upper-half address.
 pub(crate) const UPPER: u8 = 8;
 /// A watch mark only: the entry was read from a top-level table.
@@ -377,6 +379,17 @@ impl Memory {
         }
         self.external.as_ref().map_or(0, |m| m.epoch())
     }
+    /// The generation a fetch at `pc` depends on, tagged by half. Code in
+    /// the upper half keeps its fetches across a change of the lower one.
+    /// An instruction long enough to wrap to address 0 depends on both.
+    #[inline]
+    pub(crate) fn fetch_epoch(&self, pc: u64) -> u64 {
+        match &self.execution_clock {
+            Some(clock) if (UPPER_HALF..=u64::MAX - 15).contains(&pc) =>
+                1 << 63 | clock.upper() << 1 | clock.get() & 1,
+            _ => self.code_epoch(),
+        }
+    }
     pub(crate) fn uniform_fetch_page(&self) -> bool {
         self.external.as_ref().is_some_and(|m| m.uniform_fetch_page())
     }
@@ -398,7 +411,7 @@ impl Memory {
             return false;
         }
         // A page walk may itself write to a watched page.
-        if owner.uniform_fetch_page() && self.code_epoch() == epoch {
+        if owner.uniform_fetch_page() && self.fetch_epoch(address) == epoch {
             self.fetched_page = ExecutePage::of(address, start, len).map(|page| (epoch, page));
         }
         true

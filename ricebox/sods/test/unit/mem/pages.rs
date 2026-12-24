@@ -211,8 +211,9 @@ fn rollback_restores_each_frame_once_and_reuses_the_journal() {
         p.writable(i)[0] = 1;
         p.state[2].watch(8, READ);
         let v = p.mark_code(i, 0, 2);
-        assert_eq!(p.rollback(), 2);
-        assert_eq!(p.rollback(), 0);
+        // The restored code bytes differ, so no execution proof is kept.
+        assert_eq!(p.rollback(), (2, false));
+        assert_eq!(p.rollback(), (0, true));
         assert_eq!(p.undo.len(), 2);
         assert!(p.state[2].watches().is_none());
         assert_eq!(p.data(2)[100], 55);

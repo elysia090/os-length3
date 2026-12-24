@@ -37,7 +37,7 @@ impl Engine {
         if self.cpu.pc != head || tail - head > 15 * CAPACITY as u64 || !self.can_continue() {
             return None;
         }
-        let epoch = self.memory.code_epoch();
+        let epoch = self.memory.fetch_epoch(head);
         let mut body = Body::default();
         let mut pc = head;
         while pc < tail && body.ops.len() < CAPACITY {

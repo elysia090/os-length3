@@ -254,6 +254,8 @@ example : PageGrant.fills none [1, 1, 1] + PageGrant.fills none [2, 2, 2] = 2 :=
 #print axioms Execution.review_wait
 #print axioms Execution.tree_eq
 #print axioms Execution.tree_attempts
+#print axioms Execution.walk_moved
+#print axioms Execution.generation_keeps_walk
 #print axioms Execution.target_correct
 #print axioms Execution.Formula.execute_eq
 #print axioms PolynomialRoots.first_root

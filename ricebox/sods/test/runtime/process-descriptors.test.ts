@@ -64,10 +64,10 @@ test("reentrant instances of the same compiled module have independent handles, 
   assert.equal(start(a,65),37);assert.deepEqual(events,[[2,"A"],[1,"B"],[2,"A"]]);
 });
 
-test("unsupported control commands cannot fake changing a valid stream; a missing descriptor is EBADF first",async()=>{
+test("an unprovided signal mode cannot fake changing a valid stream; a missing descriptor is EBADF first",async()=>{
   for(const [fd,select] of [[1,1],[1,0],[19,1]]) {
     const f=assemble(guest(`mov $${select},%r12d; test %r12d,%r12d; je done
-      ${sys(72,fd,4,0x800)}; cmp $-9,%rax; jne bad
+      ${sys(72,fd,4,0x2000)}; cmp $-9,%rax; jne bad
       done: ${good}; bad: mov $99,%edi; ${halt}`));
     const img=translate(f.elf);
     if(fd===1&&select)await assert.rejects(run(img,()=>assert.fail()),WebAssembly.RuntimeError);

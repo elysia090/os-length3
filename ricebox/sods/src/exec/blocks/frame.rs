@@ -88,7 +88,6 @@ pub(super) unsafe extern "C" fn sods_region_target(frame: *mut CallFrame, slot: 
     }
     f.chain.resolutions += 1;
     let (active, code) = (f.chain.window, f.chain.current());
-    let publication = active.work.publication;
     let pc = unsafe { (*f.cpu).pc };
     // The whole grant borrows the active window and the parked ones.
     // A foreign PC uses the same lookup and checks; its entry index
@@ -103,7 +102,7 @@ pub(super) unsafe extern "C" fn sods_region_target(frame: *mut CallFrame, slot: 
     // An observation has no authority. A sample deliberately misses the
     // ticket comparison, then uses exactly the normal validation below.
     let ticket = if f.chain.ticket == returns::SAMPLE {
-        let actual = code.ticket_at(publication, f.chain.epochs, unsafe { &*f.memory });
+        let actual = code.ticket_at(&active.work, f.chain.epochs, unsafe { &*f.memory });
         if target.is_some() {
             code.returns.observe(f.version.plan.entry, f.last_pc, pc);
         }
@@ -114,7 +113,7 @@ pub(super) unsafe extern "C" fn sods_region_target(frame: *mut CallFrame, slot: 
         // A real absence is stable until publication. Never cache a
         // refused permission or an effect that must return to the owner.
         cell.set(Resolution {
-            pc, publication: active.link_generation(), ticket,
+            pc, publication: active.work.published(code.upper()) + 1, ticket,
             id: u32::MAX, ..Resolution::default()
         });
         f.chain.missing = true;
@@ -131,7 +130,7 @@ pub(super) unsafe extern "C" fn sods_region_target(frame: *mut CallFrame, slot: 
         v
     };
     let link = Resolution {
-        publication: active.link_generation(),
+        publication: active.work.published(owner.upper()) + 1,
         pc, selector: selector as u32, id, ticket,
         base: next.plan.entry,
         function: *next.function,
@@ -155,7 +154,7 @@ pub(super) unsafe extern "C" fn sods_region_target(frame: *mut CallFrame, slot: 
     }
     // Continue in the owner's table under the owner's ticket, which then
     // survives every change of the context that reached it.
-    let owned = owner.ticket_at(publication, f.chain.epochs, unsafe { &*f.memory });
+    let owned = owner.ticket_at(&active.work, f.chain.epochs, unsafe { &*f.memory });
     owner.recent[slot as usize].set(Resolution { ticket: owned, ..link });
     cell.set(Resolution {
         ticket, next_ticket: owned, next_slots: owner.recent.as_ptr() as u32, ..link
@@ -178,7 +177,7 @@ impl CallFrame<'_> {
             .or_else(|| active.offset(pc).is_some().then_some(active)) else { return };
         if std::ptr::eq(owner, code) || owner.recent.is_empty() { return; }
         self.chain.slots = owner.recent.as_ptr();
-        self.chain.ticket = owner.ticket_at(active.work.publication, self.chain.epochs, unsafe { &*self.memory });
+        self.chain.ticket = owner.ticket_at(&active.work, self.chain.epochs, unsafe { &*self.memory });
     }
 
     /// All committed writes invalidate the same cached translations. A
@@ -191,7 +190,7 @@ impl CallFrame<'_> {
         if now == self.chain.epochs { return 1; }
         self.chain.epochs = now;
         if self.chain.ticket != 0 {
-            self.chain.ticket = self.chain.current().ticket_at(self.chain.window.work.publication, now, memory);
+            self.chain.ticket = self.chain.current().ticket_at(&self.chain.window.work, now, memory);
         }
         // The view also selects the grants of the current privilege.
         if self.link.is_none() { self.words = memory.word_view(now.1); }
@@ -209,7 +208,7 @@ impl CallFrame<'_> {
         let Environment::Guest(board) = environment else { return false };
         if !memory.has_word_pages() || self.dst == 0 || self.fault.is_some() { return false; }
         let Some(rows) = self.chain.graph.prepared(cpu.pc, index, memory, board, self.dst) else { return false };
-        let stamp = Stamp::current(memory, index);
+        let stamp = Stamp::current(memory, index, cpu.pc);
         let mut core = crate::exec::interp::Core { cpu, memory, index, hot, environment, static_process: self.single_mapping };
         let mut done = 0;
         for row in rows {
@@ -237,13 +236,13 @@ impl CallFrame<'_> {
                     break;
                 }
             }
-            if dest != row.next() || Stamp::current(core.memory, core.index) != stamp { break; }
+            if dest != row.next() || Stamp::current(core.memory, core.index, row.pc) != stamp { break; }
         }
         if done == 0 { return false; }
         self.dst -= done;
         self.chain.assisted += done;
         self.chain.missing = false;
-        if self.fault.is_some() || stamp != Stamp::current(core.memory, core.index)
+        if self.fault.is_some() || stamp != Stamp::current(core.memory, core.index, self.last_pc)
             || core.cpu.flags & ((1 << 8) | (1 << 16) | (1 << 18)) != 0 {
             self.chain.ticket = 0;
         }
@@ -258,7 +257,7 @@ impl CallFrame<'_> {
         use crate::{arch::x86::step::Step, jit::region::{Stamp, Target}, arch::x86::decode::Instruction};
         let mut ordinal = usize::from(self.short - 1);
         let mut done = 0;
-        let stamp = Stamp::current(core.memory, core.index);
+        let stamp = Stamp::current(core.memory, core.index, core.cpu.pc);
         while done < count {
             let op = &self.version.plan.operations[ordinal];
             if core.cpu.pc != op.pc { break; }
@@ -280,7 +279,7 @@ impl CallFrame<'_> {
                 self.stack_transfer = true;
                 if self.link.as_mut().is_some_and(|h| !h.advance(ins, next, dest)) { break; }
             }
-            if stamp != Stamp::current(core.memory, core.index) { break; }
+            if stamp != Stamp::current(core.memory, core.index, op.pc) { break; }
             let edge = if other { op.fallthrough } else { op.taken };
             let Target::Inside(i) = edge else { break };
             ordinal = i as usize;

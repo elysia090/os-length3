@@ -86,18 +86,11 @@ impl Space {
         let old = std::mem::replace(&mut self.cr[3], value) & ADDRESS;
         let root = value & ADDRESS;
         if old == root { return; }
-        let half = |at: u64| &self.pages.data(at as usize / PAGE)[PAGE / 2..];
-        if half(old) != half(root) {
+        if self.upper_half(old) != self.upper_half(root) {
             self.flush_translations();
             self.code_epoch.advance();
         } else {
-            // The kept upper half was proved through the outgoing root.
-            // Watch the incoming copy, so a write there retires it too.
-            use crate::mem::{EXECUTE, ROOT, UPPER};
-            let page = &mut self.pages.state[root as usize / PAGE];
-            for offset in (PAGE / 2..PAGE).step_by(8) {
-                page.watch(offset, EXECUTE | UPPER | ROOT);
-            }
+            self.watch_upper_half(root);
             self.flush_lower();
             if self.other_root.is_some_and(|saved| saved != root) {
                 self.code_epoch.advance_lower();
@@ -105,6 +98,40 @@ impl Space {
         }
         self.other_root = Some(old);
         self.code_epoch.switch_root();
+    }
+
+    fn upper_half(&self, root: u64) -> &[u8] {
+        &self.pages.data(root as usize / PAGE)[PAGE / 2..]
+    }
+
+    /// The kept upper half was proved through another root. Watch the
+    /// incoming copy, so a write there retires it too.
+    fn watch_upper_half(&mut self, root: u64) {
+        use crate::mem::{EXECUTE, ROOT, UPPER};
+        let page = &mut self.pages.state[root as usize / PAGE];
+        for offset in (PAGE / 2..PAGE).step_by(8) {
+            page.watch(offset, EXECUTE | UPPER | ROOT);
+        }
+    }
+
+    /// Return to a checkpoint: restore its memory and control state. A
+    /// kernel translation proof survives if the walk behind it reads the
+    /// same entries as before (`Execution.walk_moved`).
+    pub(super) fn roll_back(&mut self, saved: &Control) -> usize {
+        let old = self.upper_half(self.cr[3] & ADDRESS).to_vec();
+        let same_mode = (self.cr[0], self.cr[4], self.efer) == (saved.cr[0], saved.cr[4], saved.efer);
+        let (count, kept) = self.pages.rollback();
+        self.control.clone_from(saved);
+        self.flush_translations();
+        let root = self.cr[3] & ADDRESS;
+        if kept && same_mode && old == self.upper_half(root) {
+            self.watch_upper_half(root);
+            self.code_epoch.advance_lower();
+        } else {
+            self.code_epoch.advance();
+        }
+        self.select_privilege(saved.user);
+        count
     }
 
     pub(super) fn invalidate_address(&mut self, address: u64) {

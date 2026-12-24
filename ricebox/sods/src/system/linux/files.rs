@@ -88,7 +88,7 @@ enum OpenTarget {
 struct OpenFileDescription {
     target: OpenTarget,
     offset: Cell<u64>,
-    status: u32,
+    status: Cell<u32>,
 }
 #[derive(Clone)]
 struct Descriptor {
@@ -140,7 +140,7 @@ impl Default for FileSystem {
                 description: Rc::new(OpenFileDescription {
                     target: OpenTarget::Stream(fd as u32),
                     offset: Cell::new(0),
-                    status: u32::from(fd != 0),
+                    status: Cell::new(u32::from(fd != 0)),
                 }),
                 flags: 0,
             })
@@ -469,7 +469,7 @@ impl FileSystem {
                     node: Rc::clone(node),
                 },
                 offset: Cell::new(0),
-                status: (flags & (3 | 0x800)) | 0x8000,
+                status: Cell::new((flags & (3 | 0x800)) | 0x8000),
             }),
             flags: u32::from(flags & 0x80000 != 0),
         };
@@ -589,7 +589,46 @@ impl FileSystem {
         }
     }
     pub fn flags(&self, fd: u64) -> Result<u32, i64> {
-        Ok(self.descriptor(fd)?.description.status)
+        Ok(self.descriptor(fd)?.description.status.get())
+    }
+    /// F_SETFL replaces only O_APPEND and O_NONBLOCK. Neither changes what
+    /// a read-only file or a stream of this process does: a read finds all
+    /// its input at once, and a stream may always answer EAGAIN. Signals,
+    /// packets and unrecorded access times are not provided.
+    pub fn set_flags(&self, fd: u64, flags: u32) -> Result<i64, i64> {
+        const CHANGED: u32 = 0x400 | 0x800;
+        const REFUSED: u32 = 0x2000 | 0x4000 | 0x40000;
+        let status = &self.descriptor(fd)?.description.status;
+        if flags & REFUSED != 0 { return Err(UNAVAILABLE); }
+        status.set(status.get() & !CHANGED | flags & CHANGED);
+        Ok(0)
+    }
+    /// What a read could return without waiting. A write leaves nothing
+    /// behind in its stream, because the host takes the bytes at once.
+    pub fn available(&self, fd: u64) -> Result<i32, i64> {
+        let description = &self.descriptor(fd)?.description;
+        match &description.target {
+            OpenTarget::Stream(0) => Err(UNAVAILABLE),
+            OpenTarget::Stream(_) => Ok(0),
+            OpenTarget::Input { node, .. } if node.metadata.mode & 0o170000 == 0o40000 => Err(-25),
+            OpenTarget::Input { node, .. } =>
+                Ok((node.metadata.size as i64).wrapping_sub(description.offset.get() as i64) as i32),
+        }
+    }
+    /// The bytes behind a private mapping. They never change, so a copy
+    /// taken now cannot be told from the page cache.
+    pub fn mapped(&self, fd: u64) -> Result<&[u8], i64> {
+        match &self.descriptor(fd)?.description.target {
+            OpenTarget::Input { node, .. } if node.metadata.mode & 0o170000 == 0o100000 =>
+                node.bytes.as_deref().ok_or(UNAVAILABLE),
+            _ => Err(-19),
+        }
+    }
+    pub fn pipe_size(&self, fd: u64) -> Result<i64, i64> {
+        match self.descriptor(fd)?.description.target {
+            OpenTarget::Stream(_) => Ok(65536),
+            OpenTarget::Input { .. } => Err(-9),
+        }
     }
     pub fn descriptor_flags(&self, fd: u64) -> Result<u32, i64> {
         Ok(self.descriptor(fd)?.flags)

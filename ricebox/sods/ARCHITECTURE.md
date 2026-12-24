@@ -78,6 +78,7 @@ Each file explains itself in its first doc comment.
 | Compilation is repeated | [`cache`](src/cache/mod.rs) shares learned entries and compiled bytes between processes of one Image. |
 | A request starts from a boot | [`system/pc/batch.rs`](src/system/pc/batch.rs) keeps one checkpoint and restores only the frames a request changed. |
 | Repeated requests never stop translating | `exec/replay.rs` reviews evidence from earlier requests only at powers of two. The proof bounds the added wait by a factor of two. |
+| A new process or a restored checkpoint expires what is known about kernel code | [`mem/external.rs`](src/mem/external.rs) counts changes to the upper half of the address space apart from the rest. Translated kernel code, its links and its interpreted runs depend on that count alone. A rollback leaves it as it is when every page-table entry behind such code comes back with its value. The proof's `walk_moved` and `generation_keeps_walk` are the condition. |
 | A command repeats its start-up for each input | `prepare` moves the checkpoint to the command's first look at stdin. The proof's `prepared_eq` is the condition. |
 | A new instance starts from a boot and translates again | [`sdk/machine.ts`](src/sdk/machine.ts) saves linear memory, the table slots and all linked bodies as one module. The engine keeps no other state between runs. |
 | The interpreter decodes each instruction each time | A decoded rule is kept with its placement until its source bytes change. |
@@ -98,7 +99,8 @@ Each file explains itself in its first doc comment.
 ## Verification
 
 - [`proof/Execution.lean`](proof/Execution.lean) proves the step and cut
-  model, the reuse of a prefix that does not look at its input, fused trees, root finding, compressed root trees, the coset partition and
+  model, the reuse of a prefix that does not look at its input, fused trees,
+  results kept while the cells they were read from stay the same, root finding, compressed root trees, the coset partition and
   the linear bridge. `make check-proof` checks it.
 - Unit tests sit next to each module. Each solver is checked against a
   direct lap-by-lap oracle.

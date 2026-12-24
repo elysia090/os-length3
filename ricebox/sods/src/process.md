@@ -34,9 +34,12 @@ reports an artifact identity and publication generation; splitting a block view
 must not change either. Work bounds and native-output agreement do not establish
 end-to-end shell latency. That requires complete matching stock workloads.
 
-Anonymous mapping accepts `MAP_PRIVATE | MAP_ANONYMOUS`, optional `MAP_FIXED`,
-and Linux's no-op `MAP_STACK`. Other mapping effects are explicitly unsupported,
-not silently discarded. `AT_EMPTY_PATH` resolves `AT_FDCWD` to the current
+`mmap` accepts `MAP_ANONYMOUS`, private or shared: no other process exists to
+share with. It also maps a declared file with `MAP_PRIVATE`, up to the end of
+the page that holds its last byte. `MAP_FIXED`, `MAP_FIXED_NOREPLACE` and the
+flags without a visible effect (`MAP_STACK`, `MAP_NORESERVE`, `MAP_POPULATE`,
+`MAP_NONBLOCK`, `MAP_DENYWRITE`, `MAP_EXECUTABLE`) are accepted. Other mapping
+effects are explicitly unsupported, not silently discarded. `AT_EMPTY_PATH` resolves `AT_FDCWD` to the current
 directory; ordinary descriptor arguments still select their own open input.
 
 Input files have explicit virtual metadata: device 1, process-local stable inode,
@@ -358,9 +361,13 @@ mask without scanning the table. A descriptor owns `FD_CLOEXEC`; duplicates shar
 the open description and offset, not that flag. The fixed standard streams are
 one-way pipes, independent of host descriptor numbers and terminal state.
 Supported `fcntl` operations are `F_DUPFD`, `F_DUPFD_CLOEXEC`, `F_GETFD`,
-`F_SETFD`, and `F_GETFL`. Unprovided controls stop explicitly after validating the
-descriptor. `TIOCGWINSZ` and `TIOCGPGRP` return ENOTTY on a valid stream without
-reading the supplied pointer; other ioctl requests are not synthesized.
+`F_SETFD`, `F_GETFL`, `F_SETFL` for `O_APPEND` and `O_NONBLOCK`, and
+`F_GETPIPE_SZ`. Supported `ioctl` requests are `FIOCLEX`, `FIONCLEX`, `FIONBIO`
+and `FIONREAD`; the last one stops on standalone stdin, which has no provider.
+A terminal, socket or device request returns ENOTTY on a valid descriptor
+without reading the supplied pointer. Unprovided controls, and the requests of
+file systems and pipes, stop explicitly after validating the descriptor.
+`socket` returns EAFNOSUPPORT, as in a kernel without protocol families.
 
 Opening a name with a full descriptor table returns EMFILE before pathname
 access. The no-controlling-terminal contract is independent of slots 0–2.

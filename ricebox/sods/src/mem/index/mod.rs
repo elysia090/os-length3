@@ -148,6 +148,8 @@ pub struct InvalidationWork {
     classes: u64,
 }
 
+const UPPER_STEP: u64 = 1 << 32;
+
 /// An index belongs to one runtime. A retained rule or physical interval never
 /// conveys another placement's execute permission. At most 15 physical runs
 /// and two mappings belong to any instruction; normal contiguous runs need one
@@ -258,7 +260,7 @@ impl SpanIndex {
         let epoch = self.code_epoch;
         let revision = self.revision;
         *self = Self::with_watches(self.capacity, self.watch_writes);
-        self.code_epoch = epoch + 1;
+        self.code_epoch = epoch + UPPER_STEP + 1;
         self.revision = revision + 1;
         self.work = work;
     }
@@ -370,8 +372,16 @@ impl SpanIndex {
         }
     }
 
+    /// Changes whenever a bound placement retires. The high word changes
+    /// only with upper-half ones, or when the low word is used up.
     pub(crate) fn code_epoch(&self) -> u64 {
         self.code_epoch
+    }
+
+    /// The part of an epoch that code in one half depends on: every link
+    /// from the upper half stays there.
+    pub(crate) fn epoch_for(epoch: u64, upper: bool) -> u64 {
+        if upper { epoch & !(UPPER_STEP - 1) } else { epoch }
     }
 
     /// The public byte callback retains its original order and short circuit.
@@ -763,7 +773,7 @@ impl SpanIndex {
             self.pinned -= 1;
         }
         if s.bound {
-            self.code_epoch += 1;
+            self.code_epoch += if s.pc >= crate::mem::UPPER_HALF { UPPER_STEP + 1 } else { 1 };
         }
         s.live = false;
         s.first = NONE;

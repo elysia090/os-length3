@@ -101,10 +101,7 @@ impl Engine {
             }
             Phase::Finished => {
                 let saved = b.checkpoint.take()?;
-                let count = mem.pages.rollback();
-                mem.control.clone_from(&saved.control);
-                mem.invalidate();
-                mem.select_privilege(saved.control.user);
+                let count = mem.roll_back(&saved.control);
                 self.cpu.clone_from(&saved.cpu);
                 self.replays.restart(self.work.units);
                 self.work = saved.work;

@@ -22,7 +22,7 @@ test("TIOCGWINSZ sees the stream after fd lookup; neither a bad pointer nor clos
   assert.deepEqual(want.map((_,i)=>out[0].readBigInt64LE(8*i)),want);assert.deepEqual(out[0].subarray(log),Buffer.alloc(10,0xa5));
 });
 
-test("other valid pipe commands are not faked: FIONREAD is a separate unsupported operation",async()=>{
+test("FIONREAD needs an input provider on stdin: a pending count is not invented",async()=>{
   for(const [fd,sel] of [[0,1],[0,0],[49,1]]) {
     const f=assemble(guest(`mov $${sel},%r12d; test %r12d,%r12d; je done; mov $${fd},%edi; mov $0x541b,%esi; lea area(%rip),%rdx
       mov $16,%eax; syscall; cmp $${fd===49?-9:0},%rax; jne bad; done: ${good}; bad: mov $99,%edi; ${halt}`,'.data\narea:.long 0x12345678'));
@@ -32,7 +32,47 @@ test("other valid pipe commands are not faked: FIONREAD is a separate unsupporte
   }
 });
 
-test("a valid pipe command with the same low 16 bits is not the supported query",async()=>{
-  const f=assemble(guest(`mov $1,%edi; mov $0x80005413,%esi; xor %edx,%edx; mov $16,%eax; syscall; ${good}`));
-  await assert.rejects(run(translate(f.elf),()=>assert.fail()),WebAssembly.RuntimeError);
+const checked=(steps: readonly (readonly [number,string,string,string,string,number])[])=>steps.map(([n,a,b,c,d,want])=>
+  `mov ${a},%rdi; mov ${b},%rsi; ${c}; ${d}; mov $${n},%eax; syscall; cmp $${want},%rax; jne bad`).join("\n");
+const area="lea area(%rip),%rdx",none="nop",fault="mov $0x10000000,%edx";
+const cell=(n: number)=>`cmpl $${n},area(%rip); jne bad`;
+test("a command of another driver is ENOTTY, and pipes answer the commands every descriptor has",async()=>{
+  const io=(fd: number,cmd: number,p: string,want: number)=>checked([[16,"$"+fd,"$"+cmd,p,none,want]]);
+  const control=(fd: number,cmd: number,p: string,want: number)=>checked([[72,"$"+fd,"$"+cmd,p,none,want]]);
+  const body=[
+    ...[0x80005413,0x5401,0x5402,0x540e,0x5414,0x5429,0x8901,0x4b33].flatMap(cmd=>[0,1,2].map(fd=>io(fd,cmd,fault,-25))),
+    io(19,0x5401,fault,-9),io(19,0x541b,fault,-9),
+    // Nothing is left in the pipe before the first write.
+    io(1,0x541b,area,0),cell(0),io(1,0x541b,fault,-14),
+    // F_GETFL, F_SETFL and FIONBIO share one status with every duplicate.
+    checked([[33,"$1","$30",none,none,30]]),control(1,3,none,1),
+    control(1,4,"mov $0x800,%edx",0),control(30,3,none,0x801),control(2,3,none,1),
+    // The access mode and creation flags in the argument are ignored.
+    control(30,4,"mov $0x4c2,%edx",0),control(1,3,none,0x401),
+    io(1,0x5421,"lea one(%rip),%rdx",0),control(30,3,none,0xc01),
+    io(30,0x5421,"lea zero(%rip),%rdx",0),control(1,3,none,0x401),io(1,0x5421,fault,-14),
+    control(1,4,"xor %edx,%edx",0),control(1,3,none,1),control(19,4,none,-9),
+    // FIOCLEX and FIONCLEX act on one descriptor only.
+    io(1,0x5451,fault,0),control(1,1,none,1),control(30,1,none,0),io(1,0x5450,fault,0),control(1,1,none,0),
+    control(1,1032,none,65536),control(19,1032,none,-9),
+  ].join("\n");
+  const f=assemble(guest(`${body}\n${good}; bad: mov $99,%edi; ${halt}`,".data\narea:.long 0x12345678,0\none:.long 1\nzero:.long 0"));
+  assert.equal(native(f).status,37);assert.equal(await run(translate(f.elf),()=>assert.fail()),37);
+});
+
+test("commands whose effect is not provided still stop",async()=>{
+  for(const step of [`mov $16,%eax; mov $0x5452,%esi`,`mov $16,%eax; mov $0x5760,%esi`,
+    `mov $72,%eax; mov $4,%esi; mov $0x2000,%edx`,`mov $72,%eax; mov $4,%esi; mov $0x4000,%edx`,`mov $72,%eax; mov $1031,%esi`]){
+    const f=assemble(guest(`mov $1,%edi; ${step}; syscall; ${good}`));
+    await assert.rejects(run(translate(f.elf),()=>assert.fail()),WebAssembly.RuntimeError);
+  }
+});
+
+test("a socket is refused as by a kernel without protocol families; bad arguments match Linux",async()=>{
+  const socket=(family: number,type: number,want: number)=>checked([[41,"$"+family,"$"+type,"xor %edx,%edx",none,want]]);
+  const wrong=[socket(1,0x100001,-22),socket(1,11,-22),socket(46,1,-97),socket(-1,1,-97),socket(99,15,-97)].join("\n");
+  const f=(body: string)=>assemble(guest(`${body}\n${good}; bad: mov $99,%edi; ${halt}`));
+  const same=f(wrong);assert.equal(native(same).status,37);assert.equal(await run(translate(same.elf),()=>assert.fail()),37);
+  const absent=f([1,2,10,16].map(family=>socket(family,0x80801,-97)).join("\n"));
+  assert.equal(await run(translate(absent.elf),()=>assert.fail()),37);
 });

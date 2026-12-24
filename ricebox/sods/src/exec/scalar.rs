@@ -96,7 +96,7 @@ impl Engine {
                             self.cpu.pc = pc;
                             return Endpoint { flow, at, pc, next, flags, step: Err(stop) };
                         }
-                        Ok(dest) if at == end || active != Stamp::current(&self.memory, &self.index) => {
+                        Ok(dest) if at == end || active != Stamp::current(&self.memory, &self.index, pc) => {
                             self.cpu.pc = dest;
                             if matches!(op, Step::Decoded(_, crate::arch::x86::decode::Instruction::Indirect(..))) {
                                 flow = Flow::Indirect;

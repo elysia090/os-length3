@@ -48,10 +48,19 @@ test("zero and overflowing lengths return their errors",async()=>{
   assert.equal((await compare(f)).status,37);
 });
 
-test("a hint, an offset and an executable protection are accepted; a shared mapping stops instead of acting private",async()=>{
-  for(const opts of [{hint:0x500000},{offset:4096},{prot:7}])
+test("a hint, an offset, an executable protection, a sole sharer and flags without an effect are accepted; others stop",async()=>{
+  for(const opts of [{hint:0x500000},{offset:4096},{prot:7},{flags:0x21},{flags:0x3d822},{flags:0x1d821}])
     assert.equal((await compare(fixture(`${mmap(1,opts)}; movb $65,(%rax); movzbl (%rax),%ebx; cmp $65,%ebx; jne fail`))).status,37);
-  await assert.rejects(run(translate(fixture(mmap(1,{flags:0x21})).elf),()=>assert.fail()),WebAssembly.RuntimeError);
+  for(const flags of [0x62,0x122,0x2022,0x40022])await assert.rejects(run(translate(fixture(mmap(1,{flags})).elf),()=>assert.fail()),WebAssembly.RuntimeError);
+});
+
+test("a no-replace mapping takes free pages at its address and leaves used ones alone",async()=>{
+  const at=(hint,flags)=>mmap(8192,{hint,flags}),want=n=>`mov $${n},%rcx; cmp %rcx,%rax; jne fail`;
+  const f=fixture(`${at(0x50000000,0x100022)}; ${want(0x50000000)}; movb $65,4096(%rax)
+    ${at(0x50001000,0x100022)}; ${want(-17)}; ${at(0x4ffff000,0x100032)}; ${want(-17)}; ${at(0x50002000,0x100021)}; ${want(0x50002000)}
+    ${at(0x50000001,0x100022)}; ${want(-22)}; ${mmap(1,{flags:0x20})}; ${want(-22)}; ${mmap(1,{flags:0x23})}; ${want(-22)}
+    cmpb $65,0x50001000; jne fail; cmpb $0,0x50003fff; jne fail`);
+  assert.equal((await compare(f)).status,37);
 });
 
 test("coalesced anonymous pages obey forward and reverse REP limits; the byte outside the window is never exposed",async()=>{

@@ -176,7 +176,7 @@ impl Repetition<'_> {
         // One architectural operation can span many page-sized owner
         // grants. Its time and retirement are settled once by the caller.
         let pc = self.cpu.pc;
-        let stamp = Stamp::current(self.memory, self.index);
+        let stamp = Stamp::current(self.memory, self.index, pc);
         let mut paid = 0;
         loop {
             match self.repeat_chunk(instruction, budget - paid, next) {
@@ -185,7 +185,7 @@ impl Repetition<'_> {
                 Err(_) => break,
             }
             if self.cpu.pc != pc || paid == budget || !extend
-                || stamp != Stamp::current(self.memory, self.index)
+                || stamp != Stamp::current(self.memory, self.index, pc)
             { break; }
         }
         Ok(paid)

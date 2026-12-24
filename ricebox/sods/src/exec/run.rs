@@ -182,7 +182,7 @@ impl Engine {
                 let pc = self.cpu.pc;
                 let found = self.window.graph.locate(pc, offset);
                 let fresh = found.is_none();
-                let stamp = Stamp::current(&self.memory, &self.index);
+                let stamp = Stamp::current(&self.memory, &self.index, pc);
                 // A valid, already admitted start needs no placement search
                 // or re-admission. Stale handles go through the normal fetch.
                 let (rule, node) = if let Some(id) = found
@@ -199,7 +199,7 @@ impl Engine {
                         }
                         Err(stop) => return Err(stop),
                     };
-                    let now = Stamp::current(&self.memory, &self.index);
+                    let now = Stamp::current(&self.memory, &self.index, pc);
                     let graph = &mut self.window.graph;
                     let id = graph.admit_located(pc, offset, found, rule, handle, now).or_else(|| {
                         graph.renew();
@@ -313,7 +313,7 @@ impl Engine {
         let mut active = root.map_or_else(Stamp::default, |id| self.window.graph.stamp(id));
         let outcome = 'slice: loop {
             let extend = remaining > 1 && self.entry_code.is_none()
-                && self.cpu.flags & (1 << 16) == 0 && active == Stamp::current(&self.memory, &self.index);
+                && self.cpu.flags & (1 << 16) == 0 && active == Stamp::current(&self.memory, &self.index, self.cpu.pc);
             let end = if extend {
                 self.window.graph.end(start, active, remaining)
             } else {
@@ -396,7 +396,7 @@ impl Engine {
                 self.settle_to(left, floor + remaining);
                 if self.run_stream(left).is_some() { break 'slice None; }
             }
-            let now = Stamp::current(&self.memory, &self.index);
+            let now = Stamp::current(&self.memory, &self.index, pc);
             let Some(id) = self.window.graph.arrive(
                 edge, active, now, &self.index,
                 |h, epoch| self.index.fetched(h, epoch, &self.memory),

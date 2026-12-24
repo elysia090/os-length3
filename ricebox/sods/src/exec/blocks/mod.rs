@@ -173,10 +173,23 @@ pub struct CompilationCounters {
     // Includes retirement and revocation in every window. Bindings alone
     // cannot protect a cached address into a parked arena.
     publication: u64,
+    // The same for code in the upper half alone. No link from there into a
+    // lower window outlives one transfer, so retired lower code leaves
+    // every kernel link valid.
+    upper_publication: u64,
     /// Candidate checks scheduled on renewal. A refusal may stop a pass early.
     pub dependency_checks: u64,
     /// Links resolved by the owner for generated transfers.
     pub resolutions: u64,
+}
+impl CompilationCounters {
+    fn expire(&mut self, upper: bool) {
+        self.publication += 1;
+        self.upper_publication += u64::from(upper);
+    }
+    fn published(&self, upper: bool) -> u64 {
+        if upper { self.upper_publication } else { self.publication }
+    }
 }
 pub struct Executed {
     pub paid: u32,
@@ -315,7 +328,7 @@ impl Code {
     }
 
     pub(crate) fn retire(&mut self, old: Box<Self>) {
-        self.work.publication += 1;
+        self.work.expire(old.upper());
         for e in old.entries {
             if let Some(v) = e.version { release(&mut self.released, v.function); }
             if let Some(t) = e.trace { release(&mut self.released, t.span.function); }
@@ -352,7 +365,7 @@ impl Code {
     }
 
     #[inline]
-    fn link_generation(&self) -> u64 { self.work.publication + 1 }
+    fn link_generation(&self) -> u64 { self.work.published(self.upper()) + 1 }
 
     #[inline]
     fn link_slot(pc: u64) -> usize {
@@ -383,21 +396,21 @@ impl Code {
     }
 
     fn ticket(&self, epochs: (u64, u64), memory: &Memory) -> u64 {
-        self.ticket_at(self.work.publication, epochs, memory)
+        self.ticket_at(&self.work, epochs, memory)
     }
 
     // Code in the upper half is checked by the upper translation
     // generation only, which a new lower root does not advance.
-    fn upper(&self) -> bool { self.base >= 0xffff_8000_0000_0000 }
+    fn upper(&self) -> bool { self.base >= crate::mem::UPPER_HALF }
 
-    // The publication is shared by every window: only the active one
-    // carries it, so a parked window's ticket takes the active count.
-    fn ticket_at(&self, publication: u64, epochs: (u64, u64), memory: &Memory) -> u64 {
+    // The publications are shared by every window: only the active one
+    // carries them, so a parked window's ticket takes the active counts.
+    fn ticket_at(&self, work: &CompilationCounters, epochs: (u64, u64), memory: &Memory) -> u64 {
         // A return to the same execution context can reuse its exact
         // successor. Only the owner of the clock knows which bits describe
         // reversible switches. All other changes retire the whole family.
         let (generation, context) = memory.execution_identity(epochs.1, self.upper());
-        let stamp = (publication, (epochs.0, generation));
+        let stamp = (work.published(self.upper()), (SpanIndex::epoch_for(epochs.0, self.upper()), generation));
         if self.stamp.get() != stamp || self.ticket.get() == 0 {
             self.ticket.set(self.ticket.get().checked_add(4).expect("exhausted binding stamps"));
             self.stamp.set(stamp);
@@ -448,9 +461,10 @@ impl Code {
         {
             return false;
         }
+        let upper = self.base >= crate::mem::UPPER_HALF;
         release(&mut self.released, e.version.take().unwrap().function);
         if let Some(t) = e.trace.take() { release(&mut self.released, t.span.function); }
-        self.work.publication += 1;
+        self.work.expire(upper);
         e.revoked = true;
         self.live_entries -= 1;
         false
@@ -765,14 +779,15 @@ impl Code {
                 self.note_head(pc);
             }
         }
+        let upper = self.upper();
         let entry = &mut self.entries[id as usize];
         if let Some(t) = entry.trace.take() {
-            self.work.publication += 1;
+            self.work.expire(upper);
             release(&mut self.released, t.span.function);
         }
         if !overlay {
             if let Some(old) = entry.version.take() {
-                self.work.publication += 1;
+                self.work.expire(upper);
                 release(&mut self.released, old.function);
             } else {
                 self.live_entries += 1;

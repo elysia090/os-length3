@@ -255,8 +255,8 @@ pub(crate) struct Stamp {
 
 impl Stamp {
     #[inline]
-    pub(crate) fn current(memory: &crate::mem::Memory, index: &SpanIndex) -> Self {
-        Self { epoch: memory.code_epoch(), revision: index.revision() }
+    pub(crate) fn current(memory: &crate::mem::Memory, index: &SpanIndex, pc: u64) -> Self {
+        Self { epoch: memory.fetch_epoch(pc), revision: index.revision() }
     }
 }
 
@@ -932,7 +932,7 @@ impl Graph {
         board: &crate::system::pc::Board, left: u32,
     ) -> Option<&[Row]> {
         let id = self.lookup(pc)?;
-        let now = Stamp::current(memory, index);
+        let now = Stamp::current(memory, index, pc);
         let node = &mut self.nodes[id as usize];
         let exits = node.exits.saturating_add(1);
         if !node.chainable || node.stream_bytes != 0
