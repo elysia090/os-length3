@@ -1,9 +1,8 @@
 import assert from "node:assert/strict";
 import {spawnSync} from "node:child_process";
 import test from "node:test";
-import {assemble,compare,guest,halt,startWitness,translate} from "./native-oracle.mjs";
+import {assemble, compare, guest, halt, startWitness, translate, agrees, guestBytes} from "./native-oracle.mjs";
 import {observeGlobals} from "./observe-globals.mjs";
-import {run} from "../src/index.mjs";
 
 const exit="mov $37,%edi; "+halt, str=["movsb","movsw","movsl","movsq"];
 const put=(p,n)=>`mov $1,%edi; lea ${p}(%rip),%rsi; mov $${n},%edx; mov $1,%eax; syscall`;
@@ -53,7 +52,7 @@ test("a faulting whole source or destination leaves both indices, RCX, flags and
     const n=native(f);if(good)assert.equal(n.status,37);else assert.equal(n.signal,"SIGSEGV");
     const names=[["si",6],["di",7],["cnt",1],["flags",16],["after",15]];
     const e=(await WebAssembly.instantiate(observeGlobals(translate(f.elf).bytes,names),{io:{write(){assert.fail();}}})).instance.exports;
-    const mem=()=>Buffer.from(new Uint8Array(e.memory.buffer,0x6000,4096));
+    const mem=()=>guestBytes(e,0x408000,4096);
     if(good){assert.equal(startWitness(e,1,0,1),37);assert.deepEqual(mem().subarray(-8),Buffer.alloc(8,0x37));assert.equal(e.after.value,1n);}
     else{assert.throws(()=>startWitness(e,1,0,1),WebAssembly.RuntimeError);assert.deepEqual(mem(),Buffer.alloc(4096,0xa5));
       assert.equal(e.si.value,BigInt(0x406000+so));assert.equal(e.di.value,BigInt(0x408000+doff));assert.equal(BigInt.asUintN(64,e.cnt.value),0xfedcba9876543210n);
@@ -61,31 +60,11 @@ test("a faulting whole source or destination leaves both indices, RCX, flags and
   }
 });
 
-test("a cold MOVS checks source R then destination W once, and the warm revisit decodes nothing",async()=>{
-  for(const mode of ["ok","srcfault","dstfault"]){
-    const src=mode==="srcfault"?0x990000:0x500000,dst=mode==="dstfault"?0x980000:0x500008;
-    const f=assemble(guest(`mov $${src},%esi; mov $${dst},%edi; mov $2,%r14d; cld; again: call *target(%rip); dec %r14d; jne again; ${exit}
-      cold: movsw; ret`,'.data\n.word 0x1234,0x6789,0,0,0,0\ntarget:.quad cold'),undefined,["-Tdata=0x500000"]);
-    const n=native(f);if(mode==="ok")assert.equal(n.status,37);else assert.equal(n.signal,"SIGSEGV");
-    const image=translate(f.elf),api=(await WebAssembly.instantiate(image.bytes,{io:{write(){assert.fail();}}})).instance.exports;
-    const obs=[],resume=image.connect({...api,address(a,l,p){
-      if(l===2n)obs.push([a,p]);return api.address(a,l,p);
-    }});
-    assert.equal(startWitness(api,1,0,1),-2);
-    if(mode==="ok"){assert.equal(await resume(),37);assert.equal(image.work.compiled,1);assert.equal(image.work.links,1);
-      assert.equal(new DataView(api.memory.buffer).getUint32(api.address(0x500008n,4n,4),true),0x67891234);}
-    else await assert.rejects(resume(),WebAssembly.RuntimeError);
-    const S=BigInt(src),D=BigInt(dst);assert.deepEqual(obs,mode==="srcfault"?[[S,4]]:mode==="dstfault"?[[S,4],[D,2]]:[[S,4],[D,2],[S+2n,4],[D+2n,2]]);
-  }
-});
-
-test("bare MOVS does not silently stand in for REPNE, address-size override, or illegal LOCK",async()=>{
+test("MOVS under REPNE, an address-size override and an illegal LOCK agrees with the CPU",async()=>{
   for(const [op,nativeSignal] of [[".byte 0xf2,0xa4",null],[".byte 0x67,0xa4",null],[".byte 0xf0,0xa4","SIGILL"]])for(const selected of [0,1]){
     const f=assemble(guest(`lea src(%rip),%rsi; lea dst(%rip),%rdi; mov $1,%ecx; mov $${selected},%edx
       test %edx,%edx; je done; ${op}; done: ${exit}`,".data\nsrc:.byte 7\ndst:.byte 0"));
-    const n=native(f);if(nativeSignal&&selected)assert.equal(n.signal,nativeSignal);else assert.equal(n.status,37);
-    if(selected)await assert.rejects(run(translate(f.elf).bytes,()=>assert.fail()),WebAssembly.RuntimeError);
-    else assert.equal(await run(translate(f.elf).bytes,()=>assert.fail()),37);
+    assert.equal(await agrees(f),selected&&nativeSignal||37);
   }
 });
 
@@ -94,9 +73,7 @@ test("MOVS invalidates a known RSI jump target but not a distinct untouched RCX 
     const f=assemble(guest(`lea first(%rip),%rsi; lea cell(%rip),%rdi; lea first(%rip),%rcx
       cld; movsq; jmp *%${reg}; .p2align 3
       first: mov $37,%edi; jmp done; .org first+8; mov $73,%edi; done: ${halt}`,".data\ncell:.quad 0"));
-    const n=native(f);assert.equal(n.status,reg==="rsi"?73:37);
-    if(reg==="rsi")await assert.rejects(run(translate(f.elf).bytes,()=>assert.fail()),WebAssembly.RuntimeError);
-    else assert.equal(await run(translate(f.elf).bytes,()=>assert.fail()),37);
+    assert.equal(await agrees(f),reg==="rsi"?73:37);
   }
 });
 

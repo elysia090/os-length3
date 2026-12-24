@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import {spawnSync} from "node:child_process";
-import {assemble,guest,halt,startWitness,translate} from "./native-oracle.mjs";
+import {assemble, guest, halt, startWitness, translate, agrees} from "./native-oracle.mjs";
 import {observeGlobals} from "./observe-globals.mjs";
 import {run} from "../src/index.mjs";
 const done="mov $37,%edi; "+halt,old=0xdead256abeef1234n;
@@ -40,9 +40,10 @@ test("a bit scan reads exactly its source width, with no write permission or par
       assert.equal(BigInt.asUintN(64,e.dest.value),old);assert.equal(e.fl.value&0x440n,0x440n);assert.equal(e.after.value,0n);}
   }
 });
-test("F3 denotes a different counting instruction, never a silent BSF/BSR alias",async()=>{
-  for(const byte of [0xbc,0xbd])for(const skip of [false,true]){
-    const f=assemble(guest(`mov $32,%rbx; ${skip?"jmp stop;":""} .byte 0xf3,0x48,0x0f,${byte},0xcb; stop: ${done}`));
-    assert.equal(native(f).status,37);const im=translate(f.elf);if(skip)assert.equal(await run(im,()=>assert.fail()),37);else await assert.rejects(run(im,()=>assert.fail()),WebAssembly.RuntimeError);
-  }
+test("F3 0F BC scans like BSF, F3 0F BD is refused rather than run as BSR",async()=>{
+  const scan=(byte,skip)=>assemble(guest(`mov $32,%rbx; ${skip?"jmp stop;":""} .byte 0xf3,0x48,0x0f,${byte},0xcb; stop: ${done}`));
+  for(const skip of [false,true])assert.equal(await agrees(scan(0xbc,skip)),37);
+  assert.equal(await agrees(assemble(guest(`mov $0x5000,%ebx; rep bsf %rbx,%rdi; ${halt}`))),12);
+  assert.equal(await agrees(scan(0xbd,true)),37);
+  await assert.rejects(run(translate(scan(0xbd,false).elf),()=>assert.fail()),WebAssembly.RuntimeError);
 });

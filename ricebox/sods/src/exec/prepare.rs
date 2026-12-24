@@ -19,14 +19,14 @@ impl Engine {
             && let Some(id) = self.index.refresh(handle, epoch, &mut self.memory)
         {
             self.work.placement_hits += 1;
-            return self.check_rule(self.rules.rule(id), handle);
+            return Ok((self.rules.rule(id), handle));
         }
         let placement = self.window.placements.get(offset);
         if let Some(handle) = placement
             && let Some(id) = self.index.refresh(handle, epoch, &mut self.memory)
         {
             self.work.placement_hits += 1;
-            return self.check_rule(self.rules.rule(id), handle);
+            return Ok((self.rules.rule(id), handle));
         }
         let image = match &self.environment {
             Environment::Guest(board) => board.image_pc(pc),
@@ -63,16 +63,7 @@ impl Engine {
         if self.catalog.publishes_rules() {
             self.catalog.observe(offset, id, self.rules.record_copy(id));
         }
-        self.check_rule(self.rules.rule(id), handle)
-    }
-    #[inline]
-    pub(super) fn check_rule(
-        &self, rule: crate::exec::rules::Rule, handle: SpanHandle,
-    ) -> Result<(crate::exec::rules::Rule, SpanHandle), Stop> {
-        if self.static_process && rule.flags & crate::arch::x86::decode::RULE_STATIC_FORBIDDEN != 0 {
-            return Err(Stop::Unsupported);
-        }
-        Ok((rule, handle))
+        Ok((self.rules.rule(id), handle))
     }
     #[cold]
     #[inline(never)]

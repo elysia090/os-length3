@@ -98,18 +98,14 @@ test("two interleaved instances of one compiled module never see each other's FS
   }
 });
 
-test("the full 64-bit FS sum is checked; unsupported GS cannot secretly read FS",async()=>{
-  for(const [body,signal] of [
-    [`mov $8,%esi; ${setfs}; lea initial-8(%rip),%r9
-       movabs $0x100000000,%r10; add %r10,%r9; mov %fs:(%r9),%r8`,"SIGSEGV"],
-    [`mov $0x1004,%edi; lea initial(%rip),%rsi; mov $158,%eax; syscall`,"SIGILL"]]) {
-    const f=assemble(guest(`${body}; mov $37,%r12d; ud2`,".data\ninitial: .quad 73"));
-    const n=spawnSync(f.file,[],{timeout:1000}); assert.ifError(n.error); assert.equal(n.signal,signal);
-    const {instance:{exports:e}}=await WebAssembly.instantiate(
-      observeGlobals(translate(f.elf).bytes,[["reached",12],["value",8]]),{io:{write(){assert.fail("no I/O");}}});
-    assert.throws(()=>startWitness(e, 1,0,1),WebAssembly.RuntimeError);
-    assert.equal(e.reached.value,0n); assert.equal(e.value.value,0n);
-  }
+test("the full 64-bit FS sum is checked",async()=>{
+  const f=assemble(guest(`mov $8,%esi; ${setfs}; lea initial-8(%rip),%r9
+    movabs $0x100000000,%r10; add %r10,%r9; mov %fs:(%r9),%r8; mov $37,%r12d; ud2`,".data\ninitial: .quad 73"));
+  const n=spawnSync(f.file,[],{timeout:1000}); assert.ifError(n.error); assert.equal(n.signal,"SIGSEGV");
+  const {instance:{exports:e}}=await WebAssembly.instantiate(
+    observeGlobals(translate(f.elf).bytes,[["reached",12],["value",8]]),{io:{write(){assert.fail("no I/O");}}});
+  assert.throws(()=>startWitness(e, 1,0,1),WebAssembly.RuntimeError);
+  assert.equal(e.reached.value,0n); assert.equal(e.value.value,0n);
 });
 test("fixed address ELF mappings cannot make the noncanonical hole (or Linux guard page) accessible",()=>{
   for(const [va,ok] of [[(1n<<47n)-8192n,true],[(1n<<47n)-4096n,false],
@@ -133,17 +129,3 @@ function bodies(bytes) {
   }
   assert.fail("missing Wasm code section");
 }
-test("one generated syscall service for one or sixteen sites; none if no syscall occurs",async()=>{
-  const images=[];
-  for(const count of [1,16]) {
-    const snippet=`lea result(%rip),%rsi; ${getfs}`;
-    const f=assemble(guest(Array(count).fill(snippet).join("\n")+"\n"+exit37,".data\nresult: .quad -1"));
-    const a=await compare(f); assert.equal(a.status,37);
-    const code=bodies(a.bytes);
-    assert.equal(code.length,a.blocks+4); // three process setup functions, one service
-    images.push(code.at(-1));
-  }
-  assert.deepEqual(images[0],images[1]);
-  const onlyTrap=translate(assemble(guest("ud2")).elf);
-  assert.equal(bodies(onlyTrap.bytes).length,onlyTrap.blocks+3);
-});

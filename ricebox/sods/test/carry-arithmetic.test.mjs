@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import {spawnSync} from "node:child_process";
 import test from "node:test";
-import {assemble,compare,guest,halt,startWitness,translate} from "./native-oracle.mjs";
+import {assemble, compare, guest, halt, startWitness, translate, agrees, guestBytes} from "./native-oracle.mjs";
 import {observeGlobals} from "./observe-globals.mjs";
 
 const W=BigInt.asUintN,S=BigInt.asIntN,h=x=>"0x"+W(64,x).toString(16),ok="mov $37,%edi; "+halt;
@@ -59,16 +59,15 @@ test("full-width and sign-extended immediates, byte aliases, memory source/desti
 const layout=(va,permission)=>`ENTRY(_start) PHDRS { t PT_LOAD FLAGS(5); d PT_LOAD FLAGS(${permission}); }
  SECTIONS { . = 0x401000; .text : { *(.text) } :t . = ${va}; .data : { *(.data) } :d }`;
 test("carry RMW validates the whole original address and both permissions before changing data or any flag",async()=>{
-  for(const [perm,size,op,nativeOK] of [[4,8,"adcq %r9,(%r12)",false],[2,8,"sbbq %r9,(%r12)",true],
-    [6,7,"adcq %r9,(%r12)",false],[0,8,"sbbq (%r12),%r9",false]]) {
+  for(const [perm,size,op] of [[4,8,"adcq %r9,(%r12)"],[6,7,"adcq %r9,(%r12)"],[0,8,"sbbq (%r12),%r9"]]) {
     const va=0x404000-size;
     const f=assemble(guest(`mov $0,%edi; cmp $1,%edi; movabs $0x123456789abcdef0,%r9; lea x(%rip),%r12
       ${op}; mov $1,%r14d; ${ok}`,`.data\nx: .fill ${size},1,0x69`),layout(va,perm));
-    const n=native(f);if(nativeOK)assert.equal(n.status,37);else assert.equal(n.signal,"SIGSEGV");
+    assert.equal(native(f).signal,"SIGSEGV");
     const {instance:{exports:e}}=await WebAssembly.instantiate(observeGlobals(translate(f.elf).bytes,[["r9",9],["flags",16],["after",14]]),
       {io:{write(){assert.fail();}}});assert.throws(()=>startWitness(e,1,0,1),WebAssembly.RuntimeError);
     assert.deepEqual([e.r9.value,e.flags.value&0x8d5n,e.after.value],[0x123456789abcdef0n,0x95n,0n]);
-    assert.deepEqual(Buffer.from(e.memory.buffer,va-0x401000,size),Buffer.alloc(size,0x69));
+    if(perm)assert.deepEqual(guestBytes(e,va,size),Buffer.alloc(size,0x69));
   }
 });
 
@@ -79,7 +78,7 @@ test("a selected private LOCKed ADC consumes the incoming carry; an unselected o
     assert.equal(native(f).status,37);const {instance:{exports:e}}=await WebAssembly.instantiate(
       observeGlobals(translate(f.elf).bytes,[["after",14]]),{io:{write(){assert.fail();}}});
     assert.equal(startWitness(e,1,0,1),37);assert.equal(e.after.value,37n);
-    assert.equal(new DataView(e.memory.buffer).getBigUint64(0x2000,true),skip?42n:44n);
+    assert.equal(guestBytes(e,0x403000,8).readBigUInt64LE(),skip?42n:44n);
   }
 });
 
@@ -95,10 +94,7 @@ test("a carry-written AH invalidates a known jump; other byte lanes, a source or
     for(const [body,clobber] of [[`${op}b $0,%ah`,true],[`${op}b $0,%ch`,false],
       [`${op}b %ah,cell(%rip)`,false],[`${op}b %al,%bh`,false]]) {
       const f=assemble(guest(`lea ${start}(%rip),%rax; ${cin(k)}; ${body}; jmp *%rax`,landings),ld);
-      assert.equal(native(f).status,clobber&&k?110-initial:initial);
-      const {instance:{exports:e}}=await WebAssembly.instantiate(translate(f.elf).bytes,{io:{write(){assert.fail();}}});
-      if(clobber)assert.throws(()=>startWitness(e,1,0,1),WebAssembly.RuntimeError);
-      else assert.equal(startWitness(e,1,0,1),initial);
+      assert.equal(await agrees(f),clobber&&k?110-initial:initial);
     }
   }
 });

@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import {spawnSync} from "node:child_process";
 import test from "node:test";
-import {assemble,compare,guest,halt,startWitness,translate} from "./native-oracle.mjs";
+import {assemble, compare, guest, halt, startWitness, translate, agrees} from "./native-oracle.mjs";
 import {observeGlobals} from "./observe-globals.mjs";
 import {run} from "../src/index.mjs";
 
@@ -86,14 +86,10 @@ test("a cold 64-bit quotient uses the same process and no extra host service",as
   assert.equal(image.work.compiled,1);assert.equal(image.work.links,1);
 });
 
-test("unsupported signed or LOCK division is not silently replaced by unsigned DIV",async()=>{
-  for(const instruction of ["idivq %r8",".byte 0xf0; divq %r8"])for(const take of [false,true]){
-    const f=assemble(guest(`mov $7,%eax; mov $0,%edx; mov $3,%r8d; mov $${Number(take)},%ebx; test %ebx,%ebx
-      je done; ${instruction}; mov $71,%r14d; done: ${ok}`)),n=native(f),e=await raw(f,[["after",14]]);
-    if(!take){assert.equal(n.status,37);assert.equal(startWitness(e,1,0,1),37);}
-    else{if(instruction.startsWith("idiv"))assert.equal(n.status,37);else assert.equal(n.signal,"SIGILL");
-      assert.throws(()=>startWitness(e,1,0,1),WebAssembly.RuntimeError);assert.equal(e.after.value,0n);}
-  }
+test("signed division completes and LOCK is illegal on a division",async()=>{
+  for(const [instruction,end] of [["idivq %r8",37],[".byte 0xf0; divq %r8","SIGILL"]])for(const take of [false,true])
+    assert.equal(await agrees(assemble(guest(`mov $7,%eax; mov $0,%edx; mov $3,%r8d; mov $${Number(take)},%ebx
+      test %ebx,%ebx; je done; ${instruction}; done: ${ok}`))),take?end:37);
 });
 
 test("a known target is preserved for an input or byte-DIV's RDX, but never for a changed quotient/remainder",async()=>{
@@ -102,15 +98,13 @@ test("a known target is preserved for an input or byte-DIV's RDX, but never for 
   const paths=`.section .normal,"ax"; normal: mov $73,%edi; ${halt}
     .section .twice,"ax"; twice: ${ok}`;
   const cases=[
-    ["lea twice(%rip),%rax; mov $0,%edx; mov $2,%r8d; divq %r8; jmp *%rax",true,73],
-    ["lea twice(%rip),%rdx; lea normal(%rip),%rax; movabs $0x100000000,%r8; divq %r8; jmp *%rdx",true,73],
-    ["lea twice(%rip),%rdx; mov $6,%eax; mov $2,%r8d; divb %r8b; jmp *%rdx",false,37],
-    ["lea twice(%rip),%rcx; mov $6,%eax; mov $0,%edx; divq %rcx; jmp *%rcx",false,37],
+    ["lea twice(%rip),%rax; mov $0,%edx; mov $2,%r8d; divq %r8; jmp *%rax",73],
+    ["lea twice(%rip),%rdx; lea normal(%rip),%rax; movabs $0x100000000,%r8; divq %r8; jmp *%rdx",73],
+    ["lea twice(%rip),%rdx; mov $6,%eax; mov $2,%r8d; divb %r8b; jmp *%rdx",37],
+    ["lea twice(%rip),%rcx; mov $6,%eax; mov $0,%edx; divq %rcx; jmp *%rcx",37],
   ];
-  for(const [body,changed,status] of cases){
-    const f=assemble(guest(body,paths),ld),e=await raw(f);assert.equal(native(f).status,status);
-    if(changed)assert.throws(()=>startWitness(e,1,0,1),WebAssembly.RuntimeError);
-    else assert.equal(startWitness(e,1,0,1),status);
+  for(const [body,status] of cases){
+    const f=assemble(guest(body,paths),ld);assert.equal(await agrees(f),status);
   }
 });
 

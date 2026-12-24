@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import test from "node:test";
 import { run } from "../src/index.mjs";
-import { assemble, compare, guest, halt, translate } from "./native-oracle.mjs";
+import {assemble, compare, guest, halt, translate, agrees} from "./native-oracle.mjs";
 
 const end = "mov $37,%edi\n" + halt + "\nwrong: mov $99,%edi\n" + halt;
 // Linux SYSCALL copies the original RFLAGS into R11. An empty write lets
@@ -78,9 +78,7 @@ test("alignment NOPs consume one full encoding but never read the apparent opera
     cmp %rax,%r8
     jne wrong
     ${end}`));
-  const a = await compare(program("")), b = await compare(program(lines));
-  assert.equal(b.status, 37);
-  assert.equal(b.decoded - a.decoded, pads.length);
+  assert.equal((await compare(program(lines))).status, 37);
   const tooLong = program(".rept 15\n.byte 0x66\n.endr\n.byte 0x90");
   const native = spawnSync(tooLong.file, [], { timeout: 1000 });
   assert.equal(native.signal, "SIGSEGV");
@@ -129,6 +127,7 @@ test("the 0F 1E hint space is a NOP with a complete ModRM operand", async () => 
   // ENDBR32/64 and RDSSPD/Q have no effect without CET, which is never
   // enabled. Ubuntu glibc executes RDSSPQ on its shadow-stack paths.
   for (const encoding of [
+    "0xf3,0x90",                // PAUSE
     "0xf3,0x0f,0x1e,0xfa",       // ENDBR64
     "0xf3,0x0f,0x1e,0xfb",       // ENDBR32
     "0x0f,0x1e,0xfa",           // no mandatory F3
@@ -137,13 +136,8 @@ test("the 0F 1E hint space is a NOP with a complete ModRM operand", async () => 
   ]) {
     assert.equal((await compare(assemble(guest(".byte "+encoding+"\n"+end)))).status, 37);
   }
-  for (const encoding of [
-    "0xf0,0xf3,0x0f,0x1e,0xfa", // LOCK
-    "0xf3,0x90",                // PAUSE, not REP over any NOP
-  ]) {
-    const image=translate(assemble(guest(".byte "+encoding+"\nmov $37,%edi\n"+halt)).elf);
-    await assert.rejects(run(image.bytes,()=>assert.fail("unexpected output")),WebAssembly.RuntimeError);
-  }
+  // LOCK
+  assert.equal(await agrees(assemble(guest(".byte 0xf0,0xf3,0x0f,0x1e,0xfa\nmov $37,%edi\n"+halt))),"SIGILL");
   // There is no ModRM byte in this last, incomplete instruction.
   const cut=assemble(".global _start\n.text\n_start: .byte 0xf3,0x0f,0x1e\n");
   await assert.rejects(run(translate(cut.elf).bytes,()=>assert.fail("unexpected output")),WebAssembly.RuntimeError);

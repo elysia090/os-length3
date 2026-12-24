@@ -76,22 +76,14 @@ test("the static JMP proof is invalidated by a partial MOVSX destination, not an
   const paths=`.section .first,"ax"; first: ${exit37}; .section .other,"ax"; mov $73,%edi; ${halt}`;
   for(const dst of ["%cx","%ax"]) {
     const f=assemble(guest(`lea first(%rip),%rax; mov $128,%edx; movsbw %dl,${dst}; jmp *%rax`,paths),ld);
-    if(dst==="%cx") assert.equal((await compare(f)).status,37);
-    else {
-      const n=spawnSync(f.file,[],{timeout:1000});assert.ifError(n.error);assert.equal(n.status,73);
-      const {instance:{exports:e}}=await WebAssembly.instantiate(translate(f.elf).bytes,{io:{write(){assert.fail("unexpected I/O");}}});
-      assert.throws(()=>startWitness(e,1,0,1),WebAssembly.RuntimeError);
-    }
+    assert.equal((await compare(f)).status,dst==="%cx"?37:73);
   }
 });
 
-test("the same-width 66 0F BF form is outside this extension profile only if executed",async()=>{
+test("the same-width 66 0F BF form is a word move",async()=>{
   for(const take of [false,true]) {
     const f=assemble(guest(`mov $81,%ebx; mov $67,%eax; mov $${Number(take)},%edi
       test %edi,%edi; je done; .byte 0x66,0x0f,0xbf,0xc3; done: mov %eax,%edi; ${halt}`));
-    const n=spawnSync(f.file,[],{timeout:1000});assert.ifError(n.error);assert.equal(n.status,take?81:67);
-    const {instance:{exports:e}}=await WebAssembly.instantiate(translate(f.elf).bytes,{io:{write(){assert.fail("unexpected I/O");}}});
-    if(take) assert.throws(()=>startWitness(e,1,0,1),WebAssembly.RuntimeError);
-    else assert.equal(startWitness(e,1,0,1),67);
+    assert.equal((await compare(f)).status,take?81:67);
   }
 });

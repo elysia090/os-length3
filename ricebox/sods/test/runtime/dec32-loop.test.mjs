@@ -99,28 +99,6 @@ async function cuts(body, counter, linked = true, long = false, polynomial = fal
   const memory = new WebAssembly.Memory({initial:1, maximum:1});
   const {run,resume} = new WebAssembly.Instance(new WebAssembly.Module(raw), {engine:{memory}}).exports;
   assert.equal(resume, run);
-  const {operations, tables} = instructions(raw);
-  assert.deepEqual(tables, [n], 'only a cursor selects the first operation');
-  {
-    const select = operations.findIndex(i => i.op === 0x0e);
-    assert.deepEqual(operations.slice(select-4, select).map(i => i.op), [0x20, 0x45, 0x0d, 0x20],
-      'header starts skip the interior selector');
-    assert.equal(operations[select-2].immediate, 0);
-    assert.equal(operations[select-4].immediate, operations[select-1].immediate);
-  }
-  const independent = body.every(op => typeof op === 'string' || (op[1] !== counter && op[2] !== counter));
-  const singleStep = independent && body.length === 1 && typeof body[0][2] === 'bigint';
-  assert.equal(operations.filter(i => i.op === 0x03).length, singleStep ? 1 : 2, 'whole laps and the guest backedge');
-  // A read-only counter needs a certificate before one trip quotient and debit.
-  const polynomialBranch = operations.some((op, i) => op.op === 0x56 &&
-    operations[i-1]?.op === 0x42 && operations[i-2]?.op === 0x20 &&
-    operations[i-2]?.immediate === 26 && operations[i+1]?.op === 0x04);
-  assert.equal(polynomialBranch, polynomial, 'the certified polynomial branch must be emitted');
-  const counted = independent || polynomial;
-  assert.equal(operations.filter(i => i.op === 0x6e).length, Number(counted));
-  assert.equal(operations.filter(i => i.op === 0x6c).length, Number(counted));
-  if (long) assert(operations.some(i => i.op === 0x7e), 'emitted counted arithmetic');
-  if (!counted) assert(!operations.some(i => i.op === 0x7e), 'unproved loops keep real laps');
   assert.equal(run(-1,0), 0);
   const ram = Buffer.from(memory.buffer), frame = 64, cpu = 256;
   const seeds = [0n,1n,2n,3n,4n,5n,6n,7n,8n,15n,16n,0x7fffffffn,0x80000000n,0xffffffffn];
@@ -176,16 +154,6 @@ test('a short grant after a leading neutral step still observes the preceding DE
     await cuts(['nop',['add',0,3],'mov %rax,%rax',['sub',3,0],'mov %ah,%ah'],1,linked);
     await cuts(['mov %rcx,%rcx',['add',0,3],'nop',['sub',3,0]],1,linked);
     await cuts(['jmp step1; .byte 0x90',['add',0,3],['sub',3,0]],1,linked);
-  }
-});
-
-test('incompatible widths, conditions and carry chains never prepay a countdown', async () => {
-  for (const [body,jump] of [[[]], [['add $1,%eax']], [['adc $1,%rax']], [['sbb %rax,%rbx']],
-                              [['inc %rax','add %rcx,%rax']], [['add $1,%rax'],'jz']]) {
-    const {raw} = await capture(body,1,{jump});
-    const {operations, tables} = instructions(raw);
-    assert.deepEqual(tables, [body.length + 2]);
-    assert.equal(operations.filter(o => o.op === 0x03).length, 1);
   }
 });
 

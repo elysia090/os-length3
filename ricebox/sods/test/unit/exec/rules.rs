@@ -6,7 +6,7 @@ use crate::{
     cache::preparation_records::{MAX_RULES, read_record, record_bytes},
     mem::{ExternalMemory, READ},
     exec::{Engine, Io, Stop},
-    arch::x86::decode::{Address, Operand, Register, StringOp, Width, RULE_CTRL, RULE_REP_MOVS, RULE_SEQ, RULE_STATIC_FORBIDDEN, RULE_STRING, RULE_SYSCALL},
+    arch::x86::decode::{Address, Operand, Register, StringOp, Width, RULE_CTRL, RULE_REP_MOVS, RULE_SEQ, RULE_STRING, RULE_SYSCALL},
 };
 use std::{cell::RefCell, rc::Rc};
 
@@ -169,8 +169,8 @@ fn rex_legacy_order_high_registers_disp_sign_rep_lock_and_control_flags() {
         (&[0x40,0x2e,0xb4,19],high,RULE_SEQ),(&[0x2e,0x40,0xb4,19],low,RULE_SEQ),
         (&[0xf2,0xf3,0xa4],rep(0xf3),RULE_STRING|RULE_REP_MOVS),
         (&[0xf3,0xf2,0xa4],rep(0xf2),RULE_STRING),
-        (&[0x67,0xff,0x30],Instruction::Push(Width::Qword,Operand::Memory(addr)),RULE_SEQ|RULE_STATIC_FORBIDDEN),
-        (&[0x66,0x58],Instruction::Pop(Width::Word,Operand::Register(reg(0))),RULE_SEQ|RULE_STATIC_FORBIDDEN),
+        (&[0x67,0xff,0x30],Instruction::Push(Width::Qword,Operand::Memory(addr)),RULE_SEQ),
+        (&[0x66,0x58],Instruction::Pop(Width::Word,Operand::Register(reg(0))),RULE_SEQ),
         (&[0x0f,0x05],Instruction::Syscall,RULE_SYSCALL),
         (&[0x0f,0x84,1,0,0,0],Instruction::Branch(4,1),RULE_CTRL),
         (&[0xe8,0xff,0xff,0xff,0xff],Instruction::Call(-1),RULE_CTRL),
@@ -287,20 +287,6 @@ fn real_budget_observe_only_order_counters_and_first_write() {
     assert_eq!(e.run(3,&mut out),Stop::Exit(37));
     assert_eq!((e.work.fetched,e.work.decoded,e.work.rule_hits,e.work.retired,e.work.units,e.work.unique_starts),(36,7,1,8,8,8));
     assert_eq!(out.0.len(),1);
-}
-#[test]
-fn static_forbidden_keeps_the_original_observation_and_error_order() {
-    for (raw,len) in [(&[0x66,0x50][..],2),(&[0x67,0xff,0x30][..],3)] {
-        let mut e=Engine::new(0,4096);let frame=e.new_frame(raw);
-        e.map(0,frame,READ|EXECUTE).unwrap();e.static_process();assert!(e.observe_learning(false));
-        let mut io=Out(Vec::new());
-        assert_eq!(e.run(1,&mut io),Stop::Unsupported);
-        assert_eq!((e.work.fetched,e.work.decoded,e.work.units,e.work.retired,e.work.unique_starts),(len,1,0,0,1));
-        let events=e.catalog_export();assert_eq!(&events[..9],b"SDLEARN1\x03");
-        assert_eq!(u32::from_le_bytes(events[9..13].try_into().unwrap()),1);
-        assert_eq!(e.run(1,&mut io),Stop::Unsupported);
-        assert_eq!(e.work.placement_hits,1);assert!(e.catalog_export().is_empty());
-    }
 }
 
 #[test]

@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import {assemble,compare,guest,halt,startWitness,translate} from './native-oracle.mjs';
 
-const P=4096,A=0x7fffffc00000n-4096n-(16n<<20n);
+const P=4096;
 const map=pages=>`xor %edi,%edi; mov $${pages*P},%esi; mov $3,%edx; mov $34,%r10d; mov $-1,%r8; xor %r9d,%r9d; mov $9,%eax; syscall`;
 const unmap=(off,len)=>`lea ${off}(%r12),%rdi; movabs $${len},%rsi; mov $11,%eax; syscall`;
 const ck=n=>`cmp $${n},%rax; jne fail`;
@@ -17,7 +17,7 @@ test('munmap implies real page denial, retains both neighbors, accepts double re
     ${at(126*P,1)};${at(127*P,-14)};${at(129*P,-14)};${at(130*P,1)}`);
   const normal=await compare(elf); assert.equal(normal.status,37);assert.equal(Buffer.concat(normal.output[0]).toString(),'ABCD');
   const e=(await WebAssembly.instantiate(translate(elf.elf).bytes,{io:{write:(_f,_p,n)=>n}})).instance.exports;
-  assert.equal(startWitness(e,1,0,1),37);
+  assert.equal(startWitness(e,1,0,1),37);const A=e.g12.value;
   for(const [first,n,allowed] of [[0,63*P,true],[0,63*P+1,false],[65*P,62*P,true],[65*P,62*P+1,false],[130*P,3*P,true],[63*P,1,false],[129*P+4095,2,false]]){
     assert.equal(e.address(A+BigInt(first),BigInt(n),6)!==-1,allowed);
   }
@@ -39,7 +39,7 @@ test('REP retires exactly the live prefix abutting an interior anonymous hole in
     const raw=observeGlobals(translate(elf.elf).bytes,[['cursor',7],['count',1]]);
     const b=(await WebAssembly.instantiate(raw,{io:{write(){assert.fail()}}})).instance.exports;
     assert.throws(()=>startWitness(b,1,0,1),WebAssembly.RuntimeError);
-    assert.equal(b.count.value,8n);assert.equal(b.cursor.value,A+BigInt(begin+delta));
+    const A=b.g12.value;assert.equal(b.count.value,8n);assert.equal(b.cursor.value,A+BigInt(begin+delta));
     const phys=b.address(A+BigInt(back?65*P:63*P-4),4n,4);
     assert.deepEqual([...new Uint8Array(b.memory.buffer,phys,4)],[90,90,90,90]);
   }

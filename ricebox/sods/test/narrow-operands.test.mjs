@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import test from "node:test";
-import { startWitness, assemble, compare, guest, halt, translate } from "./native-oracle.mjs";
+import {startWitness, assemble, compare, guest, halt, translate, agrees} from "./native-oracle.mjs";
 import { observeGlobals } from "./observe-globals.mjs";
 
 const exit37 = "mov $37,%edi; " + halt;
@@ -93,11 +93,7 @@ test("the end of a protected page distinguishes 1, 2 and wider reads", async () 
     if (!success || op.startsWith("mov")) assert.equal(e.flags.value&0x8d5n,0x894n,op);
   }
 });
-test("16-bit MOVZX destinations are not misinterpreted as full GPR writes", async () => {
-  const f=assemble(guest(`movabs $0x123456780000ff25,%rdi; movzbw %dil,%di; ${halt}`));
-  assert.equal(spawnSync(f.file,[],{timeout:1000}).status,37);
-  const {instance:{exports:e}}=await WebAssembly.instantiate(
-    observeGlobals(translate(f.elf).bytes,[["dest",7]]),{io:{write(){assert.fail("unexpected I/O");}}});
-  assert.throws(()=>startWitness(e, 1,0,1),WebAssembly.RuntimeError);
-  assert.equal(e.dest.value,0x123456780000ff25n);
+test("a 16-bit MOVZX keeps the upper bits of its destination", async () => {
+  assert.equal(await agrees(assemble(guest(`movabs $0x123456780000ff25,%rdi; movzbw %dil,%di; mov %rdi,%rax
+    shr $32,%rax; cmp $0x12345678,%eax; jne bad; ${halt}; bad: mov $99,%edi; ${halt}`))),37);
 });

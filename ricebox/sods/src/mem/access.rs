@@ -454,10 +454,10 @@ impl Memory {
 
     /// uname is a Linux copy-out, not an atomic CPU store. A later fault
     /// leaves the authorized prefix, including writes through aliases.
-    pub(crate) fn write_uname(
+    pub(crate) fn copy_to_user(
         &mut self,
         address: u64,
-        record: &[u8; 390],
+        record: &[u8],
         index: &mut SpanIndex,
     ) -> Result<(), Fault> {
         if let Some(owner) = &self.external {

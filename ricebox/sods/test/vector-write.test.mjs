@@ -98,27 +98,25 @@ test("input record and data may cross adjacent readable mappings, but neither cr
 
 test("a callback cannot make later iovecs get reread; two per-process staging areas do not alias",async()=>{
   const marker='SODS/unique/vector-begin';
-  const f=simple(check(vector(1,at('v'),3),4098),`.data
+  const f=assemble(guest(check(vector(1,at('v'),3),4098)+'; '+good+'; '+bad,`.data
     v:.quad x,4096,y,1,z,1
-    x:.ascii "${marker}"; .fill 4096-${marker.length},1,0x58; y:.ascii "Y"; z:.ascii "Z"`);
+    x:.ascii "${marker}"; .fill 4096-${marker.length},1,0x58; y:.ascii "Y"; z:.ascii "Z"`),undefined,['-Tdata=0x500000']);
   const bytes=translate(f.elf), m=await bytes.module(), calls=[];
   // Deliberately mutate the *original* third header after the first piece.
   // This diagnostic fixture owns both the raw instance and its callback.
   const instance=cb=>new WebAssembly.Instance(m,{io:{write:cb}}).exports;
   const start=e=>{const at=e.strings(2);new DataView(e.memory.buffer).setUint32(e.lengths.value,1,true);
     new Uint8Array(e.memory.buffer,at,2).set([65,0]);return e.run(1,0,2,0n,0n);};
-  let overlap=false,original;
+  let overlap=false;
   const nested=instance((fd,p,n)=>{if(n===2)new Uint8Array(nested.memory.buffer,p,n).fill(0x4e);return n;});
   const outer=instance((fd,p,n)=>{
     assert.equal(fd,1);const data=new Uint8Array(outer.memory.buffer,p,n);
     if(n===4096){
-      assert.equal(p,original);assert.equal(Buffer.from(data.subarray(0,marker.length)).toString(),marker);
-      new DataView(outer.memory.buffer).setBigUint64(original-16,0x10000n,true);
+      assert.equal(Buffer.from(data.subarray(0,marker.length)).toString(),marker);
+      new DataView(outer.memory.buffer).setBigUint64(outer.address(0x500020n,8n,6),0x10000n,true);
     }
     if(n===2){assert.equal(start(nested),37);overlap=true;}
     calls.push(Buffer.from(data));return n;});
-  const initial=Buffer.from(outer.memory.buffer);original=initial.indexOf(marker);
-  assert.ok(original>=16);assert.equal(initial.lastIndexOf(marker),original);
   assert.equal(start(outer),37);assert.equal(overlap,true);
   assert.deepEqual(calls.map(v=>v.length),[4096,2]);assert.equal(calls[1].toString(),'YZ');
 });
@@ -128,7 +126,7 @@ test("both public output paths reject invalid transport results before Wasm can 
   for(const call of [one,vector(1,at('v'),1)]) {
     const img=translate(simple(check(call,1),chars+'v:.quad a,1').elf);
     for(const invalid of [4294967297,4294967295,-2147483649,1.9,NaN,Promise.resolve(1),undefined,2]) {
-      let calls=0; await assert.rejects(run(img,()=>{calls++;return invalid;}),RangeError);
+      let calls=0; await assert.rejects(run(img,()=>{calls++;return invalid;}),e=>e instanceof RangeError||e instanceof TypeError);
       assert.equal(calls,1);
     }
     assert.equal(await run(img,()=>1),37);

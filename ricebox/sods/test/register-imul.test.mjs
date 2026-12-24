@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import {spawnSync} from "node:child_process";
 import test from "node:test";
-import {assemble,compare,guest,halt,startWitness,translate} from "./native-oracle.mjs";
+import {assemble, compare, guest, halt, startWitness, translate, agrees, guestBytes} from "./native-oracle.mjs";
 import {observeGlobals} from "./observe-globals.mjs";
 
 const ok="mov $37,%edi; "+halt, W=BigInt.asUintN, S=BigInt.asIntN;
@@ -58,7 +58,7 @@ test("even a zero factor must read the full memory input before any GPR/flags ch
       [["after",14],["dst",10],["src",9],["flags",16]]),{io:{write(){assert.fail();}}});
     assert.throws(()=>startWitness(e,1,0,1),WebAssembly.RuntimeError);
     assert.deepEqual([e.after.value,e.dst.value,e.src.value,e.flags.value&0x8d5n],[0n,0n,BigInt(va),0x894n]);
-    assert.deepEqual(Buffer.from(e.memory.buffer,va-0x401000,size),Buffer.alloc(size,0x61));
+    if(perm)assert.deepEqual(guestBytes(e,va,size),Buffer.alloc(size,0x61));
   }
 });
 
@@ -81,9 +81,6 @@ test("16-bit destination invalidates only its own full-width indirect target",as
   for (const [dst,status] of [["%ax",73],["%cx",37]]) {
     const f=assemble(guest(`lea first(%rip),%rax; mov $1,%ecx; mov $2,%edx;
       imulw %dx,${dst}; jmp *%rax`,landings),layout);
-    assert.equal(native(f).status,status);
-    const {instance:{exports:e}}=await WebAssembly.instantiate(translate(f.elf).bytes,{io:{write(){assert.fail();}}});
-    if(dst==="%ax") assert.throws(()=>startWitness(e,1,0,1),WebAssembly.RuntimeError); // unresolved, not stale first
-    else assert.equal(startWitness(e,1,0,1),37);
+    assert.equal(await agrees(f),status);
   }
 });

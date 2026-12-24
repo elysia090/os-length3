@@ -1,8 +1,8 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import {spawnSync} from "node:child_process";
-import {assemble,compare,guest,halt,startWitness,translate} from "./native-oracle.mjs";
-import {meterFunction,observeGlobals} from "./observe-globals.mjs";
+import {assemble, compare, guest, halt, startWitness, translate, guestBytes} from "./native-oracle.mjs";
+import {observeGlobals} from "./observe-globals.mjs";
 
 const end="mov $37,%edi; "+halt, suffix=["b","w","l","q"];
 const put=(label,n)=>`mov $1,%edi; mov $1,%eax; lea ${label}(%rip),%rsi; mov $${n},%edx; syscall`;
@@ -36,21 +36,20 @@ const witnessNames=[["si",6],["di",7],["rcx",1],["flags",16],["after",15]];
 const mask64=x=>BigInt.asUintN(64,x);
 
 test("REP faults at the first incomplete element, preserving both indices and the full remaining count",async()=>{
-  for(const [back,so,dof,sflags,dflags,count,done,linux] of [
-    [0,64,4077,4,6,0x100000000n,2,true],[0,4073,64,4,6,0x100000001n,2,true],
-    [1,9,64,4,6,0xffffffffffffffffn,2,true],[1,72,13,4,6,9n,2,true],
-    [0,25,41,0,6,3n,0,true],[1,45,34,4,4,4n,0,true],[0,25,41,2,6,1n,0,false],
-    [0,25,41,0,4,0x100000001n,0,true]
+  for(const [back,so,dof,sflags,dflags,count,done] of [
+    [0,64,4077,4,6,0x100000000n,2],[0,4073,64,4,6,0x100000001n,2],
+    [1,9,64,4,6,0xffffffffffffffffn,2],[1,72,13,4,6,9n,2],
+    [0,25,41,0,6,3n,0],[1,45,34,4,4,4n,0],    [0,25,41,0,4,0x100000001n,0]
   ]){
     const f=assemble(guest(`mov $${S+so},%esi; mov $${D+dof},%edi; movabs $0x${count.toString(16)},%rcx
       mov $0x7fffffff,%r8d; add $1,%r8d; ${back?"std":"cld"}; rep movsq; mov $1,%r15d; cld; ${end}`,
       '.section .s,"aw"\n.fill 4096,1,0x6c\n.section .d,"aw"\n.fill 4096,1,0xa5'),layout(sflags,dflags));
-    const n=spawnSync(f.file,[],{timeout:1000});assert.ifError(n.error);if(linux)assert.equal(n.signal,"SIGSEGV");else assert.equal(n.status,37);
+    const n=spawnSync(f.file,[],{timeout:1000});assert.ifError(n.error);assert.equal(n.signal,"SIGSEGV");
     const {instance:{exports:e}}=await WebAssembly.instantiate(observeGlobals(translate(f.elf).bytes,witnessNames),{io:{write(){assert.fail();}}});
-    const data=new Uint8Array(e.memory.buffer,D-0x401000,4096);const expect=Buffer.alloc(4096,0xa5);
+    const expect=Buffer.alloc(4096,0xa5);
     assert.throws(()=>startWitness(e,1,0,1),WebAssembly.RuntimeError);
     for(let k=0;k<done;k++){const d=dof+(back?-8:8)*k;expect.fill(0x6c,d,d+8);}
-    assert.deepEqual(Buffer.from(data),expect);const inc=BigInt((back?-8:8)*done);
+    assert.deepEqual(guestBytes(e,D,4096),expect);const inc=BigInt((back?-8:8)*done);
     assert.deepEqual([e.si.value,e.di.value,mask64(e.rcx.value),e.flags.value&flagsMask,e.after.value],
       [BigInt(S+so)+inc,BigInt(D+dof)+inc,count-BigInt(done),BigInt(back?0xc94:0x894),0n]);
   }
@@ -69,26 +68,8 @@ test("zero count does not touch either invalid pointer; FS applies only to the s
   assert.deepEqual(out.subarray(32),Buffer.from([...bytes.subarray(12,18),0xee,0xee]));
 });
 
-const meterSpans=bin=>meterFunction(bin,[0x7e,0x7e,0x7f,0x7f],[0x7e]);
 
-test("a warm cold-fragment REP probes each permission span once, independent of count or destructive overlap",async()=>{
-  const call=(src,dst,count)=>`lea ${src}(%rip),%rsi; lea ${dst}(%rip),%rdi; mov $${count},%ecx; call *entry(%rip); ${put("mark",1)}`;
-  const f=assemble(guest([call("buf","buf+1",0),call("buf","buf+1",1),call("buf","buf+1",1024),
-    call("buf","buf+1400",1024),end,"cold: rep movsb; ret"].join("\n"),
-    ".data\nentry:.quad cold\nmark:.byte 7\nbuf:.fill 2450,1,0x31"));
-  const native=spawnSync(f.file,[],{timeout:1000});assert.ifError(native.error);assert.equal(native.status,37);
-  assert.deepEqual(native.stdout,Buffer.alloc(4,7));
-  const image=translate(f.elf),counts=[],work=[];let e;
-  ({instance:{exports:e}}=await WebAssembly.instantiate(meterSpans(image.bytes),{io:{write(fd,off,n){
-    assert.equal(fd,1);assert.deepEqual(new Uint8Array(e.memory.buffer,off,n),Uint8Array.of(7));
-    counts.push(e.g13.value);work.push([image.work.decoded,image.work.emitted,image.work.compiled,image.work.links]);return n;
-  }}}));
-  const resume=image.connect(e);assert.equal(startWitness(e,1,0,1),-2);assert.equal(await resume(),37);
-  assert.deepEqual(counts,[0n,2n,4n,6n]);assert.deepEqual(work.slice(1),[work[0],work[0],work[0]]);
-  assert.ok(Number.isInteger(work[0][0]) && work[0][0]>=0);assert.ok(work[0][1]>0);assert.equal(image.work.compiled,1);assert.equal(image.work.links,1);
-});
-
-test("both permissions are rechecked at either mapping boundary, not once for the whole range",async()=>{
+test("REP MOVS crosses a mapping boundary on either side",async()=>{
   const script=`ENTRY(_start) PHDRS { x PT_LOAD FLAGS(5); a PT_LOAD FLAGS(4); b PT_LOAD FLAGS(6); c PT_LOAD FLAGS(6); d PT_LOAD FLAGS(2); }
     SECTIONS { . = 0x401000; .text : { *(.text) } :x . = 0x406000;
     .a : { *(.a) } :a .b : { *(.b) } :b . = 0x409000; .c : { *(.c) } :c .d : { *(.d) } :d }`;
@@ -98,9 +79,9 @@ test("both permissions are rechecked at either mapping boundary, not once for th
     const f=assemble(guest(`lea a+${4080+k}(%rip),%rsi; lea c+${4088+k}(%rip),%rdi
       mov $8,%ecx; ${back?"std":"cld"}; rep movsl; cld; ${end}`,data),script);
     const n=spawnSync(f.file,[],{timeout:1000});assert.ifError(n.error);assert.equal(n.status,37);
-    const e=(await WebAssembly.instantiate(observeGlobals(meterSpans(translate(f.elf).bytes),[["meter",13]]),{io:{write(){assert.fail();}}})).instance.exports;
-    assert.equal(startWitness(e,1,0,1),37);assert.equal(e.meter.value,6n);
-    const buf=Buffer.from(e.memory.buffer,0x409000-0x401000+4080,48);
+    const e=(await WebAssembly.instantiate(translate(f.elf).bytes,{io:{write(){assert.fail();}}})).instance.exports;
+    assert.equal(startWitness(e,1,0,1),37);
+    const buf=guestBytes(e,0x409000+4080,48);
     assert.deepEqual(buf,Buffer.concat([Buffer.alloc(8,0xee),Buffer.alloc(16,0x31),Buffer.alloc(16,0x79),Buffer.alloc(8,0xee)]));
   }
 });

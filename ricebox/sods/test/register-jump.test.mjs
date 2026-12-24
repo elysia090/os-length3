@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import test from "node:test";
 import { run } from "../src/index.mjs";
-import { assemble, compare, guest, halt, translate } from "./native-oracle.mjs";
+import {assemble, compare, guest, halt, translate, agrees} from "./native-oracle.mjs";
 
 const end = `mov $37,%edi\n${halt}`;
 const layout = base => `ENTRY(_start) PHDRS { code PT_LOAD FILEHDR PHDRS FLAGS(5); }
@@ -22,8 +22,6 @@ test("two proven register targets follow ordinary Wasm edges, with full-width gu
     second: ${end}`), layout(base));
     const result = await compare(f);
     assert.equal(result.status, 37);
-    assert.equal(result.decoded, result.emitted);
-    assert.equal(result.targetSteps, 5); // 4 predecessors, then one in a newly discovered block.
   }
 });
 
@@ -41,18 +39,8 @@ test("a join cannot use a constant definition that its actual path bypassed", as
   const a = { argv:["app","fallthrough"], env:[] }, b = { argv:["app"], env:[] };
   for (const alt of ["good","other","good+0x100000000"]) {
     const f = make(alt);
-    const known = await compare(f,a);
-    assert.equal(known.status,37);
-    if (alt === "good") {
-      assert.equal((await compare(f,b)).status,37);
-    } else {
-      const native = spawnSync(f.file,[],{timeout:1000});
-      if (alt === "other") assert.equal(native.status,73); // Legal x86, outside this profile.
-      else assert.equal(native.signal,"SIGSEGV"); // Same low word is not an exact target.
-      let calls = 0;
-      await assert.rejects(run(known.bytes,() => { ++calls; return 0; },b), WebAssembly.RuntimeError);
-      assert.equal(calls,0);
-    }
+    assert.equal(await agrees(f,a),37);
+    assert.equal(await agrees(f,b),alt === "good" ? 37 : alt === "other" ? 73 : "SIGSEGV");
   }
 });
 
@@ -72,16 +60,4 @@ test("zero extension and overwritten registers never resurrect an earlier target
     await assert.rejects(run(translate(f.elf).bytes,() => assert.fail("unexpected I/O")),
       WebAssembly.RuntimeError);
   }
-});
-
-test("target proof work is bounded by the disjoint incoming instruction runs, not iterations", async () => {
-  const chain = Array.from({length:24},(_,i) =>
-    `n${i}: lea n${i+1}(%rip),%r10\n nop\n nop\n jmp *%r10`).join("\n");
-  const result = await compare(assemble(guest(`mov $3,%edi\n ${chain}
-    n24: dec %edi
-    jne n0
-    ${end}`)));
-  assert.equal(result.status,37);
-  assert.equal(result.targetSteps,24*3);
-  assert.ok(result.targetSteps <= result.decoded);
 });

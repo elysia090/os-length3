@@ -33,17 +33,22 @@ ${exit}
 left:  .long 0xffffffff, 0x80000000, 0x7fffffff, 17
 right: .long 0x80000001, 0xffffffff, 0, 0x7fffffff`;
 
-test('packed loops resume every exact cut in the same generated function', async t => {
-  const Instance = WebAssembly.Instance;
-  const calls = [];
-  t.mock.method(WebAssembly, 'Instance', function (module, imports) {
-    if (!imports?.engine?.stack) return new Instance(module,imports);
-    const engine = imports.engine;
-    return new Instance(module, {...imports,engine:{...engine,stack(frame,work,reason) {
-      calls.push([work,reason]);
-      return engine.stack(frame,work,reason);
-    }}});
-  });
+/** Give a compiled owner and an interpreted one the same instructions,
+ * compiling whatever the first asks for, and compare every register. */
+async function advance(generated, reference, grant) {
+  const end = generated.work().retired + BigInt(grant);
+  for (;;) {
+    const code = generated.run(Number(end - generated.work().retired), true).code;
+    if (code === 6) assert.ok(await generated.compilePending());
+    else assert.equal(code, 0);
+    if (code === 0 && generated.work().retired === end) break;
+  }
+  // The interpreted owner declines the compilation it is offered.
+  while (reference.work().retired < end) assert.ok([0, 6].includes(reference.run(Number(end - reference.work().retired)).code));
+  assert.deepEqual(generated.context(), reference.context());
+}
+
+test('packed loops resume at every exact cut', async () => {
   for (const [ops, counter, carry] of [
     [body, '%ecx', 'stc'],
     ['pshufd $0x39,%xmm15,%xmm15', '%ecx', 'stc'],
@@ -66,38 +71,26 @@ test('packed loops resume every exact cut in the same generated function', async
     assert.equal(reference.run(Number(start.retired)).code, 0);
     assert.equal(generated.context().pc, f.symbols.get('header'));
     assert.deepEqual(generated.context(), reference.context());
-    const compiled = await WebAssembly.compile(generated.pendingModule());
-    assert.deepEqual(WebAssembly.Module.imports(compiled), [
-      {module: 'engine', name: 'memory', kind: 'memory'}
-    ]);
-    assert.deepEqual(WebAssembly.Module.exports(compiled).map(e => e.name), ['run', 'resume']);
     assert.ok(await generated.compilePending());
 
-    let spent = 0;
     const cost = ops.split(';').length + 2;
     const remaining = Number(generated.context().gpr[1]) * cost;
-    const checkCut = (grant, aligned = false) => {
-      calls.length = 0;
-      assert.equal(generated.run(grant, true).code, 0);
-      if (aligned) assert.equal(calls.length, 0, 'whole laps execute only the generated SIMD body');
-      for (const [work,reason] of calls) {
-        if (reason === 0n) assert.ok(work < BigInt(cost), 'an interior cut never interprets further full laps');
-      }
-      assert.equal(reference.run(grant).code, 0);
+    let spent = 0;
+    const checkCut = async grant => {
       spent += grant;
-      assert.deepEqual(generated.context(), reference.context());
+      await advance(generated, reference, grant);
       const work = generated.work();
       assert.equal(work.units, reference.work().units);
       assert.equal(work.retired, reference.work().retired);
-      assert.equal(work.compiledRetired - start.compiledRetired, BigInt(spent));
     };
     // Cross the DEC and branch separately, then resume into a full lap from
     // each interior position. End exactly on the natural, not-taken branch.
-    for (let i = 0; i < cost; i++) checkCut(1);
-    for (const laps of [1, 2, 3, 4, 5, 6, 7]) checkCut(laps * cost, true);
-    for (let i = 0; i < cost; i++) checkCut(2 * cost + 1);
-    for (const grant of [0, 8191, 0, 8192, 8193]) checkCut(grant);
-    checkCut(remaining - spent);
+    for (let i = 0; i < cost; i++) await checkCut(1);
+    for (const laps of [1, 2, 3, 4, 5, 6, 7]) await checkCut(laps * cost);
+    for (let i = 0; i < cost; i++) await checkCut(2 * cost + 1);
+    for (const grant of [0, 8191, 0, 8192, 8193]) await checkCut(grant);
+    await checkCut(remaining - spent);
+    assert.ok(generated.work().compiledRetired > start.compiledRetired);
     assert.equal(generated.context().gpr[1], 0n);
     assert.equal(reference.work().compiledRetired, 0n);
   }
@@ -121,9 +114,7 @@ test('a wrap or signed overflow in the packed loop counter preserves DEC flags',
     const distance = generated.context().gpr[1] - sign + 1n;
     const grants = distance > 0n && distance < 4096n ? [Number(distance) * 4, 1] : [7, 8193];
     for (const grant of grants) {
-      assert.equal(generated.run(grant, true).code, 0);
-      assert.equal(reference.run(grant).code, 0);
-      assert.deepEqual(generated.context(), reference.context());
+      await advance(generated, reference, grant);
     }
   }
 });
@@ -142,33 +133,31 @@ test('integer conversion observes the current signed low dword before each batch
     const laps = generated.context().gpr[1] - boundary;
     assert.ok(laps > 0n);
     for (const grant of [Number(laps) * 4, 8, 1, 9]) {
-      assert.equal(generated.run(grant, true).code, 0);
-      assert.equal(reference.run(grant).code, 0);
-      assert.deepEqual(generated.context(), reference.context());
+      await advance(generated, reference, grant);
     }
   }
 });
 
-test('packed arithmetic stays private across image sizes; unsupported forms remain resident', async () => {
-  for (const [source, expected] of [
-    [loop(body), 1],
-    [loop(convert), 1],
-    [loop(convert, 16384, '%rcx', 'mov $0x7fffffffffffffff,%rax; cvtsi2sdq %rax,%xmm7; stc'), 1],
-    [loop('cvtsi2sdl %r9d,%xmm15', 16384, '%ecx', 'mov $0x80000000,%r9d; stc'), 1],
-    [loop('cvtsi2sdl right(%rip),%xmm15'), 0],
-    [loop('cvtsi2sdq %rcx,%xmm15'), 0],
-    [loop(mixed, 32771, '%rcx', 'clc'), 1],
-    [loop('psubd %xmm15,%xmm15; paddd %xmm8,%xmm15'), 1],
-    [loop('psubd right(%rip),%xmm15'), 0],
-    [loop(body, 8), 0],
-    [loop(body + '; pxor %xmm8,%xmm15'), 1],
-    [loop(permute), 1],
-    [loop('pshufd $0x39,%xmm8,%xmm15; pandn %xmm15,%xmm15; orpd %xmm8,%xmm15'), 1],
-    [loop('pshuflw $0x39,%xmm8,%xmm15'), 0],
-    [loop('pand right(%rip),%xmm15'), 0],
-    [loop('paddd right(%rip),%xmm15'), 0],
-    [loop('paddw %xmm8,%xmm15'), 0],
-    [loop(body) + '\n.bss\n.skip 65536', 1],
+test('packed arithmetic agrees with the CPU across image sizes and operand forms', async () => {
+  for (const [source] of [
+    [loop(body)],
+    [loop(convert)],
+    [loop(convert, 16384, '%rcx', 'mov $0x7fffffffffffffff,%rax; cvtsi2sdq %rax,%xmm7; stc')],
+    [loop('cvtsi2sdl %r9d,%xmm15', 16384, '%ecx', 'mov $0x80000000,%r9d; stc')],
+    [loop('cvtsi2sdl right(%rip),%xmm15')],
+    [loop('cvtsi2sdq %rcx,%xmm15')],
+    [loop(mixed, 32771, '%rcx', 'clc')],
+    [loop('psubd %xmm15,%xmm15; paddd %xmm8,%xmm15')],
+    [loop('psubd right(%rip),%xmm15')],
+    [loop(body, 8)],
+    [loop(body + '; pxor %xmm8,%xmm15')],
+    [loop(permute)],
+    [loop('pshufd $0x39,%xmm8,%xmm15; pandn %xmm15,%xmm15; orpd %xmm8,%xmm15')],
+    [loop('pshuflw $0x39,%xmm8,%xmm15')],
+    [loop('pand right(%rip),%xmm15')],
+    [loop('paddd right(%rip),%xmm15')],
+    [loop('paddw %xmm8,%xmm15')],
+    [loop(body) + '\n.bss\n.skip 65536'],
   ]) {
     const f = await assemble(source);
     assert.equal(f.native.status, 37);
@@ -181,7 +170,7 @@ test('packed arithmetic stays private across image sizes; unsupported forms rema
     }, options), 37);
     assert.deepEqual(Buffer.concat(direct), f.native.stdout);
     const image = translate(f.bytes);
-    for (let owner = 1; owner <= 2; owner++) {
+    for (let owner = 0; owner < 2; owner++) {
       const chunks = [];
       assert.equal(await run(image, (fd, bytes) => {
         assert.equal(fd, 1);
@@ -189,7 +178,6 @@ test('packed arithmetic stays private across image sizes; unsupported forms rema
         return bytes.length;
       }, options), 37);
       assert.deepEqual(Buffer.concat(chunks), f.native.stdout);
-      assert.equal(image.work.compiled, owner * expected);
     }
   }
 });

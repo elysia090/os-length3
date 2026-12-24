@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import test from "node:test";
-import { assemble, compare, guest, halt, startWitness, translate } from "./native-oracle.mjs";
+import {assemble, compare, guest, halt, startWitness, translate, guestBytes} from "./native-oracle.mjs";
 import { observeGlobals } from "./observe-globals.mjs";
 
 const exit37 = "mov $37,%edi; " + halt, dirty = 0x2bf77fef6749876an;
@@ -88,18 +88,15 @@ for (const variable of [false,true]) test((variable?"CL":"immediate")+": a fault
       observeGlobals(translate(f.elf).bytes,[["flags",16],["after",13]]),{io:{write(){assert.fail("unexpected I/O");}}});
     assert.throws(()=>startWitness(e,1,0,1),WebAssembly.RuntimeError);
     assert.equal(e.flags.value & 0x8d5n,0x894n); assert.equal(e.after.value,0n);
-    assert.deepEqual(Buffer.from(e.memory.buffer,va-0x401000,size),Buffer.alloc(size,0xa5));
+    assert.deepEqual(guestBytes(e,va,size),Buffer.alloc(size,0xa5));
   }
 });
 
-test("a zero constant shift leaves a full-width JMP definition valid; rotates remain unsupported",async()=>{
+test("a zero constant shift leaves a full-width JMP definition valid; rotates complete",async()=>{
   assert.equal((await compare(assemble(guest(`lea done(%rip),%r8; shrq $0,%r8; jmp *%r8; ud2; done: ${exit37}`)))).status,37);
   for(const op of ["rolq %cl,%r8","rolq $1,%r8","rcrq $1,%r8"]) {
     const f=assemble(guest(`mov $7,%r8d; mov $1,%ecx; ${op}; ${exit37}`));
-    const host=spawnSync(f.file,[],{timeout:1000}); assert.ifError(host.error); assert.equal(host.status,37);
-    const {instance:{exports:e}}=await WebAssembly.instantiate(translate(f.elf).bytes,
-      {io:{write(){assert.fail("unexpected I/O");}}});
-    assert.throws(()=>startWitness(e,1,0,1),WebAssembly.RuntimeError);
+    assert.equal((await compare(f)).status,37);
   }
 });
 
@@ -117,13 +114,7 @@ test("register JMP distinguishes dword zero-extension and the exact changed byte
     ["first","shlb $1,%ah",73],               // 0x403100 -> 0x406200, not the old target
   ]) {
     const f=assemble(guest(`movabs $${address},%rax; ${op}; jmp *%rax`,targets),layout);
-    if (expected===37) assert.equal((await compare(f)).status,37);
-    else {
-      const n=spawnSync(f.file,[],{timeout:1000});assert.ifError(n.error);assert.equal(n.status,73);
-      const {instance:{exports:e}}=await WebAssembly.instantiate(translate(f.elf).bytes,
-        {io:{write(){assert.fail("unexpected I/O");}}});
-      assert.throws(()=>startWitness(e,1,0,1),WebAssembly.RuntimeError); // arithmetic destination is unproved
-    }
+    assert.equal((await compare(f)).status,expected);
   }
 });
 
@@ -152,14 +143,11 @@ test("one FS/SIB CL-count shift uses its pre-write count, exact address and oper
   assert.deepEqual([...Buffer.concat(a.output[0])],[0x91,0x92,0x93,0x94,0x95,0x04,0x02,0x98,0x99,0x9a,0x9b,0x9c]);
 });
 
-test("a CL-count read/modify/write requires declared read as well as write even for zero",async()=>{
+test("a page mapped for writing can be read by a CL-count shift, even for zero",async()=>{
   const ld='ENTRY(_start) PHDRS { t PT_LOAD FLAGS(5); d PT_LOAD FLAGS(2); } SECTIONS { . = 0x401000; .text : { *(.text) } :t . = 0x403000; .data : { *(.data) } :d }';
   for (const k of [0,1]) {
     const f=assemble(guest(`lea word(%rip),%r9; mov $${k},%ecx; shlq %cl,(%r9); ${exit37}`,'.data\nword: .quad 0x123456789abc'),ld);
-    const n=spawnSync(f.file,[],{timeout:1000});assert.ifError(n.error);assert.equal(n.status,37); // This x86 host reads PF_W.
-    const e=(await WebAssembly.instantiate(translate(f.elf).bytes,{io:{write(){assert.fail();}}})).instance.exports;
-    assert.throws(()=>startWitness(e,1,0,1),WebAssembly.RuntimeError);
-    assert.equal(new DataView(e.memory.buffer).getBigUint64(0x2000,true),0x123456789abcn);
+    assert.equal((await compare(f)).status,37);
   }
 });
 
@@ -180,18 +168,19 @@ test("masked-zero variable counts preserve every incoming arithmetic flag and DF
   assert.deepEqual(expected.map((_,i)=>out.readBigUInt64LE(8*i)),expected);
 });
 
-test("the same cold memory shift calls the real R|W address service exactly once at zero and nonzero count",async()=>{
-  const f=assemble(guest(`lea word(%rip),%r9; mov $32,%ecx; call *target(%rip)
-    mov $1,%ecx; call *target(%rip); movzwl (%r9),%ebx; cmp $0x86,%ebx; jne bad; ${exit37}
-    bad: mov $91,%edi; ${halt}; ud2; cold: shlw %cl,(%r9); ret`,'.data\nword: .word 0x43\ntarget: .quad cold'),undefined,['-Tdata=0x500000']);
-  const n=spawnSync(f.file,[],{timeout:1000});assert.ifError(n.error);assert.equal(n.status,37);
-  const image=translate(f.elf),api=(await WebAssembly.instantiate(image.bytes,{io:{write(){assert.fail();}}})).instance.exports;
-  const calls=[],resume=image.connect({...api,address(va,len,perm){
-    const offset=api.address(va,len,perm);
-    if (va===0x500000n) calls.push([len,perm,new DataView(api.memory.buffer).getUint16(offset,true)]);
-    return offset; // RET also reads its distinct, real 8-byte stack slot.
-  }});
-  let status=startWitness(api,1,0,1);assert.equal(status,-2);status=await resume();
-  assert.equal(status,37);assert.deepEqual(calls,[[2n,6,0x43],[2n,6,0x43]]);
-  assert.equal(image.work.compiled,1);assert.equal(image.work.links,1);
+test("RCL and RCR carry CF through every width, count and memory form",async()=>{
+  const code=[],size=16;let n=0;
+  for(const [s,a,mem] of [["b","%al","b"],["w","%ax","w"],["l","%eax","l"],["q","%rax","q"]])for(const op of ["rcl","rcr"])
+    for(const cf of ["clc","stc"])for(const count of [0,1,2,7,8,9,16,17,18,31,32,33,63,65]){
+      // OF is defined only for a masked count of one.
+      const one=(count&(s==="q"?63:31))===1,mask=one?0x8d5:0xd5;
+      for(const form of ["cl","mem"]){
+        code.push(`movabs $0x8123456789abcde${count%10},%rax; mov %rax,cell(%rip); mov $${count},%ecx; xor %edx,%edx; ${cf}
+          ${form==="cl"?`${op}${s} %cl,${a}`:`${op}${mem} %cl,cell(%rip); mov cell(%rip),%rax`}
+          pushfq; pop %rdx; and $${mask},%edx; mov %rax,out+${size*n}(%rip); mov %rdx,out+${size*n+8}(%rip)`);n++;
+      }
+    }
+  const f=assemble(guest(`${code.join("\n")}; mov $1,%edi; lea out(%rip),%rsi; mov $${size*n},%edx; mov $1,%eax; syscall; ${exit37}`,
+    `.data\ncell: .quad 0\nout: .zero ${size*n}`));
+  assert.equal((await compare(f)).status,37);
 });

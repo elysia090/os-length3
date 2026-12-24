@@ -182,7 +182,6 @@ impl Engine {
                 // or re-admission. Stale handles go through the normal fetch.
                 let (rule, node) = if let Some(id) = found
                     && let Some(rule) = self.window.graph.resume(id, stamp, &self.index)
-                    && !(self.static_process && rule.flags & crate::arch::x86::decode::RULE_STATIC_FORBIDDEN != 0)
                 {
                     self.work.placement_hits += 1;
                     (rule, id)

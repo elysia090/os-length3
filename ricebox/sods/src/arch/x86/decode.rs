@@ -196,6 +196,8 @@ pub enum Instruction {
     Divide(bool, Width, Operand),
     Shift(Shift, Width, Operand, Operand),
     DoubleShift(bool, Width, Operand, Register, Operand),
+    /// RCL, or RCR when set: CF is one more bit of the rotated value.
+    RotateCarry(bool, Width, Operand, Operand),
     Lea(Width, Register, Address),
     Alu(Alu, Width, Operand, Operand),
     Jump(i64),
@@ -280,8 +282,6 @@ pub const RULE_CTRL: u8 = 1 << 1;
 pub const RULE_REP_MOVS: u8 = 1 << 2;
 pub const RULE_STRING: u8 = 1 << 3;
 pub const RULE_SYSCALL: u8 = 1 << 4;
-// The static profile excludes operand shapes, not entire opcode classes.
-pub(crate) const RULE_STATIC_FORBIDDEN: u8 = 1 << 5;
 impl Instruction {
     pub(crate) fn rule_flags(self) -> u8 {
         match self {
@@ -291,10 +291,6 @@ impl Instruction {
             Self::Syscall => RULE_SYSCALL,
             Self::String { op: StringOp::Move, repeat: 0xf3, .. } => RULE_REP_MOVS | RULE_STRING,
             Self::String { .. } => RULE_STRING,
-            Self::Push(Width::Word, _)
-            | Self::Pop(Width::Word, _)
-            | Self::Push(_, Operand::Memory(Address { narrow: true, .. }))
-            | Self::Pop(_, Operand::Memory(Address { narrow: true, .. })) => RULE_SEQ | RULE_STATIC_FORBIDDEN,
             _ => RULE_SEQ,
         }
     }
@@ -551,8 +547,7 @@ fn decode_primary_fixed(opcode: u8, p: Prefixes, width: Width) -> Result<Option<
         0xcb if p.machine() => Instruction::System(System::FarReturn(width)),
         0x9b if p.machine() => Instruction::System(System::FnWait),
         0x9d if p.machine() => Instruction::System(System::PopFlags(stack_width)),
-        0x90 if p.machine() && rex & 1 == 0 && repeat == 0xf3 => Instruction::Nop,
-        0x90 if rex & 1 == 0 && repeat == 0xf3 => return Err(DecodeError::Unsupported),
+        // F3 makes this PAUSE, a hint.
         0x90 if rex & 1 == 0 => Instruction::Nop,
         0x90..=0x97 => Instruction::Exchange(width, reg(0, false), reg((opcode & 7) + ((rex & 1) << 3), false)),
         0xfc => Instruction::Direction(false),
@@ -693,6 +688,7 @@ fn decode_primary_other(
             let op = match group {
                 0 => Shift::RotateLeft,
                 1 => Shift::RotateRight,
+                2 | 3 => return Ok(Instruction::RotateCarry(group == 3, w, dst, count)),
                 4 | 6 => Shift::Left,
                 5 => Shift::Right,
                 7 => Shift::Arithmetic,
@@ -997,10 +993,11 @@ fn decode_extended(
             let dst = register(((m >> 3) & 7) + ((rex & 4) << 1), rex, false);
             Instruction::PopCount(width, dst, operand(f, m, rex, false, segment, narrow)?)
         }
-        // F3 selects TZCNT/LZCNT on newer CPUs. The fixed board has
-        // neither BMI1 nor ABM, so only its known ISA permits the legacy
-        // interpretation. A portable ELF cannot assume either result.
-        op @ (0xbc | 0xbd) if repeat == 0 || (p.machine() && repeat == 0xf3) => {
+        // F3 selects TZCNT/LZCNT on newer CPUs. The fixed board has neither
+        // BMI1 nor ABM and runs the older form. TZCNT and BSF agree on every
+        // nonzero source, the only case where compilers emit `rep bsf`, so a
+        // process gets it too. LZCNT differs from BSR and stays refused.
+        op @ (0xbc | 0xbd) if repeat == 0 || repeat == 0xf3 && (op == 0xbc || p.machine()) => {
             let m = f.byte()?;
             let src = operand(f, m, rex, false, segment, narrow)?;
             Instruction::BitScan(op == 0xbd, width, register(((m >> 3) & 7) + ((rex & 4) << 1), rex, false), src)

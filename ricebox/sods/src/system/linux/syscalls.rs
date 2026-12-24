@@ -7,7 +7,6 @@ pub(crate) enum SyscallOutcome {
     Value(i64),
     Exit(u8),
     Unsupported,
-    Capacity,
 }
 #[derive(Default)]
 pub(crate) struct LinuxProcessState {
@@ -20,6 +19,12 @@ pub(crate) struct LinuxProcessState {
     signal_mask: u64,
     signal_actions: Vec<[u64; 4]>,
 }
+/// The most one read or write moves, whatever the caller asks for.
+const MAX_RW_COUNT: u64 = (i32::MAX as u64) & !(crate::mem::PAGE as u64 - 1);
+/// Flags an action keeps (UAPI_SA_FLAGS), and every signal but KILL and STOP.
+const ACTION_FLAGS: u64 = 0xdc00_0807;
+const BLOCKABLE: u64 = !(1 << 8 | 1 << 18);
+
 impl LinuxProcessState {
     pub fn new(heap_base: u64) -> Self {
         Self {
@@ -78,10 +83,13 @@ impl LinuxProcessState {
                 if b >= USER_END || c > USER_END - b {
                     return Value(-14);
                 }
-                if c > i32::MAX as u64 {
-                    return Capacity;
-                }
-                let value = output_bytes(memory, io, stream, b, c as usize).unwrap_or(-14);
+                // Linux caps a transfer and offers the pages before a fault.
+                let sent = if c > MAX_RW_COUNT { None } else {
+                    output_bytes(memory, io, stream, b, c as usize).ok()
+                };
+                let Some(value) = sent else {
+                    return Self::send(stream, vec![(b, c.min(MAX_RW_COUNT))], memory, io);
+                };
                 if value < i32::MIN as i64
                     || value > i32::MAX as i64
                     || value >= 0 && value as u64 > c
@@ -122,7 +130,7 @@ impl LinuxProcessState {
             13 | 14 => self.sys_signal(number, cpu, memory, index),
             96 | 201 | 228 => self.sys_time(number, cpu, memory, index, io),
             39 | 63 | 97 | 102 | 104 | 107 | 108 | 109 | 110 | 111 | 112 | 115 | 118 | 120
-            | 121 | 124 | 158 | 186 | 218 | 302 => self.sys_process(number, cpu, memory, index),
+            | 121 | 124 | 157 | 158 | 186 | 218 | 302 => self.sys_process(number, cpu, memory, index),
             _ => SyscallOutcome::Unsupported,
         }
     }
@@ -136,12 +144,8 @@ impl LinuxProcessState {
         memory: &Memory,
         io: &mut impl Io,
     ) -> SyscallOutcome {
-        use crate::mem::PAGE;
         use SyscallOutcome::*;
 
-        // The private pipe accepts one page at a time. The Linux transfer
-        // limit is per syscall, not per vector and not a Wasm allocation.
-        const MAX_RW_COUNT: u64 = (i32::MAX as u64) & !(PAGE as u64 - 1);
         let stream = match self.files.output(fd) {
             Ok(stream) => stream,
             Err(e) => return Value(e),
@@ -184,6 +188,16 @@ impl LinuxProcessState {
             total += *length;
         }
 
+        Self::send(stream, vectors, memory, io)
+    }
+
+    /// Offer checked ranges to a pipe, which accepts one page at a time.
+    #[cold]
+    #[inline(never)]
+    fn send(stream: u32, vectors: Vec<(u64, u64)>, memory: &Memory, io: &mut impl Io) -> SyscallOutcome {
+        use crate::mem::PAGE;
+        use SyscallOutcome::*;
+        let total: u64 = vectors.iter().map(|v| v.1).sum();
         let mut sent = 0usize;
         let mut chunk = Vec::with_capacity(PAGE.min(total as usize));
         for (mut address, length) in vectors {
@@ -244,7 +258,7 @@ impl LinuxProcessState {
                 if b < path.len() as u64 {
                     return Value(-34);
                 }
-                Value(if memory.write_bytes(a, &path, index).is_ok() {
+                Value(if memory.copy_to_user(a, &path, index).is_ok() {
                     path.len() as i64
                 } else {
                     -14
@@ -365,10 +379,7 @@ impl LinuxProcessState {
             }
             3 => Value(self.files.close(fd)),
             0 => {
-                if c > 16 * 1024 * 1024 {
-                    return Capacity;
-                }
-                match self.files.read(fd, c as usize) {
+                match self.files.read(fd, c.min(MAX_RW_COUNT) as usize) {
                     Ok(bytes) => {
                         let n = memory.write_file_prefix(b, &bytes, index);
                         self.files.advance(fd, n);
@@ -493,7 +504,7 @@ impl LinuxProcessState {
                     address = free;
                 }
                 if memory
-                    .anonymous(address, length, c as u8, false, index)
+                    .anonymous(address, length, crate::mem::page_rights(c as u8), false, index)
                     .is_err()
                 {
                     return Value(-12);
@@ -512,7 +523,7 @@ impl LinuxProcessState {
                 }
                 let end = (a + b + 4095) & !4095;
                 if number == 10 {
-                    if memory.protect_pages(a >> 12, end >> 12, c as u8, index).is_err() {
+                    if memory.protect_pages(a >> 12, end >> 12, crate::mem::page_rights(c as u8), index).is_err() {
                         return Value(-12);
                     }
                 } else {
@@ -537,61 +548,49 @@ impl LinuxProcessState {
         let b = cpu.registers[6];
         let c = cpu.registers[2];
         match number {
+            // Size, then the input, then the number: Linux copies the new
+            // action before it looks at the signal. The old one is copied out
+            // last, after the new one is in effect.
             13 => {
-                if a == 0 || a > 64 || cpu.registers[10] != 8 || b != 0 && (a == 9 || a == 19) {
+                if cpu.registers[10] != 8 {
                     return Value(-22);
                 }
-                let old = self.signal_actions[a as usize];
-                let new = if b == 0 {
-                    None
-                } else {
-                    let mut action = [0; 4];
-                    for (i, v) in action.iter_mut().enumerate() {
-                        match memory.read(b + i as u64 * 8, 8) {
-                            Ok(x) => *v = x,
-                            Err(_) => return Value(-14),
-                        }
-                    }
-                    Some(action)
+                let new = if b == 0 { None } else {
+                    let Ok(bytes) = memory.block::<32>(b) else { return Value(-14) };
+                    let word = |i: usize| u64::from_le_bytes(bytes[i * 8..][..8].try_into().unwrap());
+                    Some([word(0), word(1) & ACTION_FLAGS, word(2), word(3) & BLOCKABLE])
                 };
-                if c != 0 {
-                    for (i, &v) in old.iter().enumerate() {
-                        if memory.write(c + i as u64 * 8, 8, v, index).is_err() {
-                            return Value(-14);
-                        }
-                    }
+                let signal = a as i32;
+                if !(1..=64).contains(&signal) || new.is_some() && matches!(signal, 9 | 19) {
+                    return Value(-22);
                 }
+                let row = &mut self.signal_actions[signal as usize];
+                let old = *row;
                 if let Some(action) = new {
-                    self.signal_actions[a as usize] = action;
+                    *row = action;
                 }
-                Value(0)
+                let mut bytes = [0; 32];
+                for (out, word) in bytes.chunks_exact_mut(8).zip(old) {
+                    out.copy_from_slice(&word.to_le_bytes());
+                }
+                Value(if c == 0 || memory.copy_to_user(c, &bytes, index).is_ok() { 0 } else { -14 })
             }
             14 => {
                 if cpu.registers[10] != 8 {
                     return Value(-22);
                 }
-                let new = if b != 0 {
-                    if a > 2 {
-                        return Value(-22);
-                    }
-                    match memory.read(b, 8) {
-                        Ok(x) => Some(x),
-                        Err(_) => return Value(-14),
-                    }
-                } else {
-                    None
-                };
-                if c != 0 && memory.write(c, 8, self.signal_mask, index).is_err() {
-                    return Value(-14);
+                let old = self.signal_mask;
+                if b != 0 {
+                    let Ok(value) = memory.read(b, 8) else { return Value(-14) };
+                    let value = value & BLOCKABLE;
+                    self.signal_mask = match a as i32 {
+                        0 => old | value,
+                        1 => old & !value,
+                        2 => value,
+                        _ => return Value(-22),
+                    };
                 }
-                if let Some(value) = new {
-                    self.signal_mask = match a {
-                        0 => self.signal_mask | value,
-                        1 => self.signal_mask & !value,
-                        _ => value,
-                    } & !((1 << 8) | (1 << 18));
-                }
-                Value(0)
+                Value(if c == 0 || memory.copy_to_user(c, &old.to_le_bytes(), index).is_ok() { 0 } else { -14 })
             }
             _ => Unsupported,
         }
@@ -682,18 +681,18 @@ impl LinuxProcessState {
                 for (i, name) in names.iter().enumerate() {
                     uts[i * 65..i * 65 + name.len()].copy_from_slice(name);
                 }
-                Value(if memory.write_uname(a, &uts, index).is_ok() {
+                Value(if memory.copy_to_user(a, &uts, index).is_ok() {
                     0
                 } else {
                     -14
                 })
             }
-            158 => match a {
+            158 => match a as u32 {
                 0x1001 | 0x1002 => {
                     if b >= USER_END {
                         return Value(-1);
                     }
-                    if a == 0x1002 {
+                    if a as u32 == 0x1002 {
                         cpu.fs_base = b;
                     } else {
                         cpu.gs_base = b;
@@ -701,7 +700,7 @@ impl LinuxProcessState {
                     Value(0)
                 }
                 0x1003 | 0x1004 => {
-                    let v = if a == 0x1003 {
+                    let v = if a as u32 == 0x1003 {
                         cpu.fs_base
                     } else {
                         cpu.gs_base
@@ -718,6 +717,10 @@ impl LinuxProcessState {
                 self.tid_address = a;
                 Value(1)
             }
+            // PR_GET_TID_ADDRESS. Other options are not provided.
+            157 if a as i32 == 40 => {
+                Value(if memory.write(b, 8, self.tid_address, index).is_ok() { 0 } else { -14 })
+            }
             39 | 186 | 111 => Value(1),
             110 => Value(0),
             121 | 124 => {
@@ -728,7 +731,7 @@ impl LinuxProcessState {
                 }
             }
             109 => {
-                if a > 1 || b > 1 {
+                if a as u32 > 1 || b as u32 > 1 {
                     Value(-3)
                 } else {
                     Value(0)

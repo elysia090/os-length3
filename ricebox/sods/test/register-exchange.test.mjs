@@ -1,8 +1,6 @@
 import assert from "node:assert/strict";
-import { spawnSync } from "node:child_process";
 import test from "node:test";
-import { assemble, compare, guest, halt, startWitness, translate } from "./native-oracle.mjs";
-import { observeGlobals } from "./observe-globals.mjs";
+import {assemble, compare, guest, halt} from "./native-oracle.mjs";
 
 const exit37 = "mov $37,%edi; " + halt;
 test("XCHG swaps the two original lanes, preserves flags and has distinct dword self/NOP encodings",async()=>{
@@ -55,21 +53,10 @@ test("register JMP follows the exchanged full-width value, never the pre-swap va
   }
 });
 
-test("the implicitly atomic memory form is out of profile, not two ordinary moves",async()=>{
-  const layout=`ENTRY(_start) PHDRS { code PT_LOAD FLAGS(5); data PT_LOAD FLAGS(6); }
-    SECTIONS { . = 0x401000; .text : { *(.text) } :code . = 0x403000; .data : { *(.data) } :data }`;
-  for(const lock of ["","lock "]) {
-    const f=assemble(guest(`mov $73,%r8d; ${lock}xchgq %r8,word(%rip); mov %r8d,%edi; ${halt}`,
-      ".data\n.quad 0xabcdef\nword: .quad 37,0x2468"),layout);
-    const native=spawnSync(f.file,[],{timeout:1000});assert.ifError(native.error);assert.equal(native.status,37);
-    const {instance:{exports:e}}=await WebAssembly.instantiate(
-      observeGlobals(translate(f.elf).bytes,[["r8",8]]),{io:{write(){assert.fail("unexpected I/O");}}});
-    const cells=new DataView(e.memory.buffer,0x2000,24), expected=[0xabcdefn,37n,0x2468n];
-    const words=()=>[0,8,16].map(offset=>cells.getBigUint64(offset,true));
-    assert.deepEqual(words(),expected);
-    assert.throws(()=>startWitness(e,1,0,1),WebAssembly.RuntimeError);
-    assert.equal(e.r8.value,73n);assert.deepEqual(words(),expected);
-  }
+test("the implicitly locked memory form exchanges once, with or without LOCK",async()=>{
+  for(const lock of ["","lock "])
+    assert.equal((await compare(assemble(guest(`mov $73,%r8d; ${lock}xchgq %r8,word(%rip); mov %r8d,%edi
+      cmpq $73,word(%rip); je done; mov $99,%edi; done: ${halt}`,".data\nword: .quad 37")))).status,37);
 });
 
 test("JMP observes dword upper-half clearing and does not resurrect an exchanged AH/AL pointer",async()=>{
@@ -83,7 +70,5 @@ test("JMP observes dword upper-half clearing and does not resurrect an exchanged
     "movabs $first+0x100000000,%rax; lea other(%rip),%r8; xchg %eax,%r8d; jmp *%r8",
   ]) assert.equal((await compare(assemble(guest(body,paths),layout))).status,37);
   const f=assemble(guest("lea first(%rip),%rax; xchg %al,%ah; jmp *%rax",paths),layout);
-  const n=spawnSync(f.file,[],{timeout:1000});assert.ifError(n.error);assert.equal(n.status,73);
-  const {instance:{exports:e}}=await WebAssembly.instantiate(translate(f.elf).bytes,{io:{write(){assert.fail("unexpected I/O");}}});
-  assert.throws(()=>startWitness(e,1,0,1),WebAssembly.RuntimeError); // unknown partial alias, never first/37
+  assert.equal((await compare(f)).status,73);
 });

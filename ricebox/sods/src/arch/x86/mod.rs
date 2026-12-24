@@ -312,6 +312,27 @@ impl Cpu {
         }
         Some(r)
     }
+    /// Rotate the value and CF together, a word of one more bit.
+    pub(crate) fn rotate_carry(flags: u64, right: bool, w: Width, value: u64, count: u64) -> (u64, u64) {
+        let bits = w.bits();
+        let a = value & w.mask();
+        let masked = count as u32 & if bits == 64 { 63 } else { 31 };
+        let n = masked % (bits + 1);
+        if n == 0 {
+            return (a, flags);
+        }
+        let left = if right { bits + 1 - n } else { n };
+        let word = u128::from(a) | u128::from(flags & CF) << bits;
+        let turned = word << left | word >> (bits + 1 - left);
+        let r = turned as u64 & w.mask();
+        let mut out = (flags & !CF) | (turned >> bits) as u64 & 1;
+        if masked == 1 {
+            // Left: the new top bit against the new CF. Right: the top two.
+            let other = if right { r >> (bits - 2) } else { out };
+            out = (out & !OF) | (((r >> (bits - 1)) ^ other) & 1) << 11;
+        }
+        (r, out)
+    }
     pub fn shift(&mut self, op: Shift, w: Width, value: u64, count: u64) -> u64 {
         let (value, flags) = Self::shift_result(self.flags, op, w, value, count);
         self.flags = flags;

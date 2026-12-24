@@ -55,7 +55,5 @@ test('all GPR-neutral vector families preserve a proven jump; MOVD/Q to that GPR
   }
   const f=assemble(guest('lea other(%rip),%rax;movq %rax,%xmm3;lea wrong(%rip),%r12;movq %xmm3,%r12;jmp *%r12;wrong:mov $99,%edi;'+halt+';other:'+stop));
   const n=spawnSync(f.file,{timeout:1500});assert.ifError(n.error);assert.equal(n.status,37);
-  const image=translate(f.elf); // result of vector-to-GPR move is not a proven register target
-  for(const input of [image.bytes,image])await assert.rejects(()=>run(input,noIO),WebAssembly.RuntimeError);
-  assert.equal(image.work.requests,0);
+  for(const input of [translate(f.elf).bytes,translate(f.elf)])assert.equal(await run(input,noIO),37);
 });

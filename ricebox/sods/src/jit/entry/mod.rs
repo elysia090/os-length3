@@ -10,7 +10,7 @@ use crate::{
     mem::Memory,
     jit::region::Operation,
     exec::rules::{RuleStore, Work},
-    arch::x86::decode::{Address, RULE_SEQ, RULE_STATIC_FORBIDDEN},
+    arch::x86::decode::{Address, RULE_SEQ},
 };
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
@@ -142,9 +142,6 @@ impl Object {
                 continue;
             };
             let record = trie.record_copy(hit.id);
-            if record.rule.flags & RULE_STATIC_FORBIDDEN != 0 {
-                continue;
-            }
             if !record.shareable() {
                 // The current owner resolves this exact PC on the scalar path.
                 // Even non-lowered exits would otherwise enter the packet.

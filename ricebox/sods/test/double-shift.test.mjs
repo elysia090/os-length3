@@ -1,7 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import {spawnSync} from "node:child_process";
-import {assemble,compare,guest,halt,translate} from "./native-oracle.mjs";
+import {assemble, compare, guest, halt, translate, agrees} from "./native-oracle.mjs";
 import {run} from "../src/index.mjs";
 const exit="mov $37,%edi; "+halt, dst=0xa162ec5880195aa9n,src=0x2e478f013b086017n;
 const suf={16:"w",32:"l",64:"q"};
@@ -35,10 +34,10 @@ for(const op of ["shld","shrd"])test(op+" register immediates: full registers an
   const out=await compare(f);assert.equal(out.status,37);const bytes=Buffer.concat(out.output[0]);
   assert.equal(bytes.length,n);expected.forEach((row,i)=>assert.deepEqual(row.map((_,j)=>bytes.readBigUInt64LE(24*i+j*8)),row));
 });
-test("only defined immediate register forms are admitted; an unselected memory, CL or out-of-domain count does not fault",async()=>{
-  for(const op of ['shldw $17,%bx,%r12w','shrdw $31,%bx,%r12w','shldq %cl,%rbx,%r12','shrdq $1,%rbx,(%rsi)'])for(const skip of [false,true]){
-    const f=assemble(guest(`lea dat(%rip),%rsi; mov $1,%ecx; ${skip?"jmp after;":""} ${op}; after: ${exit}`,'.data\ndat:.quad 0'));
-    const n=spawnSync(f.file,[],{timeout:1000});assert.ifError(n.error);assert.equal(n.status,37);
-    if(skip)assert.equal(await run(translate(f.elf),()=>assert.fail()),37);else await assert.rejects(run(translate(f.elf),()=>assert.fail()),WebAssembly.RuntimeError);
-  }
+test("a double shift by CL and into memory agrees with the CPU; a count past a word is refused",async()=>{
+  const make=(op,skip)=>assemble(guest(`lea dat(%rip),%rsi; mov $1,%ecx; ${skip?"jmp after;":""} ${op}; after: ${exit}`,'.data\ndat:.quad 0'));
+  for(const op of ['shldq %cl,%rbx,%r12','shrdq $1,%rbx,(%rsi)'])for(const skip of [false,true])assert.equal(await agrees(make(op,skip)),37);
+  // The manual leaves this result undefined.
+  for(const op of ['shldw $17,%bx,%r12w','shrdw $31,%bx,%r12w'])
+    await assert.rejects(run(translate(make(op).elf),()=>assert.fail()),WebAssembly.RuntimeError);
 });

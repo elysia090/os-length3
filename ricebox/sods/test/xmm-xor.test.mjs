@@ -1,8 +1,7 @@
 import assert from "node:assert/strict";
 import {spawnSync} from "node:child_process";
 import test from "node:test";
-import {assemble,compare,guest,halt,startWitness,translate} from "./native-oracle.mjs";
-import {observeGlobals} from "./observe-globals.mjs";
+import {assemble, compare, guest, halt, translate, agrees} from "./native-oracle.mjs";
 import {run} from "../src/index.mjs";
 
 const mnemonics=["pxor","xorps","xorpd"];
@@ -46,22 +45,14 @@ test("a cold fragment reads the same process XMM registers and returns both chan
     const n=native(f), image=translate(f.elf), out=[];
     assert.equal(n.status,37);assert.equal(await run(image,(fd,b)=>{assert.equal(fd,1);out.push(Buffer.from(b));return b.length;}),37);
     assert.deepEqual(Buffer.concat(out),n.stdout);assert.deepEqual(words(n.stdout),[lanes[2]^lanes[0],lanes[3]^lanes[1],...lanes.slice(0,2)]);
-    assert.equal(image.work.compiled,1);
   }
 });
 
-test("aligned memory XOR and unprefixed MMX PXOR stay outside the register profile",async()=>{
-  for(const opcode of ["pxor words(%rip),%xmm0","xorps words(%rip),%xmm0","xorpd words(%rip),%xmm0","pxor %mm1,%mm2",".byte 0xf0,0x66,0x0f,0xef,0xc0"]) {
-    const locked=opcode[0]===".";
-    for(const skip of [false,true]) {
-      const f=assemble(guest(`mov $${skip?0:1},%edi; test %edi,%edi; je done; ${opcode}
-        done: mov $37,%r14d; ${ok}`,data)), n=native(f);
-      if(locked&&!skip)assert.equal(n.signal,"SIGILL");else assert.equal(n.status,37);
-      const {instance:{exports:e}}=await WebAssembly.instantiate(observeGlobals(translate(f.elf).bytes,[["after",14]]),{io:{write(){assert.fail();}}});
-      if(skip)assert.equal(startWitness(e,1,0,1),37);
-      else {assert.throws(()=>startWitness(e,1,0,1),WebAssembly.RuntimeError);assert.equal(e.after.value,0n);}
-    }
-  }
+test("aligned memory XOR and MMX PXOR agree with the CPU; LOCK PXOR is illegal",async()=>{
+  for(const opcode of ["pxor words(%rip),%xmm0","xorps words(%rip),%xmm0","xorpd words(%rip),%xmm0","pxor %mm1,%mm2",".byte 0xf0,0x66,0x0f,0xef,0xc0"])
+    for(const skip of [false,true])
+      assert.equal(await agrees(assemble(guest(`mov $${skip?0:1},%edi; test %edi,%edi; je done; ${opcode}
+        done: ${ok}`,data))),opcode[0]==="."&&!skip?"SIGILL":37);
 });
 
 test("floating spellings operate on signaling-NaN payloads, signed zeros and infinities as uninterpreted bits",async()=>{

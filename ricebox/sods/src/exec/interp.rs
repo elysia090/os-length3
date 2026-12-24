@@ -411,7 +411,6 @@ impl Engine {
                 return Ok(Some(Stop::Exit(code)));
             }
             crate::system::linux::syscalls::SyscallOutcome::Unsupported => return Err(Stop::Unsupported),
-            crate::system::linux::syscalls::SyscallOutcome::Capacity => return Err(Stop::Capacity),
         }
         self.cpu.registers[1] = next;
         self.cpu.registers[11] = self.cpu.flags;
@@ -1016,6 +1015,14 @@ impl Core<'_> {
                     self.cpu.flags = flags;
                     return Err(stop);
                 }
+            }
+            Instruction::RotateCarry(right, w, dst, count) => {
+                let dst = dst.resolve(self.cpu, next);
+                let a = dst.load(self.cpu, self.memory, w, true)?;
+                let n = self.read(count, Width::Byte, next)?;
+                let (value, flags) = crate::arch::x86::Cpu::rotate_carry(self.cpu.flags, right, w, a, n);
+                dst.store(self.cpu, self.memory, self.index, w, value)?;
+                self.cpu.flags = flags;
             }
             Instruction::Shift(op, w, dst, count) => {
                 let dst = dst.resolve(self.cpu, next);

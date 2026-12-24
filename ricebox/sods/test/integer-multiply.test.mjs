@@ -2,7 +2,6 @@ import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import test from "node:test";
 import { startWitness, assemble, compare, guest, halt, translate } from "./native-oracle.mjs";
-import { run } from "../src/index.mjs";
 import { observeGlobals } from "./observe-globals.mjs";
 
 const exit37="mov $37,%edi; "+halt;
@@ -69,10 +68,9 @@ test("even multiplication by zero reads its full operand; a failed read commits 
   }
 });
 
-test("signed multiplication does not imply signed division support",async()=>{
+test("signed division completes at every width",async()=>{
   for(const form of ["idivw %r9w","idivl %r9d","idivq %r9"]) {
     const f=assemble(guest(`xor %edx,%edx;mov $6,%eax;mov $3,%r9d; ${form}; ${exit37}`));
-    const n=spawnSync(f.file,[],{timeout:1000}); assert.ifError(n.error); assert.equal(n.status,37);
-    await assert.rejects(run(translate(f.elf).bytes,()=>assert.fail("no transport")),WebAssembly.RuntimeError);
+    assert.equal((await compare(f)).status,37);
   }
 });

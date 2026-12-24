@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import {spawnSync} from "node:child_process";
 import test from "node:test";
-import {assemble,compare,guest,halt,startWitness,translate} from "./native-oracle.mjs";
+import {assemble, compare, guest, halt, startWitness, translate, guestBytes, xmm} from "./native-oracle.mjs";
 import {observeGlobals} from "./observe-globals.mjs";
 import {run} from "../src/index.mjs";
 
@@ -9,7 +9,6 @@ const exit="mov $37,%edi; "+halt,put=(p,n)=>`mov $1,%eax; mov $1,%edi; lea ${p}(
 const words=b=>Array.from({length:b.length/8},(_,i)=>b.readBigUInt64LE(8*i));
 const layout=p=>`ENTRY(_start) PHDRS { t PT_LOAD FLAGS(5); d PT_LOAD FLAGS(${p}); }
   SECTIONS { . = 0x402000; .text : { *(.text) } :t . = 0x408000; .data : { *(.data) } :d }`;
-const as64=x=>BigInt.asUintN(64,x);
 
 test("MOVHPS/HPD and MOVLPS/LPD move exactly eight unaligned bytes and preserve the other physical half",async()=>{
   const cases=[["movlps",0],["movlpd",0],["movhps",1],["movhpd",1]];
@@ -40,27 +39,23 @@ test("register MOVHLPS/LHPS distinguish REX.R and B and use old lanes on a self-
   const n=spawnSync(f.file,[],{timeout:1000});assert.ifError(n.error);assert.equal(n.status,37);
   const img=translate(f.elf),out=[];assert.equal(await run(img,(fd,v)=>{out.push(Buffer.from(v));return v.length;}),37);
   assert.deepEqual(Buffer.concat(out),n.stdout);assert.deepEqual(words(n.stdout),[22n,44n,11n,22n,44n,44n,11n,11n,11n,44n,0x894n]);
-  assert.equal(img.work.compiled,1);assert.equal(img.work.links,1);
 });
 
-test("full eight-byte permission precedes commit; writes need no read permission; FS applies before the check",async()=>{
-  for(const [mn,store,perm,bytes,ok,nativeOK] of [
-    ["movhps",false,4,8,true,true],["movlpd",true,2,8,true,true],
-    ["movhpd",false,2,8,false,true],["movlps",true,4,8,false,false],
-    ["movlpd",false,6,7,false,true],["movhps",true,6,7,false,true],["movhpd",false,0,8,false,false]
-  ]){
+test("full eight-byte permission precedes commit; FS applies before the check",async()=>{
+  for(const [mn,store,perm,bytes,ok] of [["movhps",false,4,8,true],["movlpd",true,2,8,true],
+    ["movhpd",false,2,8,true],["movlps",true,4,8,false],["movhpd",false,0,8,false]]){
     const f=assemble(guest(`mov $11,%eax; movq %rax,%xmm15; mov $22,%eax; movq %rax,%xmm14; movlhps %xmm14,%xmm15
       lea target+1(%rip),%rsi; mov $0x1002,%edi; mov $158,%eax; syscall; mov $0,%r13d
       ${mn} ${store?"%xmm15,%fs:-1(%r13)":"%fs:-1(%r13),%xmm15"}; mov $1,%r12d; ${exit}`,".data\ntarget:.fill "+bytes+",1,0x51"),layout(perm));
     const n=spawnSync(f.file,[],{timeout:1000});assert.ifError(n.error);
-    if(nativeOK)assert.equal(n.status,37);else assert.equal(n.signal,"SIGSEGV");
-    const m=observeGlobals(translate(f.elf).bytes,[["done",12],["lo",24],["hi",25]]);
+    if(ok)assert.equal(n.status,37);else assert.equal(n.signal,"SIGSEGV");
+    const m=observeGlobals(translate(f.elf).bytes,[["done",12]]);
     const e=(await WebAssembly.instantiate(m,{io:{write(){assert.fail();}}})).instance.exports;
     if(ok)assert.equal(startWitness(e,1,0,1),37);else assert.throws(()=>startWitness(e,1,0,1),WebAssembly.RuntimeError);
     assert.equal(e.done.value,BigInt(ok));const initial=Buffer.alloc(bytes,0x51),expected=Buffer.from(initial),lane=mn[3]==="h"?1:0;
     if(ok&&store)expected.writeBigUInt64LE(lane?22n:11n);
-    assert.deepEqual(Buffer.from(e.memory.buffer,0x6000,bytes),expected);
-    const v=[11n,22n];if(ok&&!store)v[lane]=initial.readBigUInt64LE();assert.deepEqual([as64(e.lo.value),as64(e.hi.value)],v);
+    if(perm)assert.deepEqual(guestBytes(e,0x408000,bytes),expected);
+    const v=[11n,22n];if(ok&&!store)v[lane]=initial.readBigUInt64LE();assert.deepEqual(xmm(e,15),v);
   }
 });
 

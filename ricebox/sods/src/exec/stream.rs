@@ -28,7 +28,7 @@ impl Engine {
                 return None;
             }
         }
-        self.check_rule(self.rules.rule(id), handle).ok().map(|pair| pair.0)
+        Some(self.rules.rule(id))
     }
 
     #[inline(never)]

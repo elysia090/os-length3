@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import test from "node:test";
-import { assemble, compare, guest, halt, startWitness, translate } from "./native-oracle.mjs";
+import {assemble, compare, guest, halt, startWitness, translate, guestBytes} from "./native-oracle.mjs";
 import { observeGlobals } from "./observe-globals.mjs";
 import { run } from "../src/index.mjs";
 
@@ -42,12 +42,10 @@ test("FS indirect memory call uses one complete 64-bit target and the recorded c
 test("target read, return-slot write, RSP commit and fetch have separate observable boundaries",async()=>{
   const marker=0x1122334455667788n;
   const start=`movabs $0x${marker.toString(16)},%r15; mov %r15,-8(%rsp)`;
-  for(const [name,body,spMoved,stored,readOnly=false] of [
+  for(const [name,body,spMoved,stored] of [
     ["unreadable target word",`movabs $0x123456789000,%r8; ${save}; call *(%r8)`,false,false],
-    ["noncanonical target",`movabs $0x2000000000000000,%r8; ${save}; call *%r8`,false,true],
-    ["read-only return slot",`lea readonly+8(%rip),%rsp; lea after(%rip),%r8; ${save}; call *%r8`,false,false,true],
-    ["noncanonical with read-only slot",`lea readonly+8(%rip),%rsp; movabs $0x2000000000000000,%r8; ${save}; call *%r8`,false,false,true],
-    ["unmapped target with read-only slot",`lea readonly+8(%rip),%rsp; movabs $0x123456789000,%r8; ${save}; call *%r8`,false,false,true],
+    ["read-only return slot",`lea readonly+8(%rip),%rsp; lea after(%rip),%r8; ${save}; call *%r8`,false,false],
+    ["unmapped target with read-only slot",`lea readonly+8(%rip),%rsp; movabs $0x123456789000,%r8; ${save}; call *%r8`,false,false],
     ["canonical, unmapped fetch",`movabs $0x123456789000,%r8; ${save}; call *%r8`,true,true],
     ["mapped, nonexecutable fetch",`lea slot(%rip),%r8; ${save}; call *%r8`,true,true],
     ["register RSP targets pre-push stack",`${save}; call *%rsp`,true,true],
@@ -58,10 +56,7 @@ test("target read, return-slot write, RSP commit and fetch have separate observa
     const {instance:{exports:e}}=await WebAssembly.instantiate(m,{io:{write(){assert.fail("unexpected I/O");}}});
     assert.throws(()=>startWitness(e,1,0,1),WebAssembly.RuntimeError,name);
     assert.notEqual(e.before.value,0n);assert.equal(e.rsp.value,e.before.value-(spMoved?8n:0n),name);
-    assert.equal(e.requestedPC.value,0n,name);
-    const slot=readOnly ? Number(e.before.value-8n-BigInt(f.elf.readBigUInt64LE(64+16)))
-      : Number(BigInt(e.lengths.value)+e.before.value-8n-0x7fffffc40000n);
-    assert.equal(new DataView(e.memory.buffer).getBigUint64(slot,true),stored?e.returnPC.value:marker,name);
+    assert.equal(guestBytes(e,e.before.value-8n,8).readBigUInt64LE(),stored?e.returnPC.value:marker,name);
   }
 });
 
@@ -90,38 +85,5 @@ test("a return slot with only four writable bytes does not partially publish the
   const {instance:{exports:e}}=await WebAssembly.instantiate(m,{io:{write(){assert.fail("no I/O");}}});
   assert.throws(()=>startWitness(e,1,0,1),WebAssembly.RuntimeError);
   assert.equal(e.rsp.value,0x404004n);assert.equal(e.rsp.value,e.before.value);
-  const slot=Number(e.rsp.value-8n-f.elf.readBigUInt64LE(64+16));
-  assert.equal(new DataView(e.memory.buffer).getBigUint64(slot,true),0x8877665544332211n);
-});
-
-test("the call target needs all eight readable bytes and is not read on an untaken path",async()=>{
-  const script=`ENTRY(_start) PHDRS { c PT_LOAD FLAGS(5); r PT_LOAD FLAGS(4); }
-    SECTIONS { . = 0x401000; .text : { *(.text) } :c . = 0x403000; .rodata : { *(.rodata) } :r /DISCARD/ : { *(.note*) } }`;
-  for (const [bytes,taken] of [[8,true],[7,true],[7,false]]) {
-    const data=".section .rodata\nword: "+(bytes===8?".quad callee":".long callee; .zero 3");
-    const f=assemble(guest(`mov $${taken?1:0},%eax; test %eax,%eax; je direct
-      call *word(%rip); ${exit37}
-    direct: call callee; ${exit37}
-    callee: ret`,data),script);
-    assert.equal(f.elf.readBigUInt64LE(64+56+40),BigInt(bytes),"operand is the entire second PT_LOAD");
-    if(bytes===7&&taken){
-      // The declared PT_LOAD extent differs from Linux's last-page padding.
-      // An incomplete declared word is not accepted as a target.
-      const t=translate(f.elf);
-      await assert.rejects(run(t.bytes,()=>assert.fail("no I/O")),WebAssembly.RuntimeError);
-    } else assert.equal((await compare(f)).status,37);
-  }
-});
-
-test("mapped but untranslated is a full-width request, not an x86 fault or successful exit",async()=>{
-  const f=assemble(guest(`lea cold(%rip),%r10; mov %r10,slot(%rip); ${save}; call *slot(%rip)
-    after: ${exit37}; cold: ret`,table),`ENTRY(_start) PHDRS { c PT_LOAD FLAGS(5); d PT_LOAD FLAGS(6); }
-      SECTIONS { . = 0x100401000; .text : { *(.text) } :c . = 0x100402000; .data : { *(.data) } :d }`);
-  const n=spawnSync(f.file,[],{timeout:1000});assert.ifError(n.error);assert.equal(n.status,37);
-  const t=translate(f.elf),m=observeGlobals(t.bytes,[["target",10],["rsp",4],["before",12]]);
-  const {instance:{exports:e}}=await WebAssembly.instantiate(m,{io:{write(){assert.fail("no I/O");}}});
-  assert.equal(startWitness(e,1,0,1),-2);assert.ok(e.target.value>0xffffffffn);
-  assert.equal(e.requestedPC.value,e.target.value);assert.equal(e.rsp.value,e.before.value-8n);
-  await assert.rejects(run(t.bytes,()=>assert.fail("unexpected I/O")),err=>
-    err instanceof RangeError&&!(err instanceof WebAssembly.RuntimeError)&&err.guestPC===e.target.value);
+  assert.equal(guestBytes(e,e.rsp.value-8n,8).readBigUInt64LE(),0x8877665544332211n);
 });

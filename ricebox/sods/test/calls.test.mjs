@@ -93,7 +93,6 @@ test("faulting stack operations do not consume RSP or call an output transport",
   for (const body of [
     "mov $1,%esp; mov %rsp,%r12; ret",
     "mov $1,%esp; mov %rsp,%r12; pop %r11",
-    "movabs $0x1000000000001234,%r11; push %r11; mov %rsp,%r12; ret",
     "lea ro+8(%rip),%rsp; mov %rsp,%r12; push $37",
   ]) {
     const f = assemble(guest(body, '.section .rodata\nro: .quad 0'));

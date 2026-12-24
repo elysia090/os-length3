@@ -59,7 +59,7 @@ test("a short input leaves the row and oldact untouched; a short output exposes 
   }
 });
 
-test("one module gives nested processes independent fresh disposition tables without growing memory",async()=>{
+test("one module gives nested processes independent fresh disposition tables",async()=>{
   const f=assemble(guest(`mov 8(%rsp),%r8; movzbl (%r8),%r8d; mov %r8,new(%rip); ${act(12,"new","old")}
     ${put("mark",1)}; ${act(12,0,"now")}; ${put("old",64)}; ${exit}`,
     ".data\nmark:.byte 42\nnew:.zero 32\nold:.fill 32,1,0x5a\nnow:.fill 32,1,0x5a"));
@@ -67,9 +67,9 @@ test("one module gives nested processes independent fresh disposition tables wit
   function prepare(name,onMark){
     let seen=[];const e=new WebAssembly.Instance(m,{io:{write(_fd,p,len){
       seen.push(Buffer.from(new Uint8Array(e.memory.buffer,p,len)));if(len===1)onMark();return len;}}}).exports;
-    const size=e.memory.buffer.byteLength;new DataView(e.memory.buffer).setUint32(e.lengths.value,1,true);
+    new DataView(e.memory.buffer).setUint32(e.lengths.value,1,true);
     new Uint8Array(e.memory.buffer)[e.strings(2)]=name.charCodeAt(0);
-    return {seen,start:()=>{assert.equal(startWitness(e,1,0,2),37);assert.equal(e.memory.buffer.byteLength,size);}};
+    return {seen,start:()=>{assert.equal(startWitness(e,1,0,2),37);}};
   }
   const b=prepare("B",()=>{}),a=prepare("A",b.start);a.start();
   for(const [name,p] of [["A",a],["B",b]]){

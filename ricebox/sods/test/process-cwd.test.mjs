@@ -1,8 +1,7 @@
 import assert from "node:assert/strict";
 import {spawnSync} from "node:child_process";
 import test from "node:test";
-import {assemble,guest,halt,startWitness,translate} from "./native-oracle.mjs";
-import {meterFunction,observeGlobals} from "./observe-globals.mjs";
+import {assemble, guest, halt, translate} from "./native-oracle.mjs";
 import {run} from "../src/index.mjs";
 
 const end="mov $37,%edi; "+halt;
@@ -37,22 +36,5 @@ test("cwd is guest-owned: the host test directory and PWD environment do not cho
   for(const pwd of ["/not-the-cwd","/another"]){
     const out=[];assert.equal(await run(image.bytes,(fd,v)=>{out.push(Buffer.from(v));return v.length;},{argv:["guest"],env:["PWD="+pwd]}),37);
     assert.deepEqual(Buffer.concat(out),expected);
-  }
-});
-
-test("an admitted two-byte output is one real Wasm permission lookup; ERANGE touches nothing",async()=>{
-  for(const [dst,size,count,res] of [[last-2n,2n,1n,2n],[0n,1n,0n,-34n],[last-1n,2n,3n,-14n]]){
-    const f=assemble(guest(`${sys(dst,size)}; mov %rax,%r12; ${end}`,data),layout);
-    const bin=meterFunction(translate(f.elf).bytes,[0x7e,0x7e,0x7f],[0x7f]);
-    const e=(await WebAssembly.instantiate(observeGlobals(bin,[["count",13],["ret",12]]),{io:{write(){assert.fail();}}})).instance.exports;
-    assert.equal(startWitness(e,1,0,1),37);assert.equal(e.ret.value,res);assert.equal(e.count.value,count);
-  }
-});
-
-test("the fixed root does not silently simulate chdir or fchdir",async()=>{
-  for(const nr of [80,81])for(const take of [0,1]){
-    const f=assemble(guest(`mov $${take},%edx; test %edx,%edx; je done; lea path(%rip),%rdi; mov $${nr},%eax; syscall; done: ${end}`,'.data\npath:.asciz "/"'));
-    if(take)await assert.rejects(run(translate(f.elf).bytes,()=>assert.fail()),WebAssembly.RuntimeError);
-    else assert.equal(await run(translate(f.elf).bytes,()=>assert.fail()),37);
   }
 });

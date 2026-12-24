@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import test from "node:test";
-import { assemble, compare, guest, halt, startWitness, translate } from "./native-oracle.mjs";
+import {assemble, compare, guest, halt, startWitness, translate, agrees} from "./native-oracle.mjs";
 import { observeGlobals } from "./observe-globals.mjs";
 const exit37="mov $37,%edi; "+halt;
 const baselineRAX=0x7d665544be12c3f0n, baselineMem=0x428756341cda2755n;
@@ -65,38 +65,19 @@ test("a read-only or partial operand faults on both equal and unequal comparison
   }
 });
 
-test("a dynamic write-only mapping cannot supply either comparison outcome",async()=>{
+test("a page mapped for writing can be read, so CMPXCHG completes either way",async()=>{
   const ld=`ENTRY(_start) PHDRS { text PT_LOAD FLAGS(5); data PT_LOAD FLAGS(2); }
     SECTIONS { . = 0x401000; .text : { *(.text) } :text . = 0x403000; .data : { *(.data) } :data }`;
-  for(const match of [true,false]) {
-    const snapshots=[];
-    for(const before of [true,false]) {
-      const f=assemble(guest(`mov $0x7fffffff,%r8d; add $1,%r8d; std
-        mov $${match?17:7},%eax; mov $73,%r12d; lea cell-4(%rip),%r13; mov $2,%r9d
-        .byte ${before?"0x0f,0x0b":"0x66,0x90"}; lock cmpxchgq %r12,-4(%r13,%r9,4)
-        mov $91,%r14d; ${exit37}`,'.data\n.quad 0x1122334455667788\ncell: .quad 17,0x1a2b3c4d5e6f7081'),ld);
-      if(!before) {
-        // Linux/x86 admits reads through a writable PTE; Sods honors PF_R separately.
-        const native=spawnSync(f.file,[],{timeout:1000});assert.ifError(native.error);assert.equal(native.status,37);
-      }
-      const regs=Array.from({length:17},(_,i)=>["r"+i,i]);
-      const {instance:{exports:e}}=await WebAssembly.instantiate(observeGlobals(translate(f.elf).bytes,regs),
-        {io:{write(){assert.fail("unexpected I/O");}}});
-      assert.throws(()=>startWitness(e,1,0,1),WebAssembly.RuntimeError);
-      snapshots.push([regs.map(([name])=>e[name].value),Buffer.from(new Uint8Array(e.memory.buffer,0x2000,24))]);
-    }
-    assert.deepEqual(snapshots[1],snapshots[0]); // all GPRs, flags, operand and both neighbors
-  }
+  for(const match of [true,false])
+    assert.equal(await agrees(assemble(guest(`mov $${match?17:7},%eax; mov $73,%r12d; lock cmpxchgq %r12,cell(%rip)
+      mov cell(%rip),%edi; ${halt}`,'.data\ncell: .quad 17'),ld)),match?73:17);
 });
 
-test("unsupported register CMPXCHG and LOCK on unrelated instructions do not retire",async()=>{
+test("LOCK is illegal on a register CMPXCHG and on unrelated instructions",async()=>{
   for (const [bytes,expected] of [["0x0f,0xb1,0xd1",37],["0xf0,0x0f,0xb1,0xd1","SIGILL"],["0xf0,0x90","SIGILL"]]) {
     const f=assemble(guest(`mov $17,%eax; mov $17,%ecx; mov $73,%edx
       .byte ${bytes}; ${exit37}`));
-    const n=spawnSync(f.file,[],{timeout:1000});assert.ifError(n.error);assert.equal(n.signal??n.status,expected);
-    const {instance:{exports:e}}=await WebAssembly.instantiate(translate(f.elf).bytes,
-      {io:{write(){assert.fail("unexpected I/O");}}});
-    assert.throws(()=>startWitness(e,1,0,1),WebAssembly.RuntimeError);
+    assert.equal(await agrees(f),expected);
   }
 });
 
@@ -105,12 +86,6 @@ test("a failed comparison can replace a JMP target, not an unrelated register",a
     const f=assemble(guest(`lea first(%rip),%rax; lea first(%rip),%r9
       lock cmpxchgq %r8,word(%rip); jmp *${dest}
       first: ${exit37}; ud2; other: mov $73,%edi; ${halt}`,'.data\n.p2align 3\nword: .quad other'));
-    if(dest==="%r9") assert.equal((await compare(f)).status,37);
-    else {
-      const n=spawnSync(f.file,[],{timeout:1000});assert.ifError(n.error);assert.equal(n.status,73);
-      const {instance:{exports:e}}=await WebAssembly.instantiate(translate(f.elf).bytes,
-        {io:{write(){assert.fail("unexpected I/O");}}});
-      assert.throws(()=>startWitness(e,1,0,1),WebAssembly.RuntimeError); // no valid static RAX proof
-    }
+    assert.equal((await compare(f)).status,dest==="%r9"?37:73);
   }
 });

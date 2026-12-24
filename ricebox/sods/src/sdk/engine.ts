@@ -437,7 +437,7 @@ export function attach(e: EngineExports, {realtimeMilliseconds = Date.now, priva
       words.forEach((v,i)=>view.setBigUint64(i*8,v,true));input(data);
       if(e.sods_mapped_enter(e.sods_owner())!==1)throw new RangeError('mapped context is outside the admitted address profile');
     },
-    discard() {local=undefined;releaseLearning();e.sods_discard();for(const slot of [...ownedSlots])release(slot);},
+    discard() {local=undefined;releaseLearning();try{e.sods_discard();}finally{for(const slot of [...ownedSlots])release(slot);}},
     linkedEntries() {
       const enable = e.sods_linked_entries;
       // An admitted older compiler has the ordinary entry generator only.

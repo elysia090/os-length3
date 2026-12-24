@@ -1,10 +1,10 @@
 import assert from "node:assert/strict";
 import {spawnSync} from "node:child_process";
 import test from "node:test";
-import {assemble,compare,guest,halt,startWitness,translate} from "./native-oracle.mjs";
+import {assemble, compare, guest, halt, startWitness, translate, guestBytes, agrees} from "./native-oracle.mjs";
 import {observeGlobals} from "./observe-globals.mjs";
 
-const ok="mov $37,%edi; "+halt,va=0x403000,physical=0x2000;
+const ok="mov $37,%edi; "+halt,va=0x403000;
 const layout=f=>`ENTRY(_start) PHDRS { t PT_LOAD FLAGS(5); d PT_LOAD FLAGS(${f}); }
   SECTIONS { . = 0x401000; .text : { *(.text) } :t . = ${va}; .data : { *(.data) } :d }`;
 const native=f=>{const n=spawnSync(f.file,[],{timeout:1000});assert.ifError(n.error);return n;};
@@ -38,49 +38,27 @@ for (const [bits,suf,src] of [[8,"b","%r8b"],[16,"w","%r8w"],[32,"l","%r8d"],[64
     // compare() above also compares each masked RFLAGS word with native Linux.
   });
 
-test("LOCK register/read-only-operator/source-only/shift is illegal; legal, unimplemented XADD remains distinct",async()=>{
-  for(const [op,signal] of [[".byte 0xf0; addq %rax,%rdx","SIGILL"],[".byte 0xf0; addq (%r8),%rdx","SIGILL"],
+test("LOCK on a register, read-only operator, source-only or shift form is illegal; XADD completes",async()=>{
+  for(const [op,end] of [[".byte 0xf0; addq %rax,%rdx","SIGILL"],[".byte 0xf0; addq (%r8),%rdx","SIGILL"],
     [".byte 0xf0; cmpq $1,(%r8)","SIGILL"],[".byte 0xf0; testq $1,(%r8)","SIGILL"],
-    [".byte 0xf0; shlq (%r8)","SIGILL"],["lock xaddq %rdx,(%r8)",null]]){
-    for(const selected of [0,1]){
-      const f=assemble(guest(`lea word(%rip),%r8; mov $19,%edx; mov $${selected},%eax; test %eax,%eax; je done
-        ${op}; mov $73,%r14d; done: ${ok}`,'.data\nword: .quad 29'),layout(6)),n=native(f);
-      const e=(await WebAssembly.instantiate(observeGlobals(translate(f.elf).bytes,[["d",2],["after",14]]),
-        {io:{write(){assert.fail();}}})).instance.exports;
-      if(!selected){assert.equal(n.status,37);assert.equal(startWitness(e,1,0,1),37);}
-      else{if(signal)assert.equal(n.signal,signal);else assert.equal(n.status,37);assert.throws(()=>startWitness(e,1,0,1),WebAssembly.RuntimeError);}
-      assert.equal(e.after.value,0n);assert.equal(e.d.value,19n);assert.equal(new DataView(e.memory.buffer).getBigUint64(physical,true),29n);
-    }
-  }
+    [".byte 0xf0; shlq (%r8)","SIGILL"],["lock xaddq %rdx,(%r8)",37]])for(const selected of [0,1])
+    assert.equal(await agrees(assemble(guest(`lea word(%rip),%r8; mov $19,%edx; mov $${selected},%eax; test %eax,%eax; je done
+      ${op}; done: ${ok}`,'.data\nword: .quad 29'),layout(6))),selected?end:37);
 });
 
-test("even no-op LOCK OR requires R|W; a faulting LOCK NOT cannot alter prefix bytes",async()=>{
-  for(const [flags,size,operation] of [[4,8,"orq %rdx,"],[2,8,"orq %rdx,"],[6,7,"orq %rdx,"],[6,7,"notq "]]) {
-    // Keep the locked host operand inside one cache line; Linux page padding and PF_W are distinct from declared access.
-    const f=assemble(guest(`lea word(%rip),%rax; mov $0,%ecx; mov $0,%edx; std; mov $0x7fffffff,%r8d; add $1,%r8d
-      lock ${operation}(%rax,%rcx,8); mov $73,%r14d; cld; ${ok}`,`.data\nword: .fill ${size},1,0x5a`),layout(flags));
-    const n=native(f);if(flags===4)assert.equal(n.signal,"SIGSEGV");else assert.equal(n.status,37);
-    const e=(await WebAssembly.instantiate(observeGlobals(translate(f.elf).bytes,[["fl",16],["after",14]]),{io:{write(){assert.fail();}}})).instance.exports;
-    assert.throws(()=>startWitness(e,1,0,1),WebAssembly.RuntimeError);
-    assert.equal(e.fl.value&0xcd5n,0xc94n);assert.equal(e.after.value,0n);
-    assert.deepEqual(Buffer.from(e.memory.buffer,physical,size),Buffer.alloc(size,0x5a));
-  }
+test("even a no-op LOCK OR needs a writable page, and its fault changes neither flags nor bytes",async()=>{
+  const f=assemble(guest(`lea word(%rip),%rax; mov $0,%ecx; mov $0,%edx; std; mov $0x7fffffff,%r8d; add $1,%r8d
+    lock orq %rdx,(%rax,%rcx,8); mov $73,%r14d; cld; ${ok}`,".data\nword: .fill 8,1,0x5a"),layout(4));
+  assert.equal(native(f).signal,"SIGSEGV");
+  const e=(await WebAssembly.instantiate(observeGlobals(translate(f.elf).bytes,[["fl",16],["after",14]]),{io:{write(){assert.fail();}}})).instance.exports;
+  assert.throws(()=>startWitness(e,1,0,1),WebAssembly.RuntimeError);
+  assert.equal(e.fl.value&0xcd5n,0xc94n);assert.equal(e.after.value,0n);
+  assert.deepEqual(guestBytes(e,va,8),Buffer.alloc(8,0x5a));
 });
 
-test("one LOCK and one operand-size prefix may appear in either order; duplicate LOCK is outside the profile",async()=>{
-  const before=0x8877665544331101n;
-  for(const [prefix,admitted] of [["0xf0,0x66",true],["0x66,0xf0",true],["0xf0,0xf0,0x66",false]])for(const selected of [0,1]) {
-    const f=assemble(guest(`lea word(%rip),%rbx; mov $${selected},%eax; test %eax,%eax; je done
+test("LOCK and an operand-size prefix agree with the CPU in either order",async()=>{
+  for(const prefix of ["0xf0,0x66","0x66,0xf0"])for(const selected of [0,1])
+    assert.equal(await agrees(assemble(guest(`lea word(%rip),%rbx; mov $${selected},%eax; test %eax,%eax; je done
       .byte ${prefix},0x83,0x0b,4; done: mov $1,%eax; mov $1,%edi; lea word(%rip),%rsi; mov $8,%edx; syscall; ${ok}`,
-      `.data\nword: .quad ${hex(before)}`),layout(6));
-    const n=native(f),expected=selected?before|4n:before;
-    // Repeated same-group prefixes are outside the portable contract; this Intel CPU executes them.
-    if(!n.signal){assert.equal(n.status,37);assert.equal(n.stdout.readBigUInt64LE(),expected);}
-    else{assert.equal(n.signal,"SIGILL");assert.equal(Boolean(selected)&&!admitted,true);}
-    const chunks=[];const e=(await WebAssembly.instantiate(translate(f.elf).bytes,{io:{write(_fd,p,len){
-      chunks.push(Buffer.from(new Uint8Array(e.memory.buffer,p,len)));return len;}}})).instance.exports;
-    if(admitted||!selected){assert.equal(startWitness(e,1,0,1),37); assert.equal(Buffer.concat(chunks).readBigUInt64LE(),expected);}
-    else{assert.throws(()=>startWitness(e,1,0,1),WebAssembly.RuntimeError);assert.equal(chunks.length,0);
-      assert.equal(new DataView(e.memory.buffer).getBigUint64(physical,true),before);}
-  }
+      ".data\nword: .quad 0x8877665544331101"),layout(6))),37);
 });

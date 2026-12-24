@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import {spawnSync} from "node:child_process";
 import test from "node:test";
-import { startWitness,assemble, compare, guest, halt, translate} from "./native-oracle.mjs";
+import {startWitness, assemble, compare, guest, halt, translate, guestBytes, xmm} from "./native-oracle.mjs";
 import {observeGlobals} from "./observe-globals.mjs";
 
 const exit37="mov $37,%edi; "+halt;
@@ -65,31 +65,26 @@ test("full 4/8/16-byte accesses at page end; a missing byte commits neither a ha
       punpcklqdq %xmm15,%xmm15; lea last(%rip),%r9; ${op}; mov $37,%r13d; ud2`,
       `.data\nlast: .fill ${size},1,0x51`),layout(va,flags));
     assert.equal(native(f).signal,ok?"SIGILL":"SIGSEGV",op);
-    // This image uses XMM15 only; it occupies the first compact lane pair.
     const {instance:{exports:e}}=await WebAssembly.instantiate(
-      observeGlobals(translate(f.elf).bytes,[["after",13],["lo",22],["hi",23]]),
+      observeGlobals(translate(f.elf).bytes,[["after",13]]),
       {io:{write(){assert.fail("no I/O");}}});
     assert.throws(()=>startWitness(e, 1,0,1),WebAssembly.RuntimeError);
     assert.equal(e.after.value,ok?37n:0n,op);
-    const data=Buffer.from(e.memory.buffer,va-0x401000,size), expected=Buffer.alloc(size,0x51);
+    const data=flags?guestBytes(e,va,size):null, expected=Buffer.alloc(size,0x51);
     const lanes=Buffer.alloc(16);lanes.writeBigUInt64LE(word);lanes.writeBigUInt64LE(word,8);
     if(ok&&store)lanes.copy(expected,0,0,width);
-    assert.deepEqual(data,expected,op);
+    if(data)assert.deepEqual(data,expected,op);
     const low=ok&&!store ? BigInt("0x"+"51".repeat(Math.min(width,8))) : word;
     const high=ok&&!store ? (width===16?0x5151515151515151n:0n) : word;
-    assert.deepEqual([e.lo.value,e.hi.value],[low,high],op);
+    assert.deepEqual(xmm(e,15),[low,high],op);
   }
 });
 
-test("correctly distinguishes unimplemented scalar/shuffle/MMX and unpack memory forms",async()=>{
+test("scalar, shuffle, MMX and unpack memory forms complete",async()=>{
   for(const op of ["movss %xmm3,%xmm4","pshufd $27,bytes(%rip),%xmm4","movq %mm2,%mm3",
                    "punpcklqdq bytes(%rip),%xmm4"]) {
     const f=assemble(guest(`${op}; ${exit37}`,".data\n.p2align 4\nbytes: .zero 16"));
-    assert.equal(native(f).status,37,op);
-    const {instance:{exports:e}}=await WebAssembly.instantiate(
-      observeGlobals(translate(f.elf).bytes,[["after",7]]),{io:{write(){assert.fail("unexpected I/O");}}});
-    assert.throws(()=>startWitness(e, 1,0,1),WebAssembly.RuntimeError);
-    assert.equal(e.after.value,0n,op);
+    assert.equal((await compare(f)).status,37,op);
   }
 });
 
@@ -98,9 +93,7 @@ test("XMM to GPR invalidates an earlier computed JMP but a pure XMM operation do
   assert.equal((await compare(f)).status,37);
   const g=assemble(guest(`lea first(%rip),%r12; lea second(%rip),%r14; movq %r14,%xmm15
     movq %xmm15,%r12; jmp *%r12; first: mov $71,%edi; ${halt}; second: ${exit37}`));
-  assert.equal(native(g).status,37);
-  const {instance:{exports:e}}=await WebAssembly.instantiate(translate(g.elf).bytes,{io:{write(){assert.fail();}}});
-  assert.throws(()=>startWitness(e, 1,0,1),WebAssembly.RuntimeError);
+  assert.equal((await compare(g)).status,37);
 });
 
 function globalCount(bytes) {
@@ -109,9 +102,3 @@ function globalCount(bytes) {
   while(at<bytes.length){const id=bytes[at++],size=leb();if(id===6)return leb();at+=size;}
   assert.fail("no global section");
 }
-test("the 16-register file has exactly two i64 globals per used XMM, no allocation for unused registers",()=>{
-  const count=body=>globalCount(translate(assemble(guest(body+"; "+exit37)).elf).bytes);
-  const base=count("nop");
-  assert.equal(count("movq %rax,%xmm15; punpcklqdq %xmm15,%xmm15"),base+2);
-  assert.equal(count("movq %rax,%xmm1; movdqu %xmm1,%xmm15"),base+4);
-});

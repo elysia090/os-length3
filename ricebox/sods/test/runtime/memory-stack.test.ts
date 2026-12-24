@@ -68,14 +68,13 @@ test("the cold successful pair uses exactly one whole-word lookup per operand an
   assert.deepEqual(Buffer.from(new Uint8Array(wasmMemory(e).buffer,wasmNumber(e,'address',region+75n,8n,4),8)),input.subarray(22,30));
 });
 
-test("word-size and LOCK encodings stay outside this memory-stack profile; skipped instructions do not fault",async()=>{
+test("word-size memory stack operations agree with the CPU and LOCK is illegal on them",async()=>{
   for(const bytes of ["0x66,0xff,0x36","0x66,0x8f,0x06","0xf0,0xff,0x36","0xf0,0x8f,0x06"]){
     for(const skip of [false,true]){
       const f=assemble(guest(`lea dat(%rip),%rsi; ${skip?"jmp after;":""} .byte ${bytes}; after: ${exit}`,'.data\ndat:.quad 0'));
       const n=native(f),im=translate(f.elf);
-      if(skip){assert.equal(n.status,37);assert.equal(await run(im,()=>assert.fail()),37);}
-      else{if(bytes.startsWith("0xf0"))assert.equal(n.signal,"SIGILL");else assert.equal(n.status,37);
-        await assert.rejects(run(im,()=>assert.fail()),WebAssembly.RuntimeError);}
+      if(skip||!bytes.startsWith("0xf0")){assert.equal(n.status,37);assert.equal(await run(im,()=>assert.fail()),37);}
+      else{assert.equal(n.signal,"SIGILL");await assert.rejects(run(im,()=>assert.fail()),WebAssembly.RuntimeError);}
     }
   }
 });

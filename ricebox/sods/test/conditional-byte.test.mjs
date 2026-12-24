@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import {spawnSync} from "node:child_process";
 import test from "node:test";
-import {assemble,compare,guest,halt,startWitness,translate} from "./native-oracle.mjs";
+import {assemble, compare, guest, halt, startWitness, translate, agrees, guestBytes} from "./native-oracle.mjs";
 import {observeGlobals} from "./observe-globals.mjs";
 
 const cc="o no b ae e ne be a s ns p np l ge le g".split(" "), ok="mov $37,%edi; "+halt;
@@ -53,7 +53,7 @@ test("a true or false conditional byte is one write-only access, with unchanged 
     if(flags&2) {assert.equal(n.status,37);assert.equal(startWitness(e,1,0,1),37);assert.equal(e.after.value,73n);}
     else {assert.equal(n.signal,"SIGSEGV");assert.throws(()=>startWitness(e,1,0,1),WebAssembly.RuntimeError);
       assert.equal(e.after.value,0n);assert.equal(e.flags.value&0x8d5n,equal?0x44n:0n);}
-    assert.deepEqual([...new Uint8Array(e.memory.buffer,va-0x401000,3)],[0x26,flags&2?Number(equal):0x4b,0xf1]);
+    assert.deepEqual([...guestBytes(e,va,3)],[0x26,flags&2?Number(equal):0x4b,0xf1]);
   }
 });
 
@@ -75,7 +75,7 @@ test("a one-byte FS/SIB write reaches the final mapped byte without touching the
     setne cell(%rip); ${ok}`,'.data\ncell: .byte 0x35,0x98,0xab,0x45'),layout(va,2));
   assert.equal(native(f).status,37);
   const {instance:{exports:e}}=await WebAssembly.instantiate(translate(f.elf).bytes,{io:{write(){assert.fail();}}});
-  assert.equal(startWitness(e,1,0,1),37);assert.deepEqual([...new Uint8Array(e.memory.buffer,va-0x401000,4)],[0,0x98,0xab,1]);
+  assert.equal(startWitness(e,1,0,1),37);assert.deepEqual([...guestBytes(e,va,4)],[0,0x98,0xab,1]);
 });
 
 test("a written AH cannot retain the old jump target; an unrelated CH preserves it",async()=>{
@@ -86,10 +86,7 @@ test("a written AH cannot retain the old jump target; an unrelated CH preserves 
     .section .first,"ax"; first: ${ok}`;
   for(const high of ["%ah","%ch"]) {
     const f=assemble(guest(`lea first(%rip),%rax; cmp %edi,%edi; setne ${high}; jmp *%rax`,paths),layout);
-    const n=native(f);
-    const {instance:{exports:e}}=await WebAssembly.instantiate(translate(f.elf).bytes,{io:{write(){assert.fail();}}});
-    if(high==="%ah") {assert.equal(n.status,73);assert.throws(()=>startWitness(e,1,0,1),WebAssembly.RuntimeError);}
-    else {assert.equal(n.status,37);assert.equal(startWitness(e,1,0,1),37);}
+    assert.equal(await agrees(f),high==="%ah"?73:37);
   }
 });
 
@@ -101,5 +98,5 @@ test("false SETcc still faults at the first unmapped byte without altering the p
     observeGlobals(translate(f.elf).bytes,[["after",14],["flags",16]]),{io:{write(){assert.fail();}}});
   assert.throws(()=>startWitness(e,1,0,1),WebAssembly.RuntimeError);
   assert.equal(e.after.value,0n);assert.equal(e.flags.value&0x8d5n,0x44n);
-  assert.equal(new Uint8Array(e.memory.buffer)[va-0x401000],0x53);
+  assert.equal(guestBytes(e,va,1)[0],0x53);
 });

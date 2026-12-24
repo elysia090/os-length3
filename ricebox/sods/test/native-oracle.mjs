@@ -50,3 +50,38 @@ export async function compare(fixture, invocation) {
   assert.deepEqual(Buffer.concat(output[1]), native.stderr);
   return { ...binary, status, output };
 }
+
+/** A program ends here as it does on Linux: with the same status and output,
+ * or with a stop where Linux delivers a fatal signal. */
+export async function agrees(fixture, invocation) {
+  const native = spawnSync(fixture.file, invocation?.argv.slice(1) ?? [], {timeout: 5000,
+    ...(invocation && {argv0: invocation.argv[0], env: {}})});
+  assert.ifError(native.error);
+  if (native.signal === null) return (await compare(fixture, invocation)).status;
+  const output = [[], []];
+  await assert.rejects(run(translate(fixture.elf).bytes, (fd, bytes) => {
+    output[fd - 1].push(Buffer.from(bytes));
+    return bytes.length;
+  }, invocation), WebAssembly.RuntimeError);
+  assert.deepEqual(output.map(chunks => Buffer.concat(chunks)), [native.stdout, native.stderr]);
+  return native.signal;
+}
+
+/** Guest bytes of a stopped raw process, through its own page map. Each
+ * page of the range must grant the access. */
+export function guestBytes(api, address, length, access = 4) {
+  const bytes = Buffer.alloc(length);
+  for (let done = 0; done < length;) {
+    const at = BigInt(address) + BigInt(done);
+    const n = Math.min(length - done, 4096 - Number(at & 4095n));
+    const offset = api.address(at, BigInt(n), access);
+    assert.notEqual(offset, -1, `guest address 0x${at.toString(16)}`);
+    bytes.set(new Uint8Array(api.memory.buffer, offset, n), done);
+    done += n;
+  }
+  return bytes;
+}
+
+/** The two halves of an XMM register of a stopped raw process. */
+export const xmm = (api, register) =>
+  [0, 1].map(half => BigInt.asUintN(64, api.sods_context_word(20 + 2 * register + half)));

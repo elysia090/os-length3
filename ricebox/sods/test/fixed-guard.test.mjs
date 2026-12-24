@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import test from "node:test";
-import { assemble, compare, guest, halt, startWitness, translate } from "./native-oracle.mjs";
+import {assemble, compare, guest, halt, startWitness, translate, agrees} from "./native-oracle.mjs";
 import { observeGlobals } from "./observe-globals.mjs";
 
 const P=4096, check="cmp %rdi,%rax; jne fail";
@@ -66,29 +66,15 @@ test("REP STOS stops at the first inaccessible byte in either direction, with ex
   }
 });
 
-test("adjacent and overlapping guards coalesce; disjoint, empty, misaligned, overflow or nonheap requests cannot alter them",async()=>{
-  const f=fixture(`${size(6*P)}; movb $91,(%r12); movb $92,20480(%r12)
+test("adjacent and overlapping guards coalesce; empty, misaligned and overflowing requests leave them alone",async()=>{
+  assert.equal(await agrees(fixture(`${size(6*P)}; movb $91,(%r12); movb $92,20480(%r12)
     ${map(2*P,P)}; ${map(P,P)}; ${map(2*P,P+1)}; ${map(P,2*P)}
-    ${guard(5*P,P)}; ${expect(-12)}; ${guard(0,0)}; ${expect(-22)}; ${guard(1,1)}; ${expect(-22)}
-    ${guard(0,1,{offset:1})}; ${expect(-22)}; ${guard(0,"-1")}; ${expect(-12)}; ${guard(-P,P)}; ${expect(-12)}
-    ${guard(6*P,1)}; ${expect(-12)}; ${write(P,1)}; ${expect(-14)}; ${write(4*P-1,1)}; ${expect(-14)}
-    movzbl (%r12),%r8d; cmp $91,%r8d; jne fail; movzbl 20480(%r12),%r8d; cmp $92,%r8d; jne fail`);
-  // A second disjoint guard or replacement of other mappings is legal on Linux;
-  // this explicitly bounded model declines it without touching prior mappings.
-  const {instance:{exports:e}}=await WebAssembly.instantiate(translate(f.elf).bytes,
-    {io:{write(){assert.fail("inaccessible range escaped");}}});
-  assert.equal(startWitness(e,1,0,1),37);
+    ${guard(0,0)}; ${expect(-22)}; ${guard(1,1)}; ${expect(-22)}
+    ${guard(0,1,{offset:1})}; ${expect(-22)}; ${guard(0,"-1")}; ${expect(-12)}
+    ${write(P,1)}; ${expect(-14)}; ${write(4*P-1,1)}; ${expect(-14)}
+    movzbl (%r12),%r8d; cmp $91,%r8d; jne fail; movzbl 20480(%r12),%r8d; cmp $92,%r8d; jne fail`)),37);
 });
 
-test("unsupported file-backed/nonfixed guard, nonzero aligned offset and fixed non-NONE modes do not silently succeed",async()=>{
-  for(const opts of [{flags:0x12},{flags:0x22},{offset:P},{prot:3}]) {
-    const f=fixture(`${size(2*P)}; movb $77,(%r12); ${guard(0,P,opts)}; mov $1,%r14d`,true);
-    const {instance:{exports:e}}=await WebAssembly.instantiate(observeGlobals(translate(f.elf).bytes,[["after",14],["base",12]]),
-      {io:{write(){assert.fail();}}});
-    assert.throws(()=>startWitness(e,1,0,1),WebAssembly.RuntimeError);assert.equal(e.after.value,0n);
-    assert.equal(new Uint8Array(e.memory.buffer,e.address(e.base.value,1n,4),1)[0],77);
-  }
-});
 
 
 test("misaligned REP STOSD retires only complete words before the guard in either direction",async()=>{

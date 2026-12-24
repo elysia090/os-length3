@@ -98,6 +98,7 @@ fn family(instruction: Instruction) -> Family {
         | Instruction::BitScan(..)
         | Instruction::PopCount(..)
         | Instruction::DoubleShift(..)
+        | Instruction::RotateCarry(..)
         | Instruction::Shift(..) => Family::Scalar,
     }
 }

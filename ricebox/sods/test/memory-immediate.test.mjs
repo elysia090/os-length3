@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import test from "node:test";
 import { run } from "../src/index.mjs";
-import { startWitness, assemble, compare, guest, halt, translate } from "./native-oracle.mjs";
+import {startWitness, assemble, compare, guest, halt, translate, guestBytes} from "./native-oracle.mjs";
 
 const hello = `mov $1,%eax
   mov $1,%edi
@@ -74,11 +74,9 @@ test("C7 enforces whole-span write permission; reserved extensions never act as 
       write() { assert.fail("output after fault"); },
     } });
     const e = instance.exports;
-    const mem = new DataView(e.memory.buffer), sentinel = 0x403ffc - 0x401000;
-    assert.equal(mem.getUint32(sentinel, true), 0x375a3cb1);
-    mem.setUint32(e.lengths.value, 0, true);
+    new DataView(e.memory.buffer).setUint32(e.lengths.value, 0, true);
     assert.throws(() => startWitness(e, 1, 0, 1), WebAssembly.RuntimeError);
-    assert.equal(mem.getUint32(sentinel, true), 0x375a3cb1);
+    assert.equal(guestBytes(e, 0x403ffc, 4).readUInt32LE(), 0x375a3cb1);
   }
   // No bytes are borrowed from file padding or a following segment.
   const short = assemble(".global _start\n.text\n_start: .byte 0x48,0xc7,0x02,0x7f\n");

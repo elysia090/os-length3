@@ -105,10 +105,13 @@ fn external_read_including_zero_stays_single_before_offer_and_preserves_error_pr
     assert!(matches!(call(&mut io,&mut p,&mut m,&mut ix,9,USER_END,u64::MAX),SyscallOutcome::Value(-9)));
     assert!(matches!(call(&mut io,&mut p,&mut m,&mut ix,1,USER_END,0),SyscallOutcome::Value(-14)));
     assert!(matches!(call(&mut io,&mut p,&mut m,&mut ix,1,USER_END-1,2),SyscallOutcome::Value(-14)));
-    assert!(matches!(call(&mut io,&mut p,&mut m,&mut ix,1,0,1<<31),SyscallOutcome::Capacity));
     assert!(reads.borrow().is_empty() && io.offers.is_empty());
-    assert!(matches!(call(&mut io,&mut p,&mut m,&mut ix,1,123,0),SyscallOutcome::Value(-14)));
+    // An empty write moves nothing, so Linux never touches its address.
+    assert!(matches!(call(&mut io,&mut p,&mut m,&mut ix,1,123,0),SyscallOutcome::Value(0)));
     assert_eq!(reads.borrow().as_slice(),[(123,0)]);assert!(io.offers.is_empty());
+    // A count above the transfer limit is capped and read a page at a time.
+    assert!(matches!(call(&mut io,&mut p,&mut m,&mut ix,1,123,1<<31),SyscallOutcome::Value(-14)));
+    assert_eq!(reads.borrow_mut().pop(),Some((123,PAGE)));assert!(io.offers.is_empty());
     assert!(matches!(call(&mut io,&mut p,&mut m,&mut ix,(1<<32)|2,34,0),SyscallOutcome::Value(0)));
     assert_eq!(io.offers.pop().map(|(s,fd,_,b)|(s,fd,b)),Some((false,2,vec![])));
     for &(reply,ok) in &[(i32::MIN as i64,true),(-1,true),(0,true),(2,true),(3,false),

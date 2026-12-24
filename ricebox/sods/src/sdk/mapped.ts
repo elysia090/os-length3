@@ -39,6 +39,12 @@ export async function openMapped(compiler: CompilerInput,options: {readTsc?: () 
       }catch(cause){retirementError={cause};throw cause;}
       finally{closing=false;}
     }
+    /** Retire after a failure. A trapped engine cannot retire cleanly, and the
+     * failure is what the owner needs to see. */
+    function abandon(error: unknown): never {
+      try{dispose();}catch{ /* kept as retirementError */ }
+      throw error;
+    }
     function live(){if(!active)throw new Error('mapped process owner is retired');}
     function enter(state: MappedContext) {
       live();word(state?.pc,'context pc');
@@ -47,7 +53,7 @@ export async function openMapped(compiler: CompilerInput,options: {readTsc?: () 
       engine.enter(state);
     }
     function advance(grant=budget): MappedStop {
-      try{return next(grant);}catch(error){dispose();throw error;}
+      try{return next(grant);}catch(error){abandon(error);}
     }
     function next(grant: number): MappedStop {
       live();
@@ -106,9 +112,9 @@ export async function openMapped(compiler: CompilerInput,options: {readTsc?: () 
                   if(!reply?.bind(check))throw new Error('mapped code reply is not current');
                   check();
                   return advance(nextGrant);
-                }catch(error){dispose();throw error;}
+                }catch(error){abandon(error);}
               }});
-          }catch(error){dispose();throw error;}
+          }catch(error){abandon(error);}
         }
         return Object.freeze({kind:'need-code',pc,units,discard:()=>discard('request'),prepare,
           async resume(){return (await prepare()).run(budget);}});
@@ -126,7 +132,7 @@ export async function openMapped(compiler: CompilerInput,options: {readTsc?: () 
       dispose();throw new WebAssembly.RuntimeError(`mapped execution stopped (${stop.code}) at 0x${stop.pc.toString(16)}`);
     }
     try {engine.mapped(space,entry!,stack!,(name,n)=>{stats[name]+=n;});}
-    catch(error){dispose();throw error;}
+    catch(error){abandon(error);}
     return advance();
   };
   return Object.assign(create,{cacheStats:()=>Object.freeze({...stats})});

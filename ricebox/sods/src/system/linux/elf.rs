@@ -156,9 +156,11 @@ impl Header {
             if ms == 0 {
                 continue;
             }
-            let permissions = if flags & 4 != 0 { READ } else { 0 }
-                | if flags & 2 != 0 { WRITE } else { 0 }
-                | if flags & 1 != 0 { EXECUTE } else { 0 };
+            let permissions = crate::mem::page_rights(
+                if flags & 4 != 0 { READ } else { 0 }
+                    | if flags & 2 != 0 { WRITE } else { 0 }
+                    | if flags & 1 != 0 { EXECUTE } else { 0 },
+            );
             // The static image profile excludes writable executable loads.
             // Later changes to mapped permissions use the regular Linux path.
             if permissions & (WRITE | EXECUTE) == (WRITE | EXECUTE) {

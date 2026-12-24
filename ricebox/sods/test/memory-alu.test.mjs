@@ -1,9 +1,8 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import test from "node:test";
-import { observeGlobals } from "./observe-globals.mjs";
 import { run } from "../src/index.mjs";
-import { startWitness, assemble, compare, guest, halt, translate } from "./native-oracle.mjs";
+import {startWitness, assemble, compare, guest, halt, translate, guestBytes} from "./native-oracle.mjs";
 
 const leftGuard = 0x0102030405060708n, rightGuard = 0xa1a2a3a4a5a6a7a8n;
 const region = 0x1122334480000001n, register = 0xdeadbeef7fffffffn;
@@ -97,7 +96,7 @@ test("RMW commits its whole word and flags together, or changes neither", async 
   const cases = [
     { name: "complete RW word", flags: 6, wordBytes: 8, commits: true },
     { name: "read-only word", flags: 4, wordBytes: 8, commits: false },
-    { name: "half a word at the end of RW", flags: 6, wordBytes: 4, commits: false },
+    { name: "half a word in the file, the rest in the page", flags: 6, wordBytes: 4, commits: true },
   ];
   for (const {name, flags, wordBytes, commits} of cases) {
     const marker = Buffer.from([0x61,0xff,0x62,0,0x63,0,0x64,0, 1,0,0,0,0,0,0,0]).subarray(0, 8 + wordBytes);
@@ -127,30 +126,25 @@ test("RMW commits its whole word and flags together, or changes neither", async 
     else await assert.rejects(original, WebAssembly.RuntimeError);
     assert.deepEqual(outputs, [[2, marker]], name);
 
-    let api, before, beforeFlags, offset;
+    let api, before;
     function write(fd, address, count) {
       assert.equal(before, undefined);
       assert.equal(fd, 2);
       assert.equal(count, marker.length);
-      offset = address;
-      before = Buffer.from(new Uint8Array(api.memory.buffer, offset, 24));
+      before = Buffer.from(new Uint8Array(api.memory.buffer, address, 24));
       assert.deepEqual(before.subarray(0, count), marker, name);
-      beforeFlags = api.rmwFlags.value;
       return count;
     }
-    // R11 receives the old flags on SYSCALL, but the guest overwrote R11.
-    // This is the original RFLAGS global, not a syscall copy or tracing instruction.
-    const {instance} = await WebAssembly.instantiate(observeGlobals(bytes, [["rmwFlags", 16]]), {io: {write}});
+    const {instance} = await WebAssembly.instantiate(bytes, {io: {write}});
     api = instance.exports;
     new DataView(api.memory.buffer).setUint32(api.lengths.value, 0, true);
     new Uint8Array(api.memory.buffer)[api.strings(1)] = 0;
     if (commits) assert.equal(startWitness(api, 1, 0, 1), 71, name);
     else assert.throws(() => startWitness(api, 1, 0, 1), WebAssembly.RuntimeError);
     // The first 8 bytes guard the word at +8; the last 8 guard its far side.
-    assert.equal(beforeFlags & 0x8d5n, 0x845n, name);
     const expected = Buffer.from(before);
-    if (commits) expected.writeBigUInt64LE(2n, 8);
-    assert.deepEqual(Buffer.from(new Uint8Array(api.memory.buffer, offset, 24)), expected, name + ": bytes");
-    assert.equal(api.rmwFlags.value, commits ? beforeFlags & ~0x8d5n : beforeFlags, name + ": RFLAGS");
+    if (commits) expected.writeBigUInt64LE(expected.readBigUInt64LE(8) + 1n, 8);
+    assert.deepEqual(guestBytes(api, 0x405000, marker.length), expected.subarray(0, marker.length), name + ": bytes");
+    if (!commits) assert.equal(api.rflags.value & 0x8d5n, 0x845n, name + ": RFLAGS");
   }
 });

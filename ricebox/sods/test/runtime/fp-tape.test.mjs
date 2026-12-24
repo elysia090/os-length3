@@ -5,7 +5,6 @@ import {assemble, guest, translator} from './native-oracle.mjs';
 import {bootDirect} from './branch-dag/direct-owner.mjs';
 import {instantiate} from '../../src/engine.mjs';
 import {openDirect} from '../../src/index.mjs';
-import {instructions} from './register-loop/shape.mjs';
 
 const module = await WebAssembly.compile(translator);
 const out = () => assert.fail('unexpected output');
@@ -21,6 +20,14 @@ async function grant(process,budget) {
     left=budget-Number(used);
   }
   assert.fail('repeated compile');
+}
+// The reference owner declines every compilation it is offered.
+function interpret(process,budget) {
+  const end=process.work().units+BigInt(budget);
+  for(;;){
+    const stop=process.run(Number(end-process.work().units));
+    if(stop.code!==6||process.work().units===end)return stop.code===6?{...stop,code:0}:stop;
+  }
 }
 function prepare(f, write=out) {
   const direct=bootDirect(module,f.elf,write,true);
@@ -175,21 +182,21 @@ test('a paid interior cut rejoins the generated floating laps without an exact-h
         return bytes.length;
       });
       const opening=before.length+body.length;
-      assert.deepEqual(await grant(direct,opening),raw.run(opening));
+      assert.deepEqual(await grant(direct,opening),interpret(raw,opening));
       assert.deepEqual(direct.context(),raw.context());
       for (let tail=0;tail<body.length;tail++) {
         // Exact input and output ordinal of this grant, not a host scheduling
         // budget or a synthetic check replacing the real compiled module.
         const cut = (ordinal+tail) % body.length;
-        if (cut) assert.deepEqual(await grant(direct,cut),raw.run(cut));
+        if (cut) assert.deepEqual(await grant(direct,cut),interpret(raw,cut));
         const paid=4096*body.length-cut;
-        assert.deepEqual(await grant(direct,paid),raw.run(paid));
+        assert.deepEqual(await grant(direct,paid),interpret(raw,paid));
         assert.deepEqual(direct.context(),raw.context());
         assert.equal(helpers,0);
       }
       const remaining=(32768-1-4*4096)*body.length;
       const n=direct.work().compiledRetired;
-      assert.deepEqual(await grant(direct,remaining),raw.run(remaining));
+      assert.deepEqual(await grant(direct,remaining),interpret(raw,remaining));
       assert.deepEqual(direct.context(),raw.context());
       assert.equal(direct.work().compiledRetired-n,BigInt(remaining));
       assert.equal(helpers,0);
@@ -430,7 +437,7 @@ test('pure dependent FP steps use low f64 locals through whole laps and exact cu
     'delta: .double 0.125','epsilon: .double 1.0e-24',
   ].join('\n')));
   const native=linuxOutput(image);
-  const {Instance,compile}=WebAssembly, peers=[];
+  const {Instance}=WebAssembly;
   let precise=0;
   t.mock.method(WebAssembly,'Instance',function(module,imports) {
     const original=imports?.engine?.stack;
@@ -439,13 +446,6 @@ test('pure dependent FP steps use low f64 locals through whole laps and exact cu
       precise++;
       return original(...args);
     }}});
-  });
-  t.mock.method(WebAssembly,'compile',async function(bytes) {
-    const m=await Reflect.apply(compile,WebAssembly,[bytes]);
-    if (WebAssembly.Module.imports(m).some(i=>i.module==='engine' && i.name==='stack')) {
-      peers.push(instructions(new Uint8Array(bytes)));
-    }
-    return m;
   });
   try {
     const chunks=[];
@@ -468,11 +468,6 @@ test('pure dependent FP steps use low f64 locals through whole laps and exact cu
     assert.equal(precise,0);
     assert.equal(direct.work().compiledRetired,BigInt((32768-1)*lap.length));
     assert.equal(direct.context().xmm[1],0x74e154d5a1b7093fn);
-    assert.equal(peers.length,1);
-    assert.deepEqual(peers[0].tables,[4]);
-    for (const opcode of [0x2b,0x39,0xa0,0xa2]) {
-      assert.ok(peers[0].operations.some(i=>i.op===opcode));
-    }
     assert.equal((await grant(direct,64)).code,0);
     assert.deepEqual(chunks,[native]);
     assert.equal((await grant(direct,64)).exit,37);

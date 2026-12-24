@@ -27,7 +27,7 @@ fn every_seam_preserves_bytes_and_watches_up_to_the_first_denial() {
             let after = watch(start + record.len() as u64);
             let full = available == record.len() || second.unwrap_or(0) & WRITE != 0;
             let count = if full { record.len() } else { available };
-            let result = m.write_uname(start - 0x7000, &record, &mut ix);
+            let result = m.copy_to_user(start - 0x7000, &record, &mut ix);
             if full {
                 assert_eq!(result, Ok(()));
             } else {
@@ -67,7 +67,7 @@ fn a_resident_copy_stops_before_the_linux_guard_even_if_it_has_a_mapping() {
         m.map(u64::MAX - 4095, guard, READ | WRITE, &mut ix)
             .unwrap();
         m.map(0, first, READ | WRITE, &mut ix).unwrap();
-        let actual = m.write_uname(USER_END - n as u64, &[7; 390], &mut ix);
+        let actual = m.copy_to_user(USER_END - n as u64, &[7; 390], &mut ix);
         if n == 390 {
             assert_eq!(actual, Ok(()));
         } else {
@@ -80,7 +80,7 @@ fn a_resident_copy_stops_before_the_linux_guard_even_if_it_has_a_mapping() {
                 })
             );
         }
-        assert!(m.write_uname(u64::MAX, &[3; 390], &mut ix).is_err());
+        assert!(m.copy_to_user(u64::MAX, &[3; 390], &mut ix).is_err());
         let mut expected = [0xa5; PAGE];
         expected[PAGE - n..].fill(7);
         assert_eq!(m.block::<PAGE>(0), Ok(expected));
@@ -122,6 +122,6 @@ fn an_external_owner_keeps_its_one_complete_request() {
     let calls = Rc::new(std::cell::Cell::new(0));
     let mut m = Memory::external(Box::new(Owner(calls.clone())));
     let mut ix = SpanIndex::new(1);
-    assert!(m.write_uname(4095, &[0x42; 390], &mut ix).is_err());
+    assert!(m.copy_to_user(4095, &[0x42; 390], &mut ix).is_err());
     assert_eq!(calls.get(), 1);
 }

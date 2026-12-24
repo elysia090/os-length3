@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import {spawnSync} from "node:child_process";
 import test from "node:test";
-import {assemble,compare,guest,halt,startWitness,translate} from "./native-oracle.mjs";
+import {assemble, compare, guest, halt, startWitness, translate, guestBytes} from "./native-oracle.mjs";
 import {observeGlobals} from "./observe-globals.mjs";
 
 const ok="mov $37,%edi; "+halt,base=0x61abcdef8932e75an,other=0x7a92f3312478b409n;
@@ -86,18 +86,18 @@ test("read-only word sources, CMP and TEST need no write; modifying a complete w
   assert.equal((await compare(g)).status,37);
 });
 
-test("one-byte short, read-only and undeclared-read spans never retire a narrow RMW",async()=>{
-  for(const [flags,size] of [[4,2],[6,1],[2,2]]){
+test("one-byte short and read-only spans never retire a narrow RMW",async()=>{
+  for(const [flags,size] of [[4,2],[6,1]]){
     const va=0x404000-size,data=".data\ncell: .byte 0xa5"+(size===2?",0x5a":"");
     const f=assemble(guest(`lea cell(%rip),%r9; mov $0x7fffffff,%r10d; add $1,%r10d
       subw $-1,(%r9); mov $73,%r13d; ${ok}`,data),layout(va,flags));
     const n=spawnSync(f.file,[],{timeout:1000});assert.ifError(n.error);
-    if(flags===2)assert.equal(n.status,37);else assert.equal(n.signal,"SIGSEGV");
+    assert.equal(n.signal,"SIGSEGV");
     const e=(await WebAssembly.instantiate(observeGlobals(translate(f.elf).bytes,[["flags",16],["after",13]]),
       {io:{write(){assert.fail();}}})).instance.exports;
     assert.throws(()=>startWitness(e,1,0,1),WebAssembly.RuntimeError);
     assert.equal(e.after.value,0n);assert.equal(e.flags.value&0x8d5n,0x894n);
-    assert.deepEqual([...new Uint8Array(e.memory.buffer,va-0x401000,size)],size===2?[0xa5,0x5a]:[0xa5]);
+    assert.deepEqual([...guestBytes(e,va,size)],size===2?[0xa5,0x5a]:[0xa5]);
   }
 });
 

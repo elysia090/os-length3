@@ -19,13 +19,12 @@ test("a saved memory target may resume with an unmapped RSP: no implicit push/po
   assert.ok(image.work.compiled>0);
 });
 
-test("FS plus SIB selects an entire 64-bit pointer; an ordinary static head needs no cold translation",async()=>{
+test("FS plus SIB selects an entire 64-bit pointer",async()=>{
   const f=assemble(guest(`lea word(%rip),%rsi; mov $0x1002,%edi; mov $158,%eax; syscall; test %rax,%rax; jne bad
     lea target(%rip),%rbx; mov %rsp,%r14; movabs $0x123456789abcdef,%r15
     cmp %r14,%r14; jne target; mov $9,%r9d; mov $2,%r10d; jmp *%fs:-17(%r9,%r10,4); ud2
     target: jne bad; cmp %r14,%rsp; jne bad; movabs $0x123456789abcdef,%rax; cmp %r15,%rax; jne bad; ${good}; ${bad}`,".data\nword:.quad target"));
-  await pipes(f);const image=translate(f.elf);assert.equal(await run(image,()=>assert.fail()),37);
-  assert.equal(image.work.requests,0);
+  await pipes(f);assert.equal(await run(translate(f.elf),()=>assert.fail()),37);
 });
 
 test("a dynamic target is loaded anew on every step, but each new executable PC is translated once",async()=>{
@@ -52,9 +51,8 @@ test("unreadable pointer, noncanonical, NX and unmapped targets trap without mod
     const e=new WebAssembly.Instance(m,{io:{write:()=>assert.fail()}}).exports;
     assert.throws(()=>rawStart(e),WebAssembly.RuntimeError);
     assert.equal(e.g4.value,e.g15.value);assert.equal(e.g8.value,91n);assert.equal(e.g10.value,0n);
-    assert.equal(e.g16.value&0xc5n,0x44n);const at=e.address(e.g4.value-8n,8n,4);
+    assert.equal(e.rflags.value&0xc5n,0x44n);const at=e.address(e.g4.value-8n,8n,4);
     assert.equal(new DataView(e.memory.buffer).getBigUint64(at,true),0x5148n);
-    assert.equal(image.work.requests,0);
   }
 });
 
@@ -62,10 +60,7 @@ test("the complete 64-bit target survives a root jump and a second, cold-origin 
   const f=assemble(guest(`mov $2,%r13d; jmp *ptr(%rip)
     late: dec %r13d; je done; jmp *ptr(%rip); done: ${good}`,'.data\nptr:.quad late'),
     'PHDRS { c PT_LOAD FLAGS(5); d PT_LOAD FLAGS(6); } SECTIONS { . = 0x100401000; .text : { *(.text) } :c . = 0x100410000; .data : { *(.data) } :d }');
-  await pipes(f);const image=translate(f.elf);
-  const raw=new WebAssembly.Instance(await image.module(),{io:{write:()=>assert.fail()}}).exports;
-  assert.equal(rawStart(raw),-2);assert.ok(BigInt.asUintN(64,raw.requestedPC.value)>0xffffffffn);
-  assert.equal(await run(image,()=>assert.fail()),37);assert.ok(image.work.units>0);
+  await pipes(f);assert.equal(await run(translate(f.elf),()=>assert.fail()),37);
 });
 
 test("a real high target in the first seven bytes does not excuse an unreadable eighth byte",async()=>{

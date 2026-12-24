@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import test from "node:test";
 import { runInNewContext } from "node:vm";
-import { startWitness, assemble, compare, guest, halt, translate } from "./native-oracle.mjs";
+import {startWitness, assemble, compare, guest, halt, translate, agrees, guestBytes} from "./native-oracle.mjs";
 import { observeGlobals } from "./observe-globals.mjs";
 
 const widthSuffix = ["b","w","l","q"];
@@ -88,7 +88,7 @@ async function observe({backward=false, rep=true, count=4n, start, regions, nati
       const at = Number(start)+k*(backward?-8:8)-va;
       if (at>=0 && at+8<=size) expected.writeBigUInt64LE(pattern,at);
     }
-    const actual = Buffer.from(e.memory.buffer, va-0x401000, size);
+    const actual = guestBytes(e,va,size);
     assert.deepEqual(actual,expected);
   }
   if (fault && rep) assert.ok(unsigned(e.rcx.value) > 0n);
@@ -126,19 +126,9 @@ test("REP joins writable spans, checks only PF_W, and stops precisely at a read-
   await observe({backward:true,start:0x404008n,regions:[[0x403ff0,16,4],[0x404000,16,6]],
     nativeFault:true,completed:2,fault:true});
 });
-test("32-bit address-size STOS is not treated as a 64-bit-address store", async () => {
+test("32-bit address-size REP STOS uses ECX and EDI", async () => {
   const {script,data} = mapping([[0x403000,8,6]]);
-  const f = assemble(guest(`movabs $0x100403000,%rdi; movabs $0x100000001,%rcx
+  assert.equal(await agrees(assemble(guest(`movabs $0x100403000,%rdi; movabs $0x100000001,%rcx
     mov $37,%eax; addr32 rep stosq
-    mov 0x403000,%edi; ${halt}`,data),script);
-  const native = spawnSync(f.file,[],{timeout:1000});
-  assert.ifError(native.error);
-  assert.equal(native.status,37);
-  const visible = observeGlobals(translate(f.elf).bytes,[["count",1],["index",7]]);
-  const {instance:{exports:e}} = await WebAssembly.instantiate(visible,
-    {io:{write(){assert.fail("no guest output");}}});
-  assert.throws(()=>startWitness(e, 1,0,1), WebAssembly.RuntimeError);
-  assert.equal(e.index.value,0x100403000n);
-  assert.equal(e.count.value,0x100000001n);
-  assert.deepEqual(Buffer.from(e.memory.buffer,0x2000,8),Buffer.alloc(8,0x6f));
+    mov 0x403000,%edi; ${halt}`,data),script)),37);
 });

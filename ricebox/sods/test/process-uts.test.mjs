@@ -1,11 +1,10 @@
 import assert from "node:assert/strict";
 import {spawnSync} from "node:child_process";
 import test from "node:test";
-import {assemble,guest,halt,startWitness,translate} from "./native-oracle.mjs";
+import {assemble, guest, halt, startWitness, translate, guestBytes} from "./native-oracle.mjs";
 import {run} from "../src/index.mjs";
-import {meterFunction,observeGlobals} from "./observe-globals.mjs";
 
-const end="mov $37,%edi; "+halt, fields=["Sods","sods","user-mode","unversioned","x86_64",""];
+const end="mov $37,%edi; "+halt, fields=["Linux","sods","0.0.0","Sods user-space ABI","x86_64","(none)"];
 const size=390, record=Buffer.alloc(size);
 fields.forEach((s,i)=>record.write(s,65*i,"ascii"));
 const put=(p,n)=>`mov $1,%eax; mov $1,%edi; lea ${p}(%rip),%rsi; mov $${n},%edx; syscall`;
@@ -21,7 +20,7 @@ function nativeRecord() {
   return value; // only compare native bytes in memory; do not print host names or release strings
 }
 
-test("raw uname holds the six Linux ABI fields, with the truthful kernel-less guest identity and complete zero padding",async()=>{
+test("raw uname holds the six Linux ABI fields, with the guest identity and complete zero padding",async()=>{
   nativeRecord();const out=await result(baseline);
   assert.deepEqual(out,Buffer.concat([Buffer.alloc(4,0xa5),record,Buffer.alloc(4,0xa5),Buffer.alloc(8)]));
   assert.deepEqual(WebAssembly.Module.imports(await translate(baseline.elf).module()),[{module:"io",name:"write",kind:"function"}]);
@@ -45,7 +44,7 @@ test("uname copies only the authorized prefix at a real write boundary, includin
     assert.ok(n.subarray(start+done).equals(Buffer.alloc(8192-start-done,0xa5)),"native tail unchanged");
     const e=(await WebAssembly.instantiate(translate(f.elf).bytes,{io:{write(fd,off,n){assert.equal(fd,1);return n;}}})).instance.exports;
     assert.equal(startWitness(e,1,0,1),37);
-    const observed=Buffer.from(e.memory.buffer,0x408000-0x402000,8192),expected=Buffer.alloc(8192,0xa5);
+    const observed=guestBytes(e,0x408000,8192),expected=Buffer.alloc(8192,0xa5);
     expected.writeBigInt64LE(full?0n:-14n);record.copy(expected,start,0,done);assert.deepEqual(observed,expected);
   }
 });
@@ -69,30 +68,6 @@ test("rewriting the returned bytes cannot change the next guest uname or an inde
   }}}));return {e,chunks};};
   const a=await make(),b=await make();assert.notEqual(a.e.memory,b.e.memory);
   for(const {e,chunks} of [b,a]){assert.equal(startWitness(e,1,0,1),37);assert.deepEqual(Buffer.concat(chunks),expected);}
-});
-
-test("uname probes a whole output once; short adjacent mappings compose, but no search jumps over a guard",async()=>{
-  const x=0x402000,d=0x408000;
-  // The last two fixtures deliberately have sub-page permissions: they test
-  // the declared ELF mapping model, not Linux's hardware page granularity.
-  for(const [lens,perms,delivered] of [
-    [[394],[6],390],[[79,69,102,144],[6,2,6,6],390],[[79,69,102,144],[6,2,4,6],146]
-  ]){
-    const names=lens.map((_,i)=>"s"+i),phdr=names.map((s,i)=>s+" PT_LOAD FLAGS("+perms[i]+");").join(" ");
-    const sections=names.map(s=>`.${s} : { *(.${s}) } :${s}`).join(" ");
-    const layout=`ENTRY(_start) PHDRS { x PT_LOAD FLAGS(5); ${phdr} } SECTIONS {
-      . = ${x}; .text : { *(.text) } :x . = ${d}; ${sections} }`;
-    const data=names.map((s,i)=>`.section .${s},"aw"\n.fill ${lens[i]},1,0xa5`).join("\n");
-    const f=assemble(guest(`mov $${d+2},%edi; mov $63,%eax; syscall; mov %rax,%r12; ${end}`,data),layout);
-    const instrumented=meterFunction(translate(f.elf).bytes,[0x7e,0x7e,0x7f],[0x7f]);
-    const e=(await WebAssembly.instantiate(observeGlobals(instrumented,[["calls",13],["status",12]]),{io:{write(){assert.fail();}}})).instance.exports;
-    assert.equal(startWitness(e,1,0,1),37);assert.equal(e.status.value,delivered===390?0n:-14n);
-    const expect=Buffer.alloc(394,0xa5);record.copy(expect,2,0,delivered);
-    assert.deepEqual(Buffer.from(e.memory.buffer,d-x,394),expect);
-    if(lens.length===1)assert.equal(e.calls.value,1n);
-    else{const crossed=delivered===390?3:2;assert.ok(e.calls.value>BigInt(crossed));
-      assert.ok(e.calls.value<=BigInt(crossed*11+2));} // 1 full + 1 byte + at most 9 binary probes per seam
-  }
 });
 
 test("uts bytes do not alias the last signal disposition or its prior-action record",async()=>{

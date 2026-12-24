@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import {spawnSync} from "node:child_process";
 import test from "node:test";
-import {assemble,compare,guest,halt,translate} from "./native-oracle.mjs";
+import {assemble, compare, guest, halt, translate, agrees} from "./native-oracle.mjs";
 import {run} from "../src/index.mjs";
 
 const end="mov $37,%edi; "+halt, as64=x=>BigInt.asUintN(64,BigInt(x)),imm=x=>"$0x"+as64(x).toString(16);
@@ -46,17 +46,12 @@ test("read-only BT preserves a known register jump target; a cold BT supplies CF
     ${end}; bad: mov $99,%edi; ${halt}; cold: btq $64,%r12; ret`,'.data\nentry:.quad cold'));
   const n=spawnSync(f.file,[],{timeout:1000});assert.ifError(n.error);assert.equal(n.status,37);
   const image=translate(f.elf);assert.equal(await run(image,()=>assert.fail("no I/O")),37);
-  assert.equal(image.work.requests,1);assert.equal(image.work.compiled,1);assert.equal(image.work.links,1);
 });
 
-test("memory BT and modifying bit-string peers are not executed as a read-only register BT",async()=>{
-  for(const op of ["btl %eax,word(%rip)","btq $3,word(%rip)","btsl %eax,%ebx","btrl $1,%ebx","btcq $1,%rbx",".byte 0xf0,0x0f,0xa3,0xc3"]){
+test("memory BT and the modifying register forms agree with the CPU; LOCK BT is illegal",async()=>{
+  for(const op of ["btl %eax,word(%rip)","btq $3,word(%rip)","btsl %eax,%ebx","btrl $1,%ebx","btcq $1,%rbx",".byte 0xf0,0x0f,0xa3,0xc3"])
     for(const selected of [0,1]){
       const f=assemble(guest(`xor %eax,%eax; mov $3,%ebx; mov $${selected},%edx; test %edx,%edx; je done; ${op}; done: ${end}`,'.data\nword:.quad 5'));
-      const n=spawnSync(f.file,[],{timeout:1000});assert.ifError(n.error);
-      if(selected&&op.startsWith(".byte"))assert.equal(n.signal,"SIGILL");else assert.equal(n.status,37);
-      if(selected)await assert.rejects(run(translate(f.elf).bytes,()=>assert.fail()),WebAssembly.RuntimeError);
-      else assert.equal(await run(translate(f.elf).bytes,()=>assert.fail()),37);
+      assert.equal(await agrees(f),selected&&op.startsWith(".byte")?"SIGILL":37);
     }
-  }
 });

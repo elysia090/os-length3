@@ -55,12 +55,10 @@ test('adjacent PT_LOADs with equal permissions remain distinct full-word lookup 
   }
 });
 
-test('address-size override is rejected only when a memory-stack instruction is reached',async()=>{
+test('an address-size override on a memory stack operation agrees with the CPU',async()=>{
   for(const opcode of ['0x67,0xff,0x36','0x67,0x8f,0x06'])for(const skip of [false,true]){
     const f=assemble(guest(`lea data(%rip),%rsi; ${skip?'jmp after;':''} .byte ${opcode}; after:mov $37,%edi; ${halt}`,'.data\ndata:.quad 0'));
-    native(f);const image=translate(f.elf);
-    if(skip)assert.equal(await run(image,()=>assert.fail()),37);
-    else await assert.rejects(run(image,()=>assert.fail()),WebAssembly.RuntimeError);
+    native(f);assert.equal(await run(translate(f.elf),()=>assert.fail()),37);
   }
 });
 

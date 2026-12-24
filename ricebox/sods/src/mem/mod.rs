@@ -61,6 +61,11 @@ fn store_word(dst: &mut [u8], value: u64) {
 
 pub const READ: u8 = 1;
 pub const WRITE: u8 = 2;
+/// An x86 page table has no write-only or execute-only entry: a page that
+/// grants either can also be read.
+pub(crate) fn page_rights(asked: u8) -> u8 {
+    if asked & !READ == 0 { asked } else { asked | READ }
+}
 /// A watch mark only: the walk translated an upper-half address.
 pub(crate) const UPPER: u8 = 8;
 /// A watch mark only: the entry was read from a top-level table.

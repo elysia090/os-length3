@@ -70,12 +70,7 @@ test("an unrelated destination preserves a fixed indirect edge; a runtime-select
   for(const target of ["%r10","%r12"]) {
     const f=assemble(guest(`lea first(%rip),%r10; lea second(%rip),%r11; cmp %eax,%eax
       cmove %r11,${target}; jmp *%r10; first: ${exit37}; ud2; second: mov $73,%edi; ${halt}`));
-    if(target==="%r12") assert.equal((await compare(f)).status,37);
-    else {
-      const n=spawnSync(f.file,[],{timeout:1000});assert.ifError(n.error);assert.equal(n.status,73);
-      const {instance:{exports:e}}=await WebAssembly.instantiate(translate(f.elf).bytes,{io:{write(){assert.fail("unexpected I/O");}}});
-      assert.throws(()=>startWitness(e,1,0,1),WebAssembly.RuntimeError);
-    }
+    assert.equal((await compare(f)).status,target==="%r12"?37:73);
   }
 });
 
