@@ -2,6 +2,7 @@ import {memoryBridge,bindingNames,memoryBindings,type MemoryObserver} from './ma
 import type {EngineExports, StopCode} from './abi.ts';
 import type {Bytes, OutputSink, ProcessInput} from './contracts.ts';
 import {localModules,type PreparationCache} from './learning.ts';
+import {linkedBody,readLinked,rememberLinked,packLinked,type LinkedBody} from './linked.ts';
 import type {WorkSnapshot} from './work.ts';
 import type {MappedContext, MappedSpace} from '../mapped.d.mts';
 import type {UserMemory} from '../../userspace.d.mts';
@@ -135,6 +136,11 @@ const nativeClock=(() => {
   }
 })();
 
+// Packing costs one validation of all live bodies and restarts the host's
+// tiering, so it waits for this many regions and for this many guest
+// instructions without a new one.
+const PACK_MINIMUM = 32, PACK_LIMIT = 16_000, PACK_SETTLED = 1n << 22n;
+
 export function instantiate(module: WebAssembly.Module, write: OutputSink, { realtimeMilliseconds = Date.now }: EngineOptions = {}, learning?: PreparationCache, onCompiled?: () => void, boot?: (owner: EngineExports) => void, observeFirst=false) {
   const e = residentExports(module, write);
   boot?.(e);
@@ -181,9 +187,15 @@ export function attach(e: EngineExports, {realtimeMilliseconds = Date.now, priva
   e.sods_clock(clockSlot);
   const ownedSlots = new Set<number>(), freeSlots: number[] = [];
   let compilations = 0;
+  // Live linked regions by table slot: those in the shared module, and
+  // those still in a module of their own.
+  const packed = new Map<number, LinkedBody>(), loose = new Map<number, LinkedBody>();
+  let boundAt = 0n;
   function release(slot: number) {
     e.__indirect_function_table.set(slot, null);
     ownedSlots.delete(slot);
+    packed.delete(slot);
+    loose.delete(slot);
     freeSlots.push(slot);
   }
   function drainReleased() {
@@ -253,7 +265,9 @@ export function attach(e: EngineExports, {realtimeMilliseconds = Date.now, priva
     // Keep a promise boundary before callbacks and binding in either case.
     const privateRegion = !learning && bytes.length <= 64 * 1024;
     const produce = async (source: Bytes) => {
+      const body = readLinked(source);
       const module = await (privateRegion ? new WebAssembly.Module(source) : WebAssembly.compile(source));
+      if (body) rememberLinked(module, body);
       compilations++;
       onCompiled?.();
       return module;
@@ -298,7 +312,11 @@ export function attach(e: EngineExports, {realtimeMilliseconds = Date.now, priva
           // An older artifact or owner starts at the normal entry cursor.
           const bind=e.sods_bind_cursor && region.exports.resume===region.exports.run?e.sods_bind_cursor:e.sods_bind;
           // A throwing bind retains the slot until engine retirement.
-          if(bind(request,slot)===1){drainReleased();return true;}
+          if(bind(request,slot)===1){
+            const body=linkedBody(compiled);
+            if(body){loose.set(slot,body);boundAt=e.sods_work(10);}
+            drainReleased();return true;
+          }
           release(slot);
           return false;
         },
@@ -313,6 +331,23 @@ export function attach(e: EngineExports, {realtimeMilliseconds = Date.now, priva
     // completion owns only the compiled result, never a borrowed Wasm view.
     const receipt=learning?exported(1):undefined;
     return submitPendingModule(receipt).then(ready);
+  }
+  // An engine places every module's code apart from the others, so a guest
+  // path across hundreds of regions spends its time on instruction fetch.
+  // Once the set of regions has settled, put all bodies in one module.
+  // A slot keeps its meaning: the same body runs behind the same index.
+  function pack() {
+    if (loose.size < PACK_MINIMUM || packed.size >= PACK_LIMIT) return;
+    const settled = BigInt.asUintN(64, e.sods_work(10) - boundAt) >= PACK_SETTLED;
+    if (loose.size < (settled ? packed.size / 8 : Math.max(256, packed.size))) return;
+    const all = [...packed, ...loose].slice(0, PACK_LIMIT);
+    const functions = packLinked(all.map(([, body]) => body), {memory, table: e.__indirect_function_table,
+      target: e.sods_region_target!, read: e.sods_region_read, stack: e.sods_region_stack, effect: e.sods_region_effect!});
+    all.forEach(([slot, body], i) => {
+      e.__indirect_function_table.set(slot, functions[i]!);
+      loose.delete(slot);
+      packed.set(slot, body);
+    });
   }
   const advance = copiedRun ? (fuel: number) => copiedRun(fuel, 0, snapshotSlot) : e.sods_run;
   const cooperate = copiedRun ? (fuel: number) => copiedRun(fuel, 1, snapshotSlot) : e.sods_run_cooperative;
@@ -351,6 +386,7 @@ export function attach(e: EngineExports, {realtimeMilliseconds = Date.now, priva
     }
     collect();
     drainReleased();
+    pack();
     // runProcess consumes only the stop reason on normal grants. Keep
     // full diagnostics for traps and the public engine.run interface.
     if (unitsAtEntry !== undefined) {

@@ -214,9 +214,6 @@ pub(super) fn repeat(
     b.op(0x0b);
 }
 
-/// Only a real edge with budget left reaches a successor. An immutable
-/// owner ticket covers publication and both executable epochs. On a hit
-/// there is no callback, search, permission walk or native stack growth.
 // A transfer has one of three effects. Positive tags 1..3 suspend
 // a caller, negative tags try to return, and TAIL replaces the frame.
 pub(super) const TAIL: i32 = 4;
@@ -254,11 +251,16 @@ impl Bytes {
         use crate::arch::x86::decode::{Instruction::*, System as S};
         let Some((flag, _)) = self.1.tail else { return };
         let tag = if let Some(site) = call {
-            self.1.calls = true;
+            // The link function keeps these while the callee runs.
+            use frame_offset::CALLER;
+            self.local(FRAME);
             self.location(site.pc, base);
-            self.set(super::A);
+            self.memarg(0x37, 3, CALLER);
+            store(self, FRAME, CALLER + 8, super::START);
+            self.local(FRAME);
             self.i64(site.selector);
-            self.set(super::B);
+            self.memarg(0x37, 3, CALLER + 16);
+            store(self, FRAME, CALLER + 24, super::CARRY);
             site.kind
         } else {
             match ins {
@@ -268,53 +270,87 @@ impl Bytes {
                 _ => TAIL,
             }
         };
-        self.1.returns |= tag < 0;
         self.i32(tag);
         self.set(flag);
     }
 }
 
+/// Hand a real edge to the shared link function; other exits fall through.
 fn transfer(b: &mut Bytes, flag: u32, resolve: u64) {
-    use super::{INDEX, LOADED};
+    b.local(flag);
+    b.likely(true);
+    b.0.extend([0x04, 0x40]);
+    for local in [FRAME, LEFT, GRANT, flag, PC] { b.local(local); }
+    b.op(0x12); // return_call
+    b.u(resolve + LINK);
+    b.op(0x0b);
+}
+
+/// The link function stands two after the target import, behind the region.
+pub(super) const LINK: u64 = 2;
+
+/// Only a real edge with budget left reaches a successor. An immutable
+/// owner ticket covers publication and both executable epochs. On a hit
+/// there is no callback, search, permission walk or native stack growth.
+/// Every region of a module ends in this one function, so its code stays
+/// in the instruction cache while the regions come and go.
+/// (frame, left, grant, flag, pc) -> units paid by the last binding
+pub(super) fn link(resolve: u64) -> Bytes {
     use crate::exec::blocks::{Resolution as R, SLOT_MASK, frame_offset as f};
+    const FLAG: u32 = 3;
+    const PC: u32 = 4;
+    const LEFT: u32 = 1;
+    const GRANT: u32 = 2;
+    const TICKET: u32 = 5;
+    const EXPECTED: u32 = 6;
+    const VERSION: u32 = 7;
+    const CALLER: u32 = 8; // its context, start, selector and first ticket
+    const INDEX: u32 = 12;
+    const TOKEN: u32 = 13;
+    const FUNCTION: u32 = 14;
+    let mut out = Bytes::default();
+    let b = &mut out;
+    b.0.extend([2, 7, 0x7e, 3, 0x7f]);
     let load = |b: &mut Bytes, base, field, wide| {
         b.local(base);
         b.memarg(if wide { 0x29 } else { 0x28 }, if wide { 3 } else { 2 }, field as u32);
     };
+    let paid = |b: &mut Bytes| {
+        b.local(GRANT);
+        b.local(LEFT);
+        b.op(0x6b);
+    };
     b.0.extend([0x02, 0x40]);
-    b.local(flag);
-    b.op(0x45);
-    b.reject();
     b.local(LEFT);
     b.op(0x45);
+    b.likely(false);
     b.reject();
     load(b, FRAME, f::TICKET as usize, true);
     b.op(0x22);
-    b.u(LOADED.into());
+    b.u(TICKET.into());
     b.op(0x50); // i64.eqz
+    b.likely(false);
     b.reject();
 
-    if b.1.returns {
-        // Only unwind a matching class of return. An unpaired RET in
-        // a kernel, for example, still uses normal tail resolution.
-        b.local(FRAME);
-        b.memarg(0x2f, 1, f::CONTINUATION);
-        b.i32(3);
-        b.op(0x71);
-        b.local(flag);
-        b.0.extend([0x6a, 0x45]);
-        b.local(FRAME);
-        b.memarg(0x29, 3, f::EXPECTED_PC);
-        b.local(PC);
-        b.0.extend([0x51, 0x71, 0x04, 0x40]);
-        b.local(FRAME);
-        b.i32(RETURNED);
-        b.memarg(0x3b, 1, f::CONTINUATION);
-        b.local(FRAME);
-        b.local(LEFT);
-        b.memarg(0x36, 2, f::DST);
-        b.0.extend([0x0c, 1, 0x0b]); // return this binding's charge
-    }
+    // Only unwind a matching class of return. An unpaired RET in
+    // a kernel, for example, still uses normal tail resolution.
+    b.local(FRAME);
+    b.memarg(0x2f, 1, f::CONTINUATION);
+    b.i32(3);
+    b.op(0x71);
+    b.local(FLAG);
+    b.0.extend([0x6a, 0x45]);
+    load(b, FRAME, f::EXPECTED_PC as usize, true);
+    b.local(PC);
+    b.0.extend([0x51, 0x71, 0x04, 0x40]);
+    b.local(FRAME);
+    b.i32(RETURNED);
+    b.memarg(0x3b, 1, f::CONTINUATION);
+    b.local(FRAME);
+    b.local(LEFT);
+    b.memarg(0x36, 2, f::DST);
+    b.0.extend([0x0c, 1, 0x0b]); // return this binding's charge
+
     // One generated dispatcher. A positive link leaves the loop. On a
     // negative link a prepared prefix can advance PC within this grant.
     b.0.extend([0x02, 0x40, 0x03, 0x40, 0x02, 0x40]); // ready, retry, missing
@@ -330,7 +366,7 @@ fn transfer(b: &mut Bytes, flag: u32, resolve: u64) {
     b.i32(SLOT_MASK as i32);
     b.op(0x71);
     b.op(0x22);
-    b.u(SCRATCH.into());
+    b.u(TOKEN.into());
     b.i32(size_of::<R>() as i32);
     b.op(0x6c);
     b.op(0x6a);
@@ -339,12 +375,13 @@ fn transfer(b: &mut Bytes, flag: u32, resolve: u64) {
     b.local(PC);
     b.op(0x52);
     load(b, INDEX, offset_of!(R, ticket), true);
-    b.local(LOADED);
+    b.local(TICKET);
     b.op(0x52);
     b.op(0x72);
+    b.likely(false);
     b.0.extend([0x04, 0x40]);
     b.local(FRAME);
-    b.local(SCRATCH);
+    b.local(TOKEN);
     b.op(0x10);
     b.u(resolve);
     b.op(0x45);
@@ -353,6 +390,7 @@ fn transfer(b: &mut Bytes, flag: u32, resolve: u64) {
     // enter the precise instruction without a second binding search.
     load(b, INDEX, offset_of!(R, version), false);
     b.op(0x45);
+    b.likely(false);
     b.0.extend([0x04, 0x40]);
     b.local(FRAME);
     b.i32(1);
@@ -369,39 +407,46 @@ fn transfer(b: &mut Bytes, flag: u32, resolve: u64) {
     b.0.extend([0x45, 0x0d, 2]); // no checked step: exit grant
     load(b, FRAME, f::DST as usize, false);
     b.set(LEFT);
-    b.load(PC_OFFSET);
+    load(b, FRAME, f::CPU as usize, false);
+    b.memarg(0x29, 3, PC_OFFSET);
     b.set(PC);
-    load(b, FRAME, f::LAST_PC as usize, true);
-    b.set(LAST);
     b.i32(TAIL);
-    b.set(flag);
+    b.set(FLAG);
     b.local(LEFT);
     b.op(0x45);
     load(b, FRAME, f::TICKET as usize, true);
     b.0.extend([0x50, 0x72, 0x0d, 2, 0x0c, 0, 0x0b, 0x0b]);
 
-    if b.1.calls {
-        // Keep the immutable binding and the parent token in Wasm locals.
-        b.local(FRAME);
-        b.memarg(0x2f, 1, f::CONTINUATION);
-        b.set(SCRATCH);
-        b.local(SCRATCH);
-        b.i32(MAX_DEPTH * 4);
-        b.op(0x4f);
-        b.reject();
-        b.local(FRAME);
-        b.memarg(0x29, 2, f::VERSION); // adjacent version pointer and entry ID
-        b.set(super::RESULT);
-    }
-    store(b, FRAME, f::PRIOR, LAST);
+    // A call suspends its caller here, unless too many already wait.
+    b.local(FRAME);
+    b.memarg(0x2f, 1, f::CONTINUATION);
+    b.op(0x22);
+    b.u(TOKEN.into());
+    b.i32(MAX_DEPTH * 4);
+    b.op(0x4f);
+    b.local(FLAG);
+    b.i32(TAIL);
+    b.0.extend([0x49, 0x71]); // positive tags below TAIL
+    b.likely(false);
+    b.reject();
+    b.local(FLAG);
+    b.i32(TAIL);
+    b.0.extend([0x49, 0x04, 0x40]);
+    load(b, FRAME, f::VERSION as usize, true); // adjacent version pointer and entry ID
+    b.set(VERSION);
+    load(b, FRAME, f::FUNCTION as usize, false);
+    b.set(FUNCTION);
+    b.op(0x0b);
+    b.local(FRAME);
+    load(b, FRAME, f::LAST_PC as usize, true);
+    b.memarg(0x37, 3, f::PRIOR);
     b.local(FRAME);
     load(b, FRAME, f::PAID as usize, false);
-    b.local(GRANT);
-    b.local(LEFT);
-    b.op(0x6b);
+    paid(b);
     b.op(0x6a);
     b.memarg(0x36, 2, f::PAID);
-    for (to, from) in [(f::ENTRY, offset_of!(R, id)), (f::VERSION, offset_of!(R, version))] {
+    for (to, from) in [(f::ENTRY, offset_of!(R, id)), (f::VERSION, offset_of!(R, version)),
+        (f::FUNCTION, offset_of!(R, function))] {
         b.local(FRAME);
         load(b, INDEX, from, false);
         b.memarg(0x36, 2, to);
@@ -423,71 +468,87 @@ fn transfer(b: &mut Bytes, flag: u32, resolve: u64) {
     load(b, INDEX, offset_of!(R, next_ticket), true);
     b.memarg(0x37, 3, f::TICKET);
     b.op(0x0b);
-    if b.1.calls {
-        b.local(flag);
-        b.i32(TAIL);
-        b.0.extend([0x49, 0x04, 0x40]);
-        b.local(FRAME);
-        b.local(SCRATCH);
-        b.i32(!3);
-        b.op(0x71);
-        b.i32(4);
-        b.op(0x6a);
-        b.local(flag);
-        b.op(0x72);
-        b.memarg(0x3b, 1, f::CONTINUATION);
-        b.local(FRAME);
-        b.memarg(0x29, 3, f::EXPECTED_PC);
-        b.set(LOADED);
-        store(b, FRAME, f::EXPECTED_PC, super::A);
-        b.local(FRAME);
-        b.local(LEFT);
-        load(b, INDEX, offset_of!(R, function), false);
-        b.0.extend([0x11, 0, 0]); // call_indirect
-        b.set(INDEX);
-        // A cut, a changed destination or a different execution identity
-        // unwinds all predictions. The guest state is already precise.
-        b.local(FRAME);
-        b.memarg(0x2f, 1, f::CONTINUATION);
-        b.i32(RETURNED);
-        b.op(0x47);
-        store(b, FRAME, f::EXPECTED_PC, LOADED);
-        b.local(FRAME);
-        b.memarg(0x29, 3, f::TICKET);
-        b.local(super::CARRY);
-        b.0.extend([0x52, 0x72, 0x04, 0x40]);
-        b.local(FRAME);
-        b.i32(0);
-        b.memarg(0x3b, 1, f::CONTINUATION);
-        b.local(INDEX);
-        b.0.extend([0x0f, 0x0b]);
-        b.local(FRAME);
-        b.local(SCRATCH);
-        b.memarg(0x3b, 1, f::CONTINUATION);
-        // Charge the last binding exactly once and re-enter at the
-        // known selector with the actual, possibly modified registers.
-        b.local(FRAME);
-        load(b, FRAME, f::PAID as usize, false);
-        b.local(INDEX);
-        b.op(0x6a);
-        b.memarg(0x36, 2, f::PAID);
-        b.local(FRAME);
-        b.local(FRAME);
-        b.memarg(0x29, 3, f::LAST_PC);
-        b.memarg(0x37, 3, f::PRIOR);
-        b.local(FRAME);
-        b.local(super::RESULT);
-        b.memarg(0x37, 2, f::VERSION);
-        store(b, FRAME, f::SCRATCH, super::B);
-        store(b, FRAME, f::LAST_PC, START);
-        b.local(FRAME);
-        load(b, FRAME, f::DST as usize, false);
-        b.op(0x12); // return_call self
-        b.u(resolve + 1);
-        b.op(0x0b);
+
+    b.local(FLAG);
+    b.i32(TAIL);
+    b.0.extend([0x49, 0x04, 0x40]);
+    // Keep the immutable binding and the parent token in Wasm locals.
+    for i in 0..4 {
+        load(b, FRAME, (f::CALLER + 8 * i) as usize, true);
+        b.set(CALLER + i);
     }
+    b.local(FRAME);
+    b.local(TOKEN);
+    b.i32(!3);
+    b.op(0x71);
+    b.i32(4);
+    b.op(0x6a);
+    b.local(FLAG);
+    b.op(0x72);
+    b.memarg(0x3b, 1, f::CONTINUATION);
+    load(b, FRAME, f::EXPECTED_PC as usize, true);
+    b.set(EXPECTED);
+    b.local(FRAME);
+    b.local(CALLER);
+    b.memarg(0x37, 3, f::EXPECTED_PC);
+    b.local(FRAME);
+    b.local(LEFT);
+    load(b, INDEX, offset_of!(R, function), false);
+    b.0.extend([0x11, 0, 0]); // call_indirect
+    b.set(INDEX);
+    // A cut, a changed destination or a different execution identity
+    // unwinds all predictions. The guest state is already precise.
+    b.local(FRAME);
+    b.memarg(0x2f, 1, f::CONTINUATION);
+    b.i32(RETURNED);
+    b.op(0x47);
+    b.local(FRAME);
+    b.local(EXPECTED);
+    b.memarg(0x37, 3, f::EXPECTED_PC);
+    load(b, FRAME, f::TICKET as usize, true);
+    b.local(CALLER + 3);
+    b.0.extend([0x52, 0x72]);
+    b.likely(false);
+    b.0.extend([0x04, 0x40]);
+    b.local(FRAME);
+    b.i32(0);
+    b.memarg(0x3b, 1, f::CONTINUATION);
+    b.local(INDEX);
+    b.0.extend([0x0f, 0x0b]);
+    b.local(FRAME);
+    b.local(TOKEN);
+    b.memarg(0x3b, 1, f::CONTINUATION);
+    // Charge the last binding exactly once and re-enter at the
+    // known selector with the actual, possibly modified registers.
+    b.local(FRAME);
+    load(b, FRAME, f::PAID as usize, false);
+    b.local(INDEX);
+    b.op(0x6a);
+    b.memarg(0x36, 2, f::PAID);
+    b.local(FRAME);
+    load(b, FRAME, f::LAST_PC as usize, true);
+    b.memarg(0x37, 3, f::PRIOR);
+    b.local(FRAME);
+    b.local(VERSION);
+    b.memarg(0x37, 2, f::VERSION);
+    b.local(FRAME);
+    b.local(FUNCTION);
+    b.memarg(0x36, 2, f::FUNCTION);
+    b.local(FRAME);
+    b.local(CALLER + 2);
+    b.memarg(0x37, 3, f::SCRATCH);
+    b.local(FRAME);
+    b.local(CALLER + 1);
+    b.memarg(0x37, 3, f::LAST_PC);
+    b.local(FRAME);
+    load(b, FRAME, f::DST as usize, false);
+    b.local(FUNCTION);
+    b.0.extend([0x13, 0, 0, 0x0b]); // return_call_indirect: the caller again
     b.local(FRAME);
     b.local(LEFT);
     load(b, INDEX, offset_of!(R, function), false);
     b.0.extend([0x13, 0, 0, 0x0b]); // return_call_indirect (frame, left) -> i32
+    paid(b);
+    b.op(0x0b);
+    out
 }

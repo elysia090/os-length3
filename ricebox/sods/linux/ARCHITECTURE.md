@@ -190,29 +190,33 @@ fastest run in parentheses:
 
 | Operation | Instructions | Before | After |
 |---|---:|---:|---:|
-| getppid | 201 | 0.95 (0.82) | 0.63 (0.47) |
-| 64-byte read | 375 | 2.34 (2.17) | 1.85 (1.68) |
-| 64-byte write | 332 | 1.88 (1.75) | 1.42 (1.31) |
-| pipe write and read | 1,689 | 15.6 (12.9) | 14.7 (11.2) |
-| pipe round trip | 6,163 | 177 (61) | 68 (42) |
-| fork, exit, wait | 137,851 | 2,835 (2,020) | 2,221 (1,636) |
-| fork, exec, wait | 611,618 | 16,660 (15,119) | 12,116 (10,812) |
-| open and close | 5,370 | 31.6 (29.6) | 29.8 (27.3) |
-| stat | 2,474 | 14.7 (12.5) | 12.6 (10.8) |
-| first touch | 2,906 | 16.7 (12.6) | 13.9 (9.2) |
-| mmap and munmap | 8,021 | 92 (70) | 83 (68) |
-| mix | 16 | 0.008 | 0.008 |
-| calls | 19 | 0.020 | 0.021 |
+| getppid | 201 | 0.43 (0.34) | 0.29 (0.11) |
+| 64-byte read | 375 | 1.16 (0.92) | 0.67 (0.63) |
+| 64-byte write | 332 | 0.88 (0.76) | 0.61 (0.54) |
+| pipe write and read | 1,689 | 8.7 (8.5) | 5.6 (4.9) |
+| pipe round trip | 6,163 | 50 (42) | 46 (28) |
+| fork, exit, wait | 137,851 | 1,705 (1,681) | 792 (728) |
+| fork, exec, wait | 611,618 | 11,327 (9,921) | 5,022 (4,731) |
+| open and close | 5,370 | 38.7 (30.9) | 15.8 (14.2) |
+| stat | 2,474 | 11.5 (7.8) | 9.8 (7.3) |
+| first touch | 2,906 | 10.0 (7.9) | 11.6 (7.6) |
+| mmap and munmap | 8,021 | 71.9 (68.7) | 27.8 (27.4) |
+| mix | 16 | 0.005 | 0.005 |
+| calls | 19 | 0.008 | 0.009 |
 
-"Before" is the tree before kernel proofs and translations were kept
-across address spaces. "After" also lets dormant watches of other roots
-go, copies through cached translations without a walk, and keeps code
-whose address is unmapped. Medians
-spread by up to 30% between runs on a shared host; `cpu` in the
-output, the process CPU time, is steadier. The exec row comes from a
-later interleaved run on a busier host. A separate interleaved run
-against the tree just before unmapped code was kept gave 16,258
-before and 13,151 after.
+Five runs, with `--experimental-wasm-branch-hinting`. "Before" is the
+tree just before linked regions were packed into one module with a
+shared link function, branch hints and page grants kept per privilege.
+Without the flag a fork takes longer: 1,062–1,167 µs against
+733–913 µs (best of 16 batches, three runs each, a busier host).
+Median boot in fresh processes was 580 ms before and 643 ms after.
+Medians spread by up to 30% between runs on a shared host; `cpu` in the
+output, the process CPU time, also counts V8's compiler threads. Why
+the change helps is described with the
+[coverage runner](../test/coverage/README.md).
+
+The counts and shares in the rest of this section were measured on
+earlier trees.
 
 What the counts show: a compiled user body runs at about one
 nanosecond per instruction (`mix`), and a call that stays inside one

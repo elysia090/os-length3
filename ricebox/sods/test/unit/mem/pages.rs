@@ -40,24 +40,24 @@ fn word_permissions_follow_the_page_owner() {
     let mut s = Paged::new(3 * PAGE, Walk);
     let active = std::array::from_fn(|i| Grant { base: (i * PAGE) as u64, bias: 7, pfn: 1 });
     let live = |s: &mut Paged<Walk>| {
-        s.pages.grants.read = active;
-        s.pages.grants.write = active;
-        s.pages.grants.filled = [u64::MAX; 2];
+        s.pages.grants.0[0].read = active;
+        s.pages.grants.0[0].write = active;
+        s.pages.grants.0[0].filled = [[u64::MAX; 2], [0; 2]];
     };
     let empty = |s: &Paged<Walk>| {
-        assert_eq!(s.pages.grants.read, Grants::CLEAR);
-        assert_eq!(s.pages.grants.write, Grants::CLEAR);
+        assert_eq!(s.pages.grants.0[0].read, Grants::CLEAR);
+        assert_eq!(s.pages.grants.0[0].write, Grants::CLEAR);
     };
     let read_only = |s: &Paged<Walk>| {
-        assert_eq!(s.pages.grants.read, active);
-        assert_eq!(s.pages.grants.write, Grants::CLEAR);
+        assert_eq!(s.pages.grants.0[0].read, active);
+        assert_eq!(s.pages.grants.0[0].write, Grants::CLEAR);
     };
 
     s.put(0, &[0]);
     live(&mut s);
     s.put(PAGE, &[11]);
-    assert_eq!(s.pages.grants.read, active);
-    assert_eq!(s.pages.grants.write, active);
+    assert_eq!(s.pages.grants.0[0].read, active);
+    assert_eq!(s.pages.grants.0[0].write, active);
     s.pages.state[1].aliases = u64::MAX;
     s.pages.mark_code(1, 0, 1);
     read_only(&s);
@@ -66,7 +66,7 @@ fn word_permissions_follow_the_page_owner() {
 
     live(&mut s);
     s.pages.state[0].aliases = u64::MAX;
-    for g in &mut s.pages.grants.write { g.pfn = 0; }
+    for g in &mut s.pages.grants.0[0].write { g.pfn = 0; }
     s.pages.table(0).unwrap().0.watch(0, READ);
     read_only(&s);
     s.put(16, &[3]);
@@ -78,19 +78,31 @@ fn word_permissions_follow_the_page_owner() {
     // A matching slot index is insufficient. An unrelated virtual
     // page, even at the same residue, keeps both permissions.
     s.invalidate_page((STREAMS * PAGE) as u64);
-    assert_eq!(s.pages.grants.read, active);
-    assert_eq!(s.pages.grants.write, active);
+    assert_eq!(s.pages.grants.0[0].read, active);
+    assert_eq!(s.pages.grants.0[0].write, active);
     for i in 0..STREAMS {
         s.invalidate_page(((i + 1) * PAGE - 1) as u64);
-        for bank in [&s.pages.grants.read, &s.pages.grants.write] {
+        for bank in [&s.pages.grants.0[0].read, &s.pages.grants.0[0].write] {
             assert_eq!(&bank[..=i], &Grants::CLEAR[..=i]);
             assert_eq!(&bank[i+1..], &active[i+1..]);
         }
     }
     empty(&s);
     live(&mut s);
+    // User mode reads its own table; the return to ring 0 finds its grants.
     s.select_privilege(true);
-    empty(&s);
+    assert_eq!(s.pages.grants.0[1].read, Grants::CLEAR);
+    s.select_privilege(false);
+    assert_eq!(s.pages.grants.0[0].read, active);
+    // A new lower root keeps what the upper half shares.
+    let upper = Grant { base: 0xffff_8880_0000_0000 + 5 * PAGE as u64, bias: 9, pfn: 1 };
+    s.pages.grants.0[0].write[5] = upper;
+    s.pages.grants.0[0].filled[1][1] = 1 << (5 / LINE);
+    s.flush_lower();
+    assert_eq!(s.pages.grants.0[0].read, Grants::CLEAR);
+    for (i, g) in s.pages.grants.0[0].write.iter().enumerate() {
+        assert_eq!(*g, if i == 5 { upper } else { Grants::CLEAR[i] });
+    }
     live(&mut s);
     s.flush_translations();
     empty(&s);
@@ -111,13 +123,13 @@ fn empty_table_can_be_reused_and_the_next_walk_revokes_writes() {
     assert_eq!(page.consume(PAGE - 1, 1, false), EXECUTE);
     assert!(page.watches().is_none());
     assert!(page.table.is_some());
-    pages.grants.read[0] = Grant { base: 0, bias: 42, pfn: 0 };
-    pages.grants.write[0] = Grant { base: 0, bias: 42, pfn: 0 };
-    pages.grants.filled = [1, 1];
+    pages.grants.0[0].read[0] = Grant { base: 0, bias: 42, pfn: 0 };
+    pages.grants.0[0].write[0] = Grant { base: 0, bias: 42, pfn: 0 };
+    pages.grants.0[0].filled = [[1, 1], [0, 0]];
     pages.state[0].aliases = 1;
     pages.table(0).unwrap().0.watch(8, READ);
-    assert_eq!(pages.grants.write, Grants::CLEAR);
-    assert_eq!(pages.grants.read[0], Grant { base: 0, bias: 42, pfn: 0 });
+    assert_eq!(pages.grants.0[0].write, Grants::CLEAR);
+    assert_eq!(pages.grants.0[0].read[0], Grant { base: 0, bias: 42, pfn: 0 });
     assert_eq!(pages.state[0].watches().unwrap()[1], READ);
 }
 
@@ -150,17 +162,17 @@ fn sparse_grants_revoke_each_bank_and_restore_the_page_zero_sentinel() {
         let grant = Grant { base: (i * PAGE) as u64, bias: 3, pfn: 0 };
         g.read[i] = grant;
         g.write[i] = grant;
-        for bits in &mut g.filled { *bits |= 1 << (i / LINE); }
+        for bits in &mut g.filled[0] { *bits |= 1 << (i / LINE); }
     }
     g.revoke_page(((STREAMS - 1) * PAGE) as u64 + 1);
     g.revoke_writes();
     assert_eq!(g.write, Grants::CLEAR);
-    assert_eq!(g.filled[1], 0);
+    assert_eq!(g.filled[0][1], 0);
     assert_eq!(g.read[0].base, 0);
     assert_eq!(g.read[LINE].bias, 3);
     g.revoke();
     assert_eq!(g.read, Grants::CLEAR);
-    assert_eq!(g.filled, [0, 0]);
+    assert_eq!(g.filled, [[0, 0]; 2]);
     g.revoke();
     assert_eq!(g.read[0].base, PAGE as u64);
 }
@@ -170,15 +182,15 @@ fn promotion_revokes_all_physical_aliases_only_and_tracks_line_boundaries() {
     let mut p = Pages::new(3);
     for (slot, pfn) in [(0, 1), (1, 2), (13, 1), (14, 2), (STREAMS - 1, 1)] {
         let bit = 1 << (slot / LINE);
-        p.grants.filled[1] |= bit;
+        p.grants.0[0].filled[0][1] |= bit;
         p.state[pfn].aliases |= bit;
-        p.grants.write[slot] = Grant { base: (slot * PAGE) as u64, bias: 7, pfn: pfn as u32 };
+        p.grants.0[0].write[slot] = Grant { base: (slot * PAGE) as u64, bias: 7, pfn: pfn as u32 };
     }
     p.mark_code(1, 63, 2);
     for slot in [0, 13, STREAMS - 1] {
-        assert_eq!(p.grants.write[slot], Grants::CLEAR[slot]);
+        assert_eq!(p.grants.0[0].write[slot], Grants::CLEAR[slot]);
     }
-    for slot in [1, 14] { assert_eq!(p.grants.write[slot].pfn, 2); }
+    for slot in [1, 14] { assert_eq!(p.grants.0[0].write[slot].pfn, 2); }
     assert!(p.state[1].overlaps(0, 1) && p.state[1].overlaps(127, 1));
     assert!(!p.state[1].overlaps(128, PAGE - 128));
     p.mark_code(1, PAGE - 1, 1);
@@ -189,10 +201,10 @@ fn promotion_revokes_all_physical_aliases_only_and_tracks_line_boundaries() {
 fn rollback_restores_each_frame_once_and_reuses_the_journal() {
     let mut p = Pages::new(3 * BANK);
     p.writable(2)[100] = 55;
-    p.grants.filled[1] = 1;
-    p.grants.write[0] = Grant { base: 0, bias: 1, pfn: 2 };
+    p.grants.0[0].filled[0][1] = 1;
+    p.grants.0[0].write[0] = Grant { base: 0, bias: 1, pfn: 2 };
     p.checkpoint();
-    assert_eq!(p.grants.write, Grants::CLEAR);
+    assert_eq!(p.grants.0[0].write, Grants::CLEAR);
     for i in [BANK, 2 * BANK, BANK] {
         p.writable(2)[100] = 12;
         p.writable(2)[100] = 15;

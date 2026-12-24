@@ -95,9 +95,10 @@ struct Grant {
 struct Grants {
     read: [Grant; STREAMS],
     write: [Grant; STREAMS],
-    // Bit i records that line i has been filled since its last revocation.
-    // Single-page invalidation may leave the bit set. It cannot hide a fill.
-    filled: [u64; 2],
+    // Bit i records that line i has been filled since its last revocation,
+    // for each half of the address space and each bank. Single-page
+    // invalidation may leave the bit set. It cannot hide a fill.
+    filled: [[u64; 2]; 2],
 }
 
 pub(crate) const FILLED: u32 = core::mem::offset_of!(Grants, filled) as u32;
@@ -110,7 +111,7 @@ impl Grants {
         bank[0].base = PAGE as u64;
         bank
     };
-    const EMPTY: Self = Self { read: Self::CLEAR, write: Self::CLEAR, filled: [0; 2] };
+    const EMPTY: Self = Self { read: Self::CLEAR, write: Self::CLEAR, filled: [[0; 2]; 2] };
 
     fn clear(bank: &mut [Grant; STREAMS], filled: &mut u64) {
         let mut bits = std::mem::take(filled);
@@ -122,16 +123,31 @@ impl Grants {
     }
 
     fn revoke(&mut self) {
-        Self::clear(&mut self.read, &mut self.filled[0]);
+        for half in &mut self.filled { Self::clear(&mut self.read, &mut half[0]); }
         self.revoke_writes();
     }
 
     fn revoke_writes(&mut self) {
-        Self::clear(&mut self.write, &mut self.filled[1]);
+        for half in &mut self.filled { Self::clear(&mut self.write, &mut half[1]); }
     }
 
-    fn protect(&mut self, pfn: usize, page: &mut Page) {
-        let mut bits = std::mem::take(&mut page.aliases) & self.filled[1];
+    /// Grants on lower-half addresses only. A line can hold both halves.
+    fn revoke_lower(&mut self) {
+        let [lower, _] = &mut self.filled;
+        for (bank, filled) in [&mut self.read, &mut self.write].into_iter().zip(lower) {
+            let mut bits = std::mem::take(filled);
+            while bits != 0 {
+                let start = bits.trailing_zeros() as usize * LINE;
+                bits &= bits - 1;
+                for i in start..start + LINE {
+                    if bank[i].base >> 63 == 0 { bank[i] = Self::CLEAR[i]; }
+                }
+            }
+        }
+    }
+
+    fn protect(&mut self, pfn: usize, aliases: u64) {
+        let mut bits = aliases & (self.filled[0][1] | self.filled[1][1]);
         while bits != 0 {
             let start = bits.trailing_zeros() as usize * LINE;
             bits &= bits - 1;
@@ -150,8 +166,24 @@ impl Grants {
     }
 }
 
+/// The grants of ring 0 and of user mode. A privilege switch selects the
+/// other table and leaves both intact: neither can satisfy an access of
+/// the other. Every change of a page or a translation reaches both.
+struct Rings([Grants; 2]);
+
+impl Rings {
+    fn revoke(&mut self) { for g in &mut self.0 { g.revoke(); } }
+    fn revoke_writes(&mut self) { for g in &mut self.0 { g.revoke_writes(); } }
+    fn revoke_lower(&mut self) { for g in &mut self.0 { g.revoke_lower(); } }
+    fn revoke_page(&mut self, va: u64) { for g in &mut self.0 { g.revoke_page(va); } }
+    fn protect(&mut self, pfn: usize, page: &mut Page) {
+        let aliases = std::mem::take(&mut page.aliases);
+        for g in &mut self.0 { g.protect(pfn, aliases); }
+    }
+}
+
 pub(crate) struct Pages {
-    grants: Grants,
+    grants: Rings,
     pub(crate) state: Vec<Page>,
     banks: Vec<Option<Location>>,
     spans: Vec<Vec<Frame>>,
@@ -165,7 +197,7 @@ pub(crate) struct Pages {
 impl Pages {
     fn new(n: usize) -> Self {
         Self {
-            grants: Grants::EMPTY,
+            grants: Rings([Grants::EMPTY; 2]),
             state: (0..n).map(|_| Page::default()).collect(),
             banks: vec![None; n.div_ceil(BANK)],
             spans: Vec::new(),
@@ -423,8 +455,9 @@ impl WordPages {
     pub(super) fn view(&self, expected: u64) -> WordView {
         let mut space = self.0.borrow_mut();
         if space.code_epoch.get() != expected { return WordView::default(); }
+        let user = (space.epoch & 1) as usize;
         WordView {
-            grants: core::ptr::addr_of_mut!(space.pages.grants) as u32,
+            grants: core::ptr::addr_of_mut!(space.pages.grants.0[user]) as u32,
             cache: self.0.as_ptr() as *const () as u32,
             pages: space.pages.state.as_ptr() as u32,
             clock: space.code_epoch.0.as_ptr() as u32,
@@ -472,14 +505,15 @@ impl<W: PageWalk> Paged<W> {
 
 impl<W: PageWalk + ?Sized> Paged<W> {
     pub(crate) fn flush_translations(&mut self) {
-        self.flush_lower();
+        self.pages.grants.revoke();
+        self.epoch += 2;
         self.upper_since = self.epoch & !1;
     }
 
     /// Retire lower-half translations only: the walks of upper-half
     /// entries are unchanged, and their next lookup renews them.
     pub(crate) fn flush_lower(&mut self) {
-        self.pages.grants.revoke();
+        self.pages.grants.revoke_lower();
         self.epoch += 2;
     }
 
@@ -495,7 +529,6 @@ impl<W: PageWalk + ?Sized> Paged<W> {
     }
 
     pub(crate) fn select_privilege(&mut self, user: bool) {
-        self.pages.grants.revoke();
         self.epoch = (self.epoch & !1) | u64::from(user);
         self.code_epoch.set_user(user);
     }

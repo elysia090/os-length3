@@ -19,22 +19,25 @@ pub(super) const MEMORY: u32 = 29;
 pub(super) const SCRATCH: u32 = 30;
 pub(super) const LAST: u32 = 31;
 #[derive(Default)]
-pub(super) struct Bytes(pub(super) Vec<u8>, pub(super) Locals);
+pub(super) struct Bytes(pub(super) Vec<u8>, pub(super) Locals, pub(super) Hints);
+
+/// Branches with a known usual direction: the offset of each `if` or
+/// `br_if`, and whether it is usually taken. An engine that reads them
+/// moves the other arm, and its spills, out of the path that runs.
+pub(super) type Hints = Vec<(u32, bool)>;
 
 #[derive(Default, Clone, Copy)]
 pub(super) struct Locals {
     pub(super) read: u32,
     pub(super) written: u32,
     pub(super) tail: Option<(u32, u64)>,
-    pub(super) calls: bool,
-    pub(super) returns: bool,
     pub(super) cyclic: bool,
     pub(super) windows: words::Windows,
     pub(super) projected: bool,
     pub(super) batch: Option<Batch>,
 }
 impl From<Vec<u8>> for Bytes {
-    fn from(bytes: Vec<u8>) -> Self { Self(bytes, Locals::default()) }
+    fn from(bytes: Vec<u8>) -> Self { Self(bytes, Locals::default(), Hints::new()) }
 }
 impl Bytes {
     #[inline(never)]
@@ -70,6 +73,10 @@ impl Bytes {
         self.byte(id);
         self.u(b.0.len() as u64);
         self.0.extend_from_slice(&b.0);
+    }
+    /// The next opcode is a branch that is usually taken, or usually not.
+    pub(super) fn likely(&mut self, taken: bool) {
+        self.2.push((self.0.len() as u32, taken));
     }
     pub(super) fn op(&mut self, opcode: u8) {
         self.byte(opcode);

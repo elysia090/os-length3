@@ -335,6 +335,7 @@ impl Bytes {
         let bank = self.grant(access);
         self.i64(PAGE as u64 - bytes as u64);
         self.op(0x56);
+        self.likely(false);
         self.0.extend([0x04, 0x7f]);
         if self.1.cyclic {
             self.i32(0);
@@ -357,7 +358,9 @@ impl Bytes {
             // needs no second test before the actual memory operation.
             self.op(0x22);
             self.u(PTR.into());
-            self.0.extend([0x45, 0x0d, depth]);
+            self.op(0x45);
+            self.likely(false);
+            self.0.extend([0x0d, depth]);
             self.local(PTR);
         }
         self.op(0x05);
@@ -376,6 +379,7 @@ impl Bytes {
         self.pointer(lookup, (w.bits() / 8) as i32, access, None);
         self.op(0x22);
         self.u(PTR.into());
+        self.likely(true);
         self.op(0x04);
     }
 
@@ -502,6 +506,7 @@ impl Bytes {
             self.op(0x45);
             self.local(INDEX);
             self.op(0x71);
+            self.likely(true);
             self.op(0x04);
         }
         self.byte(0x40);
@@ -605,6 +610,7 @@ impl Bytes {
                 self.op(0x05);
                 self.i32(0);
                 self.op(0x0b);
+                self.likely(true);
                 self.0.extend([0x04, 0x7f]);
                 self.local(B);
                 self.set(FLAGS);
@@ -655,6 +661,7 @@ impl Bytes {
                     self.memarg(0x2d, 0, INTERRUPTS_CHECKED);
                     self.0.extend([0x72, 0x71]); // i32.or, i32.and
                 }
+                self.likely(true);
                 self.0.extend([0x04, 0x7f]);
                 self.local(FLAGS);
                 self.i64(if on { IF } else { !IF });
@@ -1053,6 +1060,12 @@ pub(super) fn lookup() -> Bytes {
     b.i32(3);
     b.op(0x74); // i32.shl
     b.op(0x6a);
+    b.local(VA); // each half of the address space has its own pair
+    b.i64(63);
+    b.op(0x88);
+    b.op(0xa7);
+    b.i32(4);
+    b.0.extend([0x74, 0x6a]);
     b.set(SLOT);
     b.local(SLOT);
     b.local(SLOT);
@@ -1189,7 +1202,9 @@ impl Bytes {
         self.run_pointer(lookup, start, (word.bits() / 8) as i32, READ);
         self.op(0x22);
         self.u(PTR.into());
-        self.0.extend([0x45, 0x0d, 0]); // miss enters the owner arm
+        self.op(0x45);
+        self.likely(false);
+        self.0.extend([0x0d, 0]); // miss enters the owner arm
         self.local(PTR);
         self.load_at(word, 0);
     }

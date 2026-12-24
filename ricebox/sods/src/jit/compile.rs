@@ -94,6 +94,11 @@ impl Plan {
         // A standalone module has no owner to settle element charges.
         if repeats && heads.is_none() { return None; }
         imports.tail = paged && heads.is_some();
+        if imports.tail {
+            // Linked regions share one import layout, so the host can
+            // place their bodies side by side in one module.
+            (imports.read, imports.stack, imports.effect) = (true, true, true);
+        }
         let (block, latch) = if local {
             (None, None)
         } else {
@@ -120,8 +125,8 @@ impl Plan {
         let registers = offers.iter().any(|(_, offer)| offer.register_only);
         imports.effect |= !offers.is_empty();
         let guard = if words {
-            // run follows the imports, then the module-local word lookup.
-            ReadGuard::Paged(imports.count() + u64::from(imports.tail) + 1)
+            // run follows the imports, then the link function and the word lookup.
+            ReadGuard::Paged(imports.count() + 2 * u64::from(imports.tail) + 1)
         } else if direct_loops && !local && !imports.effect {
             scoped_read::one_site(self).map_or(ReadGuard::Ordinary, ReadGuard::Invariant)
         } else {
@@ -512,6 +517,7 @@ impl Plan {
                         b.local(INDEX);
                         b.i32(1);
                         b.op(0x47); // effect committed and ended the grant
+                        if !matches!(effect, Some(Effect::StackControl)) { b.likely(false); }
                         b.op(0x04);
                         b.byte(0x40);
                         if labels.reserve == 0 { prefix(k + 1).commit(&mut b); }
@@ -522,6 +528,9 @@ impl Plan {
                                 b.local(0);
                                 b.memarg(0x29, 3, crate::exec::blocks::frame_offset::NEXT);
                                 b.set(PC);
+                                // The privilege may have changed, and each
+                                // has its own page grants.
+                                if guard.lookup().is_some() { words::enter(&mut b); }
                             }
                             if !matches!(instruction, Instruction::Call(_)) && o.has_two_targets()
                                 && let Target::Inside(j) = o.fallthrough {
@@ -643,7 +652,7 @@ impl Plan {
             module.section(0, marker);
         }
         let mut ty = Bytes::default();
-        ty.u(1 + helpers + u64::from(lookup));
+        ty.u(1 + helpers + u64::from(tail) + u64::from(lookup));
         ty.byte(0x60);
         ty.u(2);
         ty.byte(0x7f);
@@ -665,6 +674,7 @@ impl Plan {
             // (frame, operation, lhs, rhs, flags) -> disposition
             ty.0.extend([0x60, 5, 0x7f, 0x7f, 0x7e, 0x7e, 0x7e, 1, 0x7f]);
         }
+        if tail { ty.0.extend([0x60, 5, 0x7f, 0x7f, 0x7f, 0x7f, 0x7e, 1, 0x7f]); }
         if lookup {
             ty.0.extend([0x60, 5, 0x7f, 0x7e, 0x7f, 0x7f, 0x7f, 1, 0x7f]);
         }
@@ -705,9 +715,10 @@ impl Plan {
         }
         module.section(2, imports);
         let mut functions = Bytes::default();
-        functions.u(1 + u64::from(lookup));
+        functions.u(1 + u64::from(tail) + u64::from(lookup));
         functions.u(0);
-        if lookup { functions.u(1 + helpers); }
+        if tail { functions.u(1 + helpers); }
+        if lookup { functions.u(1 + helpers + u64::from(tail)); }
         module.section(3, functions);
         let mut exports = Bytes::default();
         exports.u(1 + u64::from(cursor));
@@ -720,11 +731,36 @@ impl Plan {
             exports.u(function);
         }
         module.section(7, exports);
+        let shift = header.0.len() as u32;
+        let hints: Hints = header.2.iter().copied()
+            .chain(b.2.iter().map(|&(at, taken)| (at + shift, taken))).collect();
+        if !hints.is_empty() {
+            let mut section = Bytes::default();
+            section.name("metadata.code.branch_hint");
+            section.u(1);
+            section.u(function);
+            section.u(hints.len() as u64);
+            for (at, taken) in hints {
+                section.u(at.into());
+                section.0.extend([1, u8::from(taken)]);
+            }
+            module.section(0, section);
+        }
+        if tail {
+            let mut section = Bytes::default();
+            section.name("sods.linked.v1");
+            module.section(0, section);
+        }
         let mut code = Bytes::default();
-        code.u(1 + u64::from(lookup));
+        code.u(1 + u64::from(tail) + u64::from(lookup));
         code.u((header.0.len() + b.0.len()) as u64);
         code.0.extend(header.0);
         code.0.extend(b.0);
+        if tail {
+            let body = frame::link(helpers);
+            code.u(body.0.len() as u64);
+            code.0.extend(body.0);
+        }
         if lookup {
             let body = words::lookup();
             code.u(body.0.len() as u64);

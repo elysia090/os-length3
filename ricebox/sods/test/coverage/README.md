@@ -56,12 +56,12 @@ container move by about 2 ns between runs.
 |---|---|---|
 | control | register body 0.2 ns, memory update 6.0 ns, push and pop 4.7 ns | |
 | calls | direct call 9.6 ns, chain of three 24.2 ns, indirect call in a register 9.2 ns, indirect call through memory 10.3 ns, jump through a register 2.4 ns, jump table in a called function 23.1 ns, function with a frame and two saved registers 21.4 ns, returned value tested 5.6 ns, call to another page 7.8 ns, stack frame locals 21.1 ns | |
-| footprint | | one kernel-shaped function called 256 times: 8.6 µs, 34 ns a call, 259 B/ins; 256 distinct copies: 15.2 µs, 59 ns a call, 172 B/ins, with 5.5 target lookups and 15.8 scalar instructions a lap |
+| footprint | | one kernel-shaped function called 256 times: 8.5 µs, 33 ns a call, 299 B/ins; 256 distinct copies: 12.4 µs, 48 ns a call, 201 B/ins, with 5.5 target lookups and 15.8 scalar instructions a lap |
 | interrupts | cli and sti 6.6 ns, pushf, cli, popf 11.5 ns, irq save and restore 11.7 ns, popf restoring arithmetic flags 7.7 ns, nested popf with interrupts masked 15.1 ns | iretq to the same ring: one effect, 98 ns |
 | atomics | lock xadd 4.6 ns, lock cmpxchg 4.7 ns, xchg 4.1 ns, lock bts and btr 4.5 ns | |
 | per-cpu | gs-relative access 8.0 ns, swapgs pair 3.7 ns | |
 | strings | | rep stosq and rep movsq of 64 bytes, a page clear and rep movsb of a page: one effect each, 119–152 ns; an SSE2 compare of 16 bytes: two, 60 ns |
-| boundaries | call to a function compiled first from another site 21.6 ns, jump to a compiled block and back through a register 15.0 ns | a kernel-shaped function compiled first: 37.3 ns with one slow read (its data page was never written) |
+| boundaries | call to a function compiled first from another site 23.1 ns, jump to a compiled block and back through a register 18.2 ns | a kernel-shaped function compiled first: 31.6 ns with one slow read (its data page was never written) |
 | paging | page-table entry write 8.4 ns, load from a written page 0.0 ns | invlpg: one effect, 18 ns; cr3 reload: two, 38 ns; load from a page never written: one slow read, 16.3 ns |
 | system | pause 2.5 ns, rdtsc 3.7 ns | |
 
@@ -90,15 +90,15 @@ cost of a call between regions. A kernel path runs thousands of
 distinct functions a few times each. A callee that already owns its
 region is not inlined: each `call` leaves the caller's region and
 enters the callee's, and each `ret` comes back the same way, so a
-16-instruction function costs 34 ns hot and 59 ns across 256 copies,
-against 21 ns for the same body inlined into its caller. Call and
+16-instruction function costs 33 ns hot and 48 ns across 256 copies,
+against 27 ns for the same body inlined into its caller. Call and
 return code is a fifth of the bytes a fork executes.
 
 The boundary cases isolate that transfer. The callee or block is
 compiled first from another site, so the lap's own region reaches it
 through the generated dispatcher. In the same run an inlined direct
-call cost 6.4 ns and a jump through a register 3.0 ns, so a hot
-transfer between regions, both ways, adds 12–15 ns: about 7 ns for each
+call cost 8.2 ns and a jump through a register 2.3 ns, so a hot
+transfer between regions, both ways, adds 15–16 ns: about 8 ns for each
 entry into a region.
 
 A fork enters a region 4,607 times. It leaves on a `ret` 2,090 times,
@@ -106,21 +106,51 @@ on a `call` 1,315 times and on a static edge 1,151 times; 2,469 of the
 entries go through the dispatcher. It also calls the owner 254 times
 for an effect, 140 times for a target lookup and 36.6 times for a slow
 read. A V8 profile of 1,000 forks, with ticks mapped onto byte ranges
-of each generated function, puts 5.9% of all ticks in region
+of each generated function, put 5.9% of all ticks in region
 prologues, 14.0% in the exit and dispatcher, and 5.5% in block
-dispatch and budget checks. At 7 ns an entry the transfers themselves
-would be about 35 µs of a fork, a small part of that share. The rest
-is the cost of running code that is not in the cache: the 256
-distinct copies above cost 59 ns a call against 34 ns for one copy.
+dispatch and budget checks. At 8 ns an entry the transfers themselves
+are about 37 µs of a fork, a small part of that share. The rest was
+the cost of running code that is not in the cache.
+
+Where the code sits turned out to be the limit, and three changes
+follow from it. None of them removes a transfer.
+
+- V8 places each module's code apart from the others, and a fork runs
+  hundreds of regions that were one module each. The host now packs
+  the bodies of all live linked regions into one module once the set
+  has settled ([linked.ts](../../src/sdk/linked.ts)). Packing takes
+  3–6 ms and happened four times from boot to the steady state.
+- Misses, owner calls and refusals carry a branch hint, so V8 moves
+  them and their register spills out of the hot path. Node 22 reads
+  the hints only with `--experimental-wasm-branch-hinting`; without
+  it the section is ignored.
+- Every region carried its own copy of the dispatcher. After packing,
+  the exit was the largest part of the time in generated code: 22.9%,
+  against 15.3% for page-grant checks, 10.2% for the rest of a load,
+  8.7% for calls and 8.4% for block dispatch and budget checks. All
+  regions of a module now end in one shared link function. A fork took
+  654–682 µs with it and 731–804 µs without (three runs each).
+
+The shared function costs a tight loop something: a jump to another
+region and back measured 13.4–13.9 ns before the three changes and
+19.1–19.8 ns after (two runs each). It pays off once the regions no
+longer fit in the cache, which is how a kernel path runs.
+
+Page grants are also kept per privilege. A system call used to clear
+the whole table twice, and a fork refilled it 1,274 times, 1,227 of
+them for kernel addresses. A switch now selects the other table, and a
+new address space clears only the lower half. By itself this was
+inside the noise for a fork, and a getppid went from 1.2–1.3 µs to
+1.0–1.1 µs.
 
 Two ways to make fewer transitions were measured and rejected.
 Inlining callees and jump targets that already own a region cut
 entries from 4,607 to 3,444 a fork, but the fork took 2,117 µs against
 1,839 µs (one run each). Moving the TLB hit check out of line into one
 helper per module made the code smaller, but the fork took
-1,818–1,964 µs against 1,530–1,732 µs (three runs each). The size of
-the code a fork runs, not the number of transitions, is what is left
-to reduce.
+1,818–1,964 µs against 1,530–1,732 µs (three runs each). Both were
+measured with one module per region. Repeated after packing, inlining
+still gave no gain: 768–891 µs against 699–770 µs (two runs each).
 
 A page that has never been written has no backing, and the generated
 read lookup leaves it to the owner, so every load from it is a slow

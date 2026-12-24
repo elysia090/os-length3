@@ -1,0 +1,94 @@
+/** Linked regions packed into one module.
+ *
+ * Rust gives every linked region the same types and imports, puts the same
+ * link and page lookup functions behind it, and marks the module with an
+ * empty `sods.linked.v1` section. No body names its own index, so bodies
+ * from different modules can stand side by side unchanged. */
+type Bytes = Uint8Array<ArrayBuffer>;
+export interface LinkedBody { readonly hints?: Bytes; readonly code: Bytes; readonly link: Bytes; readonly lookup?: Bytes }
+export interface LinkedImports {
+  memory: WebAssembly.Memory; table: WebAssembly.Table;
+  target: Function; read: Function; stack: Function; effect: Function;
+}
+
+const bodies = new WeakMap<WebAssembly.Module, LinkedBody>();
+export function rememberLinked(module: WebAssembly.Module, body: LinkedBody) { bodies.set(module, body); }
+export function linkedBody(module: WebAssembly.Module) { return bodies.get(module); }
+
+/** The body of a linked region, copied out of its module. */
+export function readLinked(bytes: Uint8Array): LinkedBody | undefined {
+  let at = 8, linked = false, hints: Bytes | undefined;
+  const number = () => {
+    let value = 0;
+    for (let shift = 0; ; shift += 7) {
+      const byte = bytes[at++]!;
+      value |= (byte & 127) << shift;
+      if (byte < 128) return value >>> 0;
+    }
+  };
+  while (at < bytes.length) {
+    const id = bytes[at++], length = number(), end = at + length;
+    if (id === 0) {
+      const size = number(), name = String.fromCharCode(...bytes.subarray(at, at += size));
+      if (name === 'sods.linked.v1') linked = true;
+      else if (name === 'metadata.code.branch_hint') {
+        number(); number(); // one function, the region itself
+        hints = bytes.slice(at, end) as Bytes;
+      }
+    } else if (id === 10) {
+      if (!linked) return;
+      const count = number();
+      const [code, link, lookup] = Array.from({length: count}, () => {
+        const size = number();
+        return bytes.slice(at, at += size) as Bytes;
+      });
+      return {code: code!, link: link!, ...(hints && {hints}), ...(lookup && {lookup})};
+    }
+    at = end;
+  }
+}
+
+const u = (value: number) => {
+  const out: number[] = [];
+  do { out.push(value & 127 | (value > 127 ? 128 : 0)); value >>>= 7; } while (value);
+  return out;
+};
+const text = (s: string) => [...u(s.length), ...Array.from(s, c => c.charCodeAt(0))];
+const I32 = 0x7f, I64 = 0x7e;
+const type = (...params: number[]) => [0x60, ...u(params.length), ...params, 1, I32];
+// The region, the read, stack and effect imports, the link, the page lookup.
+const types = [type(I32, I32), type(I32, I64, I32, I32), type(I32, I64, I64),
+  type(I32, I32, I64, I64, I64),
+  type(I32, I32, I32, I32, I64), type(I32, I64, I32, I32, I32)];
+const engine = text('engine');
+const imports = [
+  [...text('memory'), 2, 0, 0], [...text('read'), 0, 1], [...text('stack'), 0, 2],
+  [...text('effect'), 0, 3], [...text('target'), 0, 0], [...text('table'), 1, 0x70, 0, 0],
+].flatMap(entry => [...engine, ...entry]);
+// Four imported functions, one region, the link, the lookup, more regions.
+const place = (i: number) => i ? 6 + i : 4;
+
+/** One instance holding every body; the result keeps their order. */
+export function packLinked(list: readonly LinkedBody[], owner: LinkedImports): Function[] {
+  const parts: ArrayLike<number>[] = [[0, 0x61, 0x73, 0x6d, 1, 0, 0, 0]];
+  const section = (id: number, content: ArrayLike<number>[]) => {
+    parts.push([id, ...u(content.reduce((n, part) => n + part.length, 0))], ...content);
+  };
+  // `unreachable` where no region reads memory through a page grant.
+  const lookup = list.find(body => body.lookup)?.lookup ?? [0, 0, 0x0b];
+  section(1, [u(types.length), ...types]);
+  section(2, [u(6), imports]);
+  section(3, [u(list.length + 2), [0, 4, 5], new Uint8Array(list.length - 1)]);
+  section(7, [u(list.length), ...list.map((_, i) => [...text('r' + i), 0, ...u(place(i))])]);
+  const hinted = list.flatMap((body, i) => body.hints ? [u(place(i)), body.hints] : []);
+  section(0, [text('metadata.code.branch_hint'), u(hinted.length / 2), ...hinted]);
+  const [first, ...rest] = list.map(body => body.code);
+  const code = [first!, list[0]!.link, lookup, ...rest].map(body => [u(body.length), body]);
+  section(10, [u(code.length), ...code.flat()]);
+
+  const bytes = new Uint8Array(parts.reduce((n, part) => n + part.length, 0));
+  let at = 0;
+  for (const part of parts) { bytes.set(part, at); at += part.length; }
+  const {exports} = new WebAssembly.Instance(new WebAssembly.Module(bytes), {engine: {...owner}});
+  return list.map((_, i) => exports['r' + i] as Function);
+}

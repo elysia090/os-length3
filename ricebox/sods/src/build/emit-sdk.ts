@@ -6,7 +6,7 @@ import {transpileModule} from './transpile.ts';
 import {dirname, join, posix, resolve} from 'node:path';
 
 const regular = [
-  'engine', 'image', 'index', 'input', 'launch', 'learning',
+  'engine', 'image', 'index', 'input', 'launch', 'learning', 'linked',
   'mapped-memory', 'mapped', 'work', 'write-ticket', 'userspace',
 ] as const;
 const optional = 'acknowledged-output';

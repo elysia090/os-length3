@@ -49,6 +49,11 @@ pub(super) struct Chain<'a> {
     // The saved labels and enclosing tokens live on the Wasm stack.
     pub(super) continuation: u16,
     pub(super) expected_pc: u64,
+    // What the caller of a pending call re-enters with: the return
+    // address, its own base, the selector there and its ticket.
+    pub(super) caller: [u64; 4],
+    // The table slot of the running region.
+    pub(super) function: u32,
     pub(super) epochs: (u64, u64),
     pub(super) graph: &'a mut crate::jit::region::Graph,
     pub(super) hot: *mut crate::exec::profile::HotLoops,
@@ -187,8 +192,9 @@ impl CallFrame<'_> {
         self.chain.epochs = now;
         if self.chain.ticket != 0 {
             self.chain.ticket = self.chain.current().ticket_at(self.chain.window.work.publication, now, memory);
-            self.words = memory.word_view(now.1);
         }
+        // The view also selects the grants of the current privilege.
+        if self.link.is_none() { self.words = memory.word_view(now.1); }
         3
     }
 
@@ -303,6 +309,8 @@ pub(crate) mod frame_offset {
     pub(crate) const MISSING: u32 = 128;
     pub(crate) const CONTINUATION: u32 = 130;
     pub(crate) const EXPECTED_PC: u32 = 136;
+    pub(crate) const CALLER: u32 = 144;
+    pub(crate) const FUNCTION: u32 = 176;
     pub(crate) const INTERRUPTS_CHECKED: u32 = 129;
     pub(crate) const END: u32 = 112;
 
@@ -331,6 +339,8 @@ pub(crate) mod frame_offset {
         assert!(offset_of!(CallFrame, chain.end) == END as usize);
         assert!(offset_of!(CallFrame, chain.continuation) == CONTINUATION as usize);
         assert!(offset_of!(CallFrame, chain.expected_pc) == EXPECTED_PC as usize);
+        assert!(offset_of!(CallFrame, chain.caller) == CALLER as usize);
+        assert!(offset_of!(CallFrame, chain.function) == FUNCTION as usize);
     };
 }
 

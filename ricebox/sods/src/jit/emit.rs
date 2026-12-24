@@ -804,6 +804,7 @@ impl Prefix<'_> {
         } else {
             b.i32(end as i32);
             b.op(0x49); // i32.lt_u
+            b.likely(false);
             b.op(0x04);
             b.byte(0x40);
             b.local(0);
@@ -818,6 +819,7 @@ impl Prefix<'_> {
     }
 
     pub(super) fn reject_if(self, b: &mut Bytes, pc: u64, depth: u32) {
+        b.likely(false);
         b.op(0x04);
         b.byte(0x40);
         self.commit(b);
