@@ -277,7 +277,9 @@ impl Pages {
         }
     }
 
+    /// Later rollbacks return here. An earlier checkpoint is given up.
     pub(crate) fn checkpoint(&mut self) {
+        self.dirty = 0;
         self.grants.revoke_writes();
         for page in &mut self.state { page.hold |= CLEAN; }
     }

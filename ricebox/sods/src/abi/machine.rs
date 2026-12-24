@@ -67,14 +67,20 @@ pub extern "C" fn sods_instruction_byte(offset: u32) -> i32 {
 }
 
 #[unsafe(no_mangle)]
-pub extern "C" fn sods_batch(arg_len: u32) -> i32 {
+pub extern "C" fn sods_batch(arg_len: u32) -> i32 { submit(arg_len, false) }
+
+/// Run up to the program's first look at its input.
+#[unsafe(no_mangle)]
+pub extern "C" fn sods_batch_prepare(arg_len: u32) -> i32 { submit(arg_len, true) }
+
+fn submit(arg_len: u32, prepare: bool) -> i32 {
     if super::program::active() || super::acknowledged_locked() { return -1; }
     CONTEXT.with_borrow_mut(|c| {
         let data = std::mem::take(&mut c.input);
         let Some((seed, rest)) = data.split_at_checked(32) else { return -1 };
         let Some((args, input)) = rest.split_at_checked(arg_len as usize) else { return -1 };
         let Some(e) = c.engine.as_mut() else { return -1 };
-        let Some(n) = e.submit_batch(args, input, seed.try_into().unwrap()) else { return -1 };
+        let Some(n) = e.submit_batch(args, (!prepare).then_some(input), seed.try_into().unwrap()) else { return -1 };
         c.stop = None;
         n as i32
     })

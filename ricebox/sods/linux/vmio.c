@@ -46,6 +46,14 @@ static int on_panic(struct notifier_block *nb, unsigned long ev, void *msg)
 	finish(VM_PANIC, 0);
 }
 
+static void take_seed(void)
+{
+	struct vm_control *c = &sods_io->ctl;
+
+	add_vmfork_randomness(c->seed, sizeof(c->seed));
+	memzero_explicit(c->seed, sizeof(c->seed));
+}
+
 static struct notifier_block panic_report = { .notifier_call = on_panic };
 
 static int __init setup_io(void)
@@ -67,6 +75,19 @@ static int __init setup_io(void)
 }
 device_initcall(setup_io);
 
+/* A prepared machine is copied here, before the program can observe its
+ * input. The copy resumes after OUT with the input and a fresh seed. */
+static void await_input(void)
+{
+	struct vm_control *c = &sods_io->ctl;
+
+	if (!READ_ONCE(c->ring[0].deferred))
+		return;
+	outb(1, VM_READY_PORT);
+	barrier();
+	take_seed();
+}
+
 /* Batch input is final, output is consumed after the machine stops. */
 static __poll_t io_poll(struct file *file, poll_table *pt)
 {
@@ -75,6 +96,7 @@ static __poll_t io_poll(struct file *file, poll_table *pt)
 
 	if (fd)
 		return READ_ONCE(r->head) < VM_PAGE ? EPOLLOUT | EPOLLWRNORM : EPOLLERR;
+	await_input();
 	return READ_ONCE(r->tail) < r->head ? EPOLLIN | EPOLLRDNORM | EPOLLHUP : EPOLLHUP;
 }
 
@@ -92,6 +114,8 @@ static ssize_t transfer(struct kiocb *iocb, struct iov_iter *iter)
 		return 0;
 	if (mutex_lock_interruptible(&locks[fd]))
 		return -ERESTARTSYS;
+	if (!fd)
+		await_input();
 	used = smp_load_acquire(&r->head) - smp_load_acquire(&r->tail);
 	ret = -EIO;
 	if (used > VM_PAGE)
@@ -135,8 +159,7 @@ static ssize_t read_args(struct file *file, char __user *buf, size_t n, loff_t *
 		barrier();
 		if (!READ_ONCE(c->args_size))
 			return -EINVAL;
-		add_vmfork_randomness(c->seed, sizeof(c->seed));
-		memzero_explicit(c->seed, sizeof(c->seed));
+		take_seed();
 	}
 	if (c->args_size > sizeof(c->args))
 		return -EINVAL;

@@ -99,6 +99,19 @@ it. It runs with the compiler's authority, so take it from the same
 source, and it contains the last request and its result. Each request
 still gets fresh entropy. A resumed machine cannot itself be saved.
 
+If only stdin differs between requests, prepare the command first. It
+runs once up to its first look at stdin, and each input starts there:
+
+```js
+await vm.prepare(['python3', 'filter.py']);
+const r = await vm.runInput(input);
+```
+
+A prepared machine takes only `runInput`, and can be saved. The kernel
+gets fresh entropy for each input. What the program itself drew before
+that point, such as Python's hash seed, and the time it read are the same
+in every run. Use `runBatch` where that matters.
+
 For manual control, omit `rootfs`. A raw boot accepts a Linux protocol
 2.12+ bzImage or a fixed x86-64 ELF vmlinux with a physical entry.
 It starts with zero work charged. The [Debian test](test/debian/README.md) checks two real prompts,

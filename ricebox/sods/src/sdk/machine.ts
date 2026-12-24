@@ -84,22 +84,25 @@ interface Shape { batch: boolean; ramBytes: number; extraSize: number }
 /** The operations of a machine whose engine already holds its state. */
 function control(e: EngineExports, cpu: Engine, build: string, shape: Shape) {
   const {batch, ramBytes, extraSize} = shape;
-  function submitBatch(argv: readonly string[], input: Uint8Array = new Uint8Array()) {
+  // `argv` is absent for a prepared machine, `input` while preparing one.
+  function submit(argv: readonly string[] | undefined, input: Uint8Array | undefined) {
     if (!batch || !e.sods_batch) throw new TypeError('batch boot required');
-    if (!argv.length || !argv[0] || argv.length > 256 || argv.some(a => typeof a !== 'string' || a.includes('\0')))
+    if (argv && (!argv.length || !argv[0] || argv.length > 256 || argv.some(a => typeof a !== 'string' || a.includes('\0'))))
       throw new RangeError('invalid argv');
-    if (kindOf.call(input) !== 'Uint8Array') throw new TypeError('expected bytes');
-    const args = new TextEncoder().encode(argv.join('\0') + '\0');
-    if (args.length > 3840 || input.length > 4096) throw new RangeError('batch capacity');
-    const request = new Uint8Array(32 + args.length + input.length);
+    if (input && kindOf.call(input) !== 'Uint8Array') throw new TypeError('expected bytes');
+    const args = new TextEncoder().encode(argv ? argv.join('\0') + '\0' : ''), data = input ?? new Uint8Array();
+    if (args.length > 3840 || data.length > 4096) throw new RangeError('batch capacity');
+    if (!input && !e.sods_batch_prepare) throw new TypeError('preparation unavailable');
+    const request = new Uint8Array(32 + args.length + data.length);
     globalThis.crypto.getRandomValues(request.subarray(0, 32));
     request.set(args, 32);
-    request.set(input, 32 + args.length);
+    request.set(data, 32 + args.length);
     transfer(e, request);
-    const pages = e.sods_batch(args.length);
+    const pages = input ? e.sods_batch(args.length) : e.sods_batch_prepare!(args.length);
     if (pages < 0) throw new Error('not at a batch boundary');
     return pages;
   }
+  const submitBatch = (argv: readonly string[], input: Uint8Array = new Uint8Array()) => submit(argv, input);
   async function untilHalt(limit?: bigint) {
     const end = limit === undefined ? undefined : cpu.work().units + limit;
     for (;;) {
@@ -112,9 +115,8 @@ function control(e: EngineExports, cpu: Engine, build: string, shape: Shape) {
     }
   }
   let executing = false;
-  /** Replay the prepared Linux image with fresh inputs and entropy. The optional
-   * work limit covers this request, including repeated instruction elements. */
-  async function runBatch(argv: readonly string[], input: Uint8Array = new Uint8Array(), maxUnits?: bigint) {
+  async function request<T>(argv: readonly string[] | undefined, input: Uint8Array | undefined,
+      maxUnits: bigint | undefined, finish: (restoredPages: number) => T) {
     if (!batch || !e.sods_batch_output) throw new TypeError('batch boot required');
     if (executing) throw new Error('a batch is already running');
     if (maxUnits !== undefined && (typeof maxUnits !== 'bigint' || maxUnits <= 0n))
@@ -122,25 +124,45 @@ function control(e: EngineExports, cpu: Engine, build: string, shape: Shape) {
     executing = true;
     let submitted = false;
     try {
-      const restoredPages = submitBatch(argv, input);
+      const restoredPages = submit(argv, input);
       submitted = true;
       await untilHalt(maxUnits);
-      const p = e.sods_batch_output() >>> 0;
-      if (!p) throw new Error('invalid or truncated batch result');
-      const view = new DataView(e.memory.buffer, p, 5);
-      const n = view.getUint16(1, true), m = view.getUint16(3, true);
-      if (n > 4096 || m > 4096) throw new RangeError('batch result length');
-      const data = new Uint8Array(e.memory.buffer, p + 5, n + m);
-      return {exit: view.getUint8(0), stdout: data.slice(0,n), stderr: data.slice(n), restoredPages};
+      return finish(restoredPages);
     } catch (err) {
       if (submitted) e.sods_abandon_batch!();
       throw err;
     } finally { executing = false; }
   }
+  function output(restoredPages: number) {
+    const p = e.sods_batch_output!() >>> 0;
+    if (!p) throw new Error('invalid or truncated batch result');
+    const view = new DataView(e.memory.buffer, p, 5);
+    const n = view.getUint16(1, true), m = view.getUint16(3, true);
+    if (n > 4096 || m > 4096) throw new RangeError('batch result length');
+    const data = new Uint8Array(e.memory.buffer, p + 5, n + m);
+    return {exit: view.getUint8(0), stdout: data.slice(0,n), stderr: data.slice(n), restoredPages};
+  }
+  /** Replay the prepared Linux image with fresh inputs and entropy. The optional
+   * work limit covers this request, including repeated instruction elements. */
+  function runBatch(argv: readonly string[], input: Uint8Array = new Uint8Array(), maxUnits?: bigint) {
+    return request(argv, input, maxUnits, output);
+  }
+  /** Run one command up to its first look at stdin and stay there. From
+   * then on the machine only takes `runInput`. A command that ends without
+   * reading is refused, and the machine still takes `runBatch`. */
+  function prepare(argv: readonly string[], maxUnits?: bigint) {
+    return request(argv, undefined, maxUnits, () => {
+      if (!e.sods_batch_ready!()) throw new Error('the command ended without reading its input');
+    });
+  }
+  /** Finish the prepared command with this stdin. Every call starts from the same point. */
+  function runInput(input: Uint8Array = new Uint8Array(), maxUnits?: bigint) {
+    return request(undefined, input, maxUnits, output);
+  }
   return Object.freeze({
     context: cpu.context, work: cpu.work, run: cpu.run, compilePending: cpu.compilePending,
     discard: cpu.discard, mode: e.sods_mode, linkResolutions: cpu.linkResolutions,
-    submitBatch, runBatch, untilHalt, resources: cpu.resources,
+    submitBatch, runBatch, prepare, runInput, untilHalt, resources: cpu.resources,
     /** Copy the machine between two runs. The copy holds everything in guest
      * RAM, including the last request. */
     save() {

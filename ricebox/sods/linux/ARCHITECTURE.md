@@ -169,20 +169,26 @@ the difference from the previous line.
 
 [saved.mjs](test/saved.mjs) measures from the compiler and its inputs in
 memory to the end of the first request. Each sample is a fresh Node 22.24
-process with 64 MiB of guest RAM. The resumed machine was saved after
-the request compiled nothing new, or after 40 repetitions. Median ms:
+process with 64 MiB of guest RAM, and each number is the median of five,
+in ms. A copy was saved once the request compiled nothing new, or after
+40 repetitions. Each cell gives readiness + request = total; the medians
+are taken separately.
 
-| Request | Boot | First request | Total | Resume | First request | Total |
-|---|---:|---:|---:|---:|---:|---:|
-| 20 forks (`sods-bench fork 20`) | 573 | 250 | 824 | 38 | 139 | 175 |
-| `sh` with `ls`, `wc` and `tr` | 650 | 430 | 1092 | 52 | 295 | 347 |
-| `python3 -c "print(sum(range(1000)))"` | 731 | 2000 | 2753 | 94 | 1324 | 1425 |
+| Request, with `sods` on stdin | Boot | Resumed | Resumed, prepared |
+|---|---:|---:|---:|
+| `sh -c 'read x; echo $x \| tr a-z A-Z'` | 585 + 239 = 801 | 39 + 185 = 230 | 38 + 157 = 194 |
+| `python3 -c 'import sys,json; print(json.dumps(sys.stdin.read()))'` | 588 + 2716 = 3296 | 91 + 1565 = 1657 | 110 + 210 = 314 |
 
-Five samples each, three for Python. Compressed with gzip, the saved
-copies are 12.1, 15.1 and 46.8 MB including the kernel and the root file
-system. The resumed first request still includes the host's own
-compilation of the Wasm code, because Node keeps no compiled modules
-between processes.
+`prepare(argv)` runs one command to its first read or poll of stdin,
+where `vmio.c` signals port 0x502 again. The checkpoint moves there, and
+each `runInput(stdin)` replays only what follows. `prepared_eq` in
+[the proof](../proof/Execution.lean) states why one run of the prefix
+serves every input: no step of it looks at the input.
+
+Compressed with gzip, the saved copies are 13.4 to 49.5 MB including the
+kernel and the root file system. The first request of a resumed machine
+still includes the host's compilation of the Wasm code, because Node
+keeps no compiled modules between processes.
 
 ```sh
 node linux/test/saved.mjs compiler.wasm "$kernel" "$build/images/core" '["true"]' 5

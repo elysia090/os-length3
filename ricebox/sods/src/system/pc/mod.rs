@@ -22,6 +22,8 @@ pub use boot::MemoryImage;
 #[derive(Clone)]
 pub(crate) struct Board {
     checkpoint: Option<Box<batch::Checkpoint>>,
+    /// The checkpoint is inside a request, at its first look at the input.
+    prepared: bool,
     batch: Option<batch::Phase>,
     ram: Ram,
     ports: ports::Ports,
@@ -114,6 +116,7 @@ impl Engine {
         e.environment = Environment::Guest(Box::new(Board {
             ram,
             checkpoint: None,
+            prepared: false,
             batch: None,
             inhibit_until: 0,
             halted: false,

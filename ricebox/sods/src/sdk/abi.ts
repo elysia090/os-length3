@@ -47,6 +47,7 @@ interface ResidentBindings {
   sods_batch_ready?(): number;
   sods_abandon_batch?(): void;
   sods_batch?(argBytes: number): number;
+  sods_batch_prepare?(argBytes: number): number;
   sods_batch_output?(): number;
   sods_mode?(): number;
   sods_transmit?(): number;

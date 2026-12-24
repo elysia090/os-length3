@@ -49,7 +49,7 @@ fn main() {
     for input in ["alpha", "beta", "gamma"] {
         let args = b"bash\0-c\0cat | tr a-z A-Z; echo err >&2; exit 7\0";
         let start = Instant::now();
-        let restored = cpu.submit_batch(args, input.as_bytes(), &seed()).unwrap();
+        let restored = cpu.submit_batch(args, Some(input.as_bytes()), &seed()).unwrap();
         println!("restored={restored} in {:?}", start.elapsed());
         advance(&mut cpu, input);
         let (code, out, err) = cpu.batch_output().unwrap();

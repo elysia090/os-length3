@@ -16,7 +16,7 @@ enum vm_state { VM_READY, VM_DONE, VM_PANIC };
 
 struct vm_ring {
 	__u32 head, tail; /* monotonically increasing modulo 2^32 */
-	__u32 reserved;
+	__u32 deferred; /* stdin: the host has yet to supply it */
 	__u32 eof;
 };
 

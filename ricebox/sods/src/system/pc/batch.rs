@@ -46,6 +46,10 @@ impl Board {
     pub(super) fn batch_signal(&mut self, port: u16) -> bool {
         self.batch = match (self.batch, port) {
             (Some(Phase::Boot), 0x502) => Some(Phase::Ready),
+            (Some(Phase::Running), 0x502) if !self.prepared => {
+                self.prepared = true;
+                Some(Phase::Ready)
+            }
             (Some(Phase::Running | Phase::Boot), 0x501) => Some(Phase::Finished),
             _ => return false,
         };
@@ -69,9 +73,16 @@ impl Engine {
 
     /// Start one request at the guest's ready barrier. Returns the exact
     /// number of restored frames. Arguments are a NUL-terminated argv vector.
-    pub fn submit_batch(&mut self, args: &[u8], input: &[u8], seed: &[u8; 32]) -> Option<usize> {
-        if args.len() > 3840 || args.last() != Some(&0) || args.first() == Some(&0)
-            || args.iter().filter(|&&c| c == 0).count() > 256 || input.len() > PAGE {
+    ///
+    /// Without `input` the program runs until it first looks at its input,
+    /// which is the next ready barrier. There, a request supplies only the
+    /// input: `args` is empty, and every later one restarts from there.
+    pub fn submit_batch(&mut self, args: &[u8], input: Option<&[u8]>, seed: &[u8; 32]) -> Option<usize> {
+        let prepared = matches!(&self.environment, Environment::Guest(b) if b.prepared);
+        if prepared != args.is_empty() || prepared && input.is_none()
+            || !prepared && (args.last() != Some(&0) || args.first() == Some(&0))
+            || args.len() > 3840 || args.iter().filter(|&&c| c == 0).count() > 256
+            || input.is_some_and(|data| data.len() > PAGE) {
             return None;
         }
         let Environment::Guest(b) = &mut self.environment else { return None };
@@ -79,7 +90,7 @@ impl Engine {
         let mut mem = ram.0.borrow_mut();
         let (bytes, image) = mem.batch?;
         let count = match b.batch? {
-            Phase::Ready if b.checkpoint.is_none() => {
+            Phase::Ready => {
                 mem.pages.checkpoint();
                 b.checkpoint = Some(Box::new(Checkpoint {
                     board: (**b).clone(), control: mem.control.clone(),
@@ -102,12 +113,16 @@ impl Engine {
             _ => return None,
         };
         let io = bytes + image;
-        mem.put(io + 32, &(input.len() as u32).to_le_bytes());
+        let data = input.unwrap_or(&[]);
+        mem.put(io + 32, &(data.len() as u32).to_le_bytes());
+        mem.put(io + 40, &u32::from(input.is_none()).to_le_bytes());
         mem.put(io + 44, &1u32.to_le_bytes());
-        mem.put(io + 112, &(args.len() as u32).to_le_bytes());
-        mem.put(io + 116, args);
+        if !prepared {
+            mem.put(io + 112, &(args.len() as u32).to_le_bytes());
+            mem.put(io + 116, args);
+        }
         mem.put(io + 3956, seed);
-        mem.put(io + PAGE, input);
+        mem.put(io + PAGE, data);
         b.batch = Some(Phase::Running);
         drop(mem);
         self.resume_batch();

@@ -167,6 +167,49 @@ theorem runBatched_eq (batch : Batch step) (n : Nat) (x : S) :
 
 end
 
+/-! ### A prefix that does not look at its input
+
+`put` supplies an input. While no step looks at it, supplying the input before
+or after the prefix gives the same result. One run of the prefix therefore
+serves every input, however long the prefix is and whatever it computes.
+-/
+
+section
+variable {step : S → Step S E R} {put : S → S}
+
+def Result.map (f : S → S) (r : Result S E R) : Result S E R := ⟨f r.state, r.stop, r.used, r.completed, r.output⟩
+
+/-- None of the first n steps from x can tell whether the input was supplied. -/
+def Blind (step : S → Step S E R) (put : S → S) : Nat → S → Prop
+  | 0, _ => True
+  | n+1, x =>
+    match step x with
+    | .next y ok out => step (put x) = .next (put y) ok out ∧ Blind step put n y
+    | .stopped y why cost ok out => step (put x) = .stopped (put y) why cost ok out
+
+theorem run_blind (n : Nat) (x : S) (h : Blind step put n x) :
+    run step n (put x) = (run step n x).map put := by
+  induction n generalizing x with
+  | zero => rfl
+  | succ n ih =>
+    simp only [Blind] at h
+    simp only [run]
+    cases e : step x with
+    | stopped y why cost ok out => rw [e] at h; simp only at h; rw [h]; rfl
+    | next y ok out =>
+      rw [e] at h
+      simp only at h
+      rw [h.1]
+      simp only [ih y h.2]
+      rfl
+
+/-- Resuming the saved prefix with an input equals running the whole request with it. -/
+theorem prepared_eq (a b : Nat) (x : S) (h : Blind step put a x) :
+    run step (a+b) (put x) = continuation step b ((run step a x).map put) := by
+  rw [run_add, run_blind a x h]
+
+end
+
 /-! ## 3. Choosing the interval length
 
 If the condition first holds at position i, it never holds in the first k steps
