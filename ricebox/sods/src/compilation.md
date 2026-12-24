@@ -59,8 +59,13 @@ bindings; the ordinary SDK and bare root enable their own initial code.
 
 A region that can hand off to another ends in a tail call to the link
 function ([frame.rs](jit/frame.rs)). That function compares the 64-bit
-PC and the owner's ticket with the cached resolution, suspends the
-caller of a direct call, and enters the successor through the table.
+PC and the owner's ticket with the cached resolution and enters the
+successor through the table. A call from the middle of a region calls
+the link function instead, so the caller stays on the native stack. If
+the matching return comes back under the same ticket, the caller goes on
+where the call stands. If no compiled target exists, nothing was
+suspended and the region leaves by the ordinary exit. At most 32
+callers wait at once.
 Every linked region has the same types and imports, carries the same
 link, page lookup and string functions, and never names its own index.
 The host can therefore copy bodies out of their modules and
@@ -72,9 +77,8 @@ behind the same index, so no binding, ticket or cursor changes.
 code runs. It waits for at least 32 regions outside the shared module.
 After 4M guest instructions without a new one, an eighth of the packed
 count is enough; before that it takes 256 or the packed count,
-whichever is larger. A caller suspended by the link function resumes
-through its table slot. A slot is released only with a publication,
-which also changes the ticket checked before the resumption.
+whichever is larger. A slot is released only with a publication, which
+also changes the ticket checked before a caller goes on.
 
 ## Dynamic compilation work
 

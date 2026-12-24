@@ -56,7 +56,8 @@ container move by about 2 ns between runs.
 |---|---|---|
 | control | register body 0.2 ns, memory update 6.0 ns, push and pop 4.7 ns | |
 | calls | direct call 9.6 ns, chain of three 24.2 ns, indirect call in a register 9.2 ns, indirect call through memory 10.3 ns, jump through a register 2.4 ns, jump table in a called function 23.1 ns, function with a frame and two saved registers 21.4 ns, returned value tested 5.6 ns, call to another page 7.8 ns, stack frame locals 21.1 ns | |
-| footprint | | one kernel-shaped function called 256 times: 8.5 µs, 33 ns a call, 299 B/ins; 256 distinct copies: 12.4 µs, 48 ns a call, 201 B/ins, with 5.5 target lookups and 15.8 scalar instructions a lap |
+| footprint | | one kernel-shaped function called 256 times: 28.3 ns a call; 256 distinct copies: 31.4 ns a call. Both in steady state |
+| returns | exact: an inlined callee that ends in a compiled block, a callee that drops its return address, one that returns past its call, and recursion of 40 levels | |
 | interrupts | cli and sti 6.6 ns, pushf, cli, popf 11.5 ns, irq save and restore 11.7 ns, popf restoring arithmetic flags 7.7 ns, nested popf with interrupts masked 15.1 ns | iretq to the same ring: one effect, 98 ns |
 | atomics | lock xadd 4.6 ns, lock cmpxchg 4.7 ns, xchg 4.1 ns, lock bts and btr 4.5 ns | |
 | per-cpu | gs-relative access 8.0 ns, swapgs pair 3.7 ns | |
@@ -90,9 +91,17 @@ cost of a call between regions. A kernel path runs thousands of
 distinct functions a few times each. A callee that already owns its
 region is not inlined: each `call` leaves the caller's region and
 enters the callee's, and each `ret` comes back the same way, so a
-16-instruction function costs 33 ns hot and 48 ns across 256 copies,
-against 27 ns for the same body inlined into its caller. Call and
-return code is a fifth of the bytes a fork executes.
+16-instruction function costs 28 ns hot and 31 ns across 256 copies.
+
+These two cases once reported 33 and 48 ns, with 5.5 target lookups and
+15.8 scalar instructions a lap. Most of that was the first thousand
+laps, while code was still being compiled. The runner now warms for 700
+grants and counts exits over the grants it times. In steady state the
+same tree took 37–38 and 35–36 ns, and keeping the caller on the native
+stack brought them to 28–31 and 31–32 ns. The cost no longer depends on
+the number of call sites: 8 to 256 sites of one leaf function all take
+18–19 ns a call. Fork time did not change measurably (six alternating
+runs, mean 616 µs before and 634 µs after, fastest 561 and 554 µs).
 
 The boundary cases isolate that transfer. The callee or block is
 compiled first from another site, so the lap's own region reaches it
