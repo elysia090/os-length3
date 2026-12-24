@@ -70,6 +70,8 @@ const kernelFunction = (i: number) => `g${i}: push %rbp
     pop %rbx
     pop %rbp
     ret`;
+// Make the code at a site hot before the lap's own loop is compiled.
+const early = (site: string) => `mov $5000,%r13\n 3: ${site}\n dec %r13\n jnz 3b`;
 const cases: Case[] = [
   {area: 'control', name: 'register body', body: 'add %r12,%rax\n xor $5,%rbx'},
   {area: 'control', name: 'memory update', body: 'add %r12,(%rdi)'},
@@ -101,6 +103,17 @@ const cases: Case[] = [
   {area: 'footprint', name: '256 distinct functions', shift: 6, setup: warm,
     body: 'call all', after: 'all: ' + Array.from({length: 256}, (_, i) => `call g${i}`).join('\n') + '\n ret\n' +
       Array.from({length: 256}, (_, i) => kernelFunction(i)).join('\n')},
+  // The callee is compiled first, from another site, so the lap reaches
+  // it across a region boundary, as kernel code reaches shared helpers.
+  {area: 'boundaries', name: 'call to a compiled function', setup: early('call pf'),
+    body: 'call pf', after: 'pf: add $1,%rax\n ret'},
+  {area: 'boundaries', name: 'jump to a compiled block', setup: early('lea 2f(%rip),%r9\n jmp pj\n 2:'),
+    body: 'lea 1f(%rip),%r9\n jmp pj\n 1:', after: 'pj: add $1,%rax\n jmp *%r9'},
+  {area: 'boundaries', name: 'call to a compiled kernel function', setup: early('call g1'),
+    body: 'call g1', after: kernelFunction(1)},
+  // The data page has never been written, so it has no backing yet.
+  {area: 'paging', name: 'load from a page never written', body: 'mov 8(%rdi),%rbx\n add %rbx,%rax'},
+  {area: 'paging', name: 'load from a written page', setup: 'movq $3,8(%rdi)', body: 'mov 8(%rdi),%rbx\n add %rbx,%rax'},
   {area: 'interrupts', name: 'cli and sti', body: 'cli\n add $1,%rax\n sti'},
   {area: 'interrupts', name: 'pushf, cli, popf', body: 'pushfq\n cli\n add $1,%rax\n popfq'},
   {area: 'interrupts', name: 'irq save and restore', body: 'pushfq\n pop %rax\n cli\n add $1,%rbx\n push %rax\n popfq'},

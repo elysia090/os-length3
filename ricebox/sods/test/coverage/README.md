@@ -61,7 +61,8 @@ container move by about 2 ns between runs.
 | atomics | lock xadd 4.6 ns, lock cmpxchg 4.7 ns, xchg 4.1 ns, lock bts and btr 4.5 ns | |
 | per-cpu | gs-relative access 8.0 ns, swapgs pair 3.7 ns | |
 | strings | | rep stosq and rep movsq of 64 bytes, a page clear and rep movsb of a page: one effect each, 119–152 ns; an SSE2 compare of 16 bytes: two, 60 ns |
-| paging | page-table entry write 8.4 ns | invlpg: one effect, 18 ns; cr3 reload: two, 38 ns |
+| boundaries | call to a function compiled first from another site 21.6 ns, jump to a compiled block and back through a register 15.0 ns | a kernel-shaped function compiled first: 37.3 ns with one slow read (its data page was never written) |
+| paging | page-table entry write 8.4 ns, load from a written page 0.0 ns | invlpg: one effect, 18 ns; cr3 reload: two, 38 ns; load from a page never written: one slow read, 16.3 ns |
 | system | pause 2.5 ns, rdtsc 3.7 ns | |
 
 POPF in ring 0 runs in generated code. It reads the stack word through
@@ -91,8 +92,39 @@ region is not inlined: each `call` leaves the caller's region and
 enters the callee's, and each `ret` comes back the same way, so a
 16-instruction function costs 34 ns hot and 59 ns across 256 copies,
 against 21 ns for the same body inlined into its caller. Call and
-return code is a fifth of the bytes a fork executes. Making a call
-between regions a direct Wasm call is the open item here.
+return code is a fifth of the bytes a fork executes.
+
+The boundary cases isolate that transfer. The callee or block is
+compiled first from another site, so the lap's own region reaches it
+through the generated dispatcher. In the same run an inlined direct
+call cost 6.4 ns and a jump through a register 3.0 ns, so a hot
+transfer between regions, both ways, adds 12–15 ns: about 7 ns for each
+entry into a region.
+
+A fork enters a region 4,607 times. It leaves on a `ret` 2,090 times,
+on a `call` 1,315 times and on a static edge 1,151 times; 2,469 of the
+entries go through the dispatcher. It also calls the owner 254 times
+for an effect, 140 times for a target lookup and 36.6 times for a slow
+read. A V8 profile of 1,000 forks, with ticks mapped onto byte ranges
+of each generated function, puts 5.9% of all ticks in region
+prologues, 14.0% in the exit and dispatcher, and 5.5% in block
+dispatch and budget checks. At 7 ns an entry the transfers themselves
+would be about 35 µs of a fork, a small part of that share. The rest
+is the cost of running code that is not in the cache: the 256
+distinct copies above cost 59 ns a call against 34 ns for one copy.
+
+Two ways to make fewer transitions were measured and rejected.
+Inlining callees and jump targets that already own a region cut
+entries from 4,607 to 3,444 a fork, but the fork took 2,117 µs against
+1,839 µs (one run each). Moving the TLB hit check out of line into one
+helper per module made the code smaller, but the fork took
+1,818–1,964 µs against 1,530–1,732 µs (three runs each). The size of
+the code a fork runs, not the number of transitions, is what is left
+to reduce.
+
+A page that has never been written has no backing, and the generated
+read lookup leaves it to the owner, so every load from it is a slow
+read. Once the page is written, the same load costs nothing measurable.
 
 The footprint cases also show the admission threshold: a start that
 is not in a batch image needs 4,096 arrivals before it is compiled, so
