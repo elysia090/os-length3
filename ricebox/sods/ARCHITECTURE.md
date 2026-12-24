@@ -76,6 +76,7 @@ Each file explains itself in its first doc comment.
 | Every guest load and store asks the host | [`jit/words.rs`](src/jit/words.rs) reads a page grant inline. Only a miss reaches the owner. |
 | Compilation is repeated | [`cache`](src/cache/mod.rs) shares learned entries and compiled bytes between processes of one Image. |
 | A request starts from a boot | [`system/pc/batch.rs`](src/system/pc/batch.rs) keeps one checkpoint and restores only the frames a request changed. |
+| Repeated requests never stop translating | `exec/replay.rs` reviews evidence from earlier requests only at powers of two. The proof bounds the added wait by a factor of two. |
 | A command repeats its start-up for each input | `prepare` moves the checkpoint to the command's first look at stdin. The proof's `prepared_eq` is the condition. |
 | A new instance starts from a boot and translates again | [`sdk/machine.ts`](src/sdk/machine.ts) saves linear memory, the table slots and all linked bodies as one module. The engine keeps no other state between runs. |
 | The interpreter decodes each instruction each time | A decoded rule is kept with its placement until its source bytes change. |

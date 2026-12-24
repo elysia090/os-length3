@@ -210,6 +210,39 @@ theorem prepared_eq (a b : Nat) (x : S) (h : Blind step put a x) :
 
 end
 
+/-! ### When repeated requests may translate
+
+Requests are numbered from 1. What earlier requests observed is used only
+in requests 1, 2, 4, 8 and so on. -/
+
+/-- Requests 1..r contain only the reviews 2^0 .. 2^(log2 r). -/
+theorem review_count (r k : Nat) (h : 2^k ≤ r) : k < r.log2 + 1 := by
+  have hr : r ≠ 0 := by
+    intro e
+    have := Nat.two_pow_pos k
+    omega
+  exact Nat.lt_succ_of_le ((Nat.le_log2 hr).2 h)
+
+/-- A start that costs c in each request and is due at request n waits for a
+review. By then it has cost less than twice what it cost when due. -/
+theorem review_wait (n c : Nat) (hn : 0 < n) (hc : 0 < c) :
+    ∃ k, n ≤ 2^k ∧ c * 2^k < 2 * (c * n) := by
+  have key : ∃ k, n ≤ 2^k ∧ 2^k < 2 * n := by
+    induction n with
+    | zero => omega
+    | succ m ih =>
+      cases m with
+      | zero => exact ⟨0, by decide, by decide⟩
+      | succ m =>
+        obtain ⟨k, lo, hi⟩ := ih (by omega)
+        by_cases h : m + 2 ≤ 2^k
+        · exact ⟨k, h, by omega⟩
+        · exact ⟨k+1, by rw [Nat.pow_succ]; omega, by rw [Nat.pow_succ]; omega⟩
+  obtain ⟨k, lo, hi⟩ := key
+  refine ⟨k, lo, ?_⟩
+  calc c * 2^k < c * (2 * n) := Nat.mul_lt_mul_of_pos_left hi hc
+    _ = 2 * (c * n) := Nat.mul_left_comm c 2 n
+
 /-! ## 3. Choosing the interval length
 
 If the condition first holds at position i, it never holds in the first k steps

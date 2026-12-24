@@ -77,6 +77,10 @@ struct Node {
     // Declined once as a short fragment. Another full count of exits
     // through the host-stepped path is sustained demand for it.
     declined: bool,
+    // The replay whose observations reached the threshold but wait for a
+    // review, and how often they did. 0 means none.
+    held: u32,
+    crossings: u8,
     mark: u64,
     position: u16,
 }
@@ -84,6 +88,10 @@ struct Node {
 // walk fits because its largest zero-based index is START_LIMIT - 1.
 const _: () = assert!(START_LIMIT - 1 <= u16::MAX as usize);
 const _: () = assert!(crate::exec::profile::COLD_WORK <= u16::MAX as u64);
+
+// How often a start must reach its threshold in different requests before
+// a review translates it.
+const HELD: u8 = 16;
 
 impl Node {
     // Frequencies only choose layout. An unrecorded arm still executes
@@ -601,6 +609,8 @@ impl Graph {
             request: Request::Open,
             watched: false,
             declined: false,
+            held: 0,
+            crossings: 0,
             mark: 0,
             position: 0,
         });
@@ -943,6 +953,30 @@ impl Graph {
         let node = &mut self.nodes[id as usize];
         if node.request == Request::Open {
             node.entry_work = node.entry_threshold();
+        }
+    }
+
+    /// Hold a due start until the next review, unless this replay alone
+    /// has paid for it since it was first held.
+    pub(crate) fn hold(&mut self, id: NodeId, replay: u32) -> bool {
+        let n = &mut self.nodes[id as usize];
+        if std::mem::replace(&mut n.held, replay) == replay { return false; }
+        n.crossings = n.crossings.saturating_add(1);
+        n.entry_work = n.entry_work.min(1);
+        n.exits = 0;
+        true
+    }
+
+    /// Make a start due at its next arrival once it was held often enough
+    /// to pay for a module of its own. The threshold alone does not: it
+    /// is low because a run that has just become hot gets hotter.
+    pub(crate) fn redeem(&mut self) {
+        for n in &mut self.nodes {
+            if n.crossings >= HELD && n.request != Request::Offered {
+                (n.held, n.crossings) = (0, 0);
+                n.entry_work = 2 * n.entry_cost();
+                n.exits = u8::MAX;
+            }
         }
     }
 

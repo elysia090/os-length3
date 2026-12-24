@@ -54,6 +54,7 @@ impl Engine {
             checked_entry_activated: false,
             cpu: Cpu::default(),
             work: Work::default(),
+            replays: Default::default(),
             load_work: crate::system::linux::elf::LoadWork::default(),
             window: Window::new(base, length),
             recent: Vec::new(),

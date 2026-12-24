@@ -141,7 +141,7 @@ const nativeClock=(() => {
 
 // Packing costs one validation of all live bodies and restarts the host's
 // tiering, so it waits for this many regions and for this many guest
-// instructions without a new one.
+// instructions without a new one. A rollback does not undo that work.
 const PACK_MINIMUM = 32, PACK_LIMIT = 16_000, PACK_SETTLED = 1n << 22n;
 
 export function instantiate(module: WebAssembly.Module, write: OutputSink, { realtimeMilliseconds = Date.now }: EngineOptions = {}, learning?: PreparationCache, onCompiled?: () => void, boot?: (owner: EngineExports) => void, observeFirst=false) {
@@ -328,7 +328,7 @@ export function attach(e: EngineExports, {realtimeMilliseconds = Date.now, priva
           // A throwing bind retains the slot until engine retirement.
           if(bind(request,slot)===1){
             const body=linkedBody(compiled);
-            if(body){loose.set(slot,body);boundAt=e.sods_work(10);}
+            if(body){loose.set(slot,body);boundAt=e.sods_work(52);}
             drainReleased();return true;
           }
           release(slot);
@@ -352,7 +352,7 @@ export function attach(e: EngineExports, {realtimeMilliseconds = Date.now, priva
   // A slot keeps its meaning: the same body runs behind the same index.
   function pack() {
     if (loose.size < PACK_MINIMUM || packed.size >= PACK_LIMIT) return;
-    const settled = BigInt.asUintN(64, e.sods_work(10) - boundAt) >= PACK_SETTLED;
+    const settled = BigInt.asUintN(64, e.sods_work(52) - boundAt) >= PACK_SETTLED;
     if (loose.size < (settled ? packed.size / 8 : Math.max(256, packed.size))) return;
     const all = [...packed, ...loose].slice(0, PACK_LIMIT);
     const functions = packLinked(all.map(([, body]) => body), regionImports);

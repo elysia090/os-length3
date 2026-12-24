@@ -16,6 +16,7 @@ mod handoff;
 use handoff::Handoff;
 mod api;
 mod prepare;
+pub(crate) mod replay;
 mod run;
 use crate::{
     mem::index::{RelImage, SpanHandle, SpanIndex},
@@ -212,6 +213,7 @@ pub struct Engine {
     checked_entry_activated: bool,
     pub cpu: Cpu,
     pub work: Work,
+    pub(crate) replays: replay::Replays,
     pub(crate) load_work: crate::system::linux::elf::LoadWork,
     // Park whole address windows. Switching moves only handles, even on a hit.
     window: Box<Window>,

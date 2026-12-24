@@ -250,6 +250,8 @@ example : PageGrant.fills none [1, 1, 1] + PageGrant.fills none [2, 2, 2] = 2 :=
 -- The execution model and its root, phase and partition engines.
 #print axioms Execution.runBatched_eq
 #print axioms Execution.prepared_eq
+#print axioms Execution.review_count
+#print axioms Execution.review_wait
 #print axioms Execution.target_correct
 #print axioms Execution.Formula.execute_eq
 #print axioms PolynomialRoots.first_root

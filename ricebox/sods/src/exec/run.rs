@@ -4,6 +4,10 @@ use super::*;
 
 impl Engine {
     pub(crate) fn resume_batch(&mut self) {
+        if self.replays.number() > 1 && self.replays.reviews(self.work.units) {
+            self.window.graph.redeem();
+            for window in &mut self.recent { window.graph.redeem(); }
+        }
         self.terminal = None;
         self.repeat_flags = None;
         self.stream = None;
@@ -98,7 +102,8 @@ impl Engine {
                     // Review completed observations only on a live grant. A cut at
                     // precisely zero remaining work must not discard or starve them.
                     if group
-                        && let Some(plan) = self.code.close_returns(&mut self.window.graph, &self.index, &self.memory, &self.recent)
+                        && let Some(plan) = self.code.close_returns(&mut self.window.graph, &self.index, &self.memory, &self.recent,
+                            self.replays.reviews(self.work.units))
                     {
                         let header = plan.entry;
                         let prepared = if self.memory.has_word_pages() && self.code.entry(header).is_some() {
@@ -216,7 +221,9 @@ impl Engine {
                         || rule.can_chain() && rule.flags & crate::arch::x86::decode::RULE_SEQ != 0)
                     && self.extend_image(node, rule);
                 if !resident_once
-                    && (terminal || exiting || self.window.graph.bridge_due(node))
+                    && (terminal || (exiting || self.window.graph.bridge_due(node))
+                        && (self.replays.reviews(self.work.units)
+                            || !self.window.graph.hold(node, self.replays.number())))
                     && !self.code.ready(pc, &self.index, &self.memory)
                 {
                     self.window.graph.requested(node);

@@ -96,6 +96,7 @@ impl Engine {
                     board: (**b).clone(), control: mem.control.clone(),
                     cpu: self.cpu.clone(), work: self.work,
                 }));
+                self.replays.checkpoint(self.work.units);
                 0
             }
             Phase::Finished => {
@@ -105,6 +106,7 @@ impl Engine {
                 mem.invalidate();
                 mem.select_privilege(saved.control.user);
                 self.cpu.clone_from(&saved.cpu);
+                self.replays.restart(self.work.units);
                 self.work = saved.work;
                 **b = saved.board.clone();
                 b.checkpoint = Some(saved);

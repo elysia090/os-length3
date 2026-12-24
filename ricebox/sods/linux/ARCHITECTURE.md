@@ -185,6 +185,22 @@ each `runInput(stdin)` replays only what follows. `prepared_eq` in
 [the proof](../proof/Execution.lean) states why one run of the prefix
 serves every input: no step of it looks at the input.
 
+In one process, requests used to keep translating: starts used a little
+by each request crossed their threshold one after another, and each new
+region delayed the host's optimizer. Requests now share what they
+observed only in requests 1, 2, 4, 8 and so on
+([replay.rs](../src/exec/replay.rs)), and only for starts that repay a
+module. `review_wait` and `review_count` in the proof bound the wait and
+the number of reviews. For the two prepared commands above, three
+alternating runs each, with ranges over the runs:
+
+| Prepared requests in one process | Before | After |
+|---|---:|---:|
+| Shell, all of the first 128, ms | 4579–4718 | 3034–3634 |
+| Shell, median of 65–128, ms | 26–31 | 16–22 |
+| Python, all of the first 64, ms | 4081–4908 | 3656–4074 |
+| Python, median of 33–64, ms | 50–58 | 41–46 |
+
 Compressed with gzip, the saved copies are 13.4 to 49.5 MB including the
 kernel and the root file system. The first request of a resumed machine
 still includes the host's compilation of the Wasm code, because Node

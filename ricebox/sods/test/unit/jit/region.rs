@@ -893,3 +893,24 @@ fn a_jump_cycling_among_four_targets_keeps_every_recurring_one() {
     assert!(plan.operations.iter().all(|o| o.pc != 16));
     assert_eq!(graph.nodes[rare as usize].pc, 16);
 }
+
+#[test]
+fn a_start_repeated_by_requests_waits_until_its_evidence_pays() {
+    let mut index = SpanIndex::new(4);
+    let mut graph = Graph::new(0, 16);
+    let node = graph.admit(0, Rule::new(Instruction::Nop, 1), dependency(&mut index, 0, 1)).unwrap();
+    let due = |graph: &mut Graph| graph.nodes[node as usize].entry_work = 2 * graph.nodes[node as usize].entry_cost();
+    for request in 1..=u32::from(HELD) {
+        graph.redeem();
+        assert!(!graph.bridge_due(node), "held for {request}");
+        due(&mut graph);
+        assert!(graph.bridge_due(node) && graph.hold(node, request));
+        assert!(!graph.bridge_due(node));
+    }
+    // One request that reaches the threshold again does not wait.
+    due(&mut graph);
+    assert!(!graph.hold(node, u32::from(HELD)));
+    graph.nodes[node as usize].entry_work = 1;
+    graph.redeem();
+    assert!(graph.bridge_due(node) && graph.sustained(0));
+}

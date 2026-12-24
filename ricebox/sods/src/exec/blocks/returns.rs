@@ -146,9 +146,13 @@ fn period(edges: &[Edge]) -> Option<usize> {
 impl Code {
     #[inline]
     pub(crate) fn close_returns(&mut self, graph: &mut Graph, index: &SpanIndex, memory: &Memory,
-        parked: &[Box<crate::exec::Window>]) -> Option<Plan> {
+        parked: &[Box<crate::exec::Window>], review: bool) -> Option<Plan> {
         if !self.returns.due() || self.returns.edges.get_mut().len() < WINDOW { return None; }
         self.returns.remaining = if memory.has_word_pages() { PERIOD / 4 } else { PERIOD };
+        if !review {
+            self.returns.edges.get_mut().clear();
+            return None;
+        }
         let candidate = self.returns.profile.get_mut().best.take();
         if memory.has_word_pages() && let Some((entry, _)) = candidate
             && let Some(tree) = self.tree(entry, parked)
