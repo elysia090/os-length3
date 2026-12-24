@@ -946,6 +946,7 @@ impl Code {
             index,
             fault: None,
             single_mapping,
+            resumed: false,
             dst: 0,
             next: 0,
             // A linked transfer owes a notification to its owner.
@@ -991,6 +992,10 @@ impl Code {
             direct_paid
         };
         let retired = paid - frame.unretired;
+        // RF suppresses breakpoints for one instruction only: the first
+        // completed instruction clears it, as the host step does. Kept, it
+        // would end every grant until the next SYSRET.
+        if retired != 0 && !frame.resumed { cpu.flags &= !(1 << 16); }
         if paid == frame.chain.paid && retired != 0 {
             frame.last_pc = frame.chain.last;
         }

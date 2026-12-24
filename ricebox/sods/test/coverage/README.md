@@ -106,6 +106,22 @@ and per exec from 3,538 to 2,323: no `cli` or `swapgs` calls remain,
 and 14 of 161 `sti` per fork still need the owner. Each call was only
 tens of nanoseconds, so wall time per operation stayed within noise.
 
+Resume flag. A page fault saves RF in its frame, and the `iretq` that
+returns from it restores RF. RF shields only the next instruction from
+an instruction breakpoint: the CPU clears it once that instruction
+completes. The scalar step already did this, but a compiled run did
+not, so RF stayed set until the next `sysret`. Grouping requires RF
+clear, so every grant in between ran without a binding ticket and
+returned to the dispatcher at each linked transfer. This was most of
+the user-mode dynamic loader after each fault. A compiled run that
+retires an instruction now clears RF, unless its last instruction was
+the `iretq` that restored it. In the real kernel, compiled entries per
+exec fell from 2,336 to 512, and per fork from 127 to 116. Exits from
+generated code per exec fell from about 2,480 to 244, most of them now
+the two of each page fault. Wall time per exec fell by 10–11%, measured
+as the median and the fastest of 11 alternating runs on the same host.
+Fork, fault, mmap, open and stat stayed within noise.
+
 What still falls off, and the nearest proved rule:
 
 - `popf`, `iretq`, `invlpg` and `cr3` loads are owner operations.

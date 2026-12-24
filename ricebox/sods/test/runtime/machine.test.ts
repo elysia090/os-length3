@@ -287,6 +287,12 @@ test('the public boot entry reaches a user syscall and delivers a protected OUT 
 // Use the same board under single-instruction and full grants. The warm
 // loop must enter generated code. Every inspected byte is physical RAM.
 async function runWords(body: string, addresses: number[], ...cuts: number[]) {
+  return (await runWordsWork(body, addresses, ...cuts)).result;
+}
+
+// Also report the generated entries of the longest grant.
+async function runWordsWork(body: string, addresses: number[], ...cuts: number[]) {
+  let entries = 0n;
   const image = longMode(`
     mov $0x90000,%esp
     mov $16000,%ecx
@@ -310,6 +316,7 @@ async function runWords(body: string, addresses: number[], ...cuts: number[]) {
       const work = cpu.work();
       if (bind) assert(work.compiledRetired > 10000n);
       else assert.equal(work.compiledRetired, 0n);
+      if (grant === 1000000) entries = work.compiledEntries;
       const words = addresses.map(a => Buffer.from(Array.from({length:8}, (_, i) =>
         cpu.physical8(BigInt(a + i)))).readBigUInt64LE());
       return {context: cpu.context(), units: work.units, retired: work.retired, words};
@@ -319,7 +326,7 @@ async function runWords(body: string, addresses: number[], ...cuts: number[]) {
   assert.deepEqual(result, await run(1));
   assert.deepEqual(result, await run(257, false));
   for (const cut of cuts) assert.deepEqual(result, await run(cut));
-  return result;
+  return {result, entries};
 }
 
 test('paged words preserve width, stack values, lazy backing and split accesses', async () => {
@@ -1508,6 +1515,50 @@ test('CPUID and the MSR pair use the live register lanes across generated blocks
   assert.deepEqual(r.slice(8, 12), [0x16n, 0x756e6547n, 0x6c65746en, 0x49656e69n]);
   assert.equal(r[0], 0x87654321n);
   assert.equal(r[2], 0x1234n);
+});
+
+test('an IRETQ that restores RF clears it after one instruction in generated code', async () => {
+  // A fault frame carries RF. RF only shields the next instruction: the
+  // following INT3 saves clear flags, and the calls between them keep
+  // using linked successors instead of one grant per transfer.
+  const {result, entries} = await runWordsWork(`
+    mov $handler,%eax
+    mov %ax,0x6030
+    movw $16,0x6032
+    movw $0x8e00,0x6034
+    shr $16,%eax
+    mov %ax,0x6036
+    lidt idtr(%rip)
+    xor %ebx,%ebx
+    xor %r11d,%r11d
+    lea callee(%rip),%r12
+    jmp again
+  handler:
+    or 16(%rsp),%r11
+    orq $0x10000,16(%rsp)
+    iretq
+  callee:
+    add %ecx,%ebx
+    mov $0x70000,%edi
+    mov %ecx,%eax
+    mov %ecx,%r8d
+    and $7,%ecx
+    inc %ecx
+    rep stosb
+    mov %r8d,%ecx
+    ret
+  again:
+    int3
+    call *%r12
+    call *%r12
+    dec %ecx
+    jnz again
+  `, [0x70000]);
+  assert.equal(result.context.gpr[3], 16000n * 16001n);
+  assert.equal(result.context.gpr[11]! & 0x10000n, 0n);
+  assert.equal(result.context.rflags & 0x10000n, 0n);
+  // A kept RF ended every grant at its next linked transfer: 43,586.
+  assert(entries < 2n * 16000n, `${entries} generated entries`);
 });
 
 test('nested calls and INT3 return through the live stack, including redirected returns', async () => {

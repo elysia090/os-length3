@@ -25,6 +25,8 @@ pub(super) struct CallFrame<'a> {
     pub(super) link: Option<&'a mut crate::exec::Linked>,
     pub(super) fault: Option<crate::exec::Stop>,
     pub(super) single_mapping: bool,
+    // The run ended with an IRETQ that restored RF for its target.
+    pub(super) resumed: bool,
 }
 
 /// A grant borrows its window. Nothing can publish, move or retire a
@@ -405,6 +407,7 @@ pub(super) unsafe extern "C" fn sods_region_effect(
                     let (memory, index) = unsafe { (&mut *frame.memory, &mut *frame.index) };
                     board.interrupt_return(memory, index, a).map(|(pc, sp, flags)| {
                         frame.next = pc;
+                        frame.resumed = flags & (1 << 16) != 0;
                         (sp, flags)
                     })
                 }
