@@ -86,6 +86,8 @@ pub struct Cpu {
     pub fp_tags: u8,
     /// The GS base SWAPGS exchanges with gs_base (IA32_KERNEL_GS_BASE).
     pub kernel_gs: u64,
+    /// The last page-fault address (CR2).
+    pub cr2: u64,
 }
 impl Default for Cpu {
     fn default() -> Self {
@@ -100,6 +102,7 @@ impl Default for Cpu {
             fp: [[0; 10]; 8],
             fp_tags: 0,
             kernel_gs: 0,
+            cr2: 0,
         }
     }
 }

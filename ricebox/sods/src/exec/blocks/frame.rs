@@ -420,6 +420,8 @@ pub(super) unsafe extern "C" fn sods_region_effect(
                 System::Msr(write) => board.msr(unsafe { &mut *frame.cpu }, a as u32, write, b)
                     .map(|value| (value, flags)),
                 System::Tsc => Ok((now, flags)),
+                System::Control(false, 2, _) => if board.user() { Err(crate::exec::Stop::GeneralProtection) }
+                    else { Ok((unsafe { (*frame.cpu).cr2 }, flags)) },
                 _ => board.control_value(control, unsafe { &*frame.memory }, a, flags),
             };
             match result {

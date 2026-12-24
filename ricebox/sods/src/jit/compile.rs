@@ -88,7 +88,8 @@ impl Plan {
             imports.stack |= matches!(ins, Instruction::Push(Width::Qword, Operand::Memory(_))
                 | Instruction::Pop(Width::Qword, Operand::Memory(_)));
             words |= paged && (read.is_some() || single_word(ins) || imports.stack
-                || matches!(ins, Instruction::System(crate::arch::x86::decode::System::Interrupt(_) | crate::arch::x86::decode::System::SwapGs)));
+                || matches!(ins, Instruction::System(crate::arch::x86::decode::System::Interrupt(_) | crate::arch::x86::decode::System::SwapGs
+                    | crate::arch::x86::decode::System::Control(false, 2, _))));
         }
         // A standalone module has no owner to settle element charges.
         if repeats && heads.is_none() { return None; }

@@ -608,6 +608,15 @@ impl Bytes {
                 self.op(if on { 0x84 } else { 0x83 });
                 self.set(FLAGS);
             }
+            // CR2 is part of the CPU state; only ring 0 may read it. The
+            // shared tail moves the scratch word into the register.
+            Instruction::System(System::Control(false, 2, _)) if paged => {
+                self.ring0();
+                self.0.extend([0x04, 0x7f]);
+                self.local(0);
+                self.load(offset_of!(Cpu, cr2) as u32);
+                self.memarg(0x37, 3, SCRATCH);
+            }
             _ => return false,
         }
         // The common tail reloads the flags the owner would store.

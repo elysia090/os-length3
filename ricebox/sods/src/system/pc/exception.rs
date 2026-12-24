@@ -36,7 +36,7 @@ impl Engine {
         if vector == 14
             && let Stop::Fault(f) = stop
         {
-            self.board_mut().unwrap().ram.0.borrow_mut().cr[2] = f.address;
+            self.cpu.cr2 = f.address;
         }
         true
     }

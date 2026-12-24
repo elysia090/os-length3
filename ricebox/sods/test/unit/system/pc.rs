@@ -1203,7 +1203,7 @@ fn implicit_descriptor_fault_uses_supervisor_error_bits_and_the_user_return_fram
     e.cpu.registers[0] = 0x23;
     assert_eq!(e.run(1, &mut NoProcessIo), Stop::Budget);
     assert_eq!((e.cpu.pc, e.work.retired, e.work.units), (handler, 0, 1));
-    assert_eq!(ram.0.borrow().cr[2], 0x200000);
+    assert_eq!(e.cpu.cr2, 0x200000);
     assert_eq!(e.read_memory(top - 48, 8), Ok(0));
     assert_eq!(e.read_memory(top - 40, 8), Ok(pc));
     assert_eq!(e.read_memory(top - 32, 8), Ok(0x33));

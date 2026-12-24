@@ -122,6 +122,13 @@ the two of each page fault. Wall time per exec fell by 10–11%, measured
 as the median and the fastest of 11 alternating runs on the same host.
 Fork, fault, mmap, open and stat stayed within noise.
 
+A page fault handler reads CR2 first. A CR2 read was not an effect, so
+every fault left generated code before it and came back after one
+scalar instruction. CR2 now lives in the CPU state, and generated code
+reads it in ring 0. Ring 3 still reaches the owner, which raises #GP.
+Compiled entries fell per exec from 512 to 457, per fork from 116 to
+110, and per fault from 11.7 to 10.7. Wall time stayed within noise.
+
 What still falls off, and the nearest proved rule:
 
 - `popf`, `iretq`, `invlpg` and `cr3` loads are owner operations.

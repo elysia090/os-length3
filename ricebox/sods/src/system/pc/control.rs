@@ -78,6 +78,7 @@ impl Board {
         Ok(flags | IF)
     }
 
+    pub(crate) fn user(&self) -> bool { self.ram.0.borrow().user }
     pub(crate) fn swap_gs(&mut self, cpu: &mut crate::arch::x86::Cpu) -> Result<(), Stop> {
         if self.ram.0.borrow().user { return Err(Stop::GeneralProtection); }
         std::mem::swap(&mut cpu.gs_base, &mut cpu.kernel_gs);
@@ -223,7 +224,6 @@ impl Board {
                     s.efer &= !LMA;
                 }
             }
-            2 => {}
             4 => {
                 if value & (1 << 12) != 0 {
                     return Err(Stop::Unsupported);
@@ -504,7 +504,10 @@ impl Engine {
                     return Err(Stop::Unsupported);
                 }
                 let r = r as usize;
-                if write {
+                if cr == 2 {
+                    if write { self.cpu.cr2 = self.cpu.registers[r] & mask; }
+                    else { self.cpu.registers[r] = self.cpu.cr2 & mask; }
+                } else if write {
                     let value = self.cpu.registers[r] & mask;
                     self.board_mut()?.write_control(cr, value)?;
                 } else {

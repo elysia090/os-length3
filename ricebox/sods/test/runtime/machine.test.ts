@@ -779,6 +779,87 @@ test('a failed read inside a diamond leaves the result and the paid prefix intac
   assert.deepEqual([r[0],r[1],r[3],r[12]], [17n,1n,23999n,0x400000n]);
 });
 
+test('a hot page fault reads CR2 in generated code like the owner', async () => {
+  // Every lap faults at a different unmapped address. The handler sums
+  // CR2, drops the error code and resumes after the three-byte load.
+  const result = await runWords(`
+    ${pageFaultGate}
+    mov $0x1234,%eax
+    mov %rax,%cr2
+    mov %cr2,%r9
+    xor %ebx,%ebx
+  next:
+    mov %ecx,%edi
+    and $255,%edi
+    shl $12,%edi
+    add $0x400008,%edi
+    mov (%rdi),%rax
+    dec %ecx
+    jnz next
+    hlt
+  fault:
+    mov %cr2,%rax
+    add %rax,%rbx
+    add $8,%rsp
+    addq $3,(%rsp)
+    iretq
+  `, []);
+  const r = result.context.gpr;
+  let sum = 0n;
+  for (let c = 16000; c > 0; c--) sum += 0x400008n + (BigInt(c & 255) << 12n);
+  assert.deepEqual([r[3], r[9]], [sum, 0x1234n]);
+});
+
+test('a user CR2 read faults in generated code and leaves the register', async () => {
+  // Ring 3 may not read CR2. Each lap takes #GP and resumes after the
+  // three-byte read; the last one halts in the handler.
+  const result = await runWords(`
+    mov $fault,%eax
+    mov %ax,0x60d0
+    movw $16,0x60d2
+    movw $0x8e00,0x60d4
+    shr $16,%eax
+    mov %ax,0x60d6
+    lidt idtr(%rip)
+    movq $0x60000,0x50004
+    mov $0x38,%eax
+    ltr %ax
+    mov $0x5555,%eax
+    mov %rax,%cr2
+    mov $user,%esi
+    mov $0x200000,%edi
+    mov $(end_user-user),%ecx
+    rep movsb
+    mov $16000,%ecx
+    xor %eax,%eax
+    xor %edx,%edx
+    xor %ebx,%ebx
+    pushq $0x2b
+    pushq $0x300000
+    pushq $2
+    pushq $0x33
+    pushq $0x200000
+    iretq
+  user:
+    mov %cr2,%rax
+    dec %ecx
+    jnz user
+    mov %cr2,%rdx
+  end_user:
+  fault:
+    inc %ebx
+    test %ecx,%ecx
+    jz done
+    add $8,%rsp
+    addq $3,(%rsp)
+    iretq
+  done:
+    mov %cr2,%r9
+  `, []);
+  const r = result.context.gpr;
+  assert.deepEqual([r[0], r[2], r[3], r[9]], [0n, 0n, 16001n, 0x5555n]);
+});
+
 test('nested calls and ret imm commit the actual stack destination at a changed return', async () => {
   const result = await runWords(`
     lea outer(%rip),%rdi

@@ -281,7 +281,8 @@ pub(super) fn owner_effect(i: Instruction) -> Option<Effect> {
             | crate::arch::x86::decode::System::VerifySegment(_, Reg(_) | Mem(_)) | crate::arch::x86::decode::System::Sysret
             | crate::arch::x86::decode::System::Breakpoint | crate::arch::x86::decode::System::InterruptReturn | crate::arch::x86::decode::System::SwapGs
             | crate::arch::x86::decode::System::CpuId | crate::arch::x86::decode::System::Msr(_)
-            | crate::arch::x86::decode::System::Invalidate(_) | crate::arch::x86::decode::System::Control(_, 3, _)) => Effect::Control,
+            | crate::arch::x86::decode::System::Invalidate(_) | crate::arch::x86::decode::System::Control(_, 3, _)
+            | crate::arch::x86::decode::System::Control(false, 2, _)) => Effect::Control,
         Exchange(w, Mem(a), Reg(src)) | ExchangeAdd(w, Mem(a), src)
         | CompareExchange(w, Mem(a), src) => Effect::Store(w, a, Reg(src)),
         Divide(_, w, src) | WideMultiply(_, w, src) => {
