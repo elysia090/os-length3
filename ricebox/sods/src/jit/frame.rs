@@ -413,6 +413,16 @@ fn transfer(b: &mut Bytes, flag: u32, resolve: u64) {
     b.local(FRAME);
     load(b, INDEX, offset_of!(R, base), true);
     b.memarg(0x37, 3, f::LAST_PC);
+    // Entering another window's code continues with its links and ticket.
+    load(b, INDEX, offset_of!(R, next_slots), false);
+    b.0.extend([0x04, 0x40]);
+    b.local(FRAME);
+    load(b, INDEX, offset_of!(R, next_slots), false);
+    b.memarg(0x36, 2, f::SLOTS);
+    b.local(FRAME);
+    load(b, INDEX, offset_of!(R, next_ticket), true);
+    b.memarg(0x37, 3, f::TICKET);
+    b.op(0x0b);
     if b.1.calls {
         b.local(flag);
         b.i32(TAIL);

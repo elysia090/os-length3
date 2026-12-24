@@ -175,6 +175,8 @@ pub struct CompilationCounters {
     publication: u64,
     /// Candidate checks scheduled on renewal. A refusal may stop a pass early.
     pub dependency_checks: u64,
+    /// Links resolved by the owner for generated transfers.
+    pub resolutions: u64,
 }
 pub struct Executed {
     pub paid: u32,
@@ -213,9 +215,19 @@ pub(crate) struct Resolution {
     pub(crate) function: u32,
     pub(crate) id: u32,
     pub(crate) version: u32,
+    // A transfer into another window's code continues with that window's
+    // links and ticket. Zero slots keeps the current table.
+    pub(crate) next_ticket: u64,
+    pub(crate) next_slots: u32,
+    _pad: u32,
 }
 
-pub(crate) const SLOT_BITS: u32 = 12;
+/// A ticket no binding ever carries: the link serves one transfer only.
+pub(crate) const ONCE: u64 = 2;
+
+// Exec reaches a few thousand distinct kernel link targets; 4,096
+// slots evicted about 900 live links per exec.
+pub(crate) const SLOT_BITS: u32 = 14;
 pub(crate) const SLOT_MASK: u32 = (1 << SLOT_BITS) - 1;
 
 pub struct Code {
@@ -371,12 +383,21 @@ impl Code {
     }
 
     fn ticket(&self, epochs: (u64, u64), memory: &Memory) -> u64 {
+        self.ticket_at(self.work.publication, epochs, memory)
+    }
+
+    // Code in the upper half is checked by the upper translation
+    // generation only, which a new lower root does not advance.
+    fn upper(&self) -> bool { self.base >= 0xffff_8000_0000_0000 }
+
+    // The publication is shared by every window: only the active one
+    // carries it, so a parked window's ticket takes the active count.
+    fn ticket_at(&self, publication: u64, epochs: (u64, u64), memory: &Memory) -> u64 {
         // A return to the same execution context can reuse its exact
         // successor. Only the owner of the clock knows which bits describe
         // reversible switches. All other changes retire the whole family.
-        let upper = self.base >= 0xffff_8000_0000_0000;
-        let (generation, context) = memory.execution_identity(epochs.1, upper);
-        let stamp = (self.work.publication, (epochs.0, generation));
+        let (generation, context) = memory.execution_identity(epochs.1, self.upper());
+        let stamp = (publication, (epochs.0, generation));
         if self.stamp.get() != stamp || self.ticket.get() == 0 {
             self.ticket.set(self.ticket.get().checked_add(4).expect("exhausted binding stamps"));
             self.stamp.set(stamp);
@@ -399,6 +420,9 @@ impl Code {
         let (i, bit) = Self::bit(pc);
         if self.published[i] & bit == 0 { return None; }
         let start = self.target(pc);
+        // The hint only saves this lookup. Never evict a live generated
+        // link for another PC: its next transfer would resolve it again.
+        if hit.publication == publication && hit.ticket != 0 { return start; }
         self.recent[slot].set(Resolution {
             publication, pc,
             id: start.map_or(u32::MAX, |t| t.0),
@@ -817,7 +841,7 @@ impl Code {
                 self.recent[Self::link_slot(pc)].set(Resolution {
                     publication: self.link_generation(), pc, ticket, id, selector,
                     base: v.plan.entry, function: *v.function,
-                    version: core::ptr::from_ref(v) as u32,
+                    version: core::ptr::from_ref(v) as u32, ..Resolution::default()
                 });
             };
             for (s, head) in v.heads.iter().enumerate().skip(1) {
@@ -835,6 +859,7 @@ impl Code {
         self.recent[Self::link_slot(pc)].set(Resolution {
             publication: self.link_generation(), pc, ticket: self.ticket(v.epochs.get(), memory),
             id, selector: 0, base: pc, function: *v.function, version: core::ptr::from_ref(v) as u32,
+            ..Resolution::default()
         });
     }
 
@@ -963,7 +988,7 @@ impl Code {
                 ticket: if group && !linked && protected.is_none() {
                     if self.returns.due() { returns::SAMPLE } else { self.ticket(v.epochs.get(), memory) }
                 } else { 0 },
-                id, paid: 0, last: 0, checks: 0, missing: false,
+                id, paid: 0, last: 0, checks: 0, missing: false, resolutions: 0,
                 interrupts_checked: cpu.flags & 512 != 0, epochs: v.epochs.get(),
                 graph, hot, assisted: 0,
                 continuation: 0, expected_pc: 0,
@@ -974,7 +999,9 @@ impl Code {
             unsafe { crate::jit::compiled(*v.function) };
         let tail = unsafe { run(&mut frame, budget) };
         let direct_paid = frame.chain.paid + tail;
-        let id = frame.chain.id;
+        // An entry ID names an entry of the window whose links the run
+        // used last. Only this window's entries can resume a cursor.
+        let id = if std::ptr::eq(frame.chain.current(), self) { frame.chain.id } else { u32::MAX };
         let v = frame.version;
         // A backedge can spend the last instruction exactly. Restore the
         // next PC even when there is no remaining prefix to execute.
@@ -1080,7 +1107,9 @@ impl Code {
             self.returns.push((execution.last_pc, cpu.pc));
         }
         let transferred = frame.chain.paid;
-        self.work.dependency_checks += frame.chain.checks;
+        let (checks, resolutions) = (frame.chain.checks, frame.chain.resolutions);
+        self.work.dependency_checks += checks;
+        self.work.resolutions += u64::from(resolutions);
         if group { self.returns.charge(transferred, paid); }
         self.cursor = resume;
         Some(execution)

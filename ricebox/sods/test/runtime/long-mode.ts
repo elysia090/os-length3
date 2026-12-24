@@ -5,8 +5,8 @@ import {assemble as link} from './native-oracle.ts';
 export const entry = 1 << 20;
 export const ramBytes = 4 << 20;
 export function kernel(code: number[]) {
-  const image = Buffer.alloc(6 * 512);
-  image.writeUInt32LE(32, 0x1f4);
+  const image = Buffer.alloc(5 * 512 + Math.max(512, Math.ceil(code.length / 512) * 512));
+  image.writeUInt32LE((image.length - 5 * 512) / 16, 0x1f4);
   image.writeUInt16LE(0xaa55, 0x1fe);
   image[0x201] = 0x66;
   image.write('HdrS', 0x202);

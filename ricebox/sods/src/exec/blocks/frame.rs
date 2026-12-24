@@ -55,6 +55,18 @@ pub(super) struct Chain<'a> {
     pub(super) assisted: u32,
     pub(super) retire_end: u64,
     pub(super) review: Option<(Option<u8>, crate::exec::profile::LoopReturn)>,
+    pub(super) resolutions: u32,
+}
+
+impl<'a> Chain<'a> {
+    /// The window whose links and ticket the run uses now: generated code
+    /// moves to the owner's table when a transfer enters another window.
+    pub(super) fn current(&self) -> &'a Code {
+        if core::ptr::eq(self.window.recent.as_ptr(), self.slots) { return self.window; }
+        self.parked.iter().filter_map(|w| w.code())
+            .find(|c| core::ptr::eq(c.recent.as_ptr(), self.slots))
+            .unwrap_or(self.window)
+    }
 }
 
 pub(crate) const NO_LINK: u32 = u32::MAX;
@@ -69,20 +81,24 @@ pub(super) unsafe extern "C" fn sods_region_target(frame: *mut CallFrame, slot: 
     if slot == NO_LINK {
         return u32::from(f.chain.missing && f.advance_prepared());
     }
-    let code = f.chain.window;
+    f.chain.resolutions += 1;
+    let (active, code) = (f.chain.window, f.chain.current());
+    let publication = active.work.publication;
     let pc = unsafe { (*f.cpu).pc };
     // The whole grant borrows the active window and the parked ones.
-    // A foreign PC uses the same lookup and checks, but its entry index
-    // must never be interpreted as a cursor in the active window.
-    let target = code.owner(pc, f.chain.parked).and_then(|owner| {
-        let start = if std::ptr::eq(owner, code) { code.resolve(pc) } else { owner.target(pc) };
-        start.map(|start| (owner, start))
-    });
+    // A foreign PC uses the same lookup and checks; its entry index
+    // only has meaning in the owner's table.
+    let target = code.owner(pc, f.chain.parked)
+        .or_else(|| active.offset(pc).is_some().then_some(active))
+        .and_then(|owner| {
+            let start = if std::ptr::eq(owner, active) { active.resolve(pc) } else { owner.target(pc) };
+            start.map(|start| (owner, start))
+        });
     let cell = &code.recent[slot as usize];
     // An observation has no authority. A sample deliberately misses the
     // ticket comparison, then uses exactly the normal validation below.
     let ticket = if f.chain.ticket == returns::SAMPLE {
-        let actual = code.ticket(f.chain.epochs, unsafe { &*f.memory });
+        let actual = code.ticket_at(publication, f.chain.epochs, unsafe { &*f.memory });
         if target.is_some() {
             code.returns.observe(f.version.plan.entry, f.last_pc, pc);
         }
@@ -93,7 +109,7 @@ pub(super) unsafe extern "C" fn sods_region_target(frame: *mut CallFrame, slot: 
         // A real absence is stable until publication. Never cache a
         // refused permission or an effect that must return to the owner.
         cell.set(Resolution {
-            pc, publication: code.link_generation(), ticket,
+            pc, publication: active.link_generation(), ticket,
             id: u32::MAX, ..Resolution::default()
         });
         f.chain.missing = true;
@@ -109,19 +125,57 @@ pub(super) unsafe extern "C" fn sods_region_target(frame: *mut CallFrame, slot: 
             || !v.authorized(index, memory, &mut f.chain.checks) { return 0; }
         v
     };
-    cell.set(Resolution {
-        publication: code.link_generation(),
-        pc, selector: selector as u32,
-        id: if std::ptr::eq(owner, code) { id } else { u32::MAX },
-        ticket,
+    let link = Resolution {
+        publication: active.link_generation(),
+        pc, selector: selector as u32, id, ticket,
         base: next.plan.entry,
         function: *next.function,
         version: core::ptr::from_ref(next) as u32,
+        ..Resolution::default()
+    };
+    if std::ptr::eq(owner, code) {
+        cell.set(link);
+        return 1;
+    }
+    // A crossing link is checked by the source ticket. It stays valid only
+    // if the source ticket expires whenever the owner's does: everywhere
+    // but from upper-half code into a lower window, whose generation a new
+    // lower root advances without touching the upper one.
+    let lasting = !(code.upper() && !owner.upper());
+    let ticket = if lasting { ticket } else { ONCE };
+    if f.chain.ticket == returns::SAMPLE || owner.recent.is_empty() {
+        // Stay in this table; a foreign entry ID has no meaning here.
+        cell.set(Resolution { ticket, id: u32::MAX, ..link });
+        return 1;
+    }
+    // Continue in the owner's table under the owner's ticket, which then
+    // survives every change of the context that reached it.
+    let owned = owner.ticket_at(publication, f.chain.epochs, unsafe { &*f.memory });
+    owner.recent[slot as usize].set(Resolution { ticket: owned, ..link });
+    cell.set(Resolution {
+        ticket, next_ticket: owned, next_slots: owner.recent.as_ptr() as u32, ..link
     });
+    f.chain.slots = owner.recent.as_ptr();
+    f.chain.ticket = owned;
     1
 }
 
 impl CallFrame<'_> {
+    /// A privilege transition knows its target before the transfer looks
+    /// it up. Continue in the table of the window that owns the target,
+    /// under that window's ticket: the link then depends only on the
+    /// target's own context, not on the context that reached it.
+    fn enter_owner(&mut self) {
+        let ticket = self.chain.ticket;
+        if ticket == 0 || ticket == returns::SAMPLE { return; }
+        let (active, code, pc) = (self.chain.window, self.chain.current(), self.next);
+        let Some(owner) = code.owner(pc, self.chain.parked)
+            .or_else(|| active.offset(pc).is_some().then_some(active)) else { return };
+        if std::ptr::eq(owner, code) || owner.recent.is_empty() { return; }
+        self.chain.slots = owner.recent.as_ptr();
+        self.chain.ticket = owner.ticket_at(active.work.publication, self.chain.epochs, unsafe { &*self.memory });
+    }
+
     /// All committed writes invalidate the same cached translations. A
     /// change can cut the old plan while allowing a fresh transfer to the
     /// actual next PC. It never permits a jump inside the stale version.
@@ -132,7 +186,7 @@ impl CallFrame<'_> {
         if now == self.chain.epochs { return 1; }
         self.chain.epochs = now;
         if self.chain.ticket != 0 {
-            self.chain.ticket = self.chain.window.ticket(now, memory);
+            self.chain.ticket = self.chain.current().ticket_at(self.chain.window.work.publication, now, memory);
             self.words = memory.word_view(now.1);
         }
         3
@@ -385,6 +439,7 @@ pub(super) unsafe extern "C" fn sods_region_effect(
             if (flags ^ next) & ((1 << 8) | (1 << 16) | (1 << 18)) != 0 {
                 frame.chain.ticket = 0;
             }
+            frame.enter_owner();
             return 2;
         }
         Instruction::System(control) => {
@@ -450,7 +505,9 @@ pub(super) unsafe extern "C" fn sods_region_effect(
                     }
                     if matches!(control, System::Breakpoint | System::InterruptReturn | System::Sysret | System::Msr(true) | System::Control(true, ..) | System::VerifySegment(..)) {
                         let state = frame.committed(unsafe { &*frame.index }, unsafe { &*frame.memory });
-                        return if matches!(control, System::Breakpoint | System::InterruptReturn | System::Sysret) { 2 } else { state };
+                        if !matches!(control, System::Breakpoint | System::InterruptReturn | System::Sysret) { return state; }
+                        frame.enter_owner();
+                        return 2;
                     }
                 }
                 Err(fault) => { frame.fault = Some(fault); return 0; }

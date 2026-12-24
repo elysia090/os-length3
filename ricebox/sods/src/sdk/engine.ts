@@ -408,6 +408,8 @@ export function attach(e: EngineExports, {realtimeMilliseconds = Date.now, priva
       if (enable === undefined) return compileEntries();
       if (enable() !== 1) throw new Error('source linker not available');
     },
+    /** Links the owner resolved for generated transfers. */
+    linkResolutions() { return BigInt.asUintN(64, e.sods_work(51)); },
     preparationDecoded(){return typeof e.sods_linked_entries==='function'?e.sods_work(46):undefined;},
     // Optional author/reviewer meter, not an Image property or publishable authority.
     trackLinkedWork(){if(e.sods_linked_meter()!==1)throw Error('cold work meter must precede execution');},

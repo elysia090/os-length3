@@ -174,6 +174,7 @@ pub extern "C" fn sods_work(index: u32) -> u64 {
                 48 => e.entry_code.as_ref().map_or(0, |s| s.checked_retired),
                 49 => e.entry_code.as_ref().map_or(0, |s| s.checked_exits),
                 50 => e.entry_code.as_ref().map_or(0, |s| s.other_span_retired),
+                51 => e.code_work().resolutions,
                 _ => 0,
             })
             .unwrap_or(0)

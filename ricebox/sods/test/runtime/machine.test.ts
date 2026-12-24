@@ -292,7 +292,7 @@ async function runWords(body: string, addresses: number[], ...cuts: number[]) {
 
 // Also report the generated entries of the longest grant.
 async function runWordsWork(body: string, addresses: number[], ...cuts: number[]) {
-  let entries = 0n;
+  let entries = 0n, resolutions = 0n;
   const image = longMode(`
     mov $0x90000,%esp
     mov $16000,%ecx
@@ -316,7 +316,7 @@ async function runWordsWork(body: string, addresses: number[], ...cuts: number[]
       const work = cpu.work();
       if (bind) assert(work.compiledRetired > 10000n);
       else assert.equal(work.compiledRetired, 0n);
-      if (grant === 1000000) entries = work.compiledEntries;
+      if (grant === 1000000) [entries, resolutions] = [work.compiledEntries, cpu.linkResolutions()];
       const words = addresses.map(a => Buffer.from(Array.from({length:8}, (_, i) =>
         cpu.physical8(BigInt(a + i)))).readBigUInt64LE());
       return {context: cpu.context(), units: work.units, retired: work.retired, words};
@@ -326,7 +326,7 @@ async function runWordsWork(body: string, addresses: number[], ...cuts: number[]
   assert.deepEqual(result, await run(1));
   assert.deepEqual(result, await run(257, false));
   for (const cut of cuts) assert.deepEqual(result, await run(cut));
-  return {result, entries};
+  return {result, entries, resolutions};
 }
 
 test('paged words preserve width, stack values, lazy backing and split accesses', async () => {
@@ -1445,6 +1445,156 @@ test('a completed register lap or diamond hands its remaining grant to an earlie
     }
     assert.deepEqual(await run(400000), await run(97));
   }
+});
+
+test('upper-half code never reuses a lower link under another root', async () => {
+  // Two roots map 0x200000 to different code. The upper-half caller's
+  // ticket does not change with the lower root, so its link into the
+  // lower window must be checked under the lower window's ticket.
+  const {result} = await runWordsWork(`
+    movq $0x14003,0x1ff8
+    movq $0x3003,0x14ff0
+    movq $0x11007,0x10000
+    movq $0x14003,0x10ff8
+    movq $0x12007,0x11000
+    movq $0x83,0x12000
+    movq $0x13007,0x12008
+    movq $0x300007,0x13000
+    lea one(%rip),%rsi
+    mov $0x200000,%edi
+    mov $(end_one-one),%ecx
+    rep movsb
+    lea hundred(%rip),%rsi
+    mov $0x300000,%edi
+    mov $(end_hundred-hundred),%ecx
+    rep movsb
+    lea back(%rip),%r12
+    add $-0x80000000,%r12
+    mov $0x1000,%r14d
+    mov $0x10000,%r15d
+    xor %ebx,%ebx
+    mov $6000,%r13d
+    jmp *%r12
+  one:
+    add $1,%rbx
+    jmp *%r12
+  end_one:
+  hundred:
+    add $100,%rbx
+    jmp *%r12
+  end_hundred:
+  back:
+    dec %r13d
+    js finished
+    mov %r14,%rax
+    mov %r15,%r14
+    mov %rax,%r15
+    mov %r14,%cr3
+    mov $0x200000,%eax
+    jmp *%rax
+  finished:
+  `, []);
+  assert.equal(result.context.gpr[3], 3000n * 101n);
+});
+
+test('kernel links survive a new user address space on every lap', async () => {
+  // The kernel runs in the upper half and dispatches through a table on
+  // each lap. Three roots share it and the user code, so every switch
+  // starts a new lower generation. Kernel links reached from user code
+  // continue in the kernel's own table under the kernel's ticket.
+  const {result, resolutions} = await runWordsWork(`
+    movq $0x14003,0x1ff8
+    movq $0x3003,0x14ff0
+    movq $0x2007,0x10000
+    movq $0x14003,0x10ff8
+    movq $0x2007,0x11000
+    movq $0x14003,0x11ff8
+    lea user(%rip),%rsi
+    mov $0x200000,%edi
+    mov $(end_user-user),%ecx
+    rep movsb
+    mov $0xc0000081,%ecx
+    mov $0x00230010,%edx
+    xor %eax,%eax
+    wrmsr
+    inc %ecx
+    lea service(%rip),%rax
+    add $-0x80000000,%rax
+    mov %rax,%rdx
+    shr $32,%rdx
+    wrmsr
+    lea table(%rip),%r12
+    add $-0x80000000,%r12
+    mov $0x1000,%r14d
+    mov $0x10000,%r15d
+    mov $0x11000,%ebp
+    xor %ebx,%ebx
+    xor %edx,%edx
+    xor %esi,%esi
+    mov $3000,%r13d
+    mov $0x200000,%ecx
+    mov $2,%r11d
+    sysretq
+  user:
+    mov $5,%r8d
+  spin:
+    inc %rsi
+    dec %r8d
+    jnz spin
+    syscall
+  end_user:
+  service:
+    inc %ebx
+    xor %r10d,%r10d
+  calls:
+    lea (%r12,%r10,8),%rax
+    call *%rax
+    inc %r10d
+    cmp $8,%r10d
+    jne calls
+    dec %r13d
+    jz finished
+    mov %r14,%rax
+    mov %r15,%r14
+    mov %rbp,%r15
+    mov %rax,%rbp
+    mov %r14,%cr3
+    mov $0x200000,%ecx
+    mov $2,%r11d
+    sysretq
+    .balign 8
+  table:
+    add $1,%rdx
+    ret
+    .balign 8
+    add $2,%rdx
+    ret
+    .balign 8
+    add $3,%rdx
+    ret
+    .balign 8
+    add $4,%rdx
+    ret
+    .balign 8
+    add $5,%rdx
+    ret
+    .balign 8
+    add $6,%rdx
+    ret
+    .balign 8
+    add $7,%rdx
+    ret
+    .balign 8
+    add $8,%rdx
+    ret
+    .balign 8
+  finished:
+  `, []);
+  const r = result.context.gpr;
+  assert.deepEqual([r[3], r[6], r[2]], [3000n, 15000n, 3000n * 36n]);
+  // One user link per lap is new under the new root. Checking kernel
+  // links by the user ticket resolved two per lap.
+  assert(resolutions < 3000n * 3n / 2n, `${resolutions} resolutions`);
 });
 
 test('a live transfer across PC windows needs no fresh budget or re-entry', async () => {

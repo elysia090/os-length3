@@ -188,6 +188,10 @@ pub(crate) struct Window {
 impl Window {
     const PARKED: usize = 7;
 
+    pub(crate) fn code(&self) -> Option<&Code> {
+        self.cached.as_ref().map(|(code, _)| code.as_ref())
+    }
+
     pub(crate) fn code_at(&self, pc: u64) -> Option<&Code> {
         if pc & !0xffff_ffff == self.base { self.cached.as_ref().map(|(code, _)| code.as_ref()) } else { None }
     }

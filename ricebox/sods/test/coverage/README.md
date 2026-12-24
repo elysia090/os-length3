@@ -129,6 +129,27 @@ reads it in ring 0. Ring 3 still reaches the owner, which raises #GP.
 Compiled entries fell per exec from 512 to 457, per fork from 116 to
 110, and per fault from 11.7 to 10.7. Wall time stayed within noise.
 
+Link resolution. A link cell lived in the table of the window that
+started the grant and carried that window's ticket. Kernel targets
+reached from user code were therefore checked by the user ticket,
+which changes with every new address space, and a Linux exec resolved
+its kernel links again after each one. Now a transfer that enters
+another window continues in that window's table under that window's
+ticket. Generated code switches tables on a hit; `syscall`, `sysret`,
+`iretq` and `int3` switch before their transfer. A link that crosses
+from upper-half code into a lower window serves one transfer only,
+because a new lower root does not advance the upper generation. Two
+smaller leaks closed with it: the dispatcher hint no longer evicts a
+live generated link for another PC, and the link table has 16,384
+slots instead of 4,096, which had evicted about 900 live kernel links
+per exec. Resolutions (`linkResolutions()`) fell per exec from 2,231 to
+774 and per fork from 330 to 83; they rose per pipe round trip from 15
+to 20. Dependency checks fell per exec from 23,795 to 12,337 and per
+fork from 5,738 to 2,327. Compiled entries did not change. The fork
+median was lower in three of three runs (by 1–14%); every other wall
+time stayed within noise. Most of what remains per exec are user links
+under a new address space (about 430), which the ticket must recheck.
+
 What still falls off, and the nearest proved rule:
 
 - `popf`, `iretq`, `invlpg` and `cr3` loads are owner operations.

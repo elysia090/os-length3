@@ -445,7 +445,7 @@ export async function startMachine(compiler: CompilerInput, options: LinuxBoot) 
   }
   return Object.freeze({
     context: cpu.context, work: cpu.work, run: cpu.run, compilePending: cpu.compilePending,
-    discard: cpu.discard, mode: e.sods_mode,
+    discard: cpu.discard, mode: e.sods_mode, linkResolutions: cpu.linkResolutions,
     submitBatch, runBatch, resources: cpu.resources,
     /** Drain one byte from COM1. An empty queue has no byte. */
     transmit() {
