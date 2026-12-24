@@ -520,7 +520,7 @@ pub(crate) fn region_instruction(i: Instruction) -> bool {
         // the immediate form can rule this out when building a plan.
         || matches!(i, DoubleShift(_, Width::Dword | Width::Qword, Reg(_), _, Reg(_) | Imm(_)))
         || matches!(i, DoubleShift(_, Width::Word, Reg(_), _, Imm(n)) if n & 31 <= 16)
-        || matches!(i, VectorMask(_, 0..=15) | ByteSwap(Width::Dword | Width::Qword, _)
+        || matches!(i, Direction(_) | VectorMask(_, 0..=15) | ByteSwap(Width::Dword | Width::Qword, _)
             | VectorScalar(_, Width::Dword | Width::Qword, 0..=15, Reg(_))
             | VectorLow(true, 0..=15, Mem(_)) | VectorLow(_, 0..=15, Reg(Register { index: 0..=15, high: false }))
             | VectorScalar(true, Width::Dword | Width::Qword, 0..=15, Mem(_))
@@ -552,7 +552,7 @@ pub(crate) fn observed_only(i: Instruction) -> bool {
     matches!(i, Exchange(_, Operand::Register(_), _) | Shift(_, _, Operand::Memory(_), _)
         | DoubleShift(_, _, _, _, Operand::Register(_))
         | String { .. } | Syscall | System(_) | Leave(_) | VectorScalar(..) | VectorLow(..) | VectorShuffle(..) | ExtendHigh(..) | ByteSwap(..) | VectorLoad(..) | VectorStore(..)
-        | VectorHalf(..) | VectorBinary(..) | VectorShift(..) | VectorMask(..))
+        | VectorHalf(..) | VectorBinary(..) | VectorShift(..) | VectorMask(..) | Direction(_))
 }
 
 /// Portable records keep their previous terminal-return contract.

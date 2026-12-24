@@ -405,7 +405,7 @@ ${report16}`);
   cpu.discard();
 });
 
-test('only a long open prefix warrants a new dispatch, before the same direction flag operation', async () => {
+test('only a long open prefix warrants a new dispatch, before the same unsupported operation', async () => {
   for (const length of [2, 128]) {
     const input = await assemble(`mov $7,%eax
 mov $9,%ebx
@@ -414,7 +414,7 @@ again:
 .rept ${length}
 add %ebx,%eax
 .endr
-cld
+cmc
 dec %ecx
 jnz again
 xor %eax,%ebx
@@ -1042,7 +1042,7 @@ inner:
 mov %rdi,(%rsp)
 ret
 first:
-cld
+cmc
 dec %ecx
 jnz target
 
@@ -1056,7 +1056,7 @@ prefix:
 inc %ebx
 jmp target
 second:
-cld
+cmc
 dec %ecx
 jnz prefix
 done:
@@ -1086,7 +1086,7 @@ ${report16}`);
 }
 
 test('a short open prefix pays for dispatch only when it carries enough checked work', async () => {
-  // Both regions end at the same unsupported CLD. Two cheap comparisons
+  // Both regions end at the same unsupported CMC. Two cheap comparisons
   // around two loads should not fragment a loop. The call, store and
   // rewritten return each require a checked access.
   const reads = `mov (%rsp),%edx
@@ -1109,7 +1109,7 @@ jmp again
 again:
 ${body}
 next:
-cld
+cmc
 dec %ecx
 jnz again
 xor %ebx,%ebx

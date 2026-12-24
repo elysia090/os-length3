@@ -478,6 +478,40 @@ test('packed shifts and vector moves through pages match the owner', async () =>
   assert.notEqual(result.context.gpr[3], 0n);
 });
 
+test('cld and std in generated code reach pushf and a backward string copy', async () => {
+  const result = await runWords(`
+    mov $0x70000,%edi
+    movabs $0x0807060504030201,%rax
+    mov %rax,(%rdi)
+    xor %ebx,%ebx
+  again:
+    std
+    pushf
+    pop %rax
+    shr $10,%eax
+    and $1,%eax
+    add %rax,%rbx
+    lea 7(%rdi),%rsi
+    mov %rdi,%r8
+    lea 0x47(%rdi),%rdi
+    mov $8,%r9d
+    xchg %r9,%rcx
+    rep movsb
+    xchg %r9,%rcx
+    mov %r8,%rdi
+    cld
+    pushf
+    pop %rax
+    shr $10,%eax
+    add %rax,%rbx
+    add 0x40(%rdi),%rbx
+    dec %ecx
+    jnz again
+  `, [0x70040], 7, 101);
+  assert.equal(result.words[0], 0x0807060504030201n);
+  assert.equal(result.context.gpr[3], 16000n * (1n + 0x0807060504030201n) & 0xffffffffffffffffn);
+});
+
 test('a funded diamond charges only the selected arm before a clock read', async () => {
   // Adding the skipped arm to a full u32 grant can wrap the biased local.
   const result = await runWords(`

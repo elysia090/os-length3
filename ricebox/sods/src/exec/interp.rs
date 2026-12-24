@@ -883,7 +883,7 @@ impl Core<'_> {
                 self.cpu.flags = flags;
             }
             Instruction::Direction(on) => {
-                self.cpu.flags = (self.cpu.flags & !(1 << 10)) | ((on as u64) << 10)
+                self.cpu.flags = (self.cpu.flags & !crate::arch::x86::DF) | ((on as u64) * crate::arch::x86::DF)
             }
             Instruction::ComplementCarry => self.cpu.flags ^= crate::arch::x86::CF,
             Instruction::Exchange(w, Operand::Memory(a), Operand::Register(src))

@@ -225,6 +225,7 @@ impl Engine {
                         self.work.promoted += 1;
                         return Err(Stop::PreparationRequested { header: pc, backedge: pc });
                     }
+                    self.window.graph.declined(node);
                 }
                 self.resident_once = None;
                 if self.can_prepare_reached(previous_starts) {

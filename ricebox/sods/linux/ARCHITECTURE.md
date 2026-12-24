@@ -180,7 +180,9 @@ then warms each operation until a request compiles nothing new and
 takes the difference between two counts, so process start and exit are
 excluded. Given a second compiler, it boots both machines in one
 process and alternates them on every count, so host noise affects both
-alike.
+alike. Boot time is the median of fresh processes, alternating the two
+compilers: the first boot in a process also warms the host, which
+once made the first compiler look about 20% slower to boot.
 
 Median microseconds per operation, interleaved in one process on the
 same host (Node 22, tinyconfig 6.12 kernel, 64 MiB RAM), with the

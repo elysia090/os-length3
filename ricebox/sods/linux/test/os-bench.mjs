@@ -4,11 +4,15 @@
 // OPS is a comma-separated list or "all". With BEFORE, a second compiler
 // boots its own machine in this process and every count runs on both,
 // alternating which goes first, so host noise affects both alike.
+// The first boot in a process also warms the host itself, so boot time
+// is the median of fresh processes, alternating the two compilers.
 import {readFile, readdir} from 'node:fs/promises';
+import {execFileSync} from 'node:child_process';
 import assert from 'node:assert/strict';
 import {startMachine} from '../../src/index.mjs';
 
-const [compiler, kernel, manifest, runs = '5', only = 'all', before] = process.argv.slice(2);
+const fresh = process.argv[2] === '--boot';
+const [compiler, kernel, manifest, runs = '5', only = 'all', before] = process.argv.slice(fresh ? 3 : 2);
 const files = (await readdir(manifest)).sort();
 const rootfs = await Promise.all(files.map(name => readFile(manifest + '/' + name)));
 const image = await readFile(kernel);
@@ -49,8 +53,23 @@ async function machine(path) {
   return {cpu, boot, once, warm};
 }
 
+if (fresh) {
+  const {cpu, boot} = await machine(compiler);
+  cpu.discard();
+  console.log(boot.ms);
+  process.exit(0);
+}
+const compilers = before ? [compiler, before] : [compiler];
+const boots = compilers.map(() => []);
+for (let i = 0; i < 3; i++) {
+  for (const j of i & 1 ? [...compilers.keys()].reverse() : [...compilers.keys()]) {
+    boots[j].push(Number(execFileSync(process.execPath,
+      [import.meta.filename, '--boot', compilers[j], kernel, manifest]).toString()));
+  }
+}
 const machines = [await machine(compiler)];
 if (before) machines.push(await machine(before));
+machines.forEach((m, j) => { m.boot.ms = median(boots[j]); });
 console.log(JSON.stringify(before ? {boot: machines[0].boot, before: machines[1].boot} : {boot: machines[0].boot}));
 try {
   for (const [op, [low, high]] of Object.entries(ops)) {

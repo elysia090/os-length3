@@ -646,6 +646,34 @@ fn a_stable_short_fragment_gets_one_more_chance_but_never_reoffers_a_decline() {
 }
 
 #[test]
+fn host_stepped_exits_review_a_declined_fragment_and_a_failed_offer_reopens() {
+    let mut graph = Graph::new(0, 4096);
+    let mut index = SpanIndex::new(4);
+    let ret = Rule::new(Instruction::Return(0), 1);
+    let root = graph.admit(0, ret, dependency(&mut index, 0, 1)).unwrap();
+    graph.requested(root);
+    let plan = graph.plan(0, &index, |_| false).unwrap();
+    assert!(!plan.worth_dispatch());
+    graph.wait_for_edges(&plan);
+    // Exits through prepared rows are the only arrivals of a target that
+    // generated code reaches. A full count of them earns another review,
+    // and only that review may offer the short fragment.
+    for _ in 1..u8::MAX {
+        assert_eq!(graph.observe_exit(root).1, false);
+        assert!(!graph.sustained(0));
+    }
+    assert!(graph.observe_exit(root).1);
+    assert!(graph.sustained(0));
+    // An offer that finds no plan leaves the node open, never offered.
+    graph.requested(root);
+    graph.declined(root);
+    assert!(!graph.observe_exit(root).1);
+    assert!(!graph.sustained(0));
+    for _ in 2..224 { graph.observe_exit(root); }
+    assert!(graph.observe_exit(root).1);
+}
+
+#[test]
 fn remapping_identical_code_keeps_only_scheduling_history() {
     let mut graph = Graph::new(0, 4096);
     let mut index = SpanIndex::new(16);

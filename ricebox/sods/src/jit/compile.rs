@@ -471,6 +471,14 @@ impl Plan {
                                 if lookup.is_some() { b.op(0x0b); }
                             }
                             Instruction::ByteSwap(w, r) => xmm_loop::byte_swap(&mut b, w, r),
+                            Instruction::Direction(on) => {
+                                // CLD and STD only change DF, which no status recipe holds.
+                                b.local(FLAGS);
+                                b.i64(!crate::arch::x86::DF);
+                                b.op(0x83);
+                                if on { b.i64(crate::arch::x86::DF); b.op(0x84); }
+                                b.set(FLAGS);
+                            }
                             Instruction::VectorLoad(..) | Instruction::VectorStore(..) => {
                                 let (dst, src) = instruction.vector_copy()?;
                                 xmm_loop::copy(&mut b, dst, src);

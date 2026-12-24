@@ -16,6 +16,7 @@ pub const PF: u64 = 4;
 pub const AF: u64 = 16;
 pub const ZF: u64 = 64;
 pub const SF: u64 = 128;
+pub const DF: u64 = 1024;
 pub const OF: u64 = 2048;
 pub const ARITHMETIC: u64 = CF | PF | AF | ZF | SF | OF;
 

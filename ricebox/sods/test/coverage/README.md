@@ -76,6 +76,15 @@ exec. Packed shifts now compile as Wasm shuffles and lane shifts with
 the x86 out-of-range result, and 16-byte moves go through one page grant.
 Host-stepped instructions per exec fell from 2,944 to 891.
 
+Three admission states also held host-stepped code forever. A
+fragment declined as too short waited only for a new edge, so a jump
+table target such as `xor %eax,%eax; ret` stayed on the host however
+often generated code reached it; another full count of those exits
+now earns one more review, which may offer it. An offer whose walk found
+no plan stayed marked as offered and is now open again. And `cld`, which
+begins the page fault entry and string routines, had no generated form,
+so the walk there found nothing to offer.
+
 What still falls off, and the nearest proved rule:
 
 - A jump table's targets do not become compiled starts. A node keeps

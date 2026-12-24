@@ -72,6 +72,9 @@ struct Node {
     owner: u64,
     request: Request,
     watched: bool,
+    // Declined once as a short fragment. Another full count of exits
+    // through the host-stepped path is sustained demand for it.
+    declined: bool,
     mark: u64,
     position: u16,
 }
@@ -89,8 +92,14 @@ impl Node {
         self.arms[arm] += 1;
     }
 
+    // A declined fragment waits for a new edge, but sustained traffic
+    // through the host-stepped path must also earn another review.
     fn review_exit(&self, exits: u8) -> bool {
-        self.request == Request::Open && exits >= if self.chainable { 224 } else { 128 }
+        match self.request {
+            Request::Open => exits >= if self.chainable { 224 } else { 128 },
+            Request::Waiting => exits == u8::MAX,
+            Request::Offered => false,
+        }
     }
 
     // Two successive runs can return to different callers. Keep only a
@@ -547,6 +556,7 @@ impl Graph {
             owner: 0,
             request: Request::Open,
             watched: false,
+            declined: false,
             mark: 0,
             position: 0,
         });
@@ -604,6 +614,7 @@ impl Graph {
                 n.entry_work = 0;
                 n.published = false;
                 n.exits = 0;
+                n.declined = false;
             }
         } else if !natural {
             self.split(id);
@@ -897,10 +908,19 @@ impl Graph {
     pub(crate) fn sustained(&self, entry: u64) -> bool {
         self.lookup(entry).is_some_and(|id| {
             let n = &self.nodes[id as usize];
-            n.entry_work >= 2 * n.entry_cost()
+            n.entry_work >= 2 * n.entry_cost() || n.declined && n.exits == u8::MAX
         })
     }
 
+    /// An offer that produced no plan leaves the node open to a later
+    /// review, so a failed walk never marks the node as offered forever.
+    pub(crate) fn declined(&mut self, id: NodeId) {
+        let n = &mut self.nodes[id as usize];
+        if n.request == Request::Offered {
+            n.request = Request::Open;
+            n.exits = 0;
+        }
+    }
     pub fn requested(&mut self, id: NodeId) {
         self.nodes[id as usize].request = Request::Offered;
     }
@@ -910,6 +930,8 @@ impl Graph {
     pub(crate) fn wait_for_edges(&mut self, plan: &Plan) {
         let Some(root) = self.lookup(plan.entry) else { return };
         self.nodes[root as usize].request = Request::Waiting;
+        self.nodes[root as usize].exits = 0;
+        self.nodes[root as usize].declined = true;
         for op in &plan.operations {
             let Some(from) = self.lookup(op.pc) else { continue };
             let n = self.nodes[from as usize];
