@@ -2280,3 +2280,76 @@ fn an_unmapped_compiled_entry_keeps_its_binding_for_the_same_bytes() {
     assert!(!code.ready(pc, &index, &cpu.memory));
     assert_eq!(code.released(), Some(5));
 }
+
+#[test]
+fn a_grant_outlives_system_instructions_exactly_as_single_steps_do() {
+    use crate::arch::x86::decode::Width::Byte;
+    // CLI, RDTSC, ADD RBX,RAX, SWAPGS, STI, NOP, INC RCX, JMP to CLI.
+    const LOOP: [u8; 16] = [0xfa, 0x0f, 0x31, 0x48, 1, 0xc3, 0x0f, 1, 0xf8, 0xfb, 0x90, 0x48, 0xff, 0xc1, 0xeb, 0xf0];
+    // INC R8, acknowledge IRQ0, IRETQ.
+    const HANDLER: [u8; 9] = [0x49, 0xff, 0xc0, 0xb0, 0x20, 0xe6, 0x20, 0x48, 0xcf];
+    // Each lead moves the timer edge to another instruction of the loop.
+    for lead in 0..8 {
+        let engine = || {
+            let mut code = vec![0x90; lead];
+            code.extend(LOOP);
+            let (mut e, ram) = paged(&code);
+            let handler = install_gate(&mut e, &ram, 32);
+            ram.0.borrow_mut().put(handler as usize, &HANDLER);
+            e.cpu.gs_base = 1;
+            e.cpu.kernel_gs = 2;
+            let b = e.board_mut().unwrap();
+            for (port, value) in
+                [(0x20, 0x11), (0x21, 32), (0x21, 4), (0x21, 1), (0x21, 254), (0x43, 0x30), (0x40, 2), (0x40, 0)]
+            {
+                b.ports.access(port, Byte, Some(value), 0).unwrap();
+            }
+            e
+        };
+        let (mut whole, mut single) = (engine(), engine());
+        for units in [490, 7, 5, 3, 11, 13, 171] {
+            assert_eq!(whole.run(units, &mut NoProcessIo), Stop::Budget);
+            for _ in 0..units { assert_eq!(single.run(1, &mut NoProcessIo), Stop::Budget); }
+            assert_eq!(whole.cpu, single.cpu, "lead {lead}");
+            assert_eq!((whole.work.units, whole.work.retired), (single.work.units, single.work.retired));
+        }
+        assert_eq!(whole.cpu.registers[8], 1);
+        // Once the loop is known, one grant holds many laps.
+        assert!(whole.region_work().followed > 600, "{}", whole.region_work().followed);
+    }
+}
+
+#[test]
+fn an_expired_edge_fetches_its_target_only_when_it_runs() {
+    const FAR: u64 = 0x200000;
+    // Two jumps, one on each 2 MiB page.
+    let (mut e, ram) = paged(&[]);
+    let jump = |from: u64, to: u64| {
+        let mut code = vec![0xe9];
+        code.extend((to.wrapping_sub(from + 5) as u32).to_le_bytes());
+        ram.0.borrow_mut().put(from as usize, &code);
+    };
+    jump(START as u64, FAR);
+    jump(FAR, START as u64);
+    let unmark = || ram.0.borrow_mut().put(0x3008, &(FAR | 0x83).to_le_bytes());
+    let marked = || ram.0.borrow_mut().inspect(0x3008).unwrap() & 0x20 != 0;
+    unmark();
+    assert_eq!(e.run(16, &mut NoProcessIo), Stop::Budget);
+    assert!(marked());
+    unmark();
+    assert_eq!(e.run(1, &mut NoProcessIo), Stop::Budget);
+    assert_eq!(e.cpu.pc, FAR);
+    assert!(!marked());
+    assert_eq!(e.run(1, &mut NoProcessIo), Stop::Budget);
+    assert!(marked());
+    // The renewed target continues the grant instead of ending it.
+    unmark();
+    let before = e.region_work().followed;
+    assert_eq!(e.run(16, &mut NoProcessIo), Stop::Budget);
+    assert!(marked());
+    assert!(e.region_work().followed >= before + 15, "{}", e.region_work().followed - before);
+    // A target replaced by other bytes is decoded again.
+    ram.0.borrow_mut().put(FAR as usize, &[0x48, 0xff, 0xc3, 0xeb, 0xfb]);
+    assert_eq!(e.run(9, &mut NoProcessIo), Stop::Budget);
+    assert_eq!(e.cpu.registers[3], 4);
+}

@@ -20,6 +20,23 @@ impl Rule {
         !matches!(self.instruction, Instruction::System(_) | Instruction::Syscall | Instruction::String { .. })
     }
 
+    /// A system instruction may be the last of a grant that began earlier.
+    /// The grant itself ends before any device edge.
+    pub(crate) fn can_end(&self) -> bool {
+        self.can_chain() || matches!(self.instruction, Instruction::System(_))
+    }
+
+    /// Does the grant outlive this instruction? These system instructions
+    /// change CPU state only: no translation, no device and, except STI, no
+    /// interrupt that could be delivered now. After STI the board decides.
+    pub(crate) fn can_continue(&self) -> bool {
+        use crate::arch::x86::decode::System::*;
+        self.can_chain() || matches!(self.instruction, Instruction::System(
+            Interrupt(_) | SwapGs | ReadSegment(..) | VerifySegment(..) | Segment(..) | CpuId | Tsc
+            | FxState(..) | LoadMxcsr(_) | FnWait | FnInit | FnStore(..) | Fldcw(_) | Fld(_) | Fstp(_)
+            | FstpReg(_) | Fprem | FnStatus))
+    }
+
     /// Imported rules derive dispatch hints from the checked semantic record,
     /// never from external flag bits. The private byte format is unchanged.
     pub fn new(instruction: Instruction, length: u8) -> Self {

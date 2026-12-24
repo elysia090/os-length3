@@ -52,6 +52,8 @@ struct Node {
     pc: u64,
     linear: bool,
     chainable: bool,
+    // A grant can arrive here from another instruction.
+    reachable: bool,
     dependency: SpanHandle,
     stamp: Stamp,
     stream_bytes: u8,
@@ -592,6 +594,7 @@ impl Graph {
             pc,
             linear: rule.flags & crate::arch::x86::decode::RULE_SEQ != 0,
             chainable: rule.can_chain(),
+            reachable: rule.can_end(),
             dependency,
             stamp,
             stream_bytes: 0,
@@ -652,6 +655,7 @@ impl Graph {
             let n = &mut self.nodes[id as usize];
             n.linear = rule.flags & crate::arch::x86::decode::RULE_SEQ != 0;
             n.chainable = rule.can_chain();
+            n.reachable = rule.can_end();
             let same_rule = self.rows[id as usize].rule() == rule;
             self.rows[id as usize] = Row::new(n.pc, rule);
             n.stream_bytes = 0;
@@ -805,7 +809,7 @@ impl Graph {
         target: &mut Node, now: Stamp, index: &SpanIndex,
         fetched: impl FnOnce(SpanHandle, u64) -> bool, compiled: impl FnOnce() -> bool,
     ) -> Option<()> {
-        if !target.chainable {
+        if !target.reachable {
             return None;
         }
         if target.stamp.epoch == now.epoch {
@@ -821,6 +825,21 @@ impl Graph {
         Some(())
     }
 
+    /// The placement to fetch again before this edge can be followed in
+    /// the current generation.
+    #[inline]
+    pub(crate) fn expired(&self, edge: Reached, now: Stamp) -> Option<SpanHandle> {
+        let target = &self.nodes[edge.target? as usize];
+        (target.stamp.epoch != now.epoch && target.reachable).then_some(target.dependency)
+    }
+
+    /// The system instruction at `id`, which ends every joined run.
+    #[inline]
+    pub(crate) fn system(&self, id: NodeId) -> Option<Rule> {
+        let node = self.nodes.get(id as usize)?;
+        (!node.chainable).then(|| self.rows[id as usize].rule())
+    }
+
     /// Branches choose an observed start inside the current grant. Only a
     /// closed entry or a change of authority needs a placement lookup.
     #[inline(always)]
@@ -833,7 +852,8 @@ impl Graph {
         let source = &nodes[edge.from as usize];
         let target = &nodes[id as usize];
         let linear = source.linear;
-        let adjacent = id == edge.from + 1 && (linear && source.edges[0] == id
+        // A joined run holds no system instruction: it needs exact time.
+        let adjacent = id == edge.from + 1 && source.chainable && target.chainable && (linear && source.edges[0] == id
             || matches!(self.rows[edge.from as usize].step, Step::Branch { target, .. } if target > source.pc)
                 && source.edges.contains(&id));
         let entering = !linear && (source.owner == 0 || source.owner != target.owner);

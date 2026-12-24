@@ -288,7 +288,7 @@ impl Engine {
                     }
                 }
             }
-            let grant = if node.is_some() && !linked && rule.can_chain()
+            let grant = if node.is_some() && !linked && rule.can_continue()
                 && self.can_continue() && !self.code.has_preparations()
             {
                 floor.map_or_else(|| self.execution_limit(*left), |end| *left - end)
@@ -311,6 +311,8 @@ impl Engine {
         let mut remaining = grant;
         let mut start = root.unwrap_or(NodeId::MAX);
         let mut active = root.map_or_else(Stamp::default, |id| self.window.graph.stamp(id));
+        // The next instruction needs a new look at interrupts and deadlines.
+        let mut ended = false;
         let outcome = 'slice: loop {
             let extend = remaining > 1 && self.entry_code.is_none()
                 && self.cpu.flags & (1 << 16) == 0 && active == Stamp::current(&self.memory, &self.index, self.cpu.pc);
@@ -319,6 +321,9 @@ impl Engine {
             } else {
                 start
             };
+            // Time is exact when a system instruction runs.
+            let system = self.window.graph.system(start);
+            if system.is_some() { self.settle_to(left, floor + remaining - 1); }
             let Endpoint { flow, at, pc, next, flags, step } =
                 self.execute_prefix(&rule, start, end, active, io);
             let completed = at - start;
@@ -336,8 +341,7 @@ impl Engine {
             {
                 entry.completed_syscall(pc, next);
             }
-            // Links and system instructions always end the initial step.
-            // Only chainable rules can follow a checked edge.
+            // A link always ends the initial step.
             if linked {
                 self.after_scalar_linked(rule.instruction, next);
             }
@@ -384,7 +388,8 @@ impl Engine {
                 _ => {}
             }
             let pc = self.cpu.pc;
-            if remaining == 0 || self.cold_entry.is_some()
+            ended = system.is_some_and(|rule| !self.outlives(rule, remaining));
+            if ended || remaining == 0 || self.cold_entry.is_some()
                 || self.entry_code.as_ref().is_some_and(|entry| entry.claims(pc))
             {
                 self.window.graph.defer(edge);
@@ -396,7 +401,12 @@ impl Engine {
                 self.settle_to(left, floor + remaining);
                 if self.run_stream(left).is_some() { break 'slice None; }
             }
-            let now = Stamp::current(&self.memory, &self.index, pc);
+            // The instruction at `pc` runs next, so its fetch may be committed.
+            let mut now = Stamp::current(&self.memory, &self.index, pc);
+            if self.memory.has_word_pages() && let Some(handle) = self.window.graph.expired(edge, now) {
+                self.index.refresh(handle, now.epoch, &mut self.memory);
+                now = Stamp::current(&self.memory, &self.index, pc);
+            }
             let Some(id) = self.window.graph.arrive(
                 edge, active, now, &self.index,
                 |h, epoch| self.index.fetched(h, epoch, &self.memory),
@@ -428,7 +438,7 @@ impl Engine {
         }
         if let Some(stop) = outcome {
             if !self.deliver_exception(&stop) { return Err(stop); }
-        } else if *left > floor && self.stream.is_none()
+        } else if !ended && *left > floor && self.stream.is_none()
             && self.entry_code.is_none() && self.can_continue()
             && self.relative_pc(self.cpu.pc).is_some()
         {
@@ -448,6 +458,18 @@ impl Engine {
         self.work.placement_hits += u64::from(paid);
         #[cfg(test)]
         { self.window.graph.work.followed += u64::from(paid); }
+    }
+
+    /// May a grant with `left` units go on after this system instruction?
+    /// Interrupts that STI enables must have nothing to deliver in it.
+    fn outlives(&mut self, rule: crate::exec::rules::Rule, left: u32) -> bool {
+        use crate::arch::x86::decode::System::Interrupt;
+        let now = self.work.units;
+        rule.can_continue() && match &mut self.environment {
+            Environment::Guest(board) =>
+                !matches!(rule.instruction, Instruction::System(Interrupt(true))) || board.check_unmask(now, left),
+            _ => false,
+        }
     }
 
     #[inline]

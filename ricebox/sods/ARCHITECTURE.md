@@ -82,6 +82,7 @@ Each file explains itself in its first doc comment.
 | A command repeats its start-up for each input | `prepare` moves the checkpoint to the command's first look at stdin. The proof's `prepared_eq` is the condition. |
 | A new instance starts from a boot and translates again | [`sdk/machine.ts`](src/sdk/machine.ts) saves linear memory, the table slots and all linked bodies as one module. The engine keeps no other state between runs. |
 | The interpreter decodes each instruction each time | A decoded rule is kept with its placement until its source bytes change. |
+| The interpreter returns to its owner at every system instruction and every expired fetch | [`exec/run.rs`](src/exec/run.rs) goes on in the same grant after an instruction that changes only CPU state (`Rule::can_continue`), and fetches an expired target again in place. After `sti` it goes on only if no interrupt can arrive before the grant ends. Any other system instruction ends the grant. In the 136th `sh` request this cuts interpreter grants from 2,871 to 1,849 for the same work. |
 | A loop runs lap by lap | `solver` jumps to the first exit of a loop whose observed state closes. |
 
 ## Correctness contract
