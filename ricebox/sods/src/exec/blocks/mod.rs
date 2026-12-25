@@ -226,8 +226,9 @@ pub(crate) struct Resolution {
     pub(crate) base: u64,
     pub(crate) selector: u32,
     pub(crate) function: u32,
-    pub(crate) id: u32,
+    // The link function moves this pair to the frame as one word.
     pub(crate) version: u32,
+    pub(crate) id: u32,
     // A transfer into another window's code continues with that window's
     // links and ticket. Zero slots keeps the current table.
     pub(crate) next_ticket: u64,

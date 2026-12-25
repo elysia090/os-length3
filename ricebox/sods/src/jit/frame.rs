@@ -49,6 +49,13 @@ pub(super) fn emit(header: &mut Bytes, body: &mut Bytes, entry: usize) {
             store(body, CPU, offset, r);
         }
     }
+    if used.stacked {
+        // Whether a run moved a word of the stack is only a hint for loop
+        // profiling. Say so once instead of at every CALL and RET.
+        header.local(FRAME);
+        header.i32(1);
+        header.memarg(0x3a, 0, frame_offset::STACK_TRANSFER);
+    }
     header.load(PC_OFFSET);
     header.set(START);
     header.local(START);
@@ -565,6 +572,9 @@ pub(super) fn link(resolve: u64) -> Bytes {
 
     // Only unwind a matching class of return. An unpaired RET in
     // a kernel, for example, still uses normal tail resolution.
+    b.local(FLAG);
+    b.i32(0);
+    b.0.extend([0x48, 0x04, 0x40]); // i32.lt_s, the tags of returns
     b.local(FRAME);
     b.memarg(0x2f, 1, f::CONTINUATION);
     b.i32(3);
@@ -580,7 +590,7 @@ pub(super) fn link(resolve: u64) -> Bytes {
     b.local(FRAME);
     b.local(LEFT);
     b.memarg(0x36, 2, f::DST);
-    b.0.extend([0x0c, 1, 0x0b]); // return this binding's charge
+    b.0.extend([0x0c, 2, 0x0b, 0x0b]); // return this binding's charge
 
     // One generated dispatcher. A positive link leaves the loop. On a
     // negative link a prepared prefix can advance PC within this grant.
@@ -656,20 +666,17 @@ pub(super) fn link(resolve: u64) -> Bytes {
     b.0.extend([0x50, 0x72, 0x0d, 2, 0x0c, 0, 0x0b, 0x0b]);
 
     // A call suspends its caller here, unless too many already wait.
+    b.local(FLAG);
+    b.i32(TAIL);
+    b.0.extend([0x49, 0x04, 0x40]); // positive tags below TAIL
     b.local(FRAME);
     b.memarg(0x2f, 1, f::CONTINUATION);
     b.op(0x22);
     b.u(TOKEN.into());
     b.i32(MAX_DEPTH * 4);
     b.op(0x4f);
-    b.local(FLAG);
-    b.i32(TAIL);
-    b.0.extend([0x49, 0x71]); // positive tags below TAIL
     b.likely(false);
-    b.reject();
-    b.local(FLAG);
-    b.i32(TAIL);
-    b.0.extend([0x49, 0x04, 0x40]);
+    b.0.extend([0x0d, 1]);
     load(b, FRAME, f::VERSION as usize, true); // adjacent version pointer and entry ID
     b.set(VERSION);
     load(b, FRAME, f::FUNCTION as usize, false);
@@ -683,12 +690,13 @@ pub(super) fn link(resolve: u64) -> Bytes {
     paid(b);
     b.op(0x6a);
     b.memarg(0x36, 2, f::PAID);
-    for (to, from) in [(f::ENTRY, offset_of!(R, id)), (f::VERSION, offset_of!(R, version)),
-        (f::FUNCTION, offset_of!(R, function))] {
-        b.local(FRAME);
-        load(b, INDEX, from, false);
-        b.memarg(0x36, 2, to);
-    }
+    const { assert!(offset_of!(R, id) == offset_of!(R, version) + 4 && f::ENTRY == f::VERSION + 4) };
+    b.local(FRAME);
+    load(b, INDEX, offset_of!(R, version), true);
+    b.memarg(0x37, 2, f::VERSION);
+    b.local(FRAME);
+    load(b, INDEX, offset_of!(R, function), false);
+    b.memarg(0x36, 2, f::FUNCTION);
     b.local(FRAME);
     b.local(INDEX);
     b.memarg(0x35, 2, offset_of!(R, selector) as u32);

@@ -44,6 +44,8 @@ pub(super) struct Locals {
     pub(super) projected: bool,
     /// The region suspends itself at some call and may resume there.
     pub(super) suspends: bool,
+    /// A CALL, RET or indirect jump may complete without the owner.
+    pub(super) stacked: bool,
     /// Registers the finished region reads and writes, once known: a call
     /// can then suspend and resume the region where it stands.
     pub(super) masks: Option<(u32, u32)>,

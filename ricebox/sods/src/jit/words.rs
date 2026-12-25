@@ -482,7 +482,6 @@ impl Bytes {
     /// locals. Only the owner arm needs to transport them in the frame.
     /// The target inside this region leaves both blocks around the owner arm.
     pub(super) fn stack_hit(&mut self, lookup: u64, plan: &Plan, i: usize, retired: impl Fn(&mut Self)) {
-        use crate::exec::blocks::frame_offset::STACK_TRANSFER;
         let op = &plan.operations[i];
         let next = op.pc.wrapping_add(u64::from(op.rule.length));
         let sp = REGS + 4;
@@ -507,9 +506,7 @@ impl Bytes {
             self.pointer(lookup, 8, if pop { READ } else { WRITE }, Some(1));
             self.set(PTR);
         }
-        self.local(0);
-        self.i32(1);
-        self.memarg(0x3a, 0, STACK_TRANSFER);
+        self.1.stacked = true;
 
         // Evaluate the target with the original SP, including CALL RSP.
         if pop {
