@@ -27,6 +27,9 @@ pub(super) struct CallFrame<'a> {
     pub(super) single_mapping: bool,
     // The run ended with an IRETQ that restored RF for its target.
     pub(super) resumed: bool,
+    // Where a sampled transfer entered which binding. A resumed caller is
+    // not that binding: its evidence belongs to its own entry.
+    pub(super) entered: (u64, *const BoundSpan),
 }
 
 /// A grant borrows its window. Nothing can publish, move or retire a
@@ -104,7 +107,11 @@ pub(super) unsafe extern "C" fn sods_region_target(frame: *mut CallFrame, slot: 
     let ticket = if f.chain.ticket == returns::SAMPLE {
         let actual = code.ticket_at(&active.work, f.chain.epochs, unsafe { &*f.memory });
         if target.is_some() {
-            code.returns.observe(f.version.plan.entry, f.last_pc, pc);
+            let (at, version) = f.entered;
+            let entry = if core::ptr::eq(version, f.version) { at } else { f.version.plan.entry };
+            // The tree is built by the window that owns its root.
+            code.owner(entry, f.chain.parked).unwrap_or(code).returns
+                .observe(entry, f.last_pc, pc, active.returns.replay);
         }
         if code.returns.push((f.last_pc, pc)) { f.chain.ticket = actual; }
         actual
@@ -129,6 +136,7 @@ pub(super) unsafe extern "C" fn sods_region_target(frame: *mut CallFrame, slot: 
             || !v.authorized(index, memory, &mut f.chain.checks) { return 0; }
         v
     };
+    f.entered = (pc, next);
     let link = Resolution {
         publication: active.work.published(owner.upper()) + 1,
         pc, selector: selector as u32, id, ticket,
@@ -479,6 +487,10 @@ pub(super) unsafe extern "C" fn sods_region_effect(
                 }
                 System::Interrupt(true) => board.enable_interrupts(flags, now).map(|f| (0, f)),
                 System::SwapGs => board.swap_gs(unsafe { &mut *frame.cpu }).map(|()| (0, flags)),
+                System::FxState(restore, _) => {
+                    let (cpu, memory, index) = unsafe { (&mut *frame.cpu, &mut *frame.memory, &mut *frame.index) };
+                    board.fx_state(cpu, memory, index, a, restore).map(|()| (0, flags))
+                }
                 System::CpuId => {
                     crate::system::pc::Board::cpuid(unsafe { &mut *frame.cpu }, a as u32);
                     Ok((0, flags))
@@ -514,7 +526,7 @@ pub(super) unsafe extern "C" fn sods_region_effect(
                         frame.chain.ticket = 0;
                         return 2;
                     }
-                    if matches!(control, System::Breakpoint | System::InterruptReturn | System::Sysret | System::Msr(true) | System::Control(true, ..) | System::VerifySegment(..)) {
+                    if matches!(control, System::Breakpoint | System::InterruptReturn | System::Sysret | System::Msr(true) | System::Control(true, ..) | System::VerifySegment(..) | System::FxState(false, _)) {
                         let state = frame.committed(unsafe { &*frame.index }, unsafe { &*frame.memory });
                         if !matches!(control, System::Breakpoint | System::InterruptReturn | System::Sysret) { return state; }
                         frame.enter_owner();

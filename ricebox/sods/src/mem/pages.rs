@@ -52,14 +52,16 @@ impl Page {
         if self.watched == 0 { None } else { self.table.as_deref() }
     }
 
-    fn consume(&mut self, offset: usize, n: usize, active_root: bool) -> u8 {
-        let Some(table) = &mut self.table else { return 0 };
-        let mut touched = 0;
+    /// Which marks the store took, and which of them still matter.
+    fn consume(&mut self, offset: usize, n: usize, active_root: bool) -> (u8, u8) {
+        let Some(table) = &mut self.table else { return (0, 0) };
+        let (mut taken, mut touched) = (0, 0);
         for entry in &mut table[offset / 8..=(offset + n - 1) / 8] {
             self.watched -= u16::from(*entry != 0);
+            taken |= *entry;
             touched |= super::live_mark(std::mem::take(entry), active_root);
         }
-        touched
+        (taken, touched)
     }
 }
 
@@ -177,25 +179,40 @@ impl Grants {
     }
 }
 
-/// The grants of ring 0 and of user mode. A privilege switch selects the
-/// other table and leaves both intact: neither can satisfy an access of
-/// the other. Every change of a page or a translation reaches both.
-struct Rings([Grants; 2]);
+/// The grants of ring 0 and of user mode, for each of the two recent
+/// roots. A switch of privilege or root selects another table and leaves
+/// the rest intact: none can satisfy an access of another. Every change
+/// of a page or a translation reaches all of them, because the entries
+/// behind a parked table stay watched.
+struct Rings {
+    tables: [[Grants; 2]; 2],
+    active: usize,
+}
 
 impl Rings {
-    fn revoke(&mut self) { for g in &mut self.0 { g.revoke(); } }
-    fn revoke_reads(&mut self) { for g in &mut self.0 { g.revoke_reads(); } }
-    fn revoke_writes(&mut self) { for g in &mut self.0 { g.revoke_writes(); } }
-    fn revoke_lower(&mut self) { for g in &mut self.0 { g.revoke_lower(); } }
-    fn revoke_page(&mut self, va: u64) { for g in &mut self.0 { g.revoke_page(va); } }
+    fn all(&mut self) -> impl Iterator<Item = &mut Grants> { self.tables.iter_mut().flatten() }
+    fn revoke(&mut self) { for g in self.all() { g.revoke(); } }
+    fn revoke_reads(&mut self) { for g in self.all() { g.revoke_reads(); } }
+    fn revoke_writes(&mut self) { for g in self.all() { g.revoke_writes(); } }
+    fn revoke_lower(&mut self) { for g in self.all() { g.revoke_lower(); } }
+    fn revoke_page(&mut self, va: u64) { for g in self.all() { g.revoke_page(va); } }
+    /// Select the parked tables. They keep their lower half only if they
+    /// belong to the incoming root.
+    fn switch_root(&mut self, returning: bool) {
+        self.active ^= 1;
+        if !returning { for g in &mut self.tables[self.active] { g.revoke_lower(); } }
+    }
     fn protect(&mut self, pfn: usize, page: &mut Page) {
         let aliases = std::mem::take(&mut page.aliases);
-        for g in &mut self.0 { g.protect(pfn, aliases); }
+        for g in self.all() { g.protect(pfn, aliases); }
     }
 }
 
 pub(crate) struct Pages {
     grants: Rings,
+    // Top-level tables whose upper halves are equal except for accessed
+    // bits. Each of those entries is watched: a store to one empties this.
+    alike: Vec<usize>,
     pub(crate) state: Vec<Page>,
     banks: Vec<Option<Location>>,
     spans: Vec<Vec<Frame>>,
@@ -209,7 +226,8 @@ pub(crate) struct Pages {
 impl Pages {
     fn new(n: usize) -> Self {
         Self {
-            grants: Rings([Grants::EMPTY; 2]),
+            grants: Rings { tables: [const { [Grants::EMPTY; 2] }; 2], active: 0 },
+            alike: Vec::new(),
             state: (0..n).map(|_| Page { data: ZERO.as_ptr() as u32, hold: UNBACKED, ..Page::default() }).collect(),
             banks: vec![None; n.div_ceil(BANK)],
             spans: Vec::new(),
@@ -236,6 +254,27 @@ impl Pages {
         let loc = self.banks[i / BANK]?;
         if page.watched == 0 { self.grants.protect(i, page); }
         Some((page, &mut self.spans[loc.span][loc.start + i % BANK]))
+    }
+
+    /// Whether two top-level tables map the upper half alike. The answer
+    /// is a walk like any other: it holds until a watched cell changes.
+    pub(crate) fn upper_alike(&mut self, old: usize, root: usize) -> bool {
+        let known = self.alike.contains(&old);
+        if known && self.alike.contains(&root) { return true; }
+        if self.data(old)[PAGE / 2..] != self.data(root)[PAGE / 2..] { return false; }
+        if !known || self.alike.len() == 8 { self.alike.clear(); }
+        for i in [old, root] {
+            if self.alike.contains(&i) { continue; }
+            self.watch_upper_half(i);
+            self.alike.push(i);
+        }
+        true
+    }
+
+    pub(crate) fn watch_upper_half(&mut self, root: usize) {
+        for offset in (PAGE / 2..PAGE).step_by(8) {
+            self.state[root].watch(offset, super::EXECUTE | super::UPPER | super::ROOT);
+        }
     }
 
     pub(crate) fn mark_code(&mut self, i: usize, offset: usize, n: usize) -> u32 {
@@ -292,6 +331,7 @@ impl Pages {
     /// every data translation.
     pub(crate) fn rollback(&mut self) -> (usize, bool) {
         self.grants.revoke();
+        self.alike.clear();
         let mut kept = true;
         let count = std::mem::take(&mut self.dirty);
         for &(i, ref bytes) in &self.undo[..count] {
@@ -493,9 +533,9 @@ impl WordPages {
     pub(super) fn view(&self, expected: u64) -> WordView {
         let mut space = self.0.borrow_mut();
         if space.code_epoch.get() != expected { return WordView::default(); }
-        let user = (space.epoch & 1) as usize;
+        let (root, user) = (space.pages.grants.active, (space.epoch & 1) as usize);
         WordView {
-            grants: core::ptr::addr_of_mut!(space.pages.grants.0[user]) as u32,
+            grants: core::ptr::addr_of_mut!(space.pages.grants.tables[root][user]) as u32,
             cache: self.0.as_ptr() as *const () as u32,
             pages: space.pages.state.as_ptr() as u32,
             clock: space.code_epoch.0.as_ptr() as u32,
@@ -552,6 +592,13 @@ impl<W: PageWalk + ?Sized> Paged<W> {
     /// entries are unchanged, and their next lookup renews them.
     pub(crate) fn flush_lower(&mut self) {
         self.pages.grants.revoke_lower();
+        self.epoch += 2;
+    }
+
+    /// Another root with the same upper half. Its own lower-half grants
+    /// survive if it was the previous one.
+    pub(crate) fn switch_lower(&mut self, returning: bool) {
+        self.pages.grants.switch_root(returning);
         self.epoch += 2;
     }
 
@@ -635,8 +682,9 @@ impl<W: PageWalk + ?Sized> Paged<W> {
         // former table as a data buffer cannot invalidate every store.
         // The upper half of a top-level table other than the active root
         // is reached only through a later CR3 load, which compares it.
-        let touched = page.consume(offset, n, active);
+        let (taken, touched) = page.consume(offset, n, active);
         let changed_code = page.overlaps(offset, n);
+        if taken & super::ROOT != 0 && offset + n > PAGE / 2 { self.pages.alike.clear(); }
         // An entry walked only for lower-half addresses cannot change an
         // upper-half translation; kernel proofs survive user unmapping.
         let upper = touched & super::UPPER != 0;

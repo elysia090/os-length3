@@ -79,6 +79,57 @@ impl Board {
     }
 
     pub(crate) fn user(&self) -> bool { self.ram.0.borrow().user }
+
+    /// FXSAVE and FXRSTOR, for the interpreter and compiled code alike.
+    pub(crate) fn fx_state(
+        &mut self, cpu: &mut crate::arch::x86::Cpu, memory: &mut crate::mem::Memory,
+        index: &mut crate::mem::index::SpanIndex, at: u64, restore: bool,
+    ) -> Result<(), Stop> {
+        if at & 15 != 0 {
+            return Err(Stop::GeneralProtection);
+        }
+        if self.ram.0.borrow().cr[0] & 12 != 0 {
+            return Err(Stop::Unsupported);
+        }
+        let n = if self.long { 16 } else { 8 };
+        if restore {
+            let data = memory.block::<512>(at).map_err(Stop::Fault)?;
+            let mxcsr = u32::from_le_bytes(data[24..28].try_into().unwrap());
+            if mxcsr > 65535 {
+                return Err(Stop::GeneralProtection);
+            }
+            let control = u16::from_le_bytes([data[0], data[1]]);
+            let status = u16::from_le_bytes([data[2], data[3]]);
+            self.x87 = (control, status);
+            cpu.fp_tags = data[4];
+            let top = usize::from(status >> 11 & 7);
+            for (i, bytes) in data[32..160].chunks_exact(16).enumerate() {
+                cpu.fp[(top + i) & 7].copy_from_slice(&bytes[..10]);
+            }
+            cpu.mxcsr = mxcsr;
+            for (reg, bytes) in cpu.vectors[..n].iter_mut().zip(data[160..].chunks_exact(16)) {
+                reg.copy_from_slice(bytes);
+            }
+        } else {
+            let (control, status) = self.x87;
+            let mut data = [0; 464]; // The final 48 bytes belong to software.
+            data[..2].copy_from_slice(&control.to_le_bytes());
+            data[2..4].copy_from_slice(&status.to_le_bytes());
+            data[4] = cpu.fp_tags;
+            let top = usize::from(status >> 11 & 7);
+            for (i, bytes) in data[32..160].chunks_exact_mut(16).enumerate() {
+                bytes[..10].copy_from_slice(&cpu.fp[(top + i) & 7]);
+            }
+            data[24..28].copy_from_slice(&cpu.mxcsr.to_le_bytes());
+            data[28..32].copy_from_slice(&0xffffu32.to_le_bytes());
+            for (bytes, reg) in data[160..].chunks_exact_mut(16).zip(&cpu.vectors[..n]) {
+                bytes.copy_from_slice(reg);
+            }
+            memory.write_bytes(at, &data, index).map_err(Stop::Fault)?;
+        }
+        Ok(())
+    }
+
     pub(crate) fn swap_gs(&mut self, cpu: &mut crate::arch::x86::Cpu) -> Result<(), Stop> {
         if self.ram.0.borrow().user { return Err(Stop::GeneralProtection); }
         std::mem::swap(&mut cpu.gs_base, &mut cpu.kernel_gs);
@@ -325,7 +376,11 @@ impl Engine {
                 }
                 self.cpu.mxcsr = value as u32;
             }
-            FxState(restore, addr) => self.fx_state(self.address(addr, next), restore)?,
+            FxState(restore, addr) => {
+                let at = self.address(addr, next);
+                let Environment::Guest(b) = &mut self.environment else { unreachable!() };
+                b.fx_state(&mut self.cpu, &mut self.memory, &mut self.index, at, restore)?;
+            }
             Fld(_) | Fstp(_) | FstpReg(_) | Fprem | FnStatus => self.step_x87(op, next)?,
             FnWait => {
                 if board.x87.1 & 0x80 != 0 || board.ram.0.borrow().cr[0] & 10 == 10 {
@@ -546,53 +601,6 @@ impl Engine {
         }
         self.cpu.pc = pc;
         Ok(stop)
-    }
-
-    fn fx_state(&mut self, at: u64, restore: bool) -> Result<(), Stop> {
-        if at & 15 != 0 {
-            return Err(Stop::GeneralProtection);
-        }
-        let b = self.board_mut()?;
-        if b.ram.0.borrow().cr[0] & 12 != 0 {
-            return Err(Stop::Unsupported);
-        }
-        let n = if b.long { 16 } else { 8 };
-        if restore {
-            let data = self.memory.block::<512>(at).map_err(Stop::Fault)?;
-            let mxcsr = u32::from_le_bytes(data[24..28].try_into().unwrap());
-            if mxcsr > 65535 {
-                return Err(Stop::GeneralProtection);
-            }
-            let control = u16::from_le_bytes([data[0], data[1]]);
-            let status = u16::from_le_bytes([data[2], data[3]]);
-            self.board_mut()?.x87 = (control, status);
-            self.cpu.fp_tags = data[4];
-            let top = usize::from(status >> 11 & 7);
-            for (i, bytes) in data[32..160].chunks_exact(16).enumerate() {
-                self.cpu.fp[(top + i) & 7].copy_from_slice(&bytes[..10]);
-            }
-            self.cpu.mxcsr = mxcsr;
-            for (reg, bytes) in self.cpu.vectors[..n].iter_mut().zip(data[160..].chunks_exact(16)) {
-                reg.copy_from_slice(bytes);
-            }
-        } else {
-            let (control, status) = b.x87;
-            let mut data = [0; 464]; // The final 48 bytes belong to software.
-            data[..2].copy_from_slice(&control.to_le_bytes());
-            data[2..4].copy_from_slice(&status.to_le_bytes());
-            data[4] = self.cpu.fp_tags;
-            let top = usize::from(status >> 11 & 7);
-            for (i, bytes) in data[32..160].chunks_exact_mut(16).enumerate() {
-                bytes[..10].copy_from_slice(&self.cpu.fp[(top + i) & 7]);
-            }
-            data[24..28].copy_from_slice(&self.cpu.mxcsr.to_le_bytes());
-            data[28..32].copy_from_slice(&0xffffu32.to_le_bytes());
-            for (bytes, reg) in data[160..].chunks_exact_mut(16).zip(&self.cpu.vectors[..n]) {
-                bytes.copy_from_slice(reg);
-            }
-            self.memory.write_bytes(at, &data, &mut self.index).map_err(Stop::Fault)?;
-        }
-        Ok(())
     }
 
     pub(super) fn board_mut(&mut self) -> Result<&mut Board, Stop> {

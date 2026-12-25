@@ -81,17 +81,17 @@ impl Space {
     // each entry of its walk is watched, so the cache is coherent and a
     // reload of the same root keeps it. A new root whose upper half equals
     // the outgoing one keeps every upper-half translation and proof. Only
-    // a return to the other recent root can reuse a lower-half proof.
+    // a return to the other recent root can reuse a lower-half proof or
+    // grant.
     pub(super) fn reload_root(&mut self, value: u64) {
         let old = std::mem::replace(&mut self.cr[3], value) & ADDRESS;
         let root = value & ADDRESS;
         if old == root { return; }
-        if self.upper_half(old) != self.upper_half(root) {
+        if !self.pages.upper_alike(old as usize / PAGE, root as usize / PAGE) {
             self.flush_translations();
             self.code_epoch.advance();
         } else {
-            self.watch_upper_half(root);
-            self.flush_lower();
+            self.switch_lower(self.other_root == Some(root));
             if self.other_root.is_some_and(|saved| saved != root) {
                 self.code_epoch.advance_lower();
             }
@@ -102,16 +102,6 @@ impl Space {
 
     fn upper_half(&self, root: u64) -> &[u8] {
         &self.pages.data(root as usize / PAGE)[PAGE / 2..]
-    }
-
-    /// The kept upper half was proved through another root. Watch the
-    /// incoming copy, so a write there retires it too.
-    fn watch_upper_half(&mut self, root: u64) {
-        use crate::mem::{EXECUTE, ROOT, UPPER};
-        let page = &mut self.pages.state[root as usize / PAGE];
-        for offset in (PAGE / 2..PAGE).step_by(8) {
-            page.watch(offset, EXECUTE | UPPER | ROOT);
-        }
     }
 
     /// Return to a checkpoint: restore its memory and control state. A
@@ -125,7 +115,7 @@ impl Space {
         self.flush_translations();
         let root = self.cr[3] & ADDRESS;
         if kept && same_mode && old == self.upper_half(root) {
-            self.watch_upper_half(root);
+            self.pages.watch_upper_half(root as usize / PAGE);
             self.code_epoch.advance_lower();
         } else {
             self.code_epoch.advance();

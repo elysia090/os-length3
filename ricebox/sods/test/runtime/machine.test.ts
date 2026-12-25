@@ -1597,6 +1597,102 @@ test('kernel links survive a new user address space on every lap', async () => {
   assert(resolutions < 3000n * 3n / 2n, `${resolutions} resolutions`);
 });
 
+test('page grants return with their address space and see a store made while it was away', async () => {
+  // Two roots share their upper half and the code, and map 0x400000 to
+  // pages of their own. Each lap reads and writes that page, then switches.
+  // Every 64th lap the absent root gets another page through its table.
+  // Two accesses of each kind per lap leave a grant behind.
+  const {context, words} = await runWords(`
+    movq $0x15007,0x3010
+    movq $0x11007,0x10000
+    movq $0x12007,0x11000
+    movq $0x83,0x12000
+    movq $0x200087,0x12008
+    movq $0x16007,0x12010
+    movq $0x20007,0x15000
+    movq $0x21007,0x16000
+    mov $0x1000,%r14d
+    mov $0x10000,%r15d
+    mov $0x16000,%r8d
+    mov $0x15000,%r9d
+    mov $0x400000,%esi
+    xor %ebx,%ebx
+    mov $4000,%ecx
+  loop:
+    mov (%rsi),%rax
+    mov %rcx,8(%rsi)
+    add %rax,%rbx
+    add 8(%rsi),%rax
+    mov %rax,(%rsi)
+    test $63,%cl
+    jnz same
+    xorq $0x2000,(%r8)
+  same:
+    xchg %r14,%r15
+    xchg %r8,%r9
+    mov %r14,%cr3
+    dec %ecx
+    jnz loop
+  `, [0x20000, 0x21000, 0x22000, 0x23000], 19);
+  assert.equal(words.reduce((a, b) => a + b, 0n), 4000n * 4001n / 2n);
+  assert(context.gpr[3]! > 0n);
+});
+
+test('a store to one shared kernel entry is compared again at the next root load', async () => {
+  // The roots agree in the upper half until a lap changes one of them.
+  // The high address must then follow the table of the active root.
+  const {words} = await runWords(`
+    movq $0x2023,0x1ff8
+    movq $0x2023,0x10ff8
+    movq $0x2007,0x10000
+    movq $0x3027,0x2ff8
+    movq $0x3027,0x13ff8
+    movq $0x14027,0x13ff8
+    movq $0x15007,0x3010
+    movq $0x16007,0x14010
+    movq $0x20007,0x15000
+    movq $0x21007,0x16000
+    mov $0x1000,%r14d
+    mov $0x10000,%r15d
+    mov $0xffffffffc0400000,%rsi
+    mov $4000,%ecx
+  loop:
+    addq $1,(%rsi)
+    test $63,%cl
+    jnz same
+    xorq $0x11000,0xff8(%r15)
+  same:
+    xchg %r14,%r15
+    mov %r14,%cr3
+    dec %ecx
+    jnz loop
+  `, [0x20000, 0x21000], 19);
+  assert.equal(words[0]! + words[1]!, 4000n);
+  assert(words[1]! > 0n);
+});
+
+test('FXSAVE and FXRSTOR in generated code carry the live vector state', async () => {
+  const {context, words} = await runWords(`
+    mov $0x20000,%esi
+    mov $0x20200,%edi
+    xor %ebx,%ebx
+    fninit
+  loop:
+    movq %rcx,%xmm3
+    fxsave (%rsi)
+    pxor %xmm3,%xmm3
+    fxsave (%rdi)
+    fxrstor (%rsi)
+    movq %xmm3,%rax
+    add %rax,%rbx
+    xchg %rsi,%rdi
+    dec %ecx
+    jnz loop
+  `, [0x20000 + 208, 0x20200 + 208], 19);
+  assert.equal(context.gpr[3], 16000n * 16001n / 2n);
+  assert.deepEqual(words, [0n, 1n]);
+});
+
 test('a live transfer across PC windows needs no fresh budget or re-entry', async () => {
   const image = longMode(`
     mov $0x90000,%esp

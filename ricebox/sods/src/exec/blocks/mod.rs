@@ -977,6 +977,7 @@ impl Code {
         let budget = budget.min(crate::jit::frame::MAX_GRANT);
         // Stable addresses still need a live ticket. Revoking a binding
         // or changing its executable context expires the borrowed link.
+        let entered = (cpu.pc, core::ptr::from_ref(v));
         let mut frame = CallFrame {
             cpu,
             memory,
@@ -988,6 +989,7 @@ impl Code {
             fault: None,
             single_mapping,
             resumed: false,
+            entered,
             dst: 0,
             next: 0,
             // A linked transfer owes a notification to its owner.

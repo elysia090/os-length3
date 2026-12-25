@@ -282,7 +282,7 @@ pub(super) fn owner_effect(i: Instruction) -> Option<Effect> {
             | crate::arch::x86::decode::System::VerifySegment(_, Reg(_) | Mem(_)) | crate::arch::x86::decode::System::Sysret
             | crate::arch::x86::decode::System::Breakpoint | crate::arch::x86::decode::System::InterruptReturn | crate::arch::x86::decode::System::SwapGs
             | crate::arch::x86::decode::System::CpuId | crate::arch::x86::decode::System::Msr(_)
-            | crate::arch::x86::decode::System::Invalidate(_) | crate::arch::x86::decode::System::Control(_, 3, _)
+            | crate::arch::x86::decode::System::Invalidate(_) | crate::arch::x86::decode::System::FxState(..) | crate::arch::x86::decode::System::Control(_, 3, _)
             | crate::arch::x86::decode::System::Control(false, 2, _)) => Effect::Control,
         Divide(_, w, src) | WideMultiply(_, w, src) => {
             let ax = Register { index: 0, high: false };
@@ -371,7 +371,7 @@ impl Effect {
                     Instruction::Syscall => b.location(o.pc.wrapping_add(u64::from(o.rule.length)), plan.entry),
                     Instruction::System(System::CpuId) => b.local(REGS),
                     Instruction::System(System::Msr(_) | System::Sysret) => b.local(REGS + 1),
-                    Instruction::System(System::Invalidate(a)) => b.address(a, o, plan.entry),
+                    Instruction::System(System::Invalidate(a) | System::FxState(_, a)) => b.address(a, o, plan.entry),
                     Instruction::System(System::Control(_, _, r)) => b.local(REGS + u32::from(r)),
                     Instruction::System(System::Tsc | System::Interrupt(true)) => {
                         // What remains after this instruction, including

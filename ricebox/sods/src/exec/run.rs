@@ -103,7 +103,7 @@ impl Engine {
                     // precisely zero remaining work must not discard or starve them.
                     if group
                         && let Some(plan) = self.code.close_returns(&mut self.window.graph, &self.index, &self.memory, &self.recent,
-                            self.replays.reviews(self.work.units))
+                            self.replays.number(), self.replays.reviews(self.work.units))
                     {
                         let header = plan.entry;
                         let prepared = if self.memory.has_word_pages() && self.code.entry(header).is_some() {
