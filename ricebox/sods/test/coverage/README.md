@@ -72,6 +72,32 @@ prints some of them as solved. What else remains is a fixed cost: about
 2 µs for each output, and about half a millisecond to set up a guard on
 memory that the solver cannot read (measured at 2^12 laps only).
 
+### Loops of the operating system
+
+The cases above are not the loops a kernel spends its time in. An
+instrumented build stepped `linux/test/bench.c` one instruction at a time
+and counted every taken backward branch. The figures are shares of all
+instructions of a request, with its process start. A run is at least four
+laps in a row on one path.
+
+| Request | In such runs | Largest loops |
+|---|---:|---|
+| 30 forks | 33% | REP copies and clears 18%, unmap_page_range 9%, start of the program 2% |
+| 10 execs | 26% | REP 7%, unmap_page_range 7%, file_fault 3%, start of the program 2% |
+| 300 first touches | 42% | REP clears 13%, start of the program 8%, freeing pages 7%, unmap_page_range 5% |
+| 100 mmaps, 100 opens, 200 pipe transfers | 21–23% | start of the program 8–13% |
+
+REP runs are single transfers already. copy_page_range, 13% of the forks,
+is mostly missing from the first column: its path rarely repeats four
+times in a row.
+
+The others are still linear, and no closed form can change that. A lap of
+unmap_page_range or copy_page_range handles one page and writes that
+page's own table entry and counters, so N pages need N writes. The start
+of a static program walks its exception table, whose records have
+different lengths and are each read once. What could fall is the cost of
+a lap, now 70 to 120 instructions a page, not the number of laps.
+
 ## Operating system patterns
 
 `system.ts` runs the patterns a kernel takes on every system call as
