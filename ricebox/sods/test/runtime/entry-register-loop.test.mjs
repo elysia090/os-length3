@@ -124,6 +124,8 @@ async function cuts(body, counter, width) {
       check.writeUInt32LE(cpu,frame);
       check.writeUInt32LE(watch,frame+16);
       check.writeUInt32LE(1,frame+20);
+      // A bare owner: a proved loop stays in the entry code.
+      check.writeUInt32LE(0,frame+32);
       function publish(dst) {
         s.r.forEach((v,i)=>dst.writeBigUInt64LE(v,cpu+8*i));
         dst.writeBigUInt64LE(pc[s.i],cpu+128);
@@ -259,5 +261,41 @@ test('a store before a full ring leaves the original owner and Linux result inta
     assert.deepEqual(Buffer.concat(chunks),elf.native.stdout);
     assert.equal(owner.sods_work(0),196625n);
     assert.equal(owner.sods_work(10),196625n);
+  }
+});
+
+// A hosting owner advances a proved loop by its compiled lap, where the
+// entry code would run every lap.
+test('a proved register lap leaves the hosted entry code for its compiled lap',async t => {
+  for (const body of [
+    'add $3,%rax',
+    'add %rcx,%rax; sub %rax,%rbx',
+    'inc %edx; cmp $3,%edx; jne 1f; xor %edx,%edx; add $5,%rax; 1: test $1,%cl; jz 2f; add $7,%rax; 2: add $1,%rax',
+  ]) {
+    const elf = await assemble(`
+      mov $1000000,%ecx
+      xor %eax,%eax
+      xor %ebx,%ebx
+      xor %edx,%edx
+    head:
+      ${body}
+      dec %ecx
+      jnz head
+      add %ebx,%eax
+      mov %eax,%edi
+      and $127,%edi
+      mov $60,%eax
+      syscall`);
+    const Instance=WebAssembly.Instance;
+    let owner;
+    const mock=t.mock.method(WebAssembly,'Instance',function(m,imports) {
+      const machine=new Instance(m,imports);
+      if(machine.exports.sods_run) owner=machine.exports;
+      return machine;
+    });
+    assert.equal(await run((await open(module))(elf.bytes),()=>0,options),elf.native.status,body);
+    mock.mock.restore();
+    assert(owner.sods_work(35) < 1000n,body);
+    assert(owner.sods_work(9) > 1000000n,body);
   }
 });

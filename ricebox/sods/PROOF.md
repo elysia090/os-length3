@@ -752,9 +752,11 @@ fixed body limit and linear worst-case work for the observed bytes.
 The register tape above has no loads. A [lap on cells](src/exec/stream/cells.rs)
 widens its state with words of memory. Each memory operand of the lap names
 a cell: a fixed offset from an origin that no lap changes. An origin is a
-register the lap never writes, the stack pointer as the lap's calls,
-returns, pushes and pops have moved it, a whole word read from a cell the
-lap never writes, or the instruction's own address. Operands with one
+register that ends the lap with the word it started with, because the lap
+never writes it or pops back the word it pushed; the stack pointer as the
+lap's calls, returns, pushes, pops and LEAVE have moved it; a copy of the
+stack pointer, such as a frame pointer; a whole word read from a cell the
+lap never writes; or the instruction's own address. Operands with one
 origin either name the same cell at the same width or do not overlap. The
 lap must leave the stack pointer where it found it, and only a call writes
 and only a return reads a return address. A return must go to the address
@@ -774,6 +776,10 @@ laps on the full state whenever the lap touches only those cells, and
 cell stays fixed while that cell does, as `generation_keeps_walk` states for
 watched cells. After a partial lap the stack pointer and each return
 address are those of the last instruction paid.
+
+An indirect call or jump reads its target from a cell or register that no
+lap writes. By `cells_frame` the word is the same in every lap, so the
+owner compares it with the target the lap took once, before the grant.
 
 An invariant slice is an operation before the lap's first branch whose
 inputs no lap writes or the slice wrote before it. Every writer of a slice
@@ -799,19 +805,34 @@ of the rest while the control state stays the same. `control_run` states
 this for any step on a pair, and the interval ends at the first step that
 writes the control state.
 
-These laps are offered at a compiled latch. Measured on one host with
-loops of \(N\) laps at \(N=10^6\) and \(1.6\cdot10^7\), the time ratio
-is 0.9 to 1.4 for a counter in a stack slot, four spilled locals with a
-compare against a slot, a cell located by a pointer read from a slot, a
-call to a leaf function, and an invariant slice with a byte extension.
-Across runs it is still 9 to 27 for three kinds of loop:
+These laps are offered at a compiled latch. A program image's entry code
+runs every lap of a loop it holds. When a host compiles regions, the back
+edge of a loop whose lap is proved leaves the entry code at the loop's
+head, and the owner no longer enters the entry code anywhere in that
+loop. A program run without such a host keeps the loop in its entry code.
 
-* A ring of cells chosen by a masked index. The index is not yet a
-  coordinate of the composed lap.
-* Arms with periods three and two in a program image. Such loops run in the
-  checked entry cuts, which still prove at most two arms.
-* A loop of system calls in a process. The call leaves the compiled region.
-  The control-state equation is not yet applied to a guest kernel's path.
+Measured on one host with loops of \(N\) laps, the ratio of the times at
+\(N=1.6\cdot10^7\) and \(N=10^6\) is 0.7 to 1.3 for each of these
+loops:
+
+* a register counter, alone or with arms of periods three and two, a
+  nested loop of four laps, or a 32-bit count up to a register bound;
+* a counter in a stack slot, a locked add to a stack slot, a global word
+  addressed by RIP, or four spilled locals compared against a slot;
+* a cell located by a pointer read from a slot;
+* a call to a leaf function, or to a function with a frame pointer;
+* an invariant slice with a byte extension or a shift.
+
+It is still 10 to 27 for the following loops:
+
+* an indirect call through a slot, whose region ends at the call;
+* a jump table;
+* a conditional move;
+* a division by an invariant, which has no operation in the tape;
+* an SSE add;
+* a byte cell;
+* two cells, or a ring of cells, chosen by a register the lap changes;
+* a loop of system calls in a process.
 
 ### Scope of the complexity comparison
 

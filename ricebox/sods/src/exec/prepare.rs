@@ -836,7 +836,7 @@ impl Engine {
         };
         let result = entry.run(
             &mut self.cpu, &mut self.memory, &self.index, *left,
-            self.entry_proof == EntryProofState::Watch, &mut self.work, &mut self.hot,
+            self.entry_proof == EntryProofState::Watch, self.serviced, &mut self.work, &mut self.hot,
         ).map_err(Stop::CutRefused)?;
         let Some((rest, end)) = result.filter(|&(rest, _)| rest < *left) else {
             return if checked { Err(Stop::CutRefused(CutRefusal::Entry)) } else { Ok(false) };

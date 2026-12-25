@@ -119,6 +119,40 @@ fn index(value: u32) -> [u8; 5] {
         (value >> 28) as u8,
     ]
 }
+/// The back edges whose loops are proved. A host with compiled laps
+/// advances such a loop any number of laps in one step, where an entry
+/// body would still run every lap.
+#[inline(never)]
+fn proved_loops(graph: &BTreeMap<u64, RuleRecord>) -> BTreeSet<u64> {
+    use crate::jit::region::{Exit, ExitKind, Plan, Target};
+    let mut proved = BTreeSet::new();
+    for (&pc, record) in graph {
+        let Instruction::Branch(_, d) = record.rule.instruction else { continue };
+        let head = pc.wrapping_add(u64::from(record.rule.length)).wrapping_add(d as u64);
+        if head > pc { continue; }
+        let body: Vec<_> = graph.range(head..=pc).map(|(&pc, r)| (pc, r.rule)).collect();
+        if body.len() > crate::jit::region::OBSERVED_LIMIT { continue; }
+        let at = |target: u64| match body.binary_search_by_key(&target, |r| r.0) {
+            Ok(i) => Target::Inside(i as u32),
+            Err(_) => Target::Outside(Exit { pc: target, kind: ExitKind::Cold }),
+        };
+        let operations = body.iter().map(|&(pc, rule)| {
+            let next = pc + u64::from(rule.length);
+            let (taken, fallthrough) = match rule.instruction {
+                Instruction::Branch(_, d) | Instruction::Jump(d) | Instruction::Call(d) =>
+                    (at(next.wrapping_add(d as u64)), at(next)),
+                _ => (at(next), Target::Outside(Exit { pc: next, kind: ExitKind::Cold })),
+            };
+            Operation { pc, rule, taken, fallthrough }
+        }).collect();
+        let plan = Plan { entry: head, operations, dependencies: Vec::new(), handoffs: 0, fanout: Vec::new(), tree: false };
+        if crate::exec::stream::Lap::at(&plan, body.len() - 1).is_some_and(|lap| lap.solved()) {
+            proved.insert(pc);
+        }
+    }
+    proved
+}
+
 impl Object {
     pub fn discover(memory: &Memory, entry: u64) -> Self {
         let image = memory.address_view();
@@ -165,6 +199,7 @@ impl Object {
             }
         }
         let blocked = if has_backedge { mixed_cycles(&graph) } else { BTreeSet::new() };
+        let proved = if has_backedge { proved_loops(&graph) } else { BTreeSet::new() };
         let mut ids = BTreeMap::new();
         for (&pc, r) in &graph {
             if lowers(r.rule.instruction) && !blocked.contains(&pc) {
@@ -212,6 +247,18 @@ impl Object {
                         store(b, 24);
                         leave(b, dest);
                         b.op(0x0b);
+                        // A hosting owner advances a proved loop by its lap.
+                        if proved.contains(&pc) {
+                            b.0.extend_from_slice(&[0x20, 0, 0x28, 2, 32, 0x04, 0x40]);
+                            b.local(0);
+                            b.i64(dest);
+                            store(b, 40);
+                            b.local(0);
+                            b.i64(pc);
+                            store(b, 48);
+                            leave(b, dest);
+                            b.op(0x0b);
+                        }
                         if let Some(rule) = latch_rule && dest < pc {
                             latches.emit(
                                 b, &graph, &ids, dest, pc, rule,
@@ -500,6 +547,9 @@ struct Frame {
     watch: u32,
     local: u32,
     edge: u64,
+    hosted: u32,
+    proved: u64,
+    proved_end: u64,
 }
 enum Continuation {
     FirstHost,
@@ -533,6 +583,9 @@ pub(crate) struct Binding {
     // An entry with no prefix. Leaving a continuation out is always exact.
     barren: Option<u64>,
     entries: Vec<(u64, RuleRecord)>,
+    // Proved loops, first and last address, that this owner advances by
+    // their laps instead.
+    proved: Vec<(u64, u64)>,
     exits: Vec<RuleRecord>,
     ranges: Vec<(u64, Vec<u8>)>,
     pub frontier: Vec<u64>,
@@ -818,12 +871,17 @@ impl Binding {
         if !self.enabled { return false; }
         if self.spans.as_ref().is_some_and(|spans| spans.at(pc).is_some()) { return true; }
         self.resident.as_ref().is_some_and(|p| p.contains_boundary(pc))
-            || self.entries.binary_search_by_key(&pc, |e| e.0).is_ok()
+            || self.entries.binary_search_by_key(&pc, |e| e.0).is_ok() && !self.in_proved(pc)
             || match &self.continuation {
                 Some(Continuation::Pending(start)) => pc == *start,
                 Some(Continuation::Ready(p)) => p.contains_boundary(pc),
                 _ => false,
             }
+    }
+
+    // Loops nest, so the few ranges are searched in full.
+    fn in_proved(&self, pc: u64) -> bool {
+        self.proved.iter().any(|&(head, end)| head <= pc && pc <= end)
     }
 
     pub(crate) fn has_checked_cut(&self, pc: u64) -> bool {
@@ -886,6 +944,7 @@ impl Binding {
         index: &crate::mem::index::SpanIndex,
         left: u32,
         watch: bool,
+        hosted: bool,
         work: &mut Work,
         hot: &mut crate::exec::profile::HotLoops,
     ) -> Result<Option<(u32, u64)>, crate::exec::CutRefusal> {
@@ -933,6 +992,9 @@ impl Binding {
             self.other_span_retired += u64::from(retired);
             return Ok(Some((left - retired, 0)));
         }
+        if hosted && self.in_proved(cpu.pc) {
+            return Ok(None);
+        }
         let Ok(id) = self.entries.binary_search_by_key(&cpu.pc, |&(p, _)| p) else {
             return Ok(None);
         };
@@ -966,12 +1028,18 @@ impl Binding {
                 watch: u32::from(watch),
                 local,
                 edge: 0,
+                hosted: u32::from(hosted),
+                proved: 0,
+                proved_end: 0,
             };
             let f: Entry = unsafe { crate::jit::compiled(self.first + slot) };
             let remaining = unsafe { f(&mut frame, left) };
             self.calls += 1;
             let Some(retired) = left.checked_sub(remaining) else { return Ok(None); };
             self.retired += u64::from(retired);
+            if frame.proved != 0 && !self.proved.contains(&(frame.proved, frame.proved_end)) {
+                self.proved.push((frame.proved, frame.proved_end));
+            }
             Ok(Some((remaining, frame.edge)))
         }
     }

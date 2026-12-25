@@ -651,10 +651,11 @@ impl Lap {
         let long = Polynomial::from_return(plan, tail, false);
         let has_long = long.is_some();
         let tapes: Box<[_]> = long.into_iter().chain(Polynomial::from_return(plan, tail, true)).collect();
-        if !tapes.is_empty() {
+        let cells: Box<[_]> = [false, true].into_iter().filter_map(|short| cells::Cells::at(plan, tail, short)).collect();
+        // A slice computed once leaves a tape free of its nonlinear words.
+        if !tapes.is_empty() && !cells.iter().any(cells::Cells::sliced) {
             return Some(Self::Registers { tapes, long: has_long });
         }
-        let cells: Box<[_]> = [false, true].into_iter().filter_map(|short| cells::Cells::at(plan, tail, short)).collect();
         if !cells.is_empty() {
             return Some(Self::Cells(cells));
         }

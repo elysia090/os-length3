@@ -64,6 +64,9 @@ pub(crate) struct Cells {
     stack: Box<[(u64, i64)]>,
     // Each call: its cell, its step and the address it stores.
     calls: Box<[(u8, u32, u64)]>,
+    // An indirect transfer's operand, a cell or (above the cells) a
+    // register no lap writes, and the target the lap went to.
+    targets: Box<[(u8, u64)]>,
     operands: u16,
 }
 
@@ -158,12 +161,17 @@ fn slice(lap: &[Visit], ops: &[Op]) -> Vec<Slice> {
 struct Rename<'a> {
     cells: Vec<Cell>,
     origin: [Option<Origin>; 16],
+    // A register that holds the stack pointer of the lap's start plus this.
+    shift: [i64; 16],
+    // The origin a pushed register had, while its cell keeps that word.
+    saved: [Option<(Origin, i64)>; LIMIT],
     written: u32,
     bases: u16,
     last: u8,
     delta: i64,
     stack: Vec<i64>,
     calls: Vec<(u8, u32, u64)>,
+    targets: Vec<(u8, u64)>,
     // The return address each cell holds now.
     holds: [Option<u64>; LIMIT],
     spare: &'a [u8],
@@ -172,8 +180,9 @@ struct Rename<'a> {
 impl Rename<'_> {
     fn new(spare: &[u8]) -> Rename<'_> {
         Rename {
-            cells: Vec::new(), origin: std::array::from_fn(|r| Some(Origin::Start(r as u8))), written: 0, bases: 0,
-            last: 0, delta: 0, stack: Vec::new(), calls: Vec::new(), holds: [None; LIMIT], spare,
+            cells: Vec::new(), origin: std::array::from_fn(|r| Some(Origin::Start(r as u8))), shift: [0; 16],
+            saved: [None; LIMIT], written: 0, bases: 0,
+            last: 0, delta: 0, stack: Vec::new(), calls: Vec::new(), targets: Vec::new(), holds: [None; LIMIT], spare,
         }
     }
 
@@ -185,7 +194,7 @@ impl Rename<'_> {
             (false, None) => (Origin::Fixed, displacement),
             (false, Some(b)) => {
                 self.bases |= 1 << b;
-                let moved = if b == 4 { self.delta as u64 } else { 0 };
+                let moved = if b == 4 { self.delta } else { self.shift[usize::from(b)] } as u64;
                 (self.origin[usize::from(b)]?, displacement.wrapping_add(moved))
             }
         };
@@ -202,6 +211,7 @@ impl Rename<'_> {
             None => return None,
         };
         self.cells[k].written |= write;
+        if write { self.saved[k] = None; }
         self.last = k as u8;
         let index = self.spare.get(k).copied().unwrap_or(16 + k as u8);
         Some(Register { index, high: false })
@@ -218,7 +228,25 @@ impl Rename<'_> {
         use Operand::{Immediate, Memory, Register as Reg};
         let (next, i) = (v.next, v.instruction);
         let mut loaded = None;
+        let mut aliased = None;
         let op = match i {
+            // An indirect transfer through a word no lap changes always
+            // goes where it went in this lap.
+            Indirect(call, target @ (Memory(_) | Reg(Register { index: 0..=3 | 5..=15, high: false }))) => {
+                let guard = match target {
+                    Memory(a) => { self.cell(a, Width::Qword, next, false, false)?; self.last }
+                    Reg(r) => LIMIT as u8 + r.index,
+                    Immediate(_) => return None,
+                };
+                self.targets.push((guard, v.successor));
+                if call {
+                    self.delta -= 8;
+                    self.top(true, true)?;
+                    self.calls.push((self.last, ordinal, v.next));
+                    self.holds[usize::from(self.last)] = Some(v.next);
+                }
+                Op::Branch { cc: None, displacement: v.successor.wrapping_sub(v.next) as i64 }
+            }
             Call(d) => {
                 if v.next.wrapping_add_signed(d) != v.successor { return None; }
                 self.delta -= 8;
@@ -235,13 +263,34 @@ impl Rename<'_> {
             }
             Push(Width::Qword, src @ (Reg(Register { index: 0..=3 | 5..=15, high: false }) | Immediate(_))) => {
                 self.delta -= 8;
-                Op::Move(Width::Qword, self.top(true, false)?, src)
+                let cell = self.top(true, false)?;
+                if let Reg(r) = src {
+                    let r = usize::from(r.index);
+                    self.saved[usize::from(self.last)] = self.origin[r].map(|o| (o, self.shift[r]));
+                }
+                Op::Move(Width::Qword, cell, src)
             }
             Pop(Width::Qword, Reg(r @ Register { index: 0..=3 | 5..=15, high: false })) => {
                 let cell = self.top(false, false)?;
                 self.delta += 8;
                 loaded = Some((r.index, self.last));
                 Op::Move(Width::Qword, r, Reg(cell))
+            }
+            // The frame pointer becomes the stack pointer, then is popped.
+            Leave(Width::Qword) => {
+                let (Some(Origin::Start(4)), shift) = (self.origin[5], self.shift[5]) else { return None };
+                self.delta = shift;
+                let cell = self.top(false, false)?;
+                self.delta += 8;
+                loaded = Some((5, self.last));
+                Op::Move(Width::Qword, Register { index: 5, high: false }, Reg(cell))
+            }
+            // A copy of the stack pointer is its address in the tape, where
+            // the stack pointer never moves.
+            Mov(Width::Qword, Reg(r @ Register { index: 0..=3 | 5..=15, high: false }), Reg(Register { index: 4, high: false })) => {
+                let a = Address { base: Some(4), index: None, scale: 0, displacement: i32::try_from(self.delta).ok()?, rip: false, segment: Segment::Flat, narrow: false };
+                aliased = Some((r.index, self.delta));
+                Op::Address(Width::Qword, r, a)
             }
             _ => {
                 let mut cell = |a, w, write| self.cell(a, w, next, write, false).map(Reg);
@@ -275,18 +324,32 @@ impl Rename<'_> {
         let written = destinations(op);
         self.written |= written;
         for r in 0..16 {
-            if written & (1 << r) != 0 { self.origin[r] = None; }
+            if written & (1 << r) != 0 { (self.origin[r], self.shift[r]) = (None, 0); }
         }
-        // A whole word read from a cell can locate another cell.
-        if let Some((r, k)) = loaded { self.origin[usize::from(r)] = Some(Origin::Loaded(k)); }
+        // A whole word read from a cell can locate another cell; a word
+        // pushed and popped back keeps the origin it had.
+        if let Some((r, k)) = loaded {
+            let r = usize::from(r);
+            (self.origin[r], self.shift[r]) = match self.saved[usize::from(k)] {
+                Some((o, shift)) => (Some(o), shift),
+                None => (Some(Origin::Loaded(k)), 0),
+            };
+        }
+        if let Some((r, delta)) = aliased { (self.origin[usize::from(r)], self.shift[usize::from(r)]) = (Some(Origin::Start(4)), delta); }
         self.stack.push(self.delta);
         Some(op)
     }
 
     /// Every origin outlives the lap, which leaves the stack where it was.
     fn check(&self) -> bool {
-        self.delta == 0 && self.cells.iter().all(|c| match c.origin {
-            Origin::Start(r) => self.written & (1 << r) == 0,
+        let fixed = |&(g, _): &(u8, u64)| match self.cells.get(usize::from(g)) {
+            Some(c) => !c.written,
+            None => self.written & 1 << (g - LIMIT as u8) == 0,
+        };
+        self.delta == 0 && self.targets.iter().all(fixed) && self.cells.iter().all(|c| match c.origin {
+            // A register written in the lap must end it holding its own
+            // start again, as a pop of its pushed word leaves it.
+            Origin::Start(r) => r == 4 || self.origin[usize::from(r)] == Some(Origin::Start(r)) && self.shift[usize::from(r)] == 0,
             Origin::Loaded(k) => !self.cells[usize::from(k)].written,
             Origin::Fixed => true,
         })
@@ -309,6 +372,8 @@ fn registers(i: Instruction) -> u16 {
         Extend(_, _, _, r, a) | Conditional(_, _, r, a) => bit(r) | operand(a),
         Push(_, a) | Pop(_, a) => operand(a),
         Call(_) | Return(_) => 0,
+        Indirect(_, a) => operand(a),
+        Leave(_) => 1 << 5,
         i => Op::lower(i).map_or(u16::MAX, Op::registers),
     }
 }
@@ -390,20 +455,21 @@ impl Cells {
             let effect = if slice.iter().any(|s| s.ordinal as usize == k) { Op::Nop } else { normalize(op.instruction())? };
             Some(Step::new(k as u32, v.pc, (v.next - v.pc) as u8, effect))
         }).collect::<Option<Vec<_>>>()?;
-        let Rename { cells, stack, calls, .. } = rename;
+        let Rename { cells, stack, calls, targets, .. } = rename;
         let moved = stack.iter().any(|&d| d != 0);
         let head = slice.last().map_or(0, |s| s.ordinal as usize + 1);
         Some(Self {
             tape: Polynomial::ordinary(steps, true), cells: cells.into(), spare, slice: slice.into(),
             head: lap[..head].iter().map(|v| v.pc).collect(),
             stack: if moved { lap.iter().map(|v| v.pc).zip(stack).collect() } else { Box::default() },
-            calls: calls.into(),
+            calls: calls.into(), targets: targets.into(),
             operands: used & !(1 << 4) | first.bases,
         })
     }
 
     pub(crate) fn operands(&self) -> u16 { self.operands }
     pub(crate) fn length(&self) -> u32 { self.tape.length }
+    pub(crate) fn sliced(&self) -> bool { !self.slice.is_empty() }
 
     /// The slice operations before `end`, in lap order, without their flags.
     fn run_slice(&self, cpu: &mut Cpu, end: u32) {
@@ -438,6 +504,10 @@ impl Cells {
             places[k] = place;
             at[k] = a;
             value[k] = memory.read(a, c.bytes() as usize).ok()?;
+        }
+        for &(g, target) in &self.targets {
+            let word = value.get(usize::from(g)).copied().unwrap_or_else(|| cpu.registers[usize::from(g) - LIMIT]);
+            if word != target { return None; }
         }
         let mut saved = [0u64; LIMIT];
         for (k, &s) in self.spare.iter().enumerate() {

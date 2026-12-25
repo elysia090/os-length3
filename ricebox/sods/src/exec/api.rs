@@ -64,6 +64,7 @@ impl Engine {
             code: Box::new(Code::new(base, length)),
             handoff_lap: None,
             compile_entries: false,
+            serviced: false,
             shared_fallthrough: false,
             entry_proof: EntryProofState::Off,
             linked: None,
@@ -260,6 +261,7 @@ impl Engine {
             return false;
         }
         self.shared_fallthrough = self.catalog.is_enabled();
+        self.serviced = false;
         true
     }
     pub fn compile_entries(&mut self) -> bool {
@@ -267,6 +269,7 @@ impl Engine {
             return false;
         }
         self.compile_entries = true;
+        self.serviced = true;
         true
     }
     pub(crate) fn static_process(&mut self) {

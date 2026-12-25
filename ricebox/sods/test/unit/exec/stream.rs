@@ -425,6 +425,31 @@ fn a_callee_saved_register_advances_through_its_stack_slot() {
 }
 
 #[test]
+fn a_framed_callee_advances_through_its_frame_pointer() {
+    // call g; dec %rcx; jnz; g: push %rbp; mov %rsp,%rbp; mov %rdi,-8(%rbp);
+    // addq $3,-8(%rbp); mov -8(%rbp),%rdi; pop %rbp; addq $1,-8(%rbp); ret
+    let code = [0xe8, 5, 0, 0, 0, 0x48, 0xff, 0xc9, 0x75, 0xf6, 0x55, 0x48, 0x89, 0xe5, 0x48, 0x89, 0x7d, 0xf8,
+        0x48, 0x83, 0x45, 0xf8, 0x03, 0x48, 0x8b, 0x7d, 0xf8, 0x5d, 0x48, 0x83, 0x45, 0xf8, 0x01, 0xc3];
+    let proved = agree_cells_at(&code, 10, |p| p.operations[10].taken = Inside(1), |e| {
+        e.cpu.registers[4] = DATA + 4096;
+        e.cpu.registers[5] = DATA + 2048;
+        e.cpu.registers[7] = 5;
+        e.cpu.registers[1] = 3000;
+    });
+    assert!(proved > 3);
+    // The same frame left by LEAVE.
+    let code = [0xe8, 5, 0, 0, 0, 0x48, 0xff, 0xc9, 0x75, 0xf6, 0x55, 0x48, 0x89, 0xe5, 0x48, 0x89, 0x7d, 0xf8,
+        0x48, 0x83, 0x45, 0xf8, 0x03, 0x48, 0x8b, 0x7d, 0xf8, 0xc9, 0xc3];
+    let proved = agree_cells_at(&code, 10, |p| p.operations[9].taken = Inside(1), |e| {
+        e.cpu.registers[4] = DATA + 4096;
+        e.cpu.registers[5] = DATA + 2048;
+        e.cpu.registers[7] = 5;
+        e.cpu.registers[1] = 3000;
+    });
+    assert!(proved > 3);
+}
+
+#[test]
 fn arms_with_periods_three_and_two_compose_into_six_laps() {
     // inc %edx; cmp $3,%edx; jne 1f; xor %edx,%edx; add $5,%rax
     // 1: test $1,%ecx; jz 2f; add $7,%rax; 2: add $1,%rax; dec %rcx; jnz
@@ -441,4 +466,23 @@ fn a_byte_test_composes_as_its_doubleword() {
         0x74, 0x04, 0x48, 0x83, 0xc0, 0x07, 0x48, 0x83, 0xc0, 0x01, 0x48, 0xff, 0xc9, 0x75, 0xe1];
     let proved = agree_cells(&code, |e| { e.cpu.registers[1] = 30000; });
     assert!(proved > 3);
+}
+
+#[test]
+fn an_indirect_call_through_an_unchanged_slot_advances() {
+    // call *-48(%rbp); dec %rcx; jnz; f: add $3,%rax; ret
+    let code = [0xff, 0x55, 0xd0, 0x48, 0xff, 0xc9, 0x75, 0xf8, 0x48, 0x83, 0xc0, 0x03, 0xc3];
+    let edges = |p: &mut Plan| {
+        p.operations[0].taken = Inside(3);
+        p.operations[4].taken = Inside(1);
+    };
+    let setup = |target: u64| move |e: &mut Engine| {
+        e.cpu.registers[4] = DATA + 4096;
+        e.cpu.registers[5] = DATA + 256;
+        e.cpu.registers[1] = 3000;
+        e.write_memory(DATA + 256 - 48, 8, target).unwrap();
+    };
+    assert!(agree_cells_at(&code, 8, edges, setup(CODE + 8)) > 3);
+    // The slot names another function: the lap is not this one.
+    assert_eq!(agree_cells_at(&code, 8, edges, setup(CODE + 9)), 0);
 }

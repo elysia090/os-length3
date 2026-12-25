@@ -224,6 +224,9 @@ pub struct Engine {
     code: Box<Code>,
     handoff_lap: Option<Handoff>,
     compile_entries: bool,
+    // A host compiles the regions this owner asks for. A synchronous
+    // program declines them, so its proved loops stay in the entry code.
+    serviced: bool,
     shared_fallthrough: bool,
     entry_proof: EntryProofState,
     // Only the source-owning Image enables cold successor acquisition. A
