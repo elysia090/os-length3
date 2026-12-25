@@ -174,7 +174,7 @@ impl Polynomial {
             let length = op.rule.length;
             let effect = lower(pc, pc + u64::from(length), op.rule.instruction)?;
             let ordinal = steps.len() as u32;
-            steps.push(Step { ordinal, count: 1, pc, length, effect, live: 0 });
+            steps.push(Step { ordinal, count: 1, pc, length, effect, live: 0, guard: None });
             pc = pc.checked_add(u64::from(length))?;
             if at as usize == tail {
                 if steps.last()?.destination()? != head { return None; }
@@ -344,6 +344,11 @@ impl Model {
         let mut contiguous = true;
         let mut skips = false;
         for (i, step) in steps.iter().enumerate() {
+            // A resolved conditional move claims its condition like a branch.
+            if let Some((cc, held)) = step.guard {
+                if !own { return None; }
+                claims.push((step.ordinal, symbols.departure(cc, held)?));
+            }
             symbols.apply(step, &mut claims)?;
             outputs.record(i, step, &symbols, state);
             straight &= claims.is_empty()
@@ -536,6 +541,9 @@ pub(crate) struct Step {
     pub length: u8,
     effect: Op,
     live: u32,
+    // A conditional move resolved on this lap: its condition and whether
+    // it held. The lap departs where the condition changes.
+    guard: Option<(u8, bool)>,
 }
 impl Step {
     fn destination(&self) -> Option<u64> {
@@ -544,7 +552,11 @@ impl Step {
     }
     /// One instruction of a lap with the meaning it has on that lap.
     pub(crate) fn new(ordinal: u32, pc: u64, length: u8, effect: Op) -> Self {
-        Self { ordinal, count: 1, pc, length, effect, live: 0 }
+        Self { ordinal, count: 1, pc, length, effect, live: 0, guard: None }
+    }
+    /// The same, for a conditional move whose condition held or not.
+    pub(crate) fn guarded(self, cc: u8, held: bool) -> Self {
+        Self { guard: Some((cc, held)), ..self }
     }
         pub(super) fn decode(w: &EntryDecode, ordinal: u32, count: u32) -> Option<Self> {
         let rule = w.record().rule;
@@ -552,7 +564,7 @@ impl Step {
         if count == 0 || count > 1 && !effect.repeatable() {
             return None;
         }
-        Some(Self { pc: w.pc(), length: rule.length, ordinal, count, effect, live: 0 })
+        Some(Self { pc: w.pc(), length: rule.length, ordinal, count, effect, live: 0, guard: None })
     }
     pub(crate) fn end(&self) -> u64 {
         self.pc + u64::from(self.count) * u64::from(self.length)

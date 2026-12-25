@@ -10,7 +10,7 @@
 //! repeat with a period are composed into one lap of that many laps
 //! (`Execution.composed_run`).
 use crate::arch::x86::{
-    Cpu,
+    AF, Cpu, PF,
     decode::{Address, Instruction, Operand, Register, Segment, Width},
 };
 use crate::ir::{Op, writes_destination};
@@ -50,6 +50,8 @@ struct Visit {
     next: u64,
     successor: u64,
     instruction: Instruction,
+    // Whether a conditional move's condition holds on this path.
+    held: Option<bool>,
 }
 
 pub(crate) struct Cells {
@@ -76,22 +78,73 @@ pub(crate) struct Cells {
 #[derive(Clone, Copy)]
 struct Slice {
     ordinal: u32,
-    op: Op,
+    work: Work,
     next: u64,
-    target: u8,
+    targets: u16,
+}
+
+/// What one step of the lap computes: an operation, or a division, which
+/// only a slice holds, since the tape has no division.
+#[derive(Clone, Copy)]
+enum Work {
+    Op(Op),
+    Divide(bool, Width, Operand),
+}
+
+const RAX_RDX: u16 = 1 | 1 << 2;
+
+impl Work {
+    fn op(self) -> Op { match self { Self::Op(op) => op, Self::Divide(..) => Op::Nop } }
+    fn targets(self) -> u16 {
+        match self { Self::Op(op) => destinations(op) as u16, Self::Divide(..) => RAX_RDX }
+    }
+    fn sources(self) -> Option<u16> {
+        match self {
+            Self::Op(op) => sources(op),
+            Self::Divide(_, Width::Qword | Width::Dword, v) => Some(RAX_RDX | from(v)),
+            Self::Divide(..) => None,
+        }
+    }
+    fn registers(self) -> u16 {
+        match self { Self::Op(op) => op.registers(), Self::Divide(_, _, v) => RAX_RDX | from(v) }
+    }
+    // A division leaves the flags as they were.
+    fn read_flags(self) -> u64 { self.op().read_flags() }
+    fn written_flags(self) -> u64 { self.op().written_arithmetic_flags() }
+    fn branch(self) -> bool { matches!(self, Self::Op(Op::Branch { .. } | Op::Jump(_))) }
+
+    /// Run it; a division that would fault has no result.
+    fn run(self, cpu: &mut Cpu, next: u64) -> Option<()> {
+        match self {
+            Self::Op(op) => { op.apply_with(cpu, next, 0); }
+            Self::Divide(signed, w, v) => {
+                let b = match v { Operand::Register(r) => cpu.read(r, w), Operand::Immediate(i) => i, Operand::Memory(_) => return None };
+                let (low, high) = Cpu::divide(signed, w, cpu.registers[0], cpu.registers[2], b)?;
+                cpu.write(Register { index: 0, high: false }, w, low);
+                cpu.write(Register { index: 2, high: false }, w, high);
+            }
+        }
+        Some(())
+    }
+}
+
+fn from(v: Operand) -> u16 {
+    match v {
+        Operand::Register(r) if r.index < 16 => 1 << r.index,
+        Operand::Register(_) | Operand::Immediate(_) => 0,
+        Operand::Memory(a) => a.base.map_or(0, |b| 1 << b) | a.index.map_or(0, |x| 1 << x),
+    }
 }
 
 /// The registers an operation reads to compute its result.
 fn sources(op: Op) -> Option<u16> {
     let bit = |r: Register| 1u16 << r.index;
     let address = |a: Address| a.base.map_or(0, |b| 1 << b) | a.index.map_or(0, |x| 1 << x);
-    let from = |v| match v {
-        Operand::Register(r) => bit(r),
-        Operand::Memory(a) => address(a),
-        Operand::Immediate(_) => 0,
-    };
     let full = |w| matches!(w, Width::Qword | Width::Dword);
     Some(match op {
+        // A register less itself is zero whatever it held.
+        Op::Arithmetic(crate::arch::x86::decode::Alu::Xor | crate::arch::x86::decode::Alu::Sub, w, r, Operand::Register(v))
+            if full(w) && v == r => 0,
         Op::Move(w, _, v) | Op::PopCount(w, _, v) if full(w) => from(v),
         Op::Extend { width, src, .. } if full(width) => from(src),
         Op::Product(w, _, a, b) if full(w) => from(a) | from(b),
@@ -107,44 +160,48 @@ fn sources(op: Op) -> Option<u16> {
 /// writer of a slice register is in the slice; nothing reads it before
 /// its first writer, and only the slice reads it before its last. The
 /// flags the slice writes are replaced before any reader.
-fn slice(lap: &[Visit], ops: &[Op]) -> Vec<Slice> {
-    let written = ops.iter().fold(0u32, |m, &op| m | destinations(op)) as u16;
+fn slice(lap: &[Visit], works: &[Work]) -> Vec<Slice> {
+    let written = works.iter().fold(0u16, |m, w| m | w.targets());
     let mut writers = [0u8; 16];
-    for &op in ops {
-        for (r, n) in writers.iter_mut().enumerate() { *n += (destinations(op) >> r & 1) as u8; }
+    for w in works {
+        for (r, n) in writers.iter_mut().enumerate() { *n += (w.targets() >> r & 1) as u8; }
     }
-    let head = ops.iter().position(|op| matches!(op, Op::Branch { .. } | Op::Jump(_))).unwrap_or(ops.len());
+    let head = works.iter().position(|w| w.branch()).unwrap_or(works.len());
     let mut banned = 0u64;
     loop {
         let (mut defined, mut read, mut exposed, mut found) = (0u16, 0u16, 0u16, Vec::<Slice>::new());
-        for (k, &op) in ops[..head].iter().enumerate() {
-            let target = destinations(op);
-            let inputs = sources(op);
-            let r = target.trailing_zeros() as usize;
-            let bit = 1u16 << (r & 15);
-            let taken = banned & 1 << k == 0 && target.count_ones() == 1 && r < 16 && r != 4
-                && op.read_flags() == 0
-                && if defined & bit != 0 { exposed & bit == 0 } else { read & bit == 0 }
+        for (k, &work) in works[..head].iter().enumerate() {
+            let targets = work.targets();
+            let inputs = work.sources();
+            // Each target is either new to the slice and unread so far, or
+            // the slice's own and read by nothing else since.
+            let fresh = (0..16).filter(|r| targets >> r & 1 != 0).all(|r| {
+                let bit = 1u16 << r;
+                if defined & bit != 0 { exposed & bit == 0 } else { read & bit == 0 }
+            });
+            let taken = banned & 1 << k == 0 && targets != 0 && targets & 1 << 4 == 0
+                && work.read_flags() == 0 && fresh
                 && inputs.is_some_and(|i| i & written & !defined == 0);
             if taken {
-                defined |= bit;
-                found.push(Slice { ordinal: k as u32, op, next: lap[k].next, target: r as u8 });
+                defined |= targets;
+                found.push(Slice { ordinal: k as u32, work, next: lap[k].next, targets });
             } else {
-                exposed |= op.registers() & !(target as u16) | inputs.unwrap_or(u16::MAX);
+                exposed |= work.registers() & !targets | inputs.unwrap_or(u16::MAX);
             }
-            read |= inputs.unwrap_or(u16::MAX) | op.registers() & !(target as u16);
+            read |= inputs.unwrap_or(u16::MAX) | work.registers() & !targets;
         }
         // A register with a writer outside the slice is not invariant.
-        let partial = found.iter().find(|s| found.iter().filter(|t| t.target == s.target).count()
-            != usize::from(writers[usize::from(s.target)]));
+        let partial = found.iter().find(|s| (0..16).filter(|r| s.targets >> r & 1 != 0).any(|r| {
+            found.iter().filter(|t| t.targets >> r & 1 != 0).count() != usize::from(writers[r])
+        }));
         // Each flag the slice writes is written again outside the slice
         // before anything reads it.
         let late = found.iter().find(|s| {
-            let mut flags = s.op.written_arithmetic_flags();
-            for (j, &op) in ops.iter().enumerate().skip(s.ordinal as usize + 1) {
+            let mut flags = s.work.written_flags();
+            for (j, &w) in works.iter().enumerate().skip(s.ordinal as usize + 1) {
                 if flags == 0 { break; }
-                if op.read_flags() & flags != 0 || matches!(op, Op::Branch { .. } | Op::Jump(_)) { return true; }
-                if !found.iter().any(|t| t.ordinal as usize == j) { flags &= !op.written_arithmetic_flags(); }
+                if w.read_flags() & flags != 0 || w.branch() { return true; }
+                if !found.iter().any(|t| t.ordinal as usize == j) { flags &= !w.written_flags(); }
             }
             flags != 0
         });
@@ -172,6 +229,12 @@ struct Rename<'a> {
     stack: Vec<i64>,
     calls: Vec<(u8, u32, u64)>,
     targets: Vec<(u8, u64)>,
+    // Operations on a byte cell, whose parity and adjust flags differ.
+    tops: Vec<u32>,
+    // Each division and its divisor, renamed.
+    divides: Vec<(u32, Work)>,
+    // Each conditional move: its condition and whether it held.
+    guards: Vec<(u32, u8, bool)>,
     // The return address each cell holds now.
     holds: [Option<u64>; LIMIT],
     spare: &'a [u8],
@@ -182,7 +245,7 @@ impl Rename<'_> {
         Rename {
             cells: Vec::new(), origin: std::array::from_fn(|r| Some(Origin::Start(r as u8))), shift: [0; 16],
             saved: [None; LIMIT], written: 0, bases: 0,
-            last: 0, delta: 0, stack: Vec::new(), calls: Vec::new(), targets: Vec::new(), holds: [None; LIMIT], spare,
+            last: 0, delta: 0, stack: Vec::new(), calls: Vec::new(), targets: Vec::new(), tops: Vec::new(), divides: Vec::new(), guards: Vec::new(), holds: [None; LIMIT], spare,
         }
     }
 
@@ -229,7 +292,17 @@ impl Rename<'_> {
         let (next, i) = (v.next, v.instruction);
         let mut loaded = None;
         let mut aliased = None;
+        let mut divided = 0;
         let op = match i {
+            Divide(signed, w @ (Width::Qword | Width::Dword), src @ (Reg(Register { high: false, .. }) | Memory(_))) => {
+                let src = match src {
+                    Memory(a) => Reg(self.cell(a, w, next, false, false)?),
+                    src => src,
+                };
+                self.divides.push((ordinal, Work::Divide(signed, w, src)));
+                divided = u32::from(RAX_RDX);
+                Op::Nop
+            }
             // An indirect transfer through a word no lap changes always
             // goes where it went in this lap.
             Indirect(call, target @ (Memory(_) | Reg(Register { index: 0..=3 | 5..=15, high: false }))) => {
@@ -293,8 +366,20 @@ impl Rename<'_> {
                 Op::Address(Width::Qword, r, a)
             }
             _ => {
-                let mut cell = |a, w, write| self.cell(a, w, next, write, false).map(Reg);
+                use crate::arch::x86::decode::Alu as A;
+                // A byte cell lives in the top byte of its register. There
+                // a word's carry, overflow, sign and zero are the byte's.
+                let top = matches!(i, Alu(A::Add | A::Sub | A::Compare | A::And | A::Or | A::Xor | A::Test,
+                    Width::Byte, Memory(_), Immediate(_)) | Mov(Width::Byte, Memory(_), Immediate(_)));
+                let mut cell = |a, w, write| {
+                    if w == Width::Byte && !top { return None; }
+                    self.cell(a, w, next, write, false).map(Reg)
+                };
                 let i = match i {
+                    Alu(op, Width::Byte, Memory(a), Immediate(m)) if top =>
+                        Alu(op, Width::Qword, cell(a, Width::Byte, writes_destination(op))?, Immediate((m & 0xff) << 56)),
+                    Mov(Width::Byte, Memory(a), Immediate(m)) if top =>
+                        Mov(Width::Qword, cell(a, Width::Byte, true)?, Immediate((m & 0xff) << 56)),
                     Mov(w, Memory(a), src @ (Reg(_) | Immediate(_))) => Mov(w, cell(a, w, true)?, src),
                     Mov(w, Reg(r), Memory(a)) => {
                         let c = cell(a, w, false)?;
@@ -314,6 +399,21 @@ impl Rename<'_> {
                     i => i,
                 };
                 if let Some((r, _)) = loaded { loaded = Some((r, self.last)); }
+                if top && matches!(i, Alu(..)) { self.tops.push(ordinal); }
+                // A conditional move resolved on this path is a move, or
+                // nothing but the zero extension a doubleword move makes.
+                let i = match (i, v.held) {
+                    (Conditional(cc, w, r, src), Some(held)) => {
+                        self.guards.push((ordinal, cc, held));
+                        match (held, w) {
+                            (true, _) => Mov(w, Reg(r), src),
+                            (false, Width::Dword) => Mov(w, Reg(r), Reg(r)),
+                            (false, _) => Nop,
+                        }
+                    }
+                    (Conditional(..), None) => return None,
+                    (i, _) => i,
+                };
                 let op = Op::lower(i)?;
                 // The stack pointer's own word is right only where the
                 // lap has not moved it.
@@ -321,7 +421,7 @@ impl Rename<'_> {
                 op
             }
         };
-        let written = destinations(op);
+        let written = destinations(op) | divided;
         self.written |= written;
         for r in 0..16 {
             if written & (1 << r) != 0 { (self.origin[r], self.shift[r]) = (None, 0); }
@@ -374,6 +474,7 @@ fn registers(i: Instruction) -> u16 {
         Call(_) | Return(_) => 0,
         Indirect(_, a) => operand(a),
         Leave(_) => 1 << 5,
+        Divide(_, _, a) => RAX_RDX | operand(a),
         i => Op::lower(i).map_or(u16::MAX, Op::registers),
     }
 }
@@ -401,7 +502,11 @@ fn walk(plan: &Plan, tail: usize, laps: usize, mut taken: impl FnMut(usize) -> O
         if path.len() >= STEPS || op.rule.length == 0 { return None; }
         if let Some(last) = path.last_mut() { last.successor = op.pc; }
         let next = op.pc + u64::from(op.rule.length);
-        path.push(Visit { pc: op.pc, next, successor: 0, instruction: op.rule.instruction });
+        let held = match op.rule.instruction {
+            Instruction::Conditional(..) => Some(taken(at)?),
+            _ => None,
+        };
+        path.push(Visit { pc: op.pc, next, successor: 0, instruction: op.rule.instruction, held });
         if at == tail {
             seen += 1;
             if seen == laps {
@@ -419,19 +524,24 @@ fn walk(plan: &Plan, tail: usize, laps: usize, mut taken: impl FnMut(usize) -> O
 }
 
 impl Cells {
-    /// The long arm, or with `short` every forward branch taken.
-    pub(crate) fn at(plan: &Plan, tail: usize, short: bool) -> Option<Self> {
+    /// The long arm, or with `short` every forward branch taken; each
+    /// conditional move held or not as `held` says.
+    pub(crate) fn at(plan: &Plan, tail: usize, short: bool, held: bool) -> Option<Self> {
         let end = plan.operations.get(tail)?.pc;
-        let mut skipped = false;
+        let (mut skipped, mut moves) = (false, false);
         let path = walk(plan, tail, 1, |i| {
             let op = &plan.operations[i];
+            if let Instruction::Conditional(..) = op.rule.instruction {
+                moves = true;
+                return Some(held);
+            }
             let Instruction::Branch(_, d) = op.rule.instruction else { return None };
             let target = (op.pc + u64::from(op.rule.length)).wrapping_add_signed(d);
             let skip = short && target > op.pc && target <= end;
             skipped |= skip;
             Some(skip)
         })?;
-        if short && !skipped { return None; }
+        if short && !skipped || !held && !moves { return None; }
         Self::build(&path, false)
     }
 
@@ -449,11 +559,29 @@ impl Cells {
         let mut rename = Rename::new(&spare);
         let ops = lap.iter().enumerate().map(|(k, &v)| rename.rename(k as u32, v)).collect::<Option<Vec<_>>>()?;
         if !rename.check() { return None; }
-        let slice = if lap.len() <= 64 { self::slice(lap, &ops) } else { Vec::new() };
+        // Each byte operation's parity and adjust flags are replaced
+        // before anything reads them, within the lap.
+        let replaced = |k: u32| {
+            for op in &ops[k as usize + 1..] {
+                if op.read_flags() & (PF | AF) != 0 { return false; }
+                if op.written_arithmetic_flags() & (PF | AF) == PF | AF { return true; }
+            }
+            false
+        };
+        if !rename.tops.iter().all(|&k| replaced(k)) { return None; }
+        let mut works: Vec<Work> = ops.iter().map(|&op| Work::Op(op)).collect();
+        for &(k, work) in &rename.divides { works[k as usize] = work; }
+        let slice = if lap.len() <= 64 { self::slice(lap, &works) } else { Vec::new() };
         if !bare && rename.cells.is_empty() && slice.is_empty() { return None; }
+        // The tape has no division: each must run once, in the slice.
+        if !rename.divides.iter().all(|&(k, _)| slice.iter().any(|s| s.ordinal == k)) { return None; }
         let steps = lap.iter().zip(&ops).enumerate().map(|(k, (v, &op))| {
             let effect = if slice.iter().any(|s| s.ordinal as usize == k) { Op::Nop } else { normalize(op.instruction())? };
-            Some(Step::new(k as u32, v.pc, (v.next - v.pc) as u8, effect))
+            let step = Step::new(k as u32, v.pc, (v.next - v.pc) as u8, effect);
+            Some(match rename.guards.iter().find(|g| g.0 as usize == k) {
+                Some(&(_, cc, held)) => step.guarded(cc, held),
+                None => step,
+            })
         }).collect::<Option<Vec<_>>>()?;
         let Rename { cells, stack, calls, targets, .. } = rename;
         let moved = stack.iter().any(|&d| d != 0);
@@ -472,12 +600,19 @@ impl Cells {
     pub(crate) fn sliced(&self) -> bool { !self.slice.is_empty() }
 
     /// The slice operations before `end`, in lap order, without their flags.
-    fn run_slice(&self, cpu: &mut Cpu, end: u32) {
+    fn run_slice(&self, cpu: &mut Cpu, end: u32) -> Option<()> {
         let flags = cpu.flags;
         for s in self.slice.iter().take_while(|s| s.ordinal < end) {
-            s.op.apply_with(cpu, s.next, 0);
+            s.work.run(cpu, s.next)?;
         }
         cpu.flags = flags;
+        Some(())
+    }
+
+    /// Each register the slice writes, put back to its word in `kept`.
+    fn restore(&self, cpu: &mut Cpu, kept: &[u64; 16]) {
+        let targets = self.slice.iter().fold(0u16, |m, s| m | s.targets);
+        for r in (0..16).filter(|r| targets >> r & 1 != 0) { cpu.registers[r] = kept[r]; }
     }
 
     /// Bind each cell to its address, read it into its spare register,
@@ -504,6 +639,7 @@ impl Cells {
             places[k] = place;
             at[k] = a;
             value[k] = memory.read(a, c.bytes() as usize).ok()?;
+            if c.width == Width::Byte { value[k] <<= 56; }
         }
         for &(g, target) in &self.targets {
             let word = value.get(usize::from(g)).copied().unwrap_or_else(|| cpu.registers[usize::from(g) - LIMIT]);
@@ -515,23 +651,25 @@ impl Cells {
             cpu.registers[usize::from(s)] = value[k];
         }
         let (flags, sp) = (cpu.flags, cpu.registers[4]);
-        let mut kept = [0u64; 16];
-        for s in &self.slice { kept[usize::from(s.target)] = cpu.registers[usize::from(s.target)]; }
-        self.run_slice(cpu, u32::MAX);
-        let result = self.tape.prefix(cpu, left, |_| None);
+        let kept = cpu.registers;
+        // A division that would fault refuses the lap before any change.
+        let mut ran = cpu.clone();
+        if self.run_slice(&mut ran, u32::MAX).is_none() {
+            for (k, &s) in self.spare.iter().enumerate() { cpu.registers[usize::from(s)] = saved[k]; }
+            return None;
+        }
+        cpu.registers = ran.registers;
+        // A lap that departs at once is another variant's to take.
+        let result = self.tape.prefix(cpu, left, |_| None).filter(|&(paid, _)| paid > 0);
         // Stopped inside the slice, each register holds what the slice
         // wrote before that point in this lap, or else what the lap before
         // left: the whole slice after a complete lap, the old word before.
         let stop = self.head.iter().position(|&pc| pc == cpu.pc);
         if let Some((paid, _)) = result && let Some(p) = stop {
-            let saved = cpu.flags;
-            for s in &self.slice {
-                if paid <= p as u32 { cpu.registers[usize::from(s.target)] = kept[usize::from(s.target)]; }
-            }
-            self.run_slice(cpu, p as u32);
-            cpu.flags = saved;
+            if paid <= p as u32 { self.restore(cpu, &kept); }
+            self.run_slice(cpu, p as u32)?;
         } else if result.is_none() {
-            for s in &self.slice { cpu.registers[usize::from(s.target)] = kept[usize::from(s.target)]; }
+            self.restore(cpu, &kept);
             cpu.flags = flags;
         }
         // The last step paid fixes the stack pointer and the return
@@ -549,6 +687,7 @@ impl Cells {
         for (k, (c, &s)) in self.cells.iter().zip(&self.spare).enumerate() {
             let word = if c.constant { returned[k] } else { Some(cpu.registers[usize::from(s)]) };
             if let Some(word) = word && result.is_some() && c.written {
+                let word = if c.width == Width::Byte { word >> 56 } else { word };
                 let written = memory.write(at[k], c.bytes() as usize, word, index);
                 debug_assert!(written.is_ok());
             }
@@ -577,7 +716,7 @@ impl Composed {
     pub(crate) fn at(plan: &Plan, tail: usize) -> Option<Self> {
         let path = walk(plan, tail, 1, |_| Some(false))?;
         let (_, body) = path.split_last()?;
-        if !body.iter().any(|v| matches!(v.instruction, Instruction::Branch(..))) { return None; }
+        if !body.iter().any(|v| matches!(v.instruction, Instruction::Branch(..) | Instruction::Conditional(..))) { return None; }
         let operands = plan.operations.iter().fold(0, |m, op| m | registers(op.rule.instruction)) & !(1 << 4);
         Some(Self { tail, operands, length: path.len() as u32, built: Default::default(), rest: Default::default() })
     }
@@ -585,8 +724,9 @@ impl Composed {
     pub(crate) fn operands(&self) -> u16 { self.operands }
     pub(crate) fn length(&self) -> u32 { self.length }
 
-    /// The arms of each observed lap, one bit per inner branch after a
-    /// leading one. Only register operations are observed.
+    /// The arms of each observed lap, one bit per inner branch or
+    /// conditional move after a leading one. Only register operations
+    /// are observed.
     fn observe(&self, plan: &Plan, cpu: &Cpu) -> Option<Vec<u64>> {
         let Inside(head) = plan.operations.get(self.tail)?.taken else { return None };
         let mut copy = cpu.clone();
@@ -598,6 +738,10 @@ impl Composed {
                 let next = op.pc + u64::from(op.rule.length);
                 let effect = Op::lower(op.rule.instruction)?;
                 if effect.load().is_some() || matches!(effect, Op::Jump(_)) { return None; }
+                if let Op::Select(cc, ..) = effect {
+                    if arms >> 62 != 0 { return None; }
+                    arms = arms << 1 | u64::from(copy.condition(cc));
+                }
                 let taken = effect.apply_with(&mut copy, next, 0);
                 steps += 1;
                 if at == self.tail {

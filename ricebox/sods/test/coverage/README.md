@@ -1,6 +1,9 @@
 # Coverage of the execution model
 
 `scaling.ts` runs one loop per case in the Direct path at two sizes.
+The register loops are in `register-cases.ts`, the memory operators in
+`memory-cases.ts`, and the loops on stack cells, slices, arms and calls
+in `cell-cases.ts`.
 Each loop must exit and write exactly like native Linux. A loop is
 *solved* when the larger size costs no more than the smaller one plus a
 fixed compile time; otherwise its laps ran one by one (*linear*).
@@ -23,13 +26,28 @@ listed under [Open](#open).
 | Compound guards | `CosetDiff.insertCoset_partition`, `collapse_length_le`, `firstMatchCollapsed_eq` | atoms combine by first exit; no partition is built | OR, AND, `jl` (SF ≠ OF), `jbe` (CF ∨ ZF), `test` against a low mask, and an unknown memory predicate solved |
 | Memory operators | none | `test/unit/exec/stream.rs`: folds, compare, search and rotated scan against the interpreter at every budget | fill, byte copy, LZ77 copy, strlen, memcmp, byte sum and Horner hash run as page transfers at 1.8–2.9 ns/byte |
 | Restoration and hybrid | | orbit restoration and budget tests | restored state exact at every size; warp, step, warp is solved between its arms |
+| Cells, slices, arms and calls | `cells_run`, `cells_frame`, `slice_run`, `composed_run`, `held_run`, `top_byte_add`, `top_byte_tests` | `test/unit/exec/stream.rs`: stack cells, a framed callee, a call through a slot, a byte cell, a division and a conditional move against the interpreter at every budget | a stack counter, a locked one, int locals compared with `jl`, a RIP global, a pointer read from a slot, a byte cell, a callee with a frame, a call through a slot, a nonlinear, byte or divided invariant, three arms, a conditional move and a saturating add solved: 0.02–0.10 ns a lap at 2^26 |
 | Complexity | `total_little_o_linear`, `liftWork_le_three` | `test/unit/exec/stream.rs`: a chase into a cycle and a null-terminated list walk | 2^28 laps in under a millisecond; a pointer chase over a ring costs its ring, not its laps |
 
 ## Open
 
-Nothing in this runner is open. Every register loop is solved, and
-every memory loop runs as a page transfer, linear in its bytes at
-1.6–2.5 ns per byte. What remains is a fixed cost: about 2 µs for
+The cases of area `open` run lap by lap; each is exact. Measured at
+2^22 laps:
+
+| Case | Per lap | What it needs |
+|---|---|---|
+| ring of four cells | 94 ns | a cell whose address changes with a period |
+| pointer between two cells | 96 ns | the same, with the address in a register |
+| jump table, period three | 501 ns | arms chosen by a jump through memory |
+| vector add | 326 ns | vector registers in the tape |
+
+Two cases outside that area are also still linear: `closure: nested
+affine loops` (2.6 ns a lap at 2^26: the inner loop is solved, the
+outer laps run one by one) and `memory: store-affine` (45–51 ns a lap at
+2^19).
+
+Every other register loop is solved, and every memory loop runs as a
+page transfer, linear in its bytes at 1.6–2.5 ns per byte. What remains is a fixed cost: about 2 µs for
 each output or system call, and about half a millisecond to set up a
 guard on memory that the solver cannot read (measured at 2^12 laps
 only).

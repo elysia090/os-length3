@@ -780,6 +780,19 @@ address are those of the last instruction paid.
 An indirect call or jump reads its target from a cell or register that no
 lap writes. By `cells_frame` the word is the same in every lap, so the
 owner compares it with the target the lap took once, before the grant.
+A region keeps the one callee it observed behind a call through a slot,
+and the generated code compares the target on every call. A call into a
+callee that is already compiled first adds the callee to the graph, so
+the region still closes around the loop.
+
+A byte cell lives in the top eight bits of its register, the rest zero.
+An addition, subtraction, comparison or logical operation of a byte with
+an immediate is then the same operation on the word with the immediate
+shifted up by 56 bits. The word's result is the byte's result in the
+same place, and its carry, overflow, sign and zero flags are the byte's
+(`top_byte_add`, `top_byte_tests`). The parity and adjust flags differ,
+so a later operation of the lap must write both before anything reads
+them.
 
 An invariant slice is an operation before the lap's first branch whose
 inputs no lap writes or the slice wrote before it. Every writer of a slice
@@ -789,7 +802,17 @@ again outside the slice before any reader. The slice runs once before the
 grant and the tape reads its registers as constants. A grant that stops
 inside the slice recomputes the registers the slice wrote before that
 point. `slice_run` gives the equation. The slice may hold operations that
-the tape cannot model, such as an extension of a byte.
+the tape cannot model, such as an extension of a byte or a division. A
+division writes two registers. It must be in the slice, and a division
+that would fault refuses the lap before anything changes. A register
+zeroed by XOR or SUB with itself reads nothing.
+
+A conditional move is resolved as an arm. The lap takes the move or not
+as its condition held when the lap was taken, and the tape claims the
+condition at that step as it claims a branch, so the lap departs where the
+condition would change. `held_run` states that the step with the choice
+fixed agrees with the conditional step while the condition keeps its
+value. Each lap offers both resolutions.
 
 A loop whose arms repeat with a period of two to six laps is composed.
 Twelve laps observed on a copy of the registers fix the arms; that many
@@ -812,7 +835,7 @@ head, and the owner no longer enters the entry code anywhere in that
 loop. A program run without such a host keeps the loop in its entry code.
 
 Measured on one host with loops of \(N\) laps, the ratio of the times at
-\(N=1.6\cdot10^7\) and \(N=10^6\) is 0.7 to 1.3 for each of these
+\(N=1.6\cdot10^7\) and \(N=10^6\) is 0.6 to 1.3 for each of these
 loops:
 
 * a register counter, alone or with arms of periods three and two, a
@@ -820,19 +843,20 @@ loops:
 * a counter in a stack slot, a locked add to a stack slot, a global word
   addressed by RIP, or four spilled locals compared against a slot;
 * a cell located by a pointer read from a slot;
-* a call to a leaf function, or to a function with a frame pointer;
-* an invariant slice with a byte extension or a shift.
+* a byte cell next to a word cell;
+* a call to a leaf function, to a function with a frame pointer, or
+  through a slot;
+* an invariant slice with a byte extension, a shift or a division;
+* a conditional move that alternates every lap.
 
 It is still 10 to 27 for the following loops:
 
-* an indirect call through a slot, whose region ends at the call;
 * a jump table;
-* a conditional move;
-* a division by an invariant, which has no operation in the tape;
 * an SSE add;
-* a byte cell;
 * two cells, or a ring of cells, chosen by a register the lap changes;
 * a loop of system calls in a process.
+
+These loops are cases of `test/coverage/scaling.ts`, by area.
 
 ### Scope of the complexity comparison
 
@@ -949,7 +973,7 @@ statement to look for and its scope.
 | `PolynomialRoots.Compact.leaves_bound`, `storage_linear`, `height_linear`, `degree_work` | A compressed root set has at most d classes, 2d−1 nodes and height d−1. |
 | `PolynomialRoots.CosetDiff.insertCoset_partition`, `collapse_length_le`, `firstMatchCollapsed_eq` | Punctured cosets partition several guards exactly, with at most K+1 distinct truth patterns. |
 | `PolynomialRoots.LinearBridge.observability_finite`, `unipotent_admitted` | A linear transition with \((A^s-I)^d\) vanishing on the observation gives polynomial guards. |
-| `Execution.cells_run`, `cells_frame`, `slice_run`, `composed_run`, `control_run` | Laps on fixed cells, an invariant slice computed once, \(s\) laps as one, and steps that fix the control state. |
+| `Execution.cells_run`, `cells_frame`, `slice_run`, `composed_run`, `control_run`, `held_run`, `top_byte_add`, `top_byte_tests` | Laps on fixed cells, an invariant slice computed once, \(s\) laps as one, steps that fix the control state, a conditional step with its choice fixed, and a byte held in the top of a word. |
 | `PolynomialRoots.Budget.charged_nodes_upper`, `BitCost.total_little_o_linear` | Tree charges and the sublinear bit bound under the specified stage, width and multiplication hypotheses. |
 
 The cost theorem takes explicit stage bounds as inputs. The derivation

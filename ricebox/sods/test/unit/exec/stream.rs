@@ -486,3 +486,56 @@ fn an_indirect_call_through_an_unchanged_slot_advances() {
     // The slot names another function: the lap is not this one.
     assert_eq!(agree_cells_at(&code, 8, edges, setup(CODE + 9)), 0);
 }
+
+#[test]
+fn a_byte_cell_advances_in_the_top_byte_of_its_register() {
+    // addb $3,-1(%rbp); addq $1,-16(%rbp); dec %rcx; jnz
+    let code = [0x80, 0x45, 0xff, 0x03, 0x48, 0x83, 0x45, 0xf0, 0x01, 0x48, 0xff, 0xc9, 0x75, 0xf2];
+    let proved = agree_cells(&code, |e| {
+        e.cpu.registers[5] = DATA + 256;
+        e.cpu.registers[1] = 3000;
+        e.write_memory(DATA + 255, 1, 0xfe).unwrap();
+    });
+    assert!(proved > 3);
+    // Its sign is the byte's: the loop leaves when the byte reaches 0x80.
+    // 1: addb $1,-1(%rbp); js 2f; dec %rcx; jnz 1b; 2:
+    let code = [0x80, 0x45, 0xff, 0x01, 0x78, 0x05, 0x48, 0xff, 0xc9, 0x75, 0xf5];
+    let proved = agree_cells(&code, |e| {
+        e.cpu.registers[5] = DATA + 256;
+        e.cpu.registers[1] = 3000;
+    });
+    assert!(proved > 3);
+}
+
+#[test]
+fn a_division_of_invariants_runs_once_in_the_slice() {
+    // mov $1000003,%eax; xor %edx,%edx; div %r9; add %rax,%r11; dec %rcx; jnz
+    let code = [0xb8, 0x43, 0x42, 0x0f, 0x00, 0x31, 0xd2, 0x49, 0xf7, 0xf1, 0x49, 0x01, 0xc3, 0x48, 0xff, 0xc9, 0x75, 0xee];
+    let proved = agree_cells(&code, |e| {
+        e.cpu.registers[9] = 7;
+        e.cpu.registers[1] = 3000;
+    });
+    assert!(proved > 3);
+}
+
+#[test]
+fn a_conditional_move_claims_its_condition() {
+    // A saturating add: add $3,%rax; cmp %r9,%rax; cmova %r9,%rax; dec %rcx; jnz
+    let code = [0x48, 0x83, 0xc0, 0x03, 0x4c, 0x39, 0xc8, 0x49, 0x0f, 0x47, 0xc1, 0x48, 0xff, 0xc9, 0x75, 0xf0];
+    for start in [0, 900, 5000] {
+        let proved = agree_cells(&code, |e| {
+            e.cpu.registers[0] = start;
+            e.cpu.registers[9] = 4000;
+            e.cpu.registers[1] = 3000;
+        });
+        assert!(proved > 3, "from {start}");
+    }
+    // Alternating: mov %r11,%r10; test $1,%cl; cmovz %r9,%r10; add %r10,%rax; dec %rcx; jnz
+    let code = [0x4d, 0x89, 0xda, 0xf6, 0xc1, 0x01, 0x4d, 0x0f, 0x44, 0xd1, 0x4c, 0x01, 0xd0, 0x48, 0xff, 0xc9, 0x75, 0xee];
+    let proved = agree_cells(&code, |e| {
+        e.cpu.registers[9] = 5;
+        e.cpu.registers[11] = 9;
+        e.cpu.registers[1] = 3000;
+    });
+    assert!(proved > 3);
+}

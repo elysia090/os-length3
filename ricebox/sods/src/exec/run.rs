@@ -370,6 +370,16 @@ impl Engine {
                 let second = matches!(flow, Flow::Branch { target, .. } if target != dest);
                 self.window.graph.reach_arm(at, dest, second, &mut self.stream)
             };
+            // A call through a slot into compiled code the graph has not
+            // admitted admits its start now, so the graph still observes
+            // the callee.
+            let edge = if matches!(flow, Flow::Indirect) && !edge.known()
+                && matches!(rule.instruction, Instruction::Indirect(true, _))
+                && self.code.ready(dest, &self.index, &self.memory)
+                && self.admit_callee(dest)
+            {
+                self.window.graph.reach(at, dest, &mut self.stream)
+            } else { edge };
             match flow {
                 // A forward branch can leave an active loop or an entry
                 // proof, but cannot open a loop or start a proof.

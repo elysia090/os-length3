@@ -11,6 +11,18 @@ impl Engine {
     pub(super) fn relative_pc(&self, pc: u64) -> Option<u32> {
         pc.checked_sub(self.window.base).and_then(|n| u32::try_from(n).ok())
     }
+    /// Admit the start at `pc` to the graph, if it decodes.
+    #[cold]
+    #[inline(never)]
+    pub(super) fn admit_callee(&mut self, pc: u64) -> bool {
+        let Some(offset) = self.relative_pc(pc) else { return false };
+        let found = self.window.graph.locate(pc, offset);
+        if found.is_some() { return true; }
+        let stamp = Stamp::current(&self.memory, &self.index, pc);
+        let Ok((rule, handle)) = self.resolve_at(pc, offset, stamp.epoch, None) else { return false };
+        let now = Stamp::current(&self.memory, &self.index, pc);
+        self.window.graph.admit_located(pc, offset, None, rule, handle, now).is_some()
+    }
     #[inline(never)]
     pub(super) fn resolve_at(
         &mut self, pc: u64, offset: u32, epoch: u64, found: Option<NodeId>,

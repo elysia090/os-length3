@@ -261,6 +261,9 @@ example : PageGrant.fills none [1, 1, 1] + PageGrant.fills none [2, 2, 2] = 2 :=
 #print axioms Execution.slice_run
 #print axioms Execution.composed_run
 #print axioms Execution.control_run
+#print axioms Execution.held_run
+#print axioms Execution.top_byte_add
+#print axioms Execution.top_byte_tests
 
 -- Three laps of a counter in cell 0 leave cell 1 alone; two laps composed
 -- three times are six laps.

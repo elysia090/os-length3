@@ -1,0 +1,58 @@
+// Loops on memory cells, invariant slices, arms and calls of the coverage
+// list, by area. Each keeps its state in a stack frame, a global or a
+// called function, as compiled code does, and folds it into the exit code.
+import {count, fold} from './register-cases.ts';
+
+const frame = ['push %rbp', 'mov %rsp,%rbp', 'sub $64,%rsp',
+  ...[8, 16, 24, 32, 40, 48, 56, 64].map(o => `movq $0,-${o}(%rbp)`), 'xor %eax,%eax'];
+const cells = (...o: number[]) => o.map(x => `add -${x}(%rbp),%rax`);
+type P = {area: string; name: string; code: (n: number) => string[]; sizes?: [number, number]};
+export const cases: P[] = [
+  {area: 'cells', name: 'stack counter', code: n => [...frame, count(n),
+    'h: addq $3,-8(%rbp)', 'dec %rcx', 'jnz h', ...cells(8), ...fold()]},
+  {area: 'cells', name: 'locked stack counter', code: n => [...frame, count(n),
+    'h: lock addq $3,-8(%rbp)', 'dec %rcx', 'jnz h', ...cells(8), ...fold()]},
+  {area: 'cells', name: 'spilled int locals, jl', code: n => [...frame, `movl $${n},-12(%rbp)`,
+    'h: addl $3,-8(%rbp)', 'addl $1,-16(%rbp)', 'movl -16(%rbp),%edx', 'cmpl -12(%rbp),%edx', 'jl h',
+    ...cells(8, 16), ...fold()]},
+  {area: 'cells', name: 'global through rip', code: n => [count(n), 'xor %eax,%eax',
+    'h: addq $3,gv(%rip)', 'dec %rcx', 'jnz h', 'mov gv(%rip),%rax', ...fold(), '.data', 'gv: .quad 0']},
+  {area: 'cells', name: 'pointer read from a slot', code: n => [...frame, 'lea -32(%rbp),%rdx', 'mov %rdx,-40(%rbp)', count(n),
+    'h: mov -40(%rbp),%rdx', 'addq $3,8(%rdx)', 'dec %rcx', 'jnz h', ...cells(24), ...fold()]},
+  {area: 'cells', name: 'byte and qword locals', code: n => [...frame, 'movb $254,-1(%rbp)', count(n),
+    'h: addb $3,-1(%rbp)', 'addq $1,-16(%rbp)', 'dec %rcx', 'jnz h', 'movzbl -1(%rbp),%eax', ...cells(16), ...fold()]},
+  {area: 'calls', name: 'callee with a frame', code: n => [...frame, count(n), 'jmp h',
+    'g: push %rbp', 'mov %rsp,%rbp', 'mov %rdi,-8(%rbp)', 'addq $3,-8(%rbp)', 'mov -8(%rbp),%rdi', 'pop %rbp',
+    'addq $1,-8(%rbp)', 'ret',
+    'h: call g', 'dec %rcx', 'jnz h', ...cells(8), ...fold('%rdi')]},
+  {area: 'calls', name: 'call through a slot', code: n => [...frame, 'lea f(%rip),%rdx', 'mov %rdx,-48(%rbp)', count(n), 'jmp h',
+    'f: add $3,%rax', 'ret',
+    'h: call *-48(%rbp)', 'dec %rcx', 'jnz h', ...fold()]},
+  {area: 'slice', name: 'nonlinear invariant', code: n => ['xor %eax,%eax', 'mov $12345,%r9', count(n),
+    'h: mov %r9,%r10', 'imul %r9,%r10', 'shr $7,%r10', 'xor %r9,%r10', 'add %r10,%rax', 'dec %rcx', 'jnz h', ...fold('%r10')]},
+  {area: 'slice', name: 'byte of an invariant', code: n => ['xor %eax,%eax', 'mov $12345,%r9', count(n),
+    'h: mov %r9,%r10', 'imul %r9,%r10', 'movzbl %r10b,%r8d', 'add %r8,%rax', 'dec %rcx', 'jnz h', ...fold('%r8', '%r10')]},
+  {area: 'slice', name: 'division by an invariant', code: n => ['mov $7,%r9', 'xor %r11d,%r11d', count(n),
+    'h: mov $1000003,%eax', 'xor %edx,%edx', 'div %r9', 'add %rax,%r11', 'dec %rcx', 'jnz h', 'mov %r11,%rax', ...fold('%rdx')]},
+  {area: 'arms', name: 'three arms, period six', code: n => ['xor %eax,%eax', 'xor %edx,%edx', count(n),
+    'h: inc %edx', 'cmp $3,%edx', 'jne a', 'xor %edx,%edx', 'add $5,%rax',
+    'a: test $1,%cl', 'jz b', 'add $7,%rax', 'b: add $1,%rax', 'dec %rcx', 'jnz h', ...fold('%rdx')]},
+  {area: 'arms', name: 'conditional move, period two', code: n => ['xor %eax,%eax', 'mov $5,%r9', 'mov $9,%r11', count(n),
+    'h: mov %r11,%r10', 'test $1,%cl', 'cmovz %r9,%r10', 'add %r10,%rax', 'dec %rcx', 'jnz h', ...fold('%r10')]},
+  {area: 'arms', name: 'saturating add', code: n => ['xor %eax,%eax', `mov $${n},%r9`, count(n),
+    'h: add $3,%rax', 'cmp %r9,%rax', 'cmova %r9,%rax', 'dec %rcx', 'jnz h', ...fold()]},
+  {area: 'open', name: 'ring of four cells', code: n => [...frame, 'xor %edx,%edx', count(n),
+    'h: mov %edx,%r8d', 'and $3,%r8d', 'addq $3,-64(%rbp,%r8,8)', 'inc %edx', 'dec %rcx', 'jnz h', ...cells(64, 56), ...fold('%rdx')],
+    sizes: [1 << 18, 1 << 22]},
+  {area: 'open', name: 'pointer between two cells', code: n => [...frame, 'lea -32(%rbp),%rdx', count(n),
+    'h: addq $3,(%rdx)', 'xor $8,%rdx', 'dec %rcx', 'jnz h', ...cells(32, 24), ...fold()],
+    sizes: [1 << 18, 1 << 22]},
+  {area: 'open', name: 'jump table, period three', code: n => ['xor %eax,%eax', 'xor %edx,%edx', count(n),
+    'h: lea tbl(%rip),%r8', 'jmp *(%r8,%rdx,8)',
+    't0: add $1,%rax', 'mov $1,%edx', 'jmp s', 't1: add $2,%rax', 'mov $2,%edx', 'jmp s', 't2: add $4,%rax', 'xor %edx,%edx',
+    's: dec %rcx', 'jnz h', ...fold('%rdx'), '.section .rodata', 'tbl: .quad t0, t1, t2'],
+    sizes: [1 << 18, 1 << 22]},
+  {area: 'open', name: 'vector add', code: n => ['pxor %xmm0,%xmm0', 'mov $3,%edx', 'movq %rdx,%xmm1', count(n),
+    'h: paddq %xmm1,%xmm0', 'dec %rcx', 'jnz h', 'movq %xmm0,%rax', ...fold()],
+    sizes: [1 << 18, 1 << 22]},
+];

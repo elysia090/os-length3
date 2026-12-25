@@ -67,6 +67,8 @@ struct Node {
     dynamic_to: NodeId,
     alternate: NodeId,
     repeated_target: bool,
+    // A call through a slot has held back one plan to observe its callee.
+    waited: bool,
     // Saturation above the largest threshold cannot change an admission.
     entry_work: u16,
     exits: u8,
@@ -255,6 +257,10 @@ pub(crate) struct Reached {
     from: NodeId,
     pc: u64,
     target: Option<NodeId>,
+}
+impl Reached {
+    /// Whether the graph knew the start this transfer reached.
+    pub(crate) fn known(&self) -> bool { self.target.is_some() }
 }
 
 /// An active execution grant is valid until either owner changes. A fetch
@@ -616,6 +622,7 @@ impl Graph {
             dynamic_to: NONE,
             alternate: NONE,
             repeated_target: false,
+            waited: false,
             entry_work: 0,
             exits: 0,
             published: false,
@@ -1449,11 +1456,22 @@ impl Graph {
                 // Pending siblings do not change an observed target.
                 // As for static edges, the mark and the plan limit bound work.
                 Instruction::Call(_) | Instruction::Indirect(true, _) if memory.is_some_and(|m| m.has_word_pages()) => 2,
+                // A call through a slot keeps its one observed callee:
+                // the generated code compares the target on every call.
+                Instruction::Indirect(true, _) if !node.repeated_target && node.dynamic_to != NONE => 1,
                 Instruction::Return(_) | Instruction::Indirect(..) =>
                     if node.repeated_target { 1 + usize::from(node.alternate != NONE) } else { 0 },
                 Instruction::Branch(..) => 2,
                 _ => 1,
             } };
+            // A call through a slot not yet seen holds back one plan: the
+            // interpreter steps it, and the next plan keeps the callee.
+            if !paged && closing.is_none() && node.dynamic_to == NONE && !node.waited
+                && matches!(rule.instruction, Instruction::Indirect(true, _))
+            {
+                self.nodes[id as usize].waited = true;
+                return None;
+            }
             for (side, target) in targets.iter_mut().enumerate().take(count) {
                 // For a call leaving the plan, the second arm can be
                 // the next instruction. It is only entered by the real RIP.
@@ -1462,7 +1480,7 @@ impl Graph {
                     && (!node.repeated_target || node.alternate == NONE);
                 let pc = match (rule.instruction, side) {
                     _ if resume => next,
-                    (Instruction::Indirect(true, _), 0) if !node.repeated_target => continue,
+                    (Instruction::Indirect(true, _), 0) if node.dynamic_to == NONE => continue,
                     (Instruction::Return(_) | Instruction::Indirect(..), _) => self.nodes[dynamic[side] as usize].pc,
                     (Instruction::Branch(_, d) | Instruction::Jump(d) | Instruction::Call(d), 0) => {
                         next.wrapping_add(d as u64)
@@ -1512,12 +1530,18 @@ impl Graph {
                 // Bound the duplication of previously published code.
                 // A label already in this plan costs no additional body.
                 const INLINE_PREFIX: usize = 1;
-                let internal = closing.is_none() && memory.is_some_and(|m| m.has_word_pages())
-                    && successor.is_some_and(|n| {
-                        n.mark == generation || !n.published
-                            || matches!(rule.instruction, Instruction::Syscall
-                                | Instruction::System(crate::arch::x86::decode::System::Breakpoint))
-                    });
+                // A recurring indirect call and its return stay in the plan
+                // too, so a loop through a slot closes in one region.
+                let recurring = !paged && node.alternate == NONE && match rule.instruction {
+                    Instruction::Indirect(true, _) => node.dynamic_to != NONE,
+                    Instruction::Return(_) => node.repeated_target,
+                    _ => false,
+                };
+                let internal = closing.is_none() && successor.is_some_and(|n| {
+                    recurring || paged && (n.mark == generation || !n.published
+                        || matches!(rule.instruction, Instruction::Syscall
+                            | Instruction::System(crate::arch::x86::decode::System::Breakpoint)))
+                });
                 if pc != entry && !internal && entry_ready(pc) {
                     if closing.is_some() {
                         return None;

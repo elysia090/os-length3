@@ -523,6 +523,34 @@ theorem control_run {C U : Type} (step : C × U → C × U) (σ : C) (u : U) (n 
       rw [e] at after
       rw [← after]
 
+/-- A step that chooses by a condition, such as a conditional move, is the
+    step with that choice fixed for as long as the condition keeps its
+    value. The lap departs where it would change. -/
+theorem held_run {S : Type} (step : Bool → S → S) (cond : S → Bool) (b : Bool) (n : Nat) (s : S)
+    (holds : ∀ i, i < n → cond (laps (step b) i s) = b) :
+    laps (fun t => step (cond t) t) n s = laps (step b) n s := by
+  induction n with
+  | zero => rfl
+  | succ n ih =>
+    have before := ih fun i hi => holds i (Nat.lt_succ_of_lt hi)
+    show step (cond (laps (fun t => step (cond t) t) n s)) (laps (fun t => step (cond t) t) n s)
+      = step b (laps (step b) n s)
+    rw [before, holds n (Nat.lt_succ_self n)]
+
+/-- A byte held in the top eight bits of a word. A sum of two such words is
+    the byte sum in the same place. Its carry, sign and zero test are those
+    of the byte operation. -/
+theorem top_byte_add (a b : Nat) (ha : a < 256) (hb : b < 256) :
+    (a * 2^56 + b * 2^56) % 2^64 = ((a + b) % 256) * 2^56 ∧
+      (2^64 ≤ a * 2^56 + b * 2^56 ↔ 256 ≤ a + b) := by
+  have := ha; have := hb
+  constructor <;> omega
+
+theorem top_byte_tests (x : Nat) (hx : x < 256) :
+    (x * 2^56) / 2^63 = x / 128 ∧ (x * 2^56 = 0 ↔ x = 0) ∧ x * 2^56 < 2^64 := by
+  have := hx
+  refine ⟨?_, ?_, ?_⟩ <;> omega
+
 /-! ## 3. Choosing the interval length
 
 If the condition first holds at position i, it never holds in the first k steps
