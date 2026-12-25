@@ -43,6 +43,14 @@ export async function snapshot(compiler, image, rootfs, count = 6) {
     const echo = await run(['cat'], block);
     check(!echo.exit && echo.stdout.length === block.length &&
       echo.stdout.every((c, i) => c === block[i]), 'binary round trip failed');
+    // A saved machine goes to other hosts. The last request is not in it.
+    await run(['sh', '-c', 'cat; echo $0', 'final-argument'], bytes('final-input'));
+    const {state} = vm.save(), found = word => {
+      const w = bytes(word);
+      for (let i = state.indexOf(w[0]); i >= 0; i = state.indexOf(w[0], i + 1)) if (w.every((c, k) => state[i + k] === c)) return true;
+      return false;
+    };
+    check(!found('final-argument') && !found('final-input'), 'the saved machine holds the last request');
     return report;
   } finally {
     vm.discard();

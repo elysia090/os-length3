@@ -98,9 +98,30 @@ const copy = await resumeMachine(compiler, {state, code});
 `code` is an ordinary Wasm module, and may be passed as a compiled
 `WebAssembly.Module`. The copy accepts only the compiler build that saved
 it. It runs with the compiler's authority, so take it from the same
-source, and it contains the last request and its result. Each request
+source. The memory of the last request is rolled back before the copy is
+made, but the translations tell which programs have run. Each request
 still gets fresh entropy. A copy can be saved again after it has learned
 other requests, unless it got `code` as a compiled module.
+
+[pack.mjs](linux/pack.mjs) does all of this for a list of requests. It
+checks that the copy gives the same results, and writes the compiler, the
+machine, gzipped versions of both and a manifest with sizes and hashes:
+
+```sh
+echo '{"requests": [{"argv": ["sh", "-c", "tr a-z A-Z"], "stdin": "sods"}]}' > requests.json
+node linux/pack.mjs compiler.wasm vmlinux rootfs/ requests.json site/
+```
+
+In a browser, compile while the bytes arrive. Serve `.wasm` files as
+`application/wasm`, so that the browser can keep the compiled code for the
+next visit:
+
+```js
+const wasm = name => WebAssembly.compileStreaming(fetch(name));
+const [compiler, code, state] = await Promise.all([wasm('compiler.wasm'), wasm('machine.wasm'),
+  fetch('machine.state').then(r => r.arrayBuffer()).then(b => new Uint8Array(b))]);
+const vm = await resumeMachine(compiler, {state, code});
+```
 
 If only stdin differs between requests, prepare the command first. It
 runs once up to its first look at stdin, and each input starts there:

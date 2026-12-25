@@ -913,6 +913,8 @@ fn a_start_repeated_by_requests_waits_for_a_review() {
     due(&mut graph);
     assert!(graph.hold(node, 9, false));
     graph.forget_evidence();
+    assert_eq!(graph.lookup(0), None);
+    let node = graph.admit(0, Rule::new(Instruction::Nop, 1), dependency(&mut index, 0, 1)).unwrap();
     graph.redeem();
     assert!(!graph.bridge_due(node));
 }

@@ -164,12 +164,13 @@ function control(e: EngineExports, cpu: Engine, build: string, shape: Shape) {
     context: cpu.context, work: cpu.work, run: cpu.run, compilePending: cpu.compilePending,
     discard: cpu.discard, mode: e.sods_mode, linkResolutions: cpu.linkResolutions,
     submitBatch, runBatch, prepare, runInput, untilHalt, resources: cpu.resources,
-    /** Copy the machine between two runs. The copy holds everything in guest
-     * RAM, including the last request. Starts this machine has not found
+    /** Copy the machine between two runs. The last request's memory is
+     * rolled back first, so the copy holds the state every request starts
+     * from and what translation has learned. Starts this machine has not found
      * worth translating begin their count anew, here and in every copy. */
     save() {
       if (executing) throw new Error('a batch is running');
-      e.sods_batch_forget?.();
+      e.sods_batch_settle?.();
       return save(e, cpu, build, shape);
     },
     /** Drain one byte from COM1. An empty queue has no byte. */

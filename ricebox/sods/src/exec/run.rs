@@ -20,12 +20,14 @@ impl Engine {
     /// Start counting anew what no review has translated. Every copy of a
     /// saved machine would otherwise reach a threshold that only the
     /// original's requests paid for: `Execution.copy_quiet` in the proof.
+    /// The observed graph and the placements of starts serve only that, and
+    /// they are most of the engine's memory. Both fill again on demand.
     pub(crate) fn forget_evidence(&mut self) {
         if self.replays.number() == 0 { return; }
-        self.window.graph.forget_evidence();
         self.code.forget_evidence();
-        for window in &mut self.recent {
+        for window in std::iter::once(&mut self.window).chain(&mut self.recent) {
             window.graph.forget_evidence();
+            window.placements = RelImage::new_adaptive(window.placements.extent());
             if let Some((code, _)) = &mut window.cached { code.forget_evidence(); }
         }
     }

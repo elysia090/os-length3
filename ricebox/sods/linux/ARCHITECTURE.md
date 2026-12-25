@@ -176,8 +176,8 @@ are taken separately.
 
 | Request, with `sods` on stdin | Boot | Resumed | Resumed, prepared |
 |---|---:|---:|---:|
-| `sh -c 'read x; echo $x \| tr a-z A-Z'` | 664 + 249 = 911 | 42 + 149 = 189 | 41 + 138 = 182 |
-| `python3 -c 'import sys,json; print(json.dumps(sys.stdin.read()))'` | 709 + 3122 = 3773 | 112 + 2447 = 2557 | 113 + 349 = 486 |
+| `sh -c 'read x; echo $x \| tr a-z A-Z'` | 593 + 209 = 802 | 52 + 202 = 254 | 52 + 190 = 242 |
+| `python3 -c 'import sys,json; print(json.dumps(sys.stdin.read()))'` | 649 + 2626 = 3262 | 127 + 2012 = 2136 | 130 + 341 = 470 |
 
 `prepare(argv)` runs one command to its first read or poll of stdin,
 where `vmio.c` signals port 0x502 again. The checkpoint moves there, and
@@ -230,8 +230,45 @@ first 40 requests of a resumed copy, fresh processes:
 A copy may learn other requests and be saved again. Right after it was
 resumed, that gives back the same bytes.
 
-Compressed with gzip, the saved copies are 12.7 to 52.5 MB including the
-kernel and the root file system. Every copy has its own memory: Wasm has
+A copy holds what a request needs and no more. Saving first rolls the last
+request back, drops the rollback copies, which now equal the pages in
+place, erases freed memory, and drops the graph of observed starts and the
+table of their placements. Regions keep their own plans, so a copy
+translates as much and runs as fast without them. MB after 32 requests of
+the two commands above, state and code together, including the kernel and
+the root file system:
+
+| Copy | Before | After | Before, gzip | After, gzip |
+|---|---:|---:|---:|---:|
+| Shell | 93.1 | 61.4 | 14.6 | 10.0 |
+| Python | 255.0 | 188.0 | 54.3 | 41.6 |
+
+The two Python layers alone take 24.8 MB with gzip. [snapshot.mjs](test/snapshot.mjs)
+checks that neither the arguments nor the input of the last request are in
+the saved bytes.
+
+[pack.mjs](pack.mjs) runs a list of requests, saves, checks the copy
+against the original's results and writes the files to distribute. How
+often each request should run before, one request, 20 requests on a copy
+in a fresh process, median of three:
+
+| Runs before saving | Shell, 20 requests, ms | Later translations | gzip, MB | Python, 20 requests, s | Later translations | gzip, MB |
+|---:|---:|---:|---:|---:|---:|---:|
+| 1 | 1531 | 435 | 7.3 | 22.6 | 1625 | 32.7 |
+| 4 | 1193 | 243 | 8.3 | 20.3 | 997 | 35.4 |
+| 16 | 988 | 57 | 9.4 | 18.4 | 498 | 38.5 |
+| 32 | 762 | 5 | 10.0 | 18.2 | 181 | 41.0 |
+| 64 | 879 | 2 | 10.6 | 17.9 | 76 | 42.3 |
+
+The first request differs little between the rows. The default is 32.
+
+In Chromium, from a server on the same machine, a copy that knows three
+shell commands was fetched and compiled in 0.23 s and resumed in 49 ms, and
+its first request took 417 ms. Chromium keeps the compiled code of a URL:
+on the next three visits the first request took 42 to 58 ms. Later ones
+take 19 to 36 ms.
+
+Every copy has its own memory: Wasm has
 no copy-on-write mapping, and writing the 79 MB of one `exec` copy takes
 27 of its 45 ms to resume. Compiled code is shared within a
 process: copies of `fork 60` started after earlier copies had served 6 to

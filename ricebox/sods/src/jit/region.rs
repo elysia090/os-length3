@@ -1014,11 +1014,13 @@ impl Graph {
         }
     }
 
+    /// Start over with an empty graph. Regions keep their own plans, so
+    /// this loses only what has not repaid a translation yet.
     pub(crate) fn forget_evidence(&mut self) {
-        for n in &mut self.nodes {
-            (n.held, n.exits) = (0, 0);
-            n.entry_work = n.entry_work.min(1);
-        }
+        *self = Self {
+            generation: self.generation.wrapping_add(1), work: self.work,
+            ..Self::new(self.base, self.by_pc.extent())
+        };
     }
 
     pub fn bridge_due(&self, id: NodeId) -> bool {

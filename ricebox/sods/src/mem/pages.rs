@@ -374,6 +374,19 @@ impl Pages {
         (count, kept)
     }
 
+    /// After a rollback every saved frame equals the one in place. The next
+    /// write of each copies it again.
+    pub(crate) fn forget_copies(&mut self) {
+        debug_assert!(self.dirty.is_empty());
+        for saved in &mut self.undo {
+            if let Saved::Bytes(bytes) = saved {
+                bytes.fill(0);
+                std::hint::black_box(bytes);
+            }
+            *saved = Saved::No;
+        }
+    }
+
     #[cold]
     fn allocate(&mut self, bank: usize) -> Location {
         if self.spans.last().is_none_or(|s| s.capacity() - s.len() < BANK) {

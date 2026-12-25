@@ -71,6 +71,17 @@ impl Engine {
         }
     }
 
+    /// Give back everything the last request wrote. The next one starts
+    /// from the same point and finds nothing left to restore.
+    pub fn settle_batch(&mut self) {
+        let Environment::Guest(b) = &mut self.environment else { return };
+        if b.batch != Some(Phase::Finished) { return; }
+        let Some(saved) = &b.checkpoint else { return };
+        let mut mem = b.ram.0.borrow_mut();
+        mem.roll_back(&saved.control);
+        mem.pages.forget_copies();
+    }
+
     /// Start one request at the guest's ready barrier. Returns the exact
     /// number of restored frames. Arguments are a NUL-terminated argv vector.
     ///
