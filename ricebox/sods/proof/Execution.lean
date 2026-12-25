@@ -239,6 +239,56 @@ theorem copy_quiet (c T R r n : Nat) (refused : c * R / T < price R) (hr : r ≤
   Nat.lt_of_le_of_lt (Nat.div_le_div_right (Nat.mul_le_mul_left c hr))
     (Nat.lt_of_lt_of_le refused (price_mono hn))
 
+/-- Frames, what some of them held at the checkpoint, and which were written
+since the last rollback. -/
+structure Undo (α : Type) where
+  mem : Nat → α
+  kept : Nat → Option α
+  dirty : Nat → Bool
+
+/-- The first write after a rollback keeps the frame unless it is kept already. -/
+def Undo.write (u : Undo α) (i : Nat) (v : α) : Undo α where
+  mem j := if j = i then v else u.mem j
+  kept j := if j = i ∧ u.dirty i = false ∧ u.kept i = none then some (u.mem i) else u.kept j
+  dirty j := j = i ∨ u.dirty j
+
+def Undo.rollback (u : Undo α) : Undo α where
+  mem i := if u.dirty i then (u.kept i).getD (u.mem i) else u.mem i
+  kept := u.kept
+  dirty _ := false
+
+/-- `none` ends a request, `some (i, v)` writes. -/
+def Undo.run (u : Undo α) (ops : List (Option (Nat × α))) : Undo α :=
+  ops.foldl (fun u op => match op with | none => u.rollback | some (i, v) => u.write i v) u
+
+/-- However many requests ran, a rollback returns the checkpoint, although a
+frame is copied only in the first request that writes it. -/
+theorem rollback_kept (c : Nat → α) (ops : List (Option (Nat × α))) :
+    ((Undo.mk c (fun _ => none) (fun _ => false)).run ops).rollback.mem = c := by
+  let Good (u : Undo α) := ∀ i, (u.dirty i = false → u.mem i = c i) ∧
+    (u.kept i = none ∨ u.kept i = some (c i)) ∧ (u.dirty i = true → u.kept i ≠ none)
+  have restored (u : Undo α) (h : Good u) : u.rollback.mem = c := by
+    funext i
+    have := h i
+    simp only [Undo.rollback]
+    split <;> grind
+  have step (u : Undo α) (h : Good u) (op : Option (Nat × α)) :
+      Good (match op with | none => u.rollback | some (i, v) => u.write i v) := by
+    cases op with
+    | none =>
+      intro i
+      exact ⟨fun _ => congrFun (restored u h) i, (h i).2.1, by simp [Undo.rollback]⟩
+    | some w =>
+      intro j
+      have := h j
+      simp only [Undo.write]
+      grind
+  have all (u : Undo α) (h : Good u) : Good (u.run ops) := by
+    induction ops generalizing u with
+    | nil => exact h
+    | cons op ops ih => exact ih _ (step u h op)
+  exact restored _ (all _ (fun _ => ⟨fun _ => rfl, .inl rfl, by simp⟩))
+
 /-- A start that costs c in each request and is due at request n waits for a
 review. By then it has cost less than twice what it cost when due. -/
 theorem review_wait (n c : Nat) (hn : 0 < n) (hc : 0 < c) :

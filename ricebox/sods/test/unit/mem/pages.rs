@@ -249,13 +249,23 @@ fn rollback_restores_each_frame_once_and_reuses_the_journal() {
         // The restored code bytes differ, so no execution proof is kept.
         assert_eq!(p.rollback(), (2, false));
         assert_eq!(p.rollback(), (0, true));
-        assert_eq!(p.undo.len(), 2);
         assert!(p.state[2].watches().is_none());
         assert_eq!(p.data(2)[100], 55);
         assert_eq!(p.data(i)[0], 0);
         assert_ne!(p.state[i].version, v);
         assert!(!p.state[i].code);
     }
+    // One copy for every request, and none of a frame that held zeros.
+    let copy = |p: &Pages| if let Saved::Bytes(b) = &p.undo[2] { b.as_ptr() } else { panic!() };
+    let at = copy(&p);
+    p.writable(2)[100] = 9;
+    assert_eq!(copy(&p), at);
+    assert!(matches!(p.undo[BANK], Saved::Zero));
+    // A later checkpoint keeps what is there now.
+    p.checkpoint();
+    p.writable(2)[100] = 10;
+    assert_eq!(p.rollback(), (1, true));
+    assert_eq!(p.data(2)[100], 9);
 }
 
 #[test]

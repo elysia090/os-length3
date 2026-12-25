@@ -600,6 +600,17 @@ and trees are weighed by samples, so some translations remain in
 practice. They are measured in
 [the Linux notes](linux/ARCHITECTURE.md#starting-from-a-saved-machine).
 
+### Undo that is paid once
+
+Every request ends by returning memory to the checkpoint. Copying each frame
+at its first write in every request pays one page of copying per written
+frame and request. The checkpoint does not change between requests, so
+neither does the copy: `rollback_kept` shows that a copy made at the first
+write of the first request that touches a frame serves every later rollback.
+N requests over the same D frames then cost D copies to save instead of ND,
+and still ND to restore, as those bytes did change. A frame that was all zero
+at the checkpoint needs no copy at all. Only a new checkpoint drops them.
+
 ### Page grants without a page walk
 
 Compiled code may touch a page again without its owner while three facts

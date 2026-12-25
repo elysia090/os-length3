@@ -217,10 +217,20 @@ pub(crate) struct Pages {
     banks: Vec<Option<Location>>,
     spans: Vec<Vec<Frame>>,
     committed: usize,
-    // Reuse the high-water mark across requests. Only the dirty prefix
-    // contains live undo records and each PFN occurs there at most once.
-    undo: Vec<(usize, Box<[u8]>)>,
-    dirty: usize,
+    // What a frame held at the checkpoint does not change, so the first
+    // write of the first request copies it for all later ones. A frame
+    // that was all zero, as unused memory is, needs no copy.
+    undo: Vec<Saved>,
+    // Every frame written since the last rollback, once.
+    dirty: Vec<u32>,
+}
+
+#[derive(Clone, Default)]
+enum Saved {
+    #[default]
+    No,
+    Zero,
+    Bytes(Box<Frame>),
 }
 
 impl Pages {
@@ -233,7 +243,7 @@ impl Pages {
             spans: Vec::new(),
             committed: 0,
             undo: Vec::new(),
-            dirty: 0,
+            dirty: Vec::new(),
         }
     }
 
@@ -291,18 +301,13 @@ impl Pages {
     // and an A/D update. Wasm may grant a store only after this first write.
     fn prepare_write(&mut self, i: usize) {
         if self.state[i].hold & CLEAN != 0 {
-            if self.dirty == self.undo.len() {
-                self.undo.push((i, self.data(i).into()));
-            } else {
-                let loc = self.location(i);
-                let slot = &mut self.undo[self.dirty];
-                slot.0 = i;
-                match loc {
-                    Some((span, at)) => slot.1.copy_from_slice(&self.spans[span][at]),
-                    None => slot.1.fill(0),
-                }
+            if matches!(self.undo[i], Saved::No) {
+                self.undo[i] = match self.location(i).map(|(span, at)| &self.spans[span][at]) {
+                    Some(frame) if *frame != ZERO => Saved::Bytes(Box::new(*frame)),
+                    _ => Saved::Zero,
+                };
             }
-            self.dirty += 1;
+            self.dirty.push(i as u32);
             self.state[i].hold &= !CLEAN;
         }
     }
@@ -318,7 +323,9 @@ impl Pages {
 
     /// Later rollbacks return here. An earlier checkpoint is given up.
     pub(crate) fn checkpoint(&mut self) {
-        self.dirty = 0;
+        self.dirty.clear();
+        self.undo.clear();
+        self.undo.resize(self.state.len(), Saved::No);
         self.grants.revoke_writes();
         for page in &mut self.state { page.hold |= CLEAN; }
     }
@@ -333,8 +340,8 @@ impl Pages {
         self.grants.revoke();
         self.alike.clear();
         let mut kept = true;
-        let count = std::mem::take(&mut self.dirty);
-        for &(i, ref bytes) in &self.undo[..count] {
+        for i in self.dirty.iter().map(|&i| i as usize) {
+            let bytes = if let Saved::Bytes(bytes) = &self.undo[i] { bytes } else { &ZERO };
             let (bank, at) = self.location(i).unwrap();
             let frame = &mut self.spans[bank][at];
             let page = &mut self.state[i];
@@ -362,6 +369,8 @@ impl Pages {
             frame.copy_from_slice(&bytes[..]);
             page.hold |= CLEAN;
         }
+        let count = self.dirty.len();
+        self.dirty.clear();
         (count, kept)
     }
 
