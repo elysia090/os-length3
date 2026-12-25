@@ -377,7 +377,7 @@ impl Engine {
             entry,
             operations,
             dependencies,
-            handoffs, fanout: Vec::new(),
+            handoffs, fanout: Vec::new(), tree: false,
         };
         // The same immutable plan needs the same bytecode even after the
         // receipt table fills. Admission and prior hits cannot select a body.

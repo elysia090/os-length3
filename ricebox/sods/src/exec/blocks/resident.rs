@@ -9,6 +9,7 @@ pub(super) struct Resident {
     handoffs: usize,
     ops: Box<[Operation]>,
     pub(super) heads: Vec<Head>,
+    tree: bool,
     pub(super) slot: Rc<u32>,
     pub(super) cursor: bool,
 }
@@ -26,7 +27,7 @@ impl Resident {
 
     pub(super) fn new(plan: &Plan, direct: bool, heads: &[Head], slot: Rc<u32>, cursor: bool) -> Self {
         Self { entry: plan.entry, direct, handoffs: plan.handoffs, ops: plan.operations.as_slice().into(),
-            heads: heads.to_vec(), slot, cursor }
+            heads: heads.to_vec(), tree: plan.tree, slot, cursor }
     }
 
     pub(super) fn accepts(&self, plan: &Plan, direct: bool) -> bool {
@@ -39,7 +40,7 @@ impl Resident {
         };
         // A body with constant addresses does not move.
         (delta == 0 || self.heads.is_empty() || !Plan::absolute(self.entry))
-            && self.direct == direct && self.handoffs == plan.handoffs && self.ops.len() == plan.operations.len()
+            && self.direct == direct && self.tree == plan.tree && self.handoffs == plan.handoffs && self.ops.len() == plan.operations.len()
             && self.ops.iter().zip(&plan.operations).all(|(x, y)| x.rule == y.rule && same_pc(x.pc, y.pc)
                 && same_target(x.taken, y.taken) && same_target(x.fallthrough, y.fallthrough))
     }
@@ -89,6 +90,6 @@ impl super::Code {
             ops.push(Operation { pc: target, rule: op.rule,
                 taken: relocate(op.taken)?, fallthrough: relocate(op.fallthrough)? });
         }
-        Some(Plan { entry: pc, operations: ops, dependencies: deps, handoffs: saved.handoffs, fanout: Vec::new() })
+        Some(Plan { entry: pc, operations: ops, dependencies: deps, handoffs: saved.handoffs, fanout: Vec::new(), tree: saved.tree })
     }
 }

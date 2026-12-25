@@ -605,7 +605,7 @@ fn streams_match_single_steps_at_every_split() {
                     operations.push(Operation { pc, rule, taken: Inside(j), fallthrough: Inside(j) });
                     pc = next;
                 }
-                let plan = Plan { entry: START as u64, operations, dependencies: vec![], handoffs: 0, fanout: Vec::new() };
+                let plan = Plan { entry: START as u64, operations, dependencies: vec![], handoffs: 0, fanout: Vec::new(), tree: false };
                 let cost = plan.operations.len() as u32;
                 for limit in 1..=total - cost {
                     let mut actual = setup();
@@ -1927,7 +1927,7 @@ fn check_paid_arms(branch: u8) {
             let rule = decode_for_entry(&engine.memory, pc, &mut Work::default()).unwrap().rule;
             Operation { pc, rule, taken: Inside(to), fallthrough: if at == 10 { Inside(5) } else { exit } }
         }).collect();
-    let mut plan = Plan { entry, operations, dependencies: vec![], handoffs: 0, fanout: Vec::new() };
+    let mut plan = Plan { entry, operations, dependencies: vec![], handoffs: 0, fanout: Vec::new(), tree: false };
     let lap = Lap::at(&plan, 6).unwrap();
     engine.cpu.pc = entry;
     engine.cpu.registers = [0; 16];
@@ -1990,7 +1990,7 @@ fn projected_and_disjoint_words_recover_the_last_lap_and_every_partial_grant() {
             let rule = decode_for_entry(&e.memory, pc, &mut Work::default()).unwrap().rule;
             Operation {pc, rule, taken: Inside(((i + 1) % 4) as u32), fallthrough: exit}
         }).collect();
-        let plan = Plan {entry, operations, dependencies: vec![], handoffs: 0, fanout: Vec::new()};
+        let plan = Plan {entry, operations, dependencies: vec![], handoffs: 0, fanout: Vec::new(), tree: false};
         let lap = Lap::at(&plan, 3).unwrap();
         e.cpu.pc = entry;
         e.cpu.registers = [0;16];
@@ -2039,7 +2039,7 @@ fn a_frozen_stream_rechecks_live_origins_and_fill_words_before_any_effect() {
             let Inside(i) = op.taken else { unreachable!() };
             op.taken = Inside(cost - 1 - i);
         }
-        let plan = Plan { entry, operations: ops, dependencies: vec![], handoffs: 0, fanout: Vec::new() };
+        let plan = Plan { entry, operations: ops, dependencies: vec![], handoffs: 0, fanout: Vec::new(), tree: false };
         let frozen = Lap::at(&plan, 0).unwrap();
         for (round, valid) in [true, false, true].into_iter().enumerate() {
             let source = 0x12000 + 32 * round as u64;
@@ -2262,7 +2262,7 @@ fn an_unmapped_compiled_entry_keeps_its_binding_for_the_same_bytes() {
         entry: pc,
         operations: vec![Operation { pc, rule: Rule::new(Instruction::Nop, 1), taken: exit, fallthrough: exit }],
         dependencies: vec![h],
-        handoffs: 0, fanout: Vec::new(),
+        handoffs: 0, fanout: Vec::new(), tree: false,
     };
     let mut code = Code::new(pc, 4096);
     assert!(code.prepare(plan));

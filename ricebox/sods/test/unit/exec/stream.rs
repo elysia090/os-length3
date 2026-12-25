@@ -52,7 +52,7 @@ fn plan(e: &Engine, code: &[u8]) -> Plan {
         };
         Operation { pc, rule, taken, fallthrough }
     }).collect();
-    Plan { entry: CODE, operations, dependencies: vec![], handoffs: 0, fanout: Vec::new() }
+    Plan { entry: CODE, operations, dependencies: vec![], handoffs: 0, fanout: Vec::new(), tree: false }
 }
 
 fn agree(code: &[u8], setup: impl Fn(&mut Engine)) {

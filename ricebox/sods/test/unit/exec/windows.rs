@@ -16,7 +16,7 @@ fn install(e: &mut Engine, function: u32, offset: u16) -> SpanHandle {
     let h = e.index.insert(pc, 0, &[byte]).unwrap();
     let next = Target::Outside(Exit { pc: pc + 1, kind: ExitKind::Cold });
     assert!(e.code.prepare(Plan {
-        entry: pc, handoffs: 0, fanout: Vec::new(), dependencies: vec![h],
+        entry: pc, handoffs: 0, fanout: Vec::new(), tree: false, dependencies: vec![h],
         operations: vec![Operation {
             pc, rule: Rule::new(Instruction::Nop, 1), taken: next, fallthrough: next,
         }],

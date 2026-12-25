@@ -195,6 +195,9 @@ pub struct Operation {
 pub struct Head {
     pub ordinal: u16,
     pub offset: u16,
+    /// Whether control may enter here from outside the function. The
+    /// other heads only name where a grant was cut.
+    pub open: bool,
 }
 
 #[derive(Clone, Debug)]
@@ -206,6 +209,9 @@ pub struct Plan {
     /// Further observed targets of an indirect jump inside this plan, as
     /// (jump, target) operation indices. Its two arms hold the first two.
     pub fanout: Vec<(u32, u32)>,
+    /// A fused tree. Control enters it at its root only; the regions it
+    /// was made of keep serving arrivals in the middle.
+    pub tree: bool,
 }
 impl Plan {
     pub(crate) fn returns_to_entry(&self) -> bool {
@@ -898,13 +904,14 @@ impl Graph {
         // block to incoming scalar links in the same linear pass.
         for (i, op) in plan.operations.iter().enumerate() {
             let head = heads.first().is_some_and(|h| usize::from(h.ordinal) == i);
+            let open = head && heads[0].open;
             if head { heads = &heads[1..]; }
             if let Some(id) = self.lookup(op.pc) {
-                if (head || op.pc == plan.entry) && id != 0 { self.cut(id - 1); }
+                if (open || op.pc == plan.entry) && id != 0 { self.cut(id - 1); }
                 let n = &mut self.nodes[id as usize];
                 // A bound entry runs before admission. Only real arrivals
                 // after losing the binding can pay for another open plan.
-                if head || op.pc == plan.entry { n.open = false; }
+                if open || op.pc == plan.entry { n.open = false; }
                 if op.pc == plan.entry {
                     n.exits = 0;
                     n.request = Request::Open;
@@ -1252,7 +1259,7 @@ impl Graph {
             entry,
             operations: ops.to_vec(),
             dependencies: deps.to_vec(),
-            handoffs, fanout: Vec::new(),
+            handoffs, fanout: Vec::new(), tree: false,
         })
     }
 
@@ -1586,7 +1593,7 @@ impl Graph {
             entry,
             operations,
             dependencies,
-            handoffs, fanout,
+            handoffs, fanout, tree: false,
         })
     }
 }

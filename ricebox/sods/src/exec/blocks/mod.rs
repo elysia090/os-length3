@@ -382,6 +382,7 @@ impl Code {
 
     // A label is only a hint. A rebound root may have a different
     // layout, so resolve against its current selector table and exact PC.
+    // A tree bound at the same root takes nobody in its middle.
     #[inline]
     fn target(&self, pc: u64) -> Option<(u32, u64)> {
         match self.addresses.get(self.offset(pc)?)? {
@@ -390,7 +391,7 @@ impl Code {
                 let v = self.entries[id as usize].version.as_ref()?;
                 let head = v.heads.get(usize::from(selector))?;
                 let start = u64::from(head.offset) << 16 | u64::from(selector);
-                (v.plan.operations[usize::from(head.ordinal)].pc == pc).then_some((id, start))
+                (head.open && v.plan.operations[usize::from(head.ordinal)].pc == pc).then_some((id, start))
             }
         }
     }
@@ -770,7 +771,7 @@ impl Code {
         };
         let overlay = p.trace;
         self.note_head(p.plan.entry);
-        for (selector, head) in p.heads.iter().enumerate().skip(1).take_while(|_| !overlay) {
+        for (selector, head) in p.heads.iter().enumerate().skip(1).filter(|(_, h)| !overlay && h.open) {
             let pc = p.plan.operations[usize::from(head.ordinal)].pc;
             if let Some(at) = self.offset(pc)
                 && !matches!(self.addresses.get(at), Some(Start::Root(_)))
@@ -859,7 +860,7 @@ impl Code {
                     version: core::ptr::from_ref(v) as u32, ..Resolution::default()
                 });
             };
-            for (s, head) in v.heads.iter().enumerate().skip(1) {
+            for (s, head) in v.heads.iter().enumerate().skip(1).filter(|(_, h)| h.open) {
                 let pc = v.plan.operations[head.ordinal as usize].pc;
                 if self.offset(pc).is_some() && self.root(pc).is_none() {
                     publish(pc, u32::from(head.offset) << 16 | s as u32);

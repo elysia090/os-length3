@@ -177,13 +177,14 @@ pub(super) fn publish_arithmetic(b: &mut Bytes, op: Alu, w: Width, live: u64) {
 
 pub(super) fn condition(b: &mut Bytes, cc: u8) {
     predicate(b, cc);
-    if cc & 1 == 0 {
+    if cc & 1 == 0 && b.1.status.is_none() {
         b.op(0x45);
         b.op(0x45);
     }
 }
 
 pub(super) fn predicate(b: &mut Bytes, cc: u8) {
+    if let Some(form) = b.1.status { return deferred::decide(b, form, cc); }
     match cc >> 1 {
         0..=5 => {
             b.local(FLAGS);
@@ -306,23 +307,51 @@ pub(super) fn single_word(i: Instruction) -> bool {
         || matches!(i, Instruction::VectorLoad(_, Operand::Memory(_), _) | Instruction::VectorStore(Operand::Memory(_), _, _))
 }
 
+/// The registers a store changes once it has committed. `write` moves the
+/// previous value of the memory operand, which an exchange leaves in one.
+fn stored(b: &mut Bytes, instruction: Instruction, write: impl Fn(&mut Bytes, Register, Width)) {
+    match instruction {
+        Instruction::Push(..) | Instruction::PushFlags(_) => {
+            b.local(REGS + 4);
+            b.i64(8);
+            b.op(0x7d);
+            b.set(REGS + 4);
+        }
+        Instruction::Exchange(w, _, Operand::Register(r)) | Instruction::ExchangeAdd(w, _, r) => write(b, r, w),
+        Instruction::CompareExchange(w, ..) => {
+            condition(b, 5); // NZ updates the accumulator only on failure.
+            b.op(0x04);
+            b.byte(0x40);
+            write(b, Register { index: 0, high: false }, w);
+            b.op(0x0b);
+        }
+        _ => {}
+    }
+}
+
 impl Effect {
     pub(super) fn checked(self) -> bool { !matches!(self, Effect::Register(..)) }
 
+    /// Returns whether a block stays open around the owner arm. A page hit
+    /// has left it already, after `retired`: it committed and has nothing to
+    /// check. Only the owner's disposition reaches the code that follows.
     pub(super) fn emit(
         self, b: &mut Bytes, prefix: Prefix<'_>, i: usize, suffix: usize,
-        import: u64, depth: u32, lookup: Option<u64>,
-    ) {
+        import: u64, depth: u32, lookup: Option<u64>, retired: impl Fn(&mut Bytes),
+    ) -> bool {
         let plan = prefix.plan;
         let o = &plan.operations[i];
         let instruction = o.rule.instruction;
         let divide = matches!(instruction, Instruction::Divide(..));
         let guarded = lookup.filter(|_| single_word(instruction));
-        let inline = matches!(self, Effect::Control) && b.control_hit(instruction, lookup, suffix > 0, prefix);
         let mut window = None;
+        let stack = matches!(self, Effect::StackControl) && guarded.is_some();
         if let Some(f) = guarded {
+            b.0.extend([0x02, 0x40]); // done
+            if stack { b.0.extend([0x02, 0x40]); } // disposition
+            b.0.extend([0x02, 0x40]); // owner
             match self {
-                Effect::StackControl => b.stack_hit(f, plan, i),
+                Effect::StackControl => b.stack_hit(f, plan, i, &retired),
                 Effect::Store(w, a, src) => {
                     window = b.1.windows.store(a, w, instruction);
                     if window.is_none() {
@@ -338,11 +367,33 @@ impl Effect {
                 }
                 Effect::Register(..) | Effect::Control | Effect::Repeat => unreachable!(),
             }
+            if !stack {
+                stored(b, instruction, |b, r, w| { b.local(LOADED); b.write(r, w); });
+                retired(b);
+                b.0.extend([0x0c, 1]);
+            }
+            b.op(0x0b);
         }
+        let mut inline = false;
+        if matches!(self, Effect::Control) {
+            let at = b.0.len();
+            b.0.extend([0x02, 0x40, 0x02, 0x40]); // done, owner
+            inline = b.control_hit(instruction, lookup, suffix > 0, prefix);
+            if inline {
+                retired(b);
+                b.0.extend([0x0c, 1, 0x0b]);
+            } else {
+                b.0.truncate(at);
+            }
+        }
+        let joined = guarded.is_some() || inline;
         if lookup.is_some() && self.checked() { b.forget_words(); }
         if matches!(self, Effect::Repeat) {
-            return frame::string(b, prefix, i, suffix, import, depth, lookup);
+            frame::string(b, prefix, i, suffix, import, depth, lookup);
+            retired(b);
+            return false;
         }
+        let depth = depth + u32::from(joined) + u32::from(stack);
         b.local(0);
         b.i32(i as i32);
         match self {
@@ -427,35 +478,21 @@ impl Effect {
         b.local(if divide { REGS + 2 } else { FLAGS });
         b.op(0x10);
         b.u(import);
-        let stack = matches!(self, Effect::StackControl) && guarded.is_some();
         let reload = !divide && !matches!(self, Effect::Vector(_))
             && !matches!(instruction, Instruction::Mov(..) | Instruction::VectorScalar(..) | Instruction::VectorLow(..) | Instruction::Set(..) | Instruction::Push(..) | Instruction::PushFlags(_));
-        // A hit arm keeps the flags local current. Only an owner that
-        // retired the instruction stored new flags; a fault exits with
-        // the flags from before it.
-        let split = (guarded.is_some() || inline) && !stack;
-        if split {
-            if reload {
-                b.op(0x22);
-                b.u(INDEX.into());
-                b.0.extend([0x04, 0x40]);
-                b.load(frame::FLAG_OFFSET);
-                b.set(FLAGS);
-                b.op(0x0b);
-                b.local(INDEX);
-            }
-            b.op(0x0b);
-        }
         if self.checked() || divide {
             if self.checked() {
                 b.op(0x22); // preserve disposition until retirement
                 b.u(INDEX.into());
             }
-            prefix.require(b, o.pc, depth + u32::from(stack));
+            prefix.require(b, o.pc, depth);
         } else {
             b.op(0x1a);
         }
-        if matches!(self, Effect::Vector(_)) { return; }
+        if matches!(self, Effect::Vector(_)) {
+            retired(b);
+            return guarded.is_some();
+        }
         if let Effect::Register(w, r, ..) = self {
             let wide = divide || matches!(instruction, Instruction::WideMultiply(..));
             b.write_scratch(r, if wide && w == Width::Byte { Width::Word } else { w });
@@ -499,32 +536,18 @@ impl Effect {
                 b.local(0);
                 b.memarg(0x29, 3, crate::exec::blocks::frame_offset::NEXT);
                 b.set(PC);
+                retired(b);
                 if stack { b.op(0x0b); }
-                return;
-            }
-            if matches!(instruction, Instruction::Push(..) | Instruction::PushFlags(_)) {
-                b.local(REGS + 4);
-                b.i64(8);
-                b.op(0x7d);
-                b.set(REGS + 4);
+                return stack;
             }
         }
-        if reload && !split {
+        if reload {
             b.load(frame::FLAG_OFFSET);
             b.set(FLAGS);
         }
-        match instruction {
-            Instruction::Exchange(w, _, Operand::Register(r)) | Instruction::ExchangeAdd(w, _, r) =>
-                b.write_scratch(r, w),
-            Instruction::CompareExchange(w, ..) => {
-                condition(b, 5); // NZ updates the accumulator only on failure.
-                b.op(0x04);
-                b.byte(0x40);
-                b.write_scratch(Register { index: 0, high: false }, w);
-                b.op(0x0b);
-            }
-            _ => {}
-        }
+        stored(b, instruction, |b, r, w| b.write_scratch(r, w));
+        retired(b);
+        joined
     }
 }
 
@@ -834,6 +857,10 @@ pub(super) struct Labels {
     pub(super) rank: Vec<u32>,
     pub(super) selectors: Vec<u32>,
     pub(super) table_len: u32,
+    // The heads which the dispatcher reaches: entries from outside,
+    // backward edges and the places behind calls. The rest have only
+    // their predecessors, so nothing merges there.
+    pub(super) enters: Vec<bool>,
     pub(super) repeats: Vec<bool>,
     // A transparent, single-operation predecessor can share the loop
     // label of its only successor. Alternate entries remain callable.
@@ -853,7 +880,9 @@ impl crate::jit::region::Operation {
 }
 
 impl Labels {
-    pub(super) fn new(plan: &Plan, cursor: bool, heads: Option<&mut Vec<Head>>, projected: bool) -> Self {
+    pub(super) fn new(
+        plan: &Plan, cursor: bool, heads: Option<&mut Vec<Head>>, projected: bool, latches: impl Iterator<Item = usize>,
+    ) -> Self {
         let n = plan.operations.len();
         let successors = |i: usize| {
             let op = &plan.operations[i];
@@ -906,10 +935,26 @@ impl Labels {
         starts.push(n);
         let mut selectors = vec![u32::MAX; n];
         selectors[0] = 0;
+        let mut enters = vec![!plan.tree || cursor || heads.is_none(); n];
+        enters[0] = true;
+        // An offered latch may spend the reservation of its other edge,
+        // which then starts over with the actual credit.
+        for i in latches {
+            if let Target::Inside(j) = plan.operations[i].fallthrough { enters[j as usize] = true; }
+        }
+        for op in &plan.operations {
+            let behind = match op.rule.instruction {
+                Instruction::Call(_) if matches!(op.taken, Target::Inside(_)) => continue,
+                Instruction::Call(_) | Instruction::Indirect(true, _) => op.fallthrough,
+                Instruction::Syscall | Instruction::System(crate::arch::x86::decode::System::Breakpoint) => op.taken,
+                _ => continue,
+            };
+            if let Target::Inside(j) = behind { enters[j as usize] = true; }
+        }
         for block in starts.windows(2) {
             let i = order[block[1] - 1];
             for j in successors(i) {
-                if rank[j] <= rank[i] { selectors[j] = 0; }
+                if rank[j] <= rank[i] { (selectors[j], enters[j]) = (0, true); }
             }
         }
         // The selector identifies a real block head in operation order.
@@ -922,7 +967,7 @@ impl Labels {
             for (i, &start) in head.iter().enumerate() {
                 if start {
                     selectors[i] = 0;
-                    heads.push(Head { ordinal: i as u16, offset: starts[rank[i] as usize] as u16 });
+                    heads.push(Head { ordinal: i as u16, offset: starts[rank[i] as usize] as u16, open: enters[i] });
                 }
             }
         }
@@ -969,7 +1014,7 @@ impl Labels {
                 reserve = reserve.max(longest[i]);
             }
         }
-        Self { order, starts, rank, selectors, table_len, repeats, rotated, reserve, longest, stride }
+        Self { order, starts, rank, selectors, table_len, enters, repeats, rotated, reserve, longest, stride }
     }
 
     pub(super) fn enter(&self, b: &mut Bytes) {
@@ -1019,7 +1064,7 @@ impl Labels {
             b.u(u64::from(self.table_len));
             for (i, &slot) in self.selectors.iter().enumerate() {
                 if slot != u32::MAX {
-                    b.u(self.rank[i].into());
+                    b.u(if self.enters[i] { self.rank[i].into() } else { (self.starts.len() - 1) as u64 });
                 }
             }
             b.u((self.starts.len() - 1) as u64);
@@ -1267,7 +1312,7 @@ impl BranchFlags {
             && matches!(op, Alu::Compare | Alu::Sub)
     }
 
-    pub(super) fn select(plan: &Plan, block: &[usize], labels: &Labels, inputs: &[u64], delayed: bool) -> Option<Self> {
+    pub(super) fn select(plan: &Plan, block: &[usize], labels: &Labels, inputs: &[u64]) -> Option<Self> {
         let [.., producer, branch] = *block else { return None };
         let tail = &plan.operations[branch];
         let Instruction::Branch(cc, _) = tail.rule.instruction else { return None };
@@ -1290,10 +1335,10 @@ impl BranchFlags {
                 Publish::Short(labels.longest[j])
             }
         });
-        (delayed || publish != [Publish::Always; 2]).then_some(Self { op, width, written, publish, offset })
+        (publish != [Publish::Always; 2]).then_some(Self { op, width, written, publish, offset })
     }
 
-    pub(super) fn emit(self, b: &mut Bytes, cc: u8, delayed: bool) {
+    pub(super) fn emit(self, b: &mut Bytes, cc: u8) {
         if matches!(cc, 4 | 5) {
             b.local(RESULT);
             b.op(0x50);
@@ -1309,7 +1354,7 @@ impl BranchFlags {
                 _ => unreachable!(),
             });
         }
-        if delayed || self.publish == [Publish::Never; 2] { return; }
+        if self.publish == [Publish::Never; 2] { return; }
         b.set(INDEX);
         match self.publish {
             [Publish::Always, Publish::Never] => b.local(INDEX),

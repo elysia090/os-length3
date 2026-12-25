@@ -355,7 +355,7 @@ impl super::Labels {
         self.resume_credit(b, j, prefix, depth + 1);
         if rank > i {
             b.op(0x0c);
-            b.u((rank - i) as u64 + u64::from(self.repeats[i]));
+            b.u((rank - i) as u64 + u64::from(self.repeats[i]) + u64::from(depth - self.depth(i)));
         } else {
             b.i32(self.selectors[j] as i32);
             b.set(super::INDEX);
@@ -366,7 +366,7 @@ impl super::Labels {
 
     /// The packed entry of an operation: its layout offset and selector.
     fn selector(&self, j: usize) -> Option<u64> {
-        if self.selectors[j] == u32::MAX { return None; }
+        if self.selectors[j] == u32::MAX || !self.enters[j] { return None; }
         Some((self.starts[self.rank[j] as usize] as u64) << 16 | u64::from(self.selectors[j]))
     }
 

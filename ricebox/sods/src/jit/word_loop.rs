@@ -178,7 +178,7 @@ impl WordLoop {
             pc = after;
         }
         Self::recognize(&operations).filter(|s| s.destination().is_none())?;
-        Some(Plan { entry, operations, dependencies, handoffs: 0, fanout: Vec::new() })
+        Some(Plan { entry, operations, dependencies, handoffs: 0, fanout: Vec::new(), tree: false })
     }
 }
 

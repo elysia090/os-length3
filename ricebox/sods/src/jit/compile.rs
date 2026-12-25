@@ -307,7 +307,7 @@ impl Plan {
             b.transfer();
         } else {
             let bound_labels = heads.is_some();
-            let labels = Labels::new(self, cursor, heads, b.1.projected);
+            let labels = Labels::new(self, cursor, heads, b.1.projected, offers.iter().map(|o| o.0));
             if labels.reserve == 0 { b.1.masks = None; }
             let mut demand = vec![ARITHMETIC; n];
             // A forward successor is paid, so only the bits it observes
@@ -334,7 +334,8 @@ impl Plan {
             }
             let deferred = if bound_labels && projection.is_none() && guard.lookup().is_some()
                 && let Some((flag, _)) = b.1.tail {
-                Some(deferred::Status::analyze(self, &labels, &demand, flag + 1))
+                Some(deferred::Status::analyze(self, &labels, &demand, &inputs, flag + 1,
+                    |i| offers.binary_search_by_key(&i, |&(index, _)| index).is_ok()))
             } else { None };
             if labels.stride != 0 && let Some((flag, _)) = b.1.tail {
                 debug_assert!(cyclic_region);
@@ -361,8 +362,7 @@ impl Plan {
                     offer = None;
                     Some(last)
                 } else { None };
-                let delayed = matches!(block, [.., i, _] if deferred.as_ref().is_some_and(|d| d.delayed(*i)));
-                let pending = BranchFlags::select(self, block, &labels, &inputs, delayed);
+                let pending = if deferred.is_some() { None } else { BranchFlags::select(self, block, &labels, &inputs) };
                 let offset = if labels.reserve == 0 { 0 } else { range[0] };
                 let prefix = |len| Prefix { plan: self, done: &block[..len], offset };
                 let mut grouped = 0;
@@ -392,9 +392,7 @@ impl Plan {
                     if bound && copied.is_none() && stacked == 0 && let Some(f) = guard.lookup()
                         && let Some(count) = stack_run(self, &block[k..block.len() - 1])
                     {
-                        b.stack_run(self, &block[k..k + count], f, |b, j| {
-                            if let Some(d) = &deferred { d.record(b, j); }
-                        });
+                        b.stack_run(self, &block[k..k + count], f);
                         stacked = k + count;
                     }
                     let depth = depth + u32::from(stacked != 0);
@@ -427,10 +425,19 @@ impl Plan {
                         b.memarg(0x29, 3, crate::exec::blocks::frame_offset::TICKET);
                         b.set(CARRY);
                     }
+                    let retired = |b: &mut Bytes| {
+                        if let Some(d) = &deferred { d.record(b, i); }
+                        if let Some(inlined) = b.1.inlined && matches!(instruction, Instruction::Return(_)) {
+                            b.i64(0);
+                            b.set(inlined);
+                        }
+                    };
+                    if let Some(d) = &deferred { d.prepare(&mut b, i); }
+                    let mut joined = false;
                     if let Some(effect) = effect {
                         let import = u64::from(imports.read) + u64::from(imports.stack);
                         let bound = if labels.reserve == 0 { block.len() } else { labels.longest[pos] };
-                        effect.emit(&mut b, prefix(k), i, bound - k - 1, import, depth, guard.lookup());
+                        joined = effect.emit(&mut b, prefix(k), i, bound - k - 1, import, depth, guard.lookup(), retired);
                     } else {
                         match instruction {
                             Instruction::Pop(Width::Qword, Operand::Register(_)) | Instruction::Leave(Width::Qword) => {
@@ -539,13 +546,10 @@ impl Plan {
                                 arithmetic(&mut b, op, w, dst, src, 0),
                             _ => emit_value(&mut b, o, self.entry, demand[i]),
                         }
-                    }
-                    if let Some(d) = &deferred { d.record(&mut b, i); }
-                    if let Some(inlined) = b.1.inlined && matches!(instruction, Instruction::Return(_)) {
-                        b.i64(0);
-                        b.set(inlined);
+                        retired(&mut b);
                     }
                     if checked {
+                        let depth = depth + u32::from(joined);
                         b.local(INDEX);
                         b.i32(1);
                         b.op(0x47); // effect committed and ended the grant
@@ -576,7 +580,7 @@ impl Plan {
                                 b.op(0x51);
                                 b.op(0x71);
                                 b.0.extend([0x04, 0x40]);
-                                labels.edge(&mut b, pos, o.fallthrough, prefix(k + 1), 2);
+                                labels.edge(&mut b, pos, o.fallthrough, prefix(k + 1), 2 + u32::from(joined));
                                 b.op(0x0b);
                             }
                             for j in self.fanout(i) {
@@ -588,7 +592,7 @@ impl Plan {
                                 b.op(0x51);
                                 b.op(0x71);
                                 b.0.extend([0x04, 0x40]);
-                                labels.edge(&mut b, pos, Target::Inside(j), prefix(k + 1), 2);
+                                labels.edge(&mut b, pos, Target::Inside(j), prefix(k + 1), 2 + u32::from(joined));
                                 b.op(0x0b);
                             }
                             if labels.reserve != 0 { prefix(k + 1).commit(&mut b); }
@@ -603,6 +607,7 @@ impl Plan {
                             b.exit(pc, self.entry, depth + 1);
                         }
                         b.op(0x0b);
+                        if joined { b.op(0x0b); }
                     }
                 }
                 let end = prefix(block.len());
@@ -610,10 +615,13 @@ impl Plan {
                 let o = &self.operations[*block.last().unwrap()];
                 if bound_labels { labels.inline(&mut b, o, self); }
                 if let Instruction::Branch(cc, _) = o.rule.instruction {
-                    if let Some(flags) = pending { flags.emit(&mut b, cc, delayed); }
+                    if let Some(flags) = pending { flags.emit(&mut b, cc); }
                     else { predicate(&mut b, cc); }
+                    b.1.status = None;
+                    if let Some(d) = &deferred { d.edge(&mut b, tail, None); }
                     b.op(0x04);
                     b.byte(0x40);
+                    if let Some(d) = &deferred { d.edge(&mut b, tail, Some(0)); }
                     if let Some(projection) = &projection { projection.emit(&mut b); }
                     if projection.is_none() && let Some(offer) = offer {
                         let bias = if labels.reserve == 0 { 0 } else { range[1] };
@@ -639,11 +647,13 @@ impl Plan {
                     }
                     labels.edge(&mut b, pos, o.taken, end, 1);
                     b.op(0x0b);
+                    if let Some(d) = &deferred { d.edge(&mut b, tail, Some(1)); }
                     labels.edge(&mut b, pos, o.fallthrough, end, 0);
                 } else if let Instruction::Jump(_) = o.rule.instruction
                     && projection.is_none() && let Some(offer) = offer
                 {
                     // A loop closed by JMP: the same latch under an always-taken edge.
+                    if let Some(d) = &deferred { d.edge(&mut b, tail, None); }
                     b.i32(1);
                     b.op(0x04);
                     b.byte(0x40);
@@ -656,6 +666,7 @@ impl Plan {
                     b.op(0x0b);
                     labels.edge(&mut b, pos, o.taken, end, 0);
                 } else {
+                    if let Some(d) = &deferred { d.edge(&mut b, tail, Some(0)); }
                     labels.edge(&mut b, pos, o.taken, end, 0);
                 }
                 if labels.repeats[pos] { b.op(0x0b); }

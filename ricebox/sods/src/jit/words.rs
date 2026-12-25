@@ -326,11 +326,17 @@ impl Bytes {
     // slot by page number, then check the entire unsigned byte range.
     // A hit has no second validity check, even for zero pointer bias.
     fn pointer(&mut self, lookup: u64, bytes: i32, access: u8, reject: Option<u8>) {
+        self.paged(lookup, bytes, access, reject, None);
+    }
+
+    /// With a width, each arm loads the word itself: the pointer of a hit
+    /// then needs no register of its own and no second zero extension.
+    fn paged(&mut self, lookup: u64, bytes: i32, access: u8, reject: Option<u8>, load: Option<Width>) {
         let bank = self.grant(access);
         self.i64(PAGE as u64 - bytes as u64);
         self.op(0x56);
         self.likely(false);
-        self.0.extend([0x04, 0x7f]);
+        self.0.extend([0x04, if load.is_some() { 0x40 } else { 0x7f }]);
         if self.1.cyclic {
             self.i32(0);
             self.set(PERIOD);
@@ -357,39 +363,27 @@ impl Bytes {
             self.0.extend([0x0d, depth]);
             self.local(PTR);
         }
+        if let Some(w) = load { self.load_at(w, 0); }
         self.op(0x05);
         self.local(LOADED);
         self.op(0xa7);
         self.local(GRANT);
         self.memarg(0x28, 2, bank + WORD_BIAS);
         self.op(0x6a);
+        if let Some(w) = load { self.load_at(w, 0); }
         self.op(0x0b);
-    }
-
-    // A paged write grant is a present, writable leaf: x86 has no
-    // write-only page, so the same backing also grants the read of an
-    // update. The write probe alone covers both.
-    fn probe(&mut self, lookup: u64, w: Width, access: u8) {
-        self.pointer(lookup, (w.bits() / 8) as i32, access, None);
-        self.op(0x22);
-        self.u(PTR.into());
-        self.likely(true);
-        self.op(0x04);
     }
 
     // Both read forms leave two blocks open. The success arm may
     // consume one or more fields before read_miss opens the owner arm.
     pub(super) fn read_if(&mut self, lookup: u64, w: Width) {
         self.0.extend([0x02, 0x40, 0x02, 0x40]); // done, owner
-        self.pointer(lookup, (w.bits() / 8) as i32, READ, Some(1));
-        self.load_at(w, 0);
+        self.paged(lookup, (w.bits() / 8) as i32, READ, Some(1), Some(w));
     }
 
     /// One grant check covers a run of pushes or pops. The hit arm stores
     /// or loads every word and moves RSP once; a miss runs the originals.
-    pub(super) fn stack_run(
-        &mut self, plan: &Plan, ops: &[usize], lookup: u64, mut record: impl FnMut(&mut Self, usize),
-    ) {
+    pub(super) fn stack_run(&mut self, plan: &Plan, ops: &[usize], lookup: u64) {
         let n = ops.len() as u64;
         let pop = matches!(plan.operations[ops[0]].rule.instruction, Instruction::Pop(..));
         let sp = REGS + 4;
@@ -414,7 +408,6 @@ impl Bytes {
                 }
                 _ => unreachable!(),
             }
-            record(self, i);
         }
         self.local(sp);
         self.i64(8 * n);
@@ -453,7 +446,8 @@ impl Bytes {
     /// Single-word transfers use the same committed lookup as PUSH and
     /// POP. Both arms commit the stack pointer and actual target to
     /// locals. Only the owner arm needs to transport them in the frame.
-    pub(super) fn stack_hit(&mut self, lookup: u64, plan: &Plan, i: usize) {
+    /// The target inside this region leaves both blocks around the owner arm.
+    pub(super) fn stack_hit(&mut self, lookup: u64, plan: &Plan, i: usize, retired: impl Fn(&mut Self)) {
         use crate::exec::blocks::frame_offset::STACK_TRANSFER;
         let op = &plan.operations[i];
         let next = op.pc.wrapping_add(u64::from(op.rule.length));
@@ -465,23 +459,9 @@ impl Bytes {
         if let Instruction::Indirect(_, Operand::Memory(a)) = op.rule.instruction {
             self.address(a, op, plan.entry);
             self.set(LOADED);
-            self.pointer(lookup, 8, READ, None);
-            self.op(0x22);
-            self.u(PTR.into());
-            self.0.extend([0x04, 0x7e]);
-            self.local(PTR);
+            self.pointer(lookup, 8, READ, Some(1));
             self.memarg(0x29, 0, 0);
-            self.op(0x05);
-            self.i64(0);
-            self.op(0x0b);
-            self.set(A);
-            self.local(PTR);
-            self.op(0x45);
-            self.op(0x45);
-            self.set(INDEX);
-        } else {
-            self.i32(1);
-            self.set(INDEX);
+            self.set(CARRY);
         }
         self.local(sp);
         if !pop && !jump {
@@ -489,21 +469,10 @@ impl Bytes {
             self.op(0x7d);
         }
         self.set(LOADED);
-        if jump {
-            self.local(INDEX);
-            self.op(0x04);
-        } else {
-            self.pointer(lookup, 8, if pop { READ } else { WRITE }, None);
-            self.op(0x22);
-            self.u(PTR.into());
-            self.op(0x45);
-            self.op(0x45);
-            self.local(INDEX);
-            self.op(0x71);
-            self.likely(true);
-            self.op(0x04);
+        if !jump {
+            self.pointer(lookup, 8, if pop { READ } else { WRITE }, Some(1));
+            self.set(PTR);
         }
-        self.byte(0x40);
         self.local(0);
         self.i32(1);
         self.memarg(0x3a, 0, STACK_TRANSFER);
@@ -520,7 +489,7 @@ impl Bytes {
             }
             match op.rule.instruction {
                 Instruction::Call(d) => self.location(next.wrapping_add(d as u64), plan.entry),
-                Instruction::Indirect(_, Operand::Memory(_)) => self.local(A),
+                Instruction::Indirect(_, Operand::Memory(_)) => self.local(CARRY),
                 Instruction::Indirect(_, src) => self.value(src, Width::Qword),
                 _ => unreachable!(),
             }
@@ -532,47 +501,40 @@ impl Bytes {
             self.op(0x7c);
         }
         self.set(sp);
+        retired(self);
         if let Target::Inside(j) = op.taken {
+            if matches!(op.rule.instruction, Instruction::Call(_)) {
+                self.0.extend([0x0c, 2]);
+                return;
+            }
             self.local(PC);
             self.location(plan.operations[j as usize].pc, plan.entry);
-            self.op(0x52);
-            self.i32(1);
-            self.op(0x6a);
-        } else {
-            self.i32(2);
+            self.0.extend([0x51, 0x0d, 2]);
         }
+        self.i32(2);
         self.set(INDEX);
-        self.op(0x05);
+        self.0.extend([0x0c, 1]);
     }
 
-    /// CLI, STI, POPF, SWAPGS and RDTSC without the owner, when nothing
-    /// else can observe them. Opens the hit arm of an `if (result i32)`,
-    /// with the owner call in the else arm. Returns false if no arm opened.
+    /// CLI, STI, POPF, SWAPGS, RDTSC and CR2 reads without the owner, when
+    /// nothing else can observe them. Returns whether the hit arm exists:
+    /// it falls through committed, and leaves the innermost block otherwise.
     pub(super) fn control_hit(&mut self, ins: Instruction, lookup: Option<u64>, followed: bool, prefix: Prefix<'_>) -> bool {
         use crate::arch::x86::{decode::System, Cpu, IF};
-        use crate::exec::blocks::frame_offset::{END, INTERRUPTS_CHECKED, SCRATCH};
+        use crate::exec::blocks::frame_offset::END;
         use core::mem::offset_of;
-        let paged = lookup.is_some();
-        match ins {
+        let register = |index| Register { index, high: false };
+        match (ins, lookup) {
             // POPF in ring 0 reads the stack through its page grant. The
             // owner keeps a miss, a change of TF, RF or AC, and an IF that
             // turns on before interrupts were checked for this grant.
-            Instruction::System(System::PopFlags(Width::Qword)) if paged => {
-                let lookup = lookup.unwrap_or_default();
+            (Instruction::System(System::PopFlags(Width::Qword)), Some(lookup)) => {
                 const WRITABLE: u64 = 0x257fd5;
                 const TRAPS: u64 = (1 << 8) | (1 << 16) | (1 << 18);
                 self.ring0();
-                self.0.extend([0x04, 0x7f]);
                 self.local(REGS + 4);
                 self.set(LOADED);
-                self.pointer(lookup, 8, READ, None);
-                self.op(0x22);
-                self.u(PTR.into());
-                self.op(0x45);
-                self.0.extend([0x04, 0x7f]);
-                self.i32(0);
-                self.op(0x05);
-                self.local(PTR);
+                self.pointer(lookup, 8, READ, Some(1));
                 self.memarg(0x29, 0, 0);
                 self.i64(WRITABLE);
                 self.op(0x83);
@@ -588,7 +550,9 @@ impl Bytes {
                 self.op(0x85);
                 self.i64(TRAPS);
                 self.op(0x83);
-                self.op(0x50);
+                self.i64(0);
+                self.op(0x52);
+                self.reject();
                 self.local(B);
                 self.local(FLAGS);
                 self.i64(u64::MAX);
@@ -597,29 +561,17 @@ impl Bytes {
                 self.i64(IF);
                 self.op(0x83);
                 self.op(0x50);
-                self.local(0);
-                self.memarg(0x2d, 0, INTERRUPTS_CHECKED);
-                self.0.extend([0x72, 0x71]); // i32.or, i32.and
-                self.op(0x0b);
-                self.op(0x05);
-                self.i32(0);
-                self.op(0x0b);
-                self.likely(true);
-                self.0.extend([0x04, 0x7f]);
+                self.checked();
                 self.local(B);
                 self.set(FLAGS);
-                self.local(0);
                 self.local(REGS + 4);
                 self.i64(8);
                 self.op(0x7c);
-                self.memarg(0x37, 3, SCRATCH);
+                self.set(REGS + 4);
             }
             // The owner computes the counter from the credit left after
             // this instruction, exactly as below.
-            Instruction::System(System::Tsc) => {
-                self.i32(1);
-                self.0.extend([0x04, 0x7f]);
-                self.local(0);
+            (Instruction::System(System::Tsc), _) => {
                 self.local(0);
                 self.memarg(0x29, 3, END);
                 self.credit();
@@ -627,11 +579,16 @@ impl Bytes {
                 self.op(0x6b);
                 self.op(0xad);
                 self.op(0x7d);
-                self.memarg(0x37, 3, SCRATCH);
+                self.op(0x22);
+                self.u(LOADED.into());
+                self.write(register(0), Width::Dword);
+                self.local(LOADED);
+                self.i64(32);
+                self.op(0x88);
+                self.set(REGS + 2);
             }
-            Instruction::System(System::SwapGs) if paged => {
+            (Instruction::System(System::SwapGs), Some(_)) => {
                 self.ring0();
-                self.0.extend([0x04, 0x7f]);
                 let (gs, kernel) = (offset_of!(Cpu, gs_base) as u32, offset_of!(Cpu, kernel_gs) as u32);
                 self.load(gs);
                 self.set(A);
@@ -645,42 +602,39 @@ impl Bytes {
             // STI unmasks only when its successor runs before any boundary,
             // which keeps its one-instruction interrupt shadow, and only
             // while no interrupt is due within the checked grant.
-            Instruction::System(System::Interrupt(on)) if paged && (!on || followed) => {
+            (Instruction::System(System::Interrupt(on)), Some(_)) if !on || followed => {
                 self.ring0();
                 if on {
                     self.local(FLAGS);
                     self.i64(IF);
                     self.0.extend([0x83, 0x50, 0x45]); // IF already set
-                    self.local(0);
-                    self.memarg(0x2d, 0, INTERRUPTS_CHECKED);
-                    self.0.extend([0x72, 0x71]); // i32.or, i32.and
+                    self.checked();
                 }
-                self.likely(true);
-                self.0.extend([0x04, 0x7f]);
                 self.local(FLAGS);
                 self.i64(if on { IF } else { !IF });
                 self.op(if on { 0x84 } else { 0x83 });
                 self.set(FLAGS);
             }
-            // CR2 is part of the CPU state; only ring 0 may read it. The
-            // shared tail moves the scratch word into the register.
-            Instruction::System(System::Control(false, 2, _)) if paged => {
+            // CR2 is part of the CPU state; only ring 0 may read it.
+            (Instruction::System(System::Control(false, 2, r)), Some(_)) => {
                 self.ring0();
-                self.0.extend([0x04, 0x7f]);
-                self.local(0);
                 self.load(offset_of!(Cpu, cr2) as u32);
-                self.memarg(0x37, 3, SCRATCH);
+                self.set(REGS + u32::from(r));
             }
             _ => return false,
         }
-        // The hit arm keeps the flags in their local; only the owner arm
-        // reloads what the owner stored.
-        self.i32(1);
-        self.op(0x05);
         true
     }
 
-    /// Whether the CPU is in ring 0. The word view's clock is the live
+    /// The condition on the stack, or interrupts checked for this grant.
+    fn checked(&mut self) {
+        self.local(0);
+        self.memarg(0x2d, 0, crate::exec::blocks::frame_offset::INTERRUPTS_CHECKED);
+        self.0.extend([0x72, 0x45]);
+        self.reject();
+    }
+
+    /// Reject unless the CPU is in ring 0. The word view's clock is the live
     /// execution epoch, whose low bit is the current privilege; a
     /// disabled view has no clock and answers no.
     fn ring0(&mut self) {
@@ -689,14 +643,13 @@ impl Bytes {
         self.op(0x22);
         self.u(PTR.into());
         self.op(0x45);
-        self.0.extend([0x04, 0x7f]);
-        self.i32(0);
-        self.op(0x05);
+        self.reject();
         self.local(PTR);
         self.memarg(0x29, 3, 0);
-        self.i64(1);
-        self.0.extend([0x83, 0x50]);
-        self.op(0x0b);
+        self.op(0xa7);
+        self.i32(1);
+        self.op(0x71);
+        self.reject();
     }
 
     pub(super) fn store_input(&mut self, ins: Instruction, src: Operand, w: Width) {
@@ -724,17 +677,16 @@ impl Bytes {
             _ => unreachable!(),
         };
         let at = super::xmm_loop::offset(reg);
-        self.pointer(lookup, 16, if store { WRITE } else { READ }, None);
-        self.op(0x22);
-        self.u(PTR.into());
         if aligned {
-            self.0.extend([0x45, 0x45]);
             self.local(LOADED);
             self.op(0xa7);
             self.i32(15);
-            self.0.extend([0x71, 0x45, 0x71]);
+            self.op(0x71);
+            self.likely(false);
+            self.0.extend([0x0d, 0]);
         }
-        self.0.extend([0x04, 0x7f]);
+        self.pointer(lookup, 16, if store { WRITE } else { READ }, Some(1));
+        self.set(PTR);
         if store {
             self.local(PTR);
             self.local(CPU);
@@ -754,15 +706,16 @@ impl Bytes {
             self.u(0);
             self.u(at);
         }
-        self.i32(1); // committed, no watch
-        self.op(0x05);
     }
 
+    // A paged write grant is a present, writable leaf: x86 has no
+    // write-only page, so the same backing also grants the read of an
+    // update. The write probe alone covers both.
     pub(super) fn store_hit(&mut self, lookup: u64, window: Option<(Window, u32)>, w: Width, src: Operand, ins: Instruction) {
         let update = Update::memory(ins);
         let offset = if let Some((win, disp)) = window {
             win.pointer(self, WRITE, lookup);
-            self.0.extend([0x04, 0x7f]);
+            self.0.extend([0x45, 0x0d, 0]);
             self.local(win.ptr);
             disp
         } else {
@@ -771,11 +724,11 @@ impl Bytes {
                 self.run_pointer(lookup, a, (w.bits() / 8) as i32, WRITE);
                 self.op(0x22);
                 self.u(PTR.into());
-                self.op(0x04);
+                self.0.extend([0x45, 0x0d, 0]);
             } else {
-                self.probe(lookup, w, WRITE);
+                self.pointer(lookup, (w.bits() / 8) as i32, WRITE, Some(1));
+                self.set(PTR);
             }
-            self.byte(0x7f);
             self.local(PTR);
             0
         };
@@ -805,11 +758,6 @@ impl Bytes {
                 }
                 Update::RotateCarry(_) => unreachable!("not in a region"),
             }
-            if update.exchanges() {
-                self.local(SCRATCH);
-                self.local(LOADED);
-                self.memarg(0x37, 3, 0);
-            }
             self.local(RESULT);
         } else {
             self.store_input(ins, src, w);
@@ -821,8 +769,6 @@ impl Bytes {
             Width::Qword => 0x37,
         };
         self.memarg(store, 0, offset);
-        self.i32(1); // committed, no watch
-        self.op(0x05);
     }
 }
 

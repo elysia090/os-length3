@@ -32,6 +32,9 @@ pub(super) struct Locals {
     pub(super) written: u32,
     pub(super) tail: Option<(u32, u64)>,
     pub(super) cyclic: bool,
+    /// The recipe standing for the arithmetic flags at this operation, if
+    /// it is known and the flags word is not current.
+    pub(super) status: Option<(crate::arch::x86::decode::Alu, Width)>,
     pub(super) windows: words::Windows,
     pub(super) projected: bool,
     /// The region suspends itself at some call and may resume there.
@@ -162,16 +165,14 @@ impl Bytes {
     // The value on the operand stack already fits in its guest lane.
     pub(super) fn write_lane(&mut self, r: Register, w: Width) {
         if matches!(w, Width::Byte | Width::Word) {
-            self.set(RESULT);
-            self.local(REGS + r.index as u32);
             let shift = if r.high { 8 } else { 0 };
-            self.i64(!(w.mask() << shift));
-            self.op(0x83);
-            self.local(RESULT);
             if shift != 0 {
                 self.i64(shift);
                 self.op(0x86);
             }
+            self.local(REGS + r.index as u32);
+            self.i64(!(w.mask() << shift));
+            self.op(0x83);
             self.op(0x84);
         }
         self.set(REGS + r.index as u32);

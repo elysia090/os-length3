@@ -152,7 +152,7 @@ fn fuse<'a>((root, start): (&'a Plan, usize), profile: &Profile, least: u32, cut
     let mut calls: Vec<(Option<Place<'a>>, usize)> = vec![(None, 0)];
     let mut known = std::collections::HashMap::new();
     let mut out = Plan {
-        entry: root.operations.get(start)?.pc, operations: vec![], dependencies: vec![], handoffs: 0, fanout: Vec::new(),
+        entry: root.operations.get(start)?.pc, operations: vec![], dependencies: vec![], handoffs: 0, fanout: Vec::new(), tree: true,
     };
     let successors = profile.successors(least);
     let find = |pc| target(pc).filter(|(p, i)| p.operations.get(*i).is_some_and(|op| op.pc == pc));
@@ -314,7 +314,7 @@ impl Code {
 
         // Rotate to the same head on every observation. The next actual
         // departure ends this occurrence, even for a shared call target.
-        let mut plan = Plan { entry, operations: Vec::new(), dependencies: Vec::new(), handoffs: 0, fanout: Vec::new() };
+        let mut plan = Plan { entry, operations: Vec::new(), dependencies: Vec::new(), handoffs: 0, fanout: Vec::new(), tree: false };
         let mut owner = None;
         let mut crossed = false;
         for i in 0..n {
@@ -461,7 +461,7 @@ mod tests {
             let dependencies = operations.iter().map(|op| {
                 index.insert(op.pc, 0, &[ByteSource { frame: 0, offset: op.pc as u16, mapping: 0 }]).unwrap()
             }).collect();
-            Plan { entry: operations[0].pc, operations, dependencies, handoffs: 0, fanout: Vec::new() }
+            Plan { entry: operations[0].pc, operations, dependencies, handoffs: 0, fanout: Vec::new(), tree: false }
         };
         // Two calls of one callee, then a branch to a rare place.
         let root = plan(vec![
@@ -516,7 +516,7 @@ mod tests {
             let dependencies = operations.iter().map(|op| {
                 index.insert(op.pc, 0, &[ByteSource { frame: 0, offset: op.pc as u16, mapping: 0 }]).unwrap()
             }).collect();
-            Plan { entry: operations[0].pc, operations, dependencies, handoffs: 0, fanout: Vec::new() }
+            Plan { entry: operations[0].pc, operations, dependencies, handoffs: 0, fanout: Vec::new(), tree: false }
         };
         let fill = Instruction::String {
             op: StringOp::Store, width: Width::Qword, repeat: 0xf3, narrow: false, segment: Segment::Flat,
@@ -569,8 +569,8 @@ mod tests {
         let dependencies = operations.iter().map(|op| {
             index.insert(op.pc, 0, &[ByteSource { frame: 0, offset: op.pc as u16, mapping: 0 }]).unwrap()
         }).collect();
-        let source = Plan { entry: 1, operations, dependencies, handoffs: 0, fanout: Vec::new() };
-        let mut out = Plan { entry: 1, operations: vec![], dependencies: vec![], handoffs: 0, fanout: Vec::new() };
+        let source = Plan { entry: 1, operations, dependencies, handoffs: 0, fanout: Vec::new(), tree: false };
+        let mut out = Plan { entry: 1, operations: vec![], dependencies: vec![], handoffs: 0, fanout: Vec::new(), tree: false };
         append(&mut out, &source, 0, 3, 4, false).unwrap();
         append(&mut out, &source, 3, 4, 3, false).unwrap();
         append(&mut out, &source, 2, 3, 1, true).unwrap();
@@ -589,7 +589,7 @@ mod tests {
         let mut source = source;
         source.operations[1] = fragment(2, Instruction::Jump(-2), boundary(1), boundary(3));
         source.operations[2] = fragment(3, Instruction::Jump(-3), boundary(1), boundary(4));
-        let mut joined = Plan { entry: 1, operations: vec![], dependencies: vec![], handoffs: 0, fanout: Vec::new() };
+        let mut joined = Plan { entry: 1, operations: vec![], dependencies: vec![], handoffs: 0, fanout: Vec::new(), tree: false };
         append(&mut joined, &source, 0, 3, 1, true).unwrap();
         assert_eq!(joined.operations.len(), 3);
         assert!(joined.operations[1..].iter().all(|op| matches!(op.taken, Inside(0))));

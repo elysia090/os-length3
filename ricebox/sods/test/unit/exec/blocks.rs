@@ -85,7 +85,7 @@ fn one_shot_publication_is_bound_to_the_captured_authorization() {
             }),
         }],
         dependencies: vec![guard],
-        handoffs: 0, fanout: Vec::new(),
+        handoffs: 0, fanout: Vec::new(), tree: false,
     };
     let mut code = Code::new(0, 4096);
     assert!(!code.has_entries());
@@ -155,7 +155,7 @@ fn closed_handoff_ticket_preserves_source_authority_until_install() {
             op(0x23, 2, Instruction::Jump(11), outside(0x30, ExitKind::Handoff)),
         ],
         dependencies: vec![guard(&mut index, 0x20), guard(&mut index, 0x23)],
-        handoffs: 1, fanout: Vec::new(),
+        handoffs: 1, fanout: Vec::new(), tree: false,
     };
     let second = Plan {
         entry: 0x30,
@@ -164,7 +164,7 @@ fn closed_handoff_ticket_preserves_source_authority_until_install() {
             op(0x32, 2, Instruction::Branch(5, -20), outside(0x20, ExitKind::Handoff)),
         ],
         dependencies: vec![guard(&mut index, 0x30), guard(&mut index, 0x32)],
-        handoffs: 1, fanout: Vec::new(),
+        handoffs: 1, fanout: Vec::new(), tree: false,
     };
     assert!(code.reuse(first.clone(), 1));
     assert!(code.bind(code.request(), 1, &mut index, &memory, false));
@@ -220,7 +220,7 @@ fn a_compiled_footprint_checks_nonmonotone_member_starts_not_external_targets() 
                 taken: outside, fallthrough: outside },
         ],
         dependencies: Vec::new(),
-        handoffs: 0, fanout: Vec::new(),
+        handoffs: 0, fanout: Vec::new(), tree: false,
     };
     assert!(!crosses_protected_start(&plan, None));
     assert!(crosses_protected_start(&plan, Some(&|pc| pc == 0x20)));
@@ -237,7 +237,7 @@ fn parked_entries_revalidate_on_return_and_release_once_on_eviction() {
         let guard = index.insert(0, 0, &[ByteSource { frame: 0, mapping: 0, offset: 0 }]).unwrap();
         let exit = Target::Outside(Exit { pc: 1, kind: ExitKind::Cold });
         assert!(code.prepare(Plan {
-            entry: 0, handoffs: 0, fanout: Vec::new(), dependencies: vec![guard],
+            entry: 0, handoffs: 0, fanout: Vec::new(), tree: false, dependencies: vec![guard],
             operations: vec![Operation {
                 pc: 0, rule: Rule::new(Instruction::Nop, 1), taken: exit, fallthrough: exit,
             }],
@@ -293,7 +293,7 @@ fn publication_and_renewal_probe_each_uniform_page_once_and_preserve_device_orde
         let state = Rc::new(State::default());
         let memory = Memory::external(Box::new(Owner(state.clone(), uniform)));
         let mut index = SpanIndex::with_watches(128, false);
-        let mut plan = Plan { entry: 0, operations: vec![], dependencies: vec![], handoffs: 0, fanout: Vec::new() };
+        let mut plan = Plan { entry: 0, operations: vec![], dependencies: vec![], handoffs: 0, fanout: Vec::new(), tree: false };
         for i in 0..128u32 {
             let pc = 2 * u64::from(i);
             let src = |a: u64| ByteSource { frame: 3, offset: a as u16, mapping: 19 };
@@ -362,7 +362,7 @@ fn many_incoming_branches_share_one_bound_suffix_and_one_revocation() {
             index.insert(op.pc, 0, &[source]).unwrap()
         }).collect();
         let last = *deps.last().unwrap();
-        let plan = Plan { entry: 0, operations: ops, dependencies: deps, handoffs: 0, fanout: Vec::new() };
+        let plan = Plan { entry: 0, operations: ops, dependencies: deps, handoffs: 0, fanout: Vec::new(), tree: false };
         assert!(code.prepare_observed(plan, &index, &memory));
         assert!(code.bind(code.request(), 7, &mut index, &memory, false));
         for i in (0..=count).rev() {
@@ -416,7 +416,7 @@ fn a_reused_selector_cannot_enter_a_different_block_after_rebinding() {
                 },
             ],
             dependencies: vec![root, tail],
-            handoffs: 0, fanout: Vec::new(),
+            handoffs: 0, fanout: Vec::new(), tree: false,
         };
         assert!(code.prepare_observed(plan, &index, &memory));
         assert!(code.bind(code.request(), function, &mut index, &memory, false));

@@ -31,7 +31,7 @@ fn diamond(cc: u8) -> Plan {
     let operations = instructions.into_iter().enumerate().map(|(i, (insn, taken, fallthrough))| {
         Operation { pc: i as u64, rule: Rule::new(insn, 1), taken, fallthrough }
     }).collect();
-    Plan { entry: 0, dependencies: vec![], handoffs: 0, fanout: Vec::new(), operations }
+    Plan { entry: 0, dependencies: vec![], handoffs: 0, fanout: Vec::new(), tree: false, operations }
 }
 
 #[test]

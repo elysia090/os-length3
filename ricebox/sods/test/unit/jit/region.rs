@@ -59,7 +59,7 @@ fn a_new_binding_expires_only_its_own_negative_entry_hint() {
     let plan = |entry| {
         let exit = Target::Outside(Exit { pc: entry + 1, kind: ExitKind::Cold });
         Plan {
-            entry, handoffs: 0, fanout: Vec::new(), dependencies: vec![],
+            entry, handoffs: 0, fanout: Vec::new(), tree: false, dependencies: vec![],
             operations: vec![Operation { pc: entry, rule, taken: exit, fallthrough: exit }],
         }
     };
@@ -407,7 +407,7 @@ fn publication_and_replacement_cut_only_the_affected_links() {
         graph.arrive(edge, now, now, &index, |_, _| panic!(), || false).unwrap();
     }
     let exit = Target::Outside(Exit { pc: 4, kind: ExitKind::Cold });
-    graph.compiled(1, &Plan { entry: 3, dependencies: vec![h], handoffs: 0, fanout: Vec::new(),
+    graph.compiled(1, &Plan { entry: 3, dependencies: vec![h], handoffs: 0, fanout: Vec::new(), tree: false,
         operations: vec![Operation { pc: 3, rule: nop, taken: exit, fallthrough: exit }] }, &[]);
     assert_eq!(graph.end(0, now, 6), 2);
     assert_eq!(graph.end(3, now, 6), 5);
