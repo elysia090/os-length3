@@ -895,45 +895,38 @@ fn a_jump_cycling_among_four_targets_keeps_every_recurring_one() {
 }
 
 #[test]
-fn a_start_repeated_by_requests_waits_until_its_evidence_pays() {
-    const PRICE: u32 = 16;
+fn a_start_repeated_by_requests_waits_for_a_review() {
     let mut index = SpanIndex::new(4);
     let mut graph = Graph::new(0, 16);
     let node = graph.admit(0, Rule::new(Instruction::Nop, 1), dependency(&mut index, 0, 1)).unwrap();
     let due = |graph: &mut Graph| graph.nodes[node as usize].entry_work = 2 * graph.nodes[node as usize].entry_cost();
-    for request in 1..=PRICE {
-        graph.redeem(PRICE as u8);
-        assert!(!graph.bridge_due(node), "held for {request}");
-        due(&mut graph);
-        assert!(graph.bridge_due(node) && graph.hold(node, request, None));
-        assert!(!graph.bridge_due(node));
-    }
+    due(&mut graph);
+    assert!(graph.bridge_due(node) && graph.hold(node, 5, false) && !graph.bridge_due(node));
+    due(&mut graph);
+    assert!(graph.hold(node, 6, false), "another request");
     // One request that reaches the threshold again does not wait.
     due(&mut graph);
-    assert!(!graph.hold(node, PRICE, None));
+    assert!(!graph.hold(node, 6, false));
     graph.nodes[node as usize].entry_work = 1;
-    graph.redeem(PRICE as u8);
-    assert!(graph.bridge_due(node) && graph.sustained(0));
+    graph.redeem();
+    assert!(graph.bridge_due(node) && graph.sustained(0) && !graph.hold(node, 8, true));
+    // A copy pays only for what it sees itself.
+    due(&mut graph);
+    assert!(graph.hold(node, 9, false));
+    graph.forget_evidence();
+    graph.redeem();
+    assert!(!graph.bridge_due(node));
 }
 
 #[test]
-fn a_review_takes_what_was_due_often_enough_not_what_is_due_now() {
+fn a_review_takes_a_start_for_the_visits_of_all_requests() {
     let mut index = SpanIndex::new(4);
     let mut graph = Graph::new(0, 16);
     let node = graph.admit(0, Rule::new(Instruction::Nop, 1), dependency(&mut index, 0, 1)).unwrap();
-    let due = |graph: &mut Graph| graph.nodes[node as usize].entry_work = 2 * graph.nodes[node as usize].entry_cost();
-    due(&mut graph);
-    assert!(graph.hold(node, 5, None));
-    due(&mut graph);
-    assert!(graph.hold(node, 16, Some(4)), "due twice in 16 requests");
-    due(&mut graph);
-    assert!(graph.hold(node, 21, None));
-    due(&mut graph);
-    assert!(!graph.hold(node, 32, Some(4)));
-    // A copy pays only for what it sees itself.
-    graph.forget_evidence();
-    graph.redeem(1);
+    graph.nodes[node as usize].entry_work = crate::exec::replay::EARNED - 1;
+    graph.redeem();
     assert!(!graph.bridge_due(node));
-    due(&mut graph);
-    assert!(graph.hold(node, 64, Some(4)));
+    graph.nodes[node as usize].entry_work = crate::exec::replay::EARNED;
+    graph.redeem();
+    assert!(graph.bridge_due(node) && !graph.sustained(0));
 }

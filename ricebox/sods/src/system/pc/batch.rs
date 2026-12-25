@@ -103,7 +103,7 @@ impl Engine {
                 let saved = b.checkpoint.take()?;
                 let count = mem.roll_back(&saved.control);
                 self.cpu.clone_from(&saved.cpu);
-                self.replays.restart(self.work.units);
+                self.replays.restart(self.work.units, self.work.promoted - saved.work.promoted);
                 self.work = saved.work;
                 **b = saved.board.clone();
                 b.checkpoint = Some(saved);

@@ -82,9 +82,8 @@ struct Node {
     // through the host-stepped path is sustained demand for it.
     declined: bool,
     // The replay whose observations reached the threshold but wait for a
-    // review, and how often they did. 0 means none.
+    // review. 0 means none.
     held: u32,
-    crossings: u8,
     mark: u64,
     position: u16,
 }
@@ -627,7 +626,6 @@ impl Graph {
             watched: false,
             declined: false,
             held: 0,
-            crossings: 0,
             mark: 0,
             position: 0,
         });
@@ -992,34 +990,33 @@ impl Graph {
     }
 
     /// Hold a due start until the next review, unless this replay alone
-    /// has paid for it since it was first held. A review holds only what
-    /// became due less often than its `price`.
-    pub(crate) fn hold(&mut self, id: NodeId, replay: u32, price: Option<u8>) -> bool {
+    /// has paid for it since it was first held.
+    pub(crate) fn hold(&mut self, id: NodeId, replay: u32, review: bool) -> bool {
         let n = &mut self.nodes[id as usize];
-        if price.is_some_and(|price| n.crossings.saturating_add(1) >= price) { return false; }
-        if std::mem::replace(&mut n.held, replay) == replay { return false; }
-        n.crossings = n.crossings.saturating_add(1);
+        if review || std::mem::replace(&mut n.held, replay) == replay { return false; }
         n.entry_work = n.entry_work.min(1);
         n.exits = 0;
         true
     }
 
-    /// Make a start due at its next arrival once it was held often enough
-    /// to pay for a module of its own. The threshold alone does not: it
-    /// is low because a run that has just become hot gets hotter.
-    pub(crate) fn redeem(&mut self, price: u8) {
+    /// At a review, make due what was held and what repeated requests
+    /// visited `EARNED` times. Only the first pays for a module of its own,
+    /// however short.
+    pub(crate) fn redeem(&mut self) {
         for n in &mut self.nodes {
-            if n.crossings >= price && n.request != Request::Offered {
-                (n.held, n.crossings) = (0, 0);
+            if n.request == Request::Offered { continue; }
+            if std::mem::take(&mut n.held) != 0 {
                 n.entry_work = 2 * n.entry_cost();
                 n.exits = u8::MAX;
+            } else if n.request == Request::Open && n.entry_work >= crate::exec::replay::EARNED {
+                n.entry_work = n.entry_work.max(n.entry_threshold());
             }
         }
     }
 
     pub(crate) fn forget_evidence(&mut self) {
         for n in &mut self.nodes {
-            (n.held, n.crossings, n.exits) = (0, 0, 0);
+            (n.held, n.exits) = (0, 0);
             n.entry_work = n.entry_work.min(1);
         }
     }

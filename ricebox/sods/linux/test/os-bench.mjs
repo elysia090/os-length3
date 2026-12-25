@@ -41,14 +41,11 @@ async function machine(path) {
       [0, 'ok', ''], `${op} ${n}`);
     return {ms, cpuMs, units: Number(cpu.work().units - units)};
   };
-  // Warm until a run compiles nothing new: the kernel paths an
-  // operation reaches are compiled over several requests.
-  const warm = async (op, n) => {
-    for (let i = 0; i < 40; i++) {
-      const compiled = cpu.resources().compilations;
-      await once(op, n);
-      if (cpu.resources().compilations === compiled) break;
-    }
+  // Translations wait for requests 1, 2, 4, 8 and so on, so one request
+  // that compiles nothing says little. The last review here is request 128.
+  const warm = async (op, low, high) => {
+    for (let i = 0; i < 130; i++) await once(op, low);
+    for (let i = 0; i < 3; i++) await once(op, high);
   };
   return {cpu, boot, once, warm};
 }
@@ -74,7 +71,7 @@ console.log(JSON.stringify(before ? {boot: machines[0].boot, before: machines[1]
 try {
   for (const [op, [low, high]] of Object.entries(ops)) {
     if (only !== 'all' && !only.split(',').includes(op)) continue;
-    for (const m of machines) await m.warm(op, high);
+    for (const m of machines) await m.warm(op, low, high);
     const per = machines.map(() => []), cpus = machines.map(() => []), units = machines.map(() => []);
     for (let i = 0; i < Number(runs); i++) {
       const order = i & 1 ? [...machines.keys()].reverse() : [...machines.keys()];

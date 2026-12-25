@@ -202,8 +202,10 @@ commands above, three alternating runs each, with ranges over the runs:
 | Python, median of 33–64, ms | 50–58 | 41–46 |
 
 A review used to take the starts that were due in that very request, so
-each one found others. It now takes those that became due once in 16
-requests, or 16 times. Translations at each review for `exec 20` of
+each one found others. It then took those that became due once in 16
+requests, or 16 times. The rule has changed again since, see
+[Starts that every request visits a little](#starts-that-every-request-visits-a-little).
+Translations at each review for `exec 20` of
 [bench.c](test/bench.c), and the time of 130 requests in two alternating
 runs:
 
@@ -356,6 +358,48 @@ each of them again at its first write in every request. The copy does not
 change, so it is now kept (`rollback_kept` in the proof), and frames that
 were zero need none. A request with 4,000 first touches went from 26.6 and
 30.1 to 19.0 and 23.1 ms, and its saved machine from 99.2 to 84.7 MB.
+
+### Starts that every request visits a little
+
+A warm `exec` still ran 19,255 of its 487,435 instructions one at a time.
+They began at thousands of places, each visited about once per exec. A
+review only took a start after 4,096 visits, and from request 32 on it even
+held back what it had just taken. It now takes every start that all
+requests together visited 512 times. Work that begins late counts its own
+requests: an `exec` that followed 80 other requests used to find its next
+review at request 128.
+
+Both compilers ran in one process and alternated after every request, after
+130 requests of warm-up. Each cell is the median of 25 differences between
+a long and a short request, once with each compiler first, for **one**
+operation. No branch hints:
+
+| Operation | Run one at a time | Time before | Time after |
+|---|---:|---:|---:|
+| fork, exec, wait | 19,255 → 479 instructions | 7.1, 6.7 ms | 5.6, 6.0 ms |
+| fork, exit, wait | 496 → 108 instructions | 0.68, 0.75 ms | 0.63, 0.81 ms |
+| A request that runs one short program | | 10.4, 9.0 ms | 7.6, 5.8 ms |
+
+The fork is within the noise, and so are stat, open, pipe and getppid. The
+price is a longer warm-up. The short program needs 868 instead of 121
+translations. 128 requests of it take 2.5 and 2.7 s in all instead of 1.4
+and 1.9, and 512 take 4.4 and 4.7 instead of 4.4 and 5.6. So the
+rule pays after a few hundred requests, or in a saved machine that has
+served them. Taking a start after 64 visits warmed up more slowly still and
+ended no faster.
+
+V8's baseline tier is not what limits a warm machine. It had 3% of the
+samples in a fork and 7% in an exec. An exec took 4.9 to 5.1 ms with the
+default, a tiering budget 10 and 130 times smaller, static tiering and no
+baseline tier at all.
+
+Two changes to the generated code made it shorter but not faster, and were
+dropped: a link function without calls, which needs no stack frame and has
+115 instead of 295 machine instructions, and shared page pointers whose
+offset is part of the store. With both, stat took 6.8 instead of 6.0 µs,
+open 15.8 instead of 16.4 and pipe 4.4 instead of 4.3, all within the
+noise. Nearly a third of the time in that link function was one load that
+misses the cache.
 
 ### Proofs and warm-up
 

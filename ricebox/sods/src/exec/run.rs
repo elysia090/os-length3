@@ -4,9 +4,9 @@ use super::*;
 
 impl Engine {
     pub(crate) fn resume_batch(&mut self) {
-        if self.replays.number() > 1 && let Some(price) = self.replays.price(self.work.units) {
-            self.window.graph.redeem(price);
-            for window in &mut self.recent { window.graph.redeem(price); }
+        if self.replays.number() > 1 && self.replays.reviews(self.work.units) {
+            self.window.graph.redeem();
+            for window in &mut self.recent { window.graph.redeem(); }
         }
         self.terminal = None;
         self.repeat_flags = None;
@@ -243,7 +243,7 @@ impl Engine {
                     && self.extend_image(node, rule);
                 if !resident_once
                     && (terminal || (exiting || self.window.graph.bridge_due(node))
-                        && !self.window.graph.hold(node, self.replays.number(), self.replays.price(self.work.units)))
+                        && !self.window.graph.hold(node, self.replays.number(), self.replays.reviews(self.work.units)))
                     && !self.code.ready(pc, &self.index, &self.memory)
                 {
                     self.window.graph.requested(node);

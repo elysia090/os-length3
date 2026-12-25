@@ -583,22 +583,27 @@ grant early is free of meaning by `runBatched_eq`.
 
 ### What a saved copy still pays
 
-A review once translated the starts that were due in that very request. A
-start that becomes due in every third request was taken only if the
-request number happened to match, so each review found others, and the
-number of translations per review did not fall. What decides now is how
-often a start became due: once in 16 requests, or 16 times (`price`).
+A review takes a start for its visits over all requests, not for being due
+in that very request: whether a start that is due in every third request is
+due now is chance, so each review would find others. The count is constant:
+about where the visits have cost what a translation costs.
 
 A copy of a saved machine repeats the requests that warmed the original.
-With the evidence copied along, a start just below its price would cross
-it in every copy, although only the original had paid for the wait. The
+With the evidence copied along, a start just below the count would reach it
+in every copy, although only the original had paid for the wait. The
 evidence is therefore dropped when a machine is saved, and the request
-number is kept. `copy_quiet` shows that a start which the original
-refused after R requests is refused by the copy for R more, if its cost
-per request stays the same. Costs vary a little from request to request,
-and trees are weighed by samples, so some translations remain in
-practice. They are measured in
+number is kept. `copy_quiet` shows that a start which the original refused
+after R requests is refused by the copy for R more, if it is visited
+equally often in each. Visits vary a little from request to request, and
+trees are weighed by samples, so some translations remain in practice. They
+are measured in
 [the Linux notes](linux/ARCHITECTURE.md#starting-from-a-saved-machine).
+
+Requests are counted from the last change of work. A request between two
+reviews that asks for many translations runs code that none before it ran.
+Counted from the first request of the machine, that code would wait for a
+review far away, and `review_wait` would bound its cost only by all the
+requests that never ran it.
 
 ### Undo that is paid once
 
