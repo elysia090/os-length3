@@ -457,6 +457,14 @@ Otherwise interpreting the tag with the existing arithmetic emitter
 reconstructs the most recent full definition. Only addition, subtraction
 and logical results are needed, at four widths each. NEG is subtraction
 from zero. The recipe for TEST also covers AND, OR and XOR.
+A shift by a nonzero constant is one more class, for SHL, SHR and SAR.
+Intel leaves AF, and OF for a count above one, undefined. If the old bits
+were kept there, a shift would read the status before it, and no recipe
+could replace that. The hardware we compared with leaves AF clear and an
+OF that depends on the operand alone, for every width and count. So the
+status is a function of operand and count, a full overwrite, and earlier
+producers are dead before it. A count in CL can be zero and then keeps
+the status; it stays outside.
 
 Each outgoing edge must lead to a full overwrite before any use of
 the old flags or reuse of their saved inputs, or to the common exit.
@@ -468,7 +476,8 @@ clears or replaces it. Moves through memory preserve the tag, even
 on a committed store that stops the grant. A short grant, fault or
 transfer materializes the tag before writing the CPU state. Thus
 induction over the completed prefix includes exits before an overwrite.
-The recipe list contains at most twelve elements for the whole region.
+The recipe list holds one element per class and width in use, so its
+length does not depend on the size of the region.
 
 A self-edge within a scheduled block branches to its own Wasm loop
 header. Other entries retain the original selector. The self-edge
@@ -554,6 +563,46 @@ p page keys and s generation keys needs O(p + s) checks at publication.
 A single page with one shared generation therefore costs O(1) at
 publication regardless of d. Setting or clearing a link costs O(1).
 Guest effects and first-time decoding have their own costs.
+
+### Which regions to join, and when to look
+
+A tree joins regions along observed transfers. `tree_eq` holds for every
+choice, so the choice only matters for cost. The size of a tree is
+bounded, therefore an edge taken early can keep a later one out. Edges
+are joined by falling frequency, and one that does not fit is undone and
+skipped. A new tree replaces the old one at its root only if more of the
+observed transfers stay inside it; the number of its instructions says
+nothing about that.
+
+The frequency must be that of the work. A sample taken when a grant
+begins sees what follows a fault, an interrupt or a system call, and
+never an edge in the middle of a long loop. So a grant ends where the
+next sample is due. The points are then evenly spaced in paid work, and
+an edge is seen in proportion to how often work passes it. Ending a
+grant early is free of meaning by `runBatched_eq`.
+
+### Page grants without a page walk
+
+Compiled code may touch a page again without its owner while three facts
+hold: the mapping still gives the page the same frame and rights, the
+frame's storage has not moved, and, for a store, nobody has to hear of
+it. The full system gets them from a watched page walk
+(`generation_keeps_walk`). The memory of a process has no walk. Its page
+map changes only in the owner's own calls, so:
+
+- Every change of a mapping or of its rights revokes all grants. Storage
+  grows only together with new mappings, so moving it is covered.
+- A grant to store is given only for a frame without a watcher. The index
+  of placements counts each frame that gains its first watcher. A
+  different count at the next entry of compiled code revokes the grants
+  to store. No placement is made while compiled code runs, so the count
+  cannot change between two of its stores.
+- A grant is filled only behind an access that the owner completed.
+
+By induction over the accesses each one either goes through the owner or
+satisfies all three facts, so its value, fault and notification are the
+owner's. The two other observers of an access, an external memory and a
+connected address hook, get no grants at all.
 
 ### Preserving a device deadline
 

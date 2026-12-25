@@ -190,6 +190,9 @@ fn fuse<'a>((root, start): (&'a Plan, usize), profile: &Profile, least: u32, use
             if let Some(place) = returns {
                 // The way back belongs to the call that led here.
                 op.fallthrough = Outside(Exit { pc: next, kind: ExitKind::Cold });
+                // A place of its own region is none of this tree's. The
+                // return stays outside if the way back does not fit.
+                if let Inside(_) = op.taken { op.taken = op.fallthrough; }
                 join(u32::MAX, true, place, None);
             } else {
                 for (taken, edge) in [(true, &mut op.taken), (false, &mut op.fallthrough)] {
@@ -607,6 +610,39 @@ mod tests {
         assert_eq!((&used[..], tree.operations.len()), (&[(2, 3)][..], half as usize + 2));
         // A larger tree with colder edges does not replace it.
         assert_eq!((profile.kept(&tree), profile.kept(&plans[1])), (400, 0));
+    }
+
+    #[test]
+    fn a_return_whose_way_back_does_not_fit_leaves_the_tree() {
+        let mut index = SpanIndex::new(1 << 12);
+        let cold = |pc| Outside(Exit { pc, kind: ExitKind::Cold });
+        let mut plan = |ops: Vec<(u64, Instruction, Target, Target)>| {
+            let operations: Vec<_> = ops.into_iter().map(|(pc, ins, taken, fallthrough)|
+                Operation { pc, rule: Rule::new(ins, 1), taken, fallthrough }).collect();
+            let dependencies = operations.iter().map(|op| {
+                index.insert(op.pc, 0, &[ByteSource { frame: 0, offset: op.pc as u16, mapping: 0 }]).unwrap()
+            }).collect();
+            Plan { entry: operations[0].pc, operations, dependencies, handoffs: 0, fanout: Vec::new(), tree: false }
+        };
+        // The region had already predicted where its return goes.
+        let mut ops = vec![
+            (1, Instruction::Branch(4, 18), cold(20), Inside(1)),
+            (2, Instruction::Call(47), Inside(9), cold(3)),
+        ];
+        ops.extend((2..9).map(|i| (100 + i, Instruction::Nop, cold(9), cold(9))));
+        ops.push((50, Instruction::Return(0), Inside(8), cold(51)));
+        let root = plan(ops);
+        let arm = plan(vec![(20, Instruction::Nop, cold(21), cold(21))]);
+        let long = plan((0..OBSERVED_LIMIT as u64).map(|i|
+            (3 + 1000 * i.min(1) + i, Instruction::Nop, if i + 1 < OBSERVED_LIMIT as u64 { Inside(i as u32 + 1) } else { cold(9) }, cold(9))).collect());
+        let mut profile = Profile::default();
+        for _ in 0..64 { profile.observe(1, 1, 20, 1); }
+        let find = |pc| [&root, &arm, &long].into_iter().find(|p| p.entry == pc).map(|p| (p, 0));
+        let tree = fuse((&root, 0), &profile, 32, &mut Vec::new(), find).unwrap();
+        assert_eq!(tree.operations.iter().map(|op| op.pc).collect::<Vec<_>>(), [1, 2, 50, 20]);
+        assert!(tree.operations.iter().flat_map(|op| [op.taken, op.fallthrough])
+            .all(|edge| !matches!(edge, Inside(i) if i >= 4)));
+        assert!(matches!(tree.operations[2].taken, Outside(_)));
     }
 
     #[test]
