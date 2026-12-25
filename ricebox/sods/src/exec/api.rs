@@ -59,6 +59,7 @@ impl Engine {
             window: Window::new(base, length),
             recent: Vec::new(),
             stream: None,
+            recur: Default::default(),
             hot: HotLoops::new(base, length),
             terminal: None,
             code: Box::new(Code::new(base, length)),

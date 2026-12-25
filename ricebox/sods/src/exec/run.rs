@@ -45,6 +45,7 @@ impl Engine {
         let mut deadline: Option<u32> = None;
         let mut handoff = None;
         let mut declined = None;
+        self.recur.granted = true;
         while *left != 0 {
             let mut floor = deadline.take();
             if floor.is_none() && matches!(self.environment, Environment::Guest(_)) {
@@ -79,6 +80,12 @@ impl Engine {
                 declined = None;
                 continue;
             }
+            // While it walks to a loop's head, each step is one instruction.
+            let seeking = match self.run_recurring(left) {
+                stream::recur::Step::Advanced => continue,
+                stream::recur::Step::Seeking => true,
+                stream::recur::Step::Ordinary => false,
+            };
             let previous_decline = declined.take();
             let (rule, node, linked) = if let Some(rule) = self.resident_host() {
                 (rule, None, false)
@@ -95,7 +102,7 @@ impl Engine {
                 }
                 let linked = self.linked.as_ref().is_some_and(|h| h.at == Some(self.cpu.pc));
                 let mut restore = true;
-                if let Some(start) = self.code.dispatch(pc) {
+                if let Some(start) = self.code.dispatch(pc).filter(|_| !seeking) {
                     let limit = floor.map_or_else(|| self.execution_limit(*left), |end| *left - end);
                     let group = !linked && self.entry_code.is_none() && self.can_continue()
                         && !self.code.has_preparations();
@@ -288,7 +295,7 @@ impl Engine {
                     }
                 }
             }
-            let grant = if node.is_some() && !linked && rule.can_continue()
+            let grant = if !seeking && node.is_some() && !linked && rule.can_continue()
                 && self.can_continue() && !self.code.has_preparations()
             {
                 floor.map_or_else(|| self.execution_limit(*left), |end| *left - end)

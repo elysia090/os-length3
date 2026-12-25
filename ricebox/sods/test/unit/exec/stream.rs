@@ -80,6 +80,8 @@ fn agree_on(code: &[u8], data: &[u8], setup: impl Fn(&mut Engine)) {
         let mut cpu = start.0.clone();
         let Some((paid, _, next)) = lap.apply(&p, tail, &mut cpu, &mut e.memory, &mut e.index, false, budget, 0)
             else { refused.set(refused.get() + 1); continue };
+        // Generated code resumes at the head or the exit, or has no grant left.
+        assert!(paid == budget || next == CODE || next == CODE + code.len() as u64, "budget {budget} paid {paid}");
         let goal = oracle.work.retired + u64::from(paid);
         while oracle.work.retired < goal {
             match oracle.run(1, &mut NoProcessIo) {
@@ -222,10 +224,11 @@ fn agree_exit(code: &[u8], tail: usize, setup: impl Fn(&mut Engine)) {
     while e.cpu.pc != CODE { e.run(1, &mut NoProcessIo); }
     let start = e.cpu.clone();
     let mut reached = false;
-    for budget in [3, 50, 1000, 100_000, 10_000_000] {
+    for budget in [3, 48, 49, 50, 51, 52, 1000, 1001, 1002, 1003, 100_000, 10_000_000] {
         let mut cpu = start.clone();
         let Some((paid, _, next)) = lap.apply(&p, tail, &mut cpu, &mut e.memory, &mut e.index, false, budget, 0)
             else { continue };
+        assert!(paid == budget || next == CODE || next == exit, "budget {budget} paid {paid}");
         let mut oracle = engine(code, &data);
         oracle.cpu = start.clone();
         let step = |e: &mut Engine| match e.run(1, &mut NoProcessIo) {
@@ -585,4 +588,277 @@ fn a_jump_table_whose_index_comes_back_advances_as_one_lap() {
         });
         assert!(proved > 3, "from {index}");
     }
+}
+
+/// Complete laps from the loop's head against the interpreter, at every
+/// budget. The laps that stay behind run before the states are compared,
+/// since they restore the flags and the registers a system call clobbers.
+fn agree_whole(code: &[u8], setup: impl Fn(&mut Engine)) -> u32 {
+    let data: Vec<u8> = (0..8192u32).map(|k| (k * 37 % 251) as u8).collect();
+    let answer = |n| crate::system::linux::syscalls::LinuxProcessState::constant(n);
+    let mut proved = 0;
+    for budget in [100u32, 1000, 20_000, 60_000, 60_001] {
+        let (mut e, mut oracle) = (engine(code, &data), engine(code, &data));
+        for e in [&mut e, &mut oracle] { e.cpu.pc = CODE; setup(e); }
+        let whole = super::cells::Whole::new(CODE, 1 << 15);
+        let Some((paid, _)) = whole.apply(&mut e.cpu, &mut e.memory, &mut e.index, &answer, budget) else { continue };
+        assert!(paid < budget);
+        proved += 1;
+        let run = |e: &mut Engine, n: u64| {
+            let goal = e.work.retired + n;
+            while e.work.retired < goal {
+                match e.run((goal - e.work.retired) as u32, &mut NoProcessIo) {
+                    Stop::Budget | Stop::PreparationRequested { .. } => {}
+                    stop => panic!("{stop:?} at budget {budget}"),
+                }
+            }
+        };
+        run(&mut e, u64::from(budget - paid));
+        run(&mut oracle, u64::from(budget));
+        assert_eq!(e.cpu.registers, oracle.cpu.registers, "budget {budget}");
+        assert_eq!(e.cpu.vectors, oracle.cpu.vectors, "budget {budget}");
+        assert_eq!(e.cpu.flags & 0x8d5, oracle.cpu.flags & 0x8d5, "budget {budget}");
+        assert_eq!(e.cpu.pc, oracle.cpu.pc, "budget {budget}");
+        for a in (DATA..DATA + 8192).step_by(8) {
+            assert_eq!(e.memory.read(a, 8).unwrap(), oracle.memory.read(a, 8).unwrap(), "budget {budget} at {a:#x}");
+        }
+    }
+    proved
+}
+
+const FOREVER: [u8; 2] = [0xeb, 0xfe];
+
+#[test]
+fn a_loop_around_a_counted_loop_advances_as_one_lap() {
+    // mov $1024,%ecx; h: add %rcx,%rax; dec %ecx; jnz h; add $5,%rax; dec %r8; jnz
+    let code = [&[0xb9, 0, 4, 0, 0, 0x48, 0x01, 0xc8, 0xff, 0xc9, 0x75, 0xf9, 0x48, 0x83, 0xc0, 0x05,
+        0x49, 0xff, 0xc8, 0x75, 0xeb][..], &FOREVER].concat();
+    assert!(agree_whole(&code, |e| { e.cpu.registers[8] = 200; e.cpu.registers[0] = 7; }) >= 3);
+}
+
+#[test]
+fn a_loop_around_a_loop_with_free_registers_advances_as_one_lap() {
+    // mov $100,%ecx; h: lea (%rax,%rbx,2),%rax; add %edx,%esi; dec %ecx; jnz h; add $3,%rbx; dec %r8; jnz
+    let code = [&[0xb9, 100, 0, 0, 0, 0x48, 0x8d, 0x04, 0x58, 0x01, 0xd6, 0xff, 0xc9, 0x75, 0xf6,
+        0x48, 0x83, 0xc3, 0x03, 0x49, 0xff, 0xc8, 0x75, 0xe8][..], &FOREVER].concat();
+    assert!(agree_whole(&code, |e| {
+        e.cpu.registers[8] = 1500;
+        e.cpu.registers[3] = 11;
+        e.cpu.registers[2] = 0xdead_beef;
+        e.cpu.registers[6] = 0x1234_5678_9abc_def0;
+    }) >= 3);
+}
+
+#[test]
+fn vector_lanes_advance_like_registers() {
+    // paddq %xmm1,%xmm0; paddd... one width at a time; dec %rcx; jnz
+    for op in [0xd4u8, 0xfe, 0xfb, 0xfa] {
+        let code = [&[0x66, 0x0f, op, 0xc1, 0x48, 0xff, 0xc9, 0x75, 0xf7][..], &FOREVER].concat();
+        assert!(agree_whole(&code, |e| {
+            e.cpu.registers[1] = 3000;
+            e.cpu.flags |= 1;
+            for k in 0..16 { e.cpu.vectors[0][k] = 0xf0 ^ k as u8; e.cpu.vectors[1][k] = 0x91 + 7 * k as u8; }
+        }) >= 4, "{op:#x}");
+    }
+}
+
+#[test]
+fn a_system_call_that_only_answers_is_a_word() {
+    // push %rcx; mov $39,%eax; syscall; pop %rcx; add %rax,%rbx; dec %rcx; jnz
+    let code = [&[0x51, 0xb8, 39, 0, 0, 0, 0x0f, 0x05, 0x59, 0x48, 0x01, 0xc3, 0x48, 0xff, 0xc9, 0x75, 0xef][..], &FOREVER].concat();
+    assert!(agree_whole(&code, |e| { e.cpu.registers[4] = DATA + 256; e.cpu.registers[1] = 3000; }) >= 4);
+    // The same call, whose clobbered RCX the lap reads.
+    let code = [&[0xb8, 39, 0, 0, 0, 0x0f, 0x05, 0x48, 0x01, 0xcb, 0x49, 0xff, 0xc8, 0x75, 0xf1][..], &FOREVER].concat();
+    assert_eq!(agree_whole(&code, |e| e.cpu.registers[8] = 3000), 0);
+}
+
+#[test]
+fn a_jump_table_advances_without_a_region() {
+    // lea tbl(%rip),%r8; jmp *(%r8,%rdx,8); three arms; dec %rcx; jnz
+    let code: Vec<u8> = [&[0x4c, 0x8d, 0x05, 0xf9, 0x0f, 0, 0, 0x41, 0xff, 0x24, 0xd0][..],
+        &[0x48, 0x83, 0xc0, 1, 0xba, 1, 0, 0, 0, 0xeb, 17],
+        &[0x48, 0x83, 0xc0, 2, 0xba, 2, 0, 0, 0, 0xeb, 6],
+        &[0x48, 0x83, 0xc0, 4, 0x31, 0xd2],
+        &[0x48, 0xff, 0xc9, 0x75, 0xd4], &FOREVER].concat();
+    for first in 0..3 {
+        assert!(agree_whole(&code, |e| {
+            for (k, at) in [11u64, 22, 33].into_iter().enumerate() { e.write_memory(DATA + 8 * k as u64, 8, CODE + at).unwrap(); }
+            e.cpu.registers[2] = first;
+            e.cpu.registers[1] = 3000;
+        }) >= 3, "from {first}");
+    }
+}
+
+#[test]
+fn an_inner_loop_bounded_by_a_register_advances_as_one_lap() {
+    // xor %ecx,%ecx; h: add %rcx,%rax; inc %ecx; cmp %r9d,%ecx; jl h; add $5,%rax; dec %r8; jnz
+    let code = [&[0x31, 0xc9, 0x48, 0x01, 0xc8, 0xff, 0xc1, 0x44, 0x39, 0xc9, 0x7c, 0xf6, 0x48, 0x83, 0xc0, 0x05,
+        0x49, 0xff, 0xc8, 0x75, 0xeb][..], &FOREVER].concat();
+    assert!(agree_whole(&code, |e| { e.cpu.registers[8] = 200; e.cpu.registers[9] = 100; }) >= 3);
+}
+
+#[test]
+fn three_nested_loops_advance_as_one_lap() {
+    // mov $16,%edx; m: mov $16,%ecx; h: add %rdx,%rax; dec %ecx; jnz h; dec %edx; jnz m; dec %r8; jnz
+    let code = [&[0xba, 16, 0, 0, 0, 0xb9, 16, 0, 0, 0, 0x48, 0x01, 0xd0, 0xff, 0xc9, 0x75, 0xf9,
+        0xff, 0xca, 0x75, 0xf0, 0x49, 0xff, 0xc8, 0x75, 0xe6][..], &FOREVER].concat();
+    assert!(agree_whole(&code, |e| e.cpu.registers[8] = 200) >= 3);
+}
+
+#[test]
+fn a_vector_word_in_memory_is_four_lanes() {
+    // paddd (%rsi),%xmm0; dec %rcx; jnz
+    let code = [&[0x66, 0x0f, 0xfe, 0x06, 0x48, 0xff, 0xc9, 0x75, 0xf7][..], &FOREVER].concat();
+    assert!(agree_whole(&code, |e| { e.cpu.registers[6] = DATA + 32; e.cpu.registers[1] = 3000; }) >= 4);
+}
+
+#[test]
+fn a_buffer_each_lap_replaces_is_not_state() {
+    // o: mov %rsi,%rdi; mov $64,%ecx; h: mov %rax,(%rdi); add $8,%rdi; dec %ecx; jnz h; inc %rax; dec %r8; jnz
+    let code = [&[0x48, 0x89, 0xf7, 0xb9, 64, 0, 0, 0, 0x48, 0x89, 0x07, 0x48, 0x83, 0xc7, 0x08, 0xff, 0xc9, 0x75, 0xf5,
+        0x48, 0xff, 0xc0, 0x49, 0xff, 0xc8, 0x75, 0xe5][..], &FOREVER].concat();
+    assert!(agree_whole(&code, |e| { e.cpu.registers[6] = DATA + 64; e.cpu.registers[8] = 200; }) >= 3);
+}
+
+#[test]
+fn the_sum_of_a_table_no_lap_changes_is_a_word() {
+    // o: xor %ecx,%ecx; h: add (%rsi,%rcx,8),%rax; inc %ecx; cmp $64,%ecx; jne h; dec %r8; jnz
+    let code = [&[0x31, 0xc9, 0x48, 0x03, 0x04, 0xce, 0xff, 0xc1, 0x83, 0xf9, 0x40, 0x75, 0xf5, 0x49, 0xff, 0xc8, 0x75, 0xee][..], &FOREVER].concat();
+    assert!(agree_whole(&code, |e| { e.cpu.registers[6] = DATA + 64; e.cpu.registers[8] = 200; }) >= 3);
+    // The same loop, whose sum goes back into the table, still agrees.
+    let code = [&[0x31, 0xc9, 0x48, 0x03, 0x04, 0xce, 0xff, 0xc1, 0x83, 0xf9, 0x40, 0x75, 0xf5, 0x48, 0x89, 0x46, 0x08, 0x49, 0xff, 0xc8, 0x75, 0xea][..], &FOREVER].concat();
+    agree_whole(&code, |e| { e.cpu.registers[6] = DATA + 64; e.cpu.registers[8] = 200; });
+}
+
+#[test]
+fn a_store_of_an_advancing_word_is_one_transfer() {
+    // h: mov %rax,(%rdi); add $8,%rdi; add $3,%rax; dec %ecx; jnz. Then the
+    // same with the store after the addition, and with doublewords.
+    let set = |e: &mut Engine| {
+        e.cpu.registers[7] = DATA + 8;
+        e.cpu.registers[0] = 0xffff_fff0;
+        e.cpu.registers[1] = 900;
+    };
+    agree(&[0x48, 0x89, 0x07, 0x48, 0x83, 0xc7, 0x08, 0x48, 0x83, 0xc0, 0x03, 0xff, 0xc9, 0x75, 0xf1], set);
+    agree(&[0x48, 0x83, 0xc0, 0x03, 0x48, 0x89, 0x07, 0x48, 0x83, 0xc7, 0x08, 0xff, 0xc9, 0x75, 0xf1], set);
+    // mov %rax,(%rdi); add $8,%rdi; add $3,%eax; dec %ecx; jnz
+    agree(&[0x48, 0x89, 0x07, 0x48, 0x83, 0xc7, 0x08, 0x83, 0xc0, 0x03, 0xff, 0xc9, 0x75, 0xf2], set);
+    // mov %eax,(%rdi); add $4,%rdi; add $3,%eax; dec %ecx; jnz
+    agree(&[0x89, 0x07, 0x48, 0x83, 0xc7, 0x04, 0x83, 0xc0, 0x03, 0xff, 0xc9, 0x75, 0xf3], set);
+}
+
+#[test]
+fn a_whole_lap_leaves_flags_under_which_its_branch_was_taken() {
+    // xor %ecx,%ecx; h: add (%rsi,%rcx,8),%rax; inc %ecx; cmp $64,%ecx; jne h;
+    // dec %r8; then a branch back under several conditions. The flags that
+    // arrive may be stale: generated code publishes only those it needs.
+    for (cc, name) in [(0x75u8, "jnz"), (0x7f, "jg"), (0x79, "jns")] {
+        let code = [0x31, 0xc9, 0x48, 0x03, 0x04, 0xce, 0xff, 0xc1, 0x83, 0xf9, 0x40, 0x75, 0xf5, 0x49, 0xff, 0xc8, cc, 0xee];
+        for stale in [0, 0x44, 0x80, 0x800, 0x8d5] {
+            let data = vec![3u8; 8192];
+            let mut e = engine(&code, &data);
+            let p = plan(&e, &code);
+            let tail = p.operations.len() - 1;
+            let lap = Lap::at(&p, tail).expect("a proved lap");
+            assert!(matches!(lap, Lap::Whole(_)));
+            (e.cpu.registers[6], e.cpu.registers[8]) = (DATA, 200);
+            e.cpu.flags = 0x202 | stale;
+            let mut cpu = e.cpu.clone();
+            assert!(lap.apply(&p, tail, &mut cpu, &mut e.memory, &mut e.index, false, 10_000, 0).is_some());
+            assert!(cpu.condition(cc & 15), "{name} with {stale:#x}");
+            assert_eq!(cpu.flags & 0x202, 0x202);
+        }
+    }
+}
+
+#[test]
+fn every_condition_can_be_satisfied() {
+    for cc in 0..16 {
+        for flags in 0..1 << 12 {
+            let mut cpu = crate::arch::x86::Cpu { flags, ..Default::default() };
+            cpu.satisfy(cc);
+            assert!(cpu.condition(cc));
+            assert_eq!(cpu.flags & !0x8c5, flags & !0x8c5);
+        }
+    }
+}
+
+#[test]
+fn a_vector_sum_beside_an_inner_loop_reads_no_placeholder() {
+    // movdqu %xmm0,16(%rdi); paddd %xmm0,%xmm2; mov $13,%ecx;
+    // h: add (%rsi,%rcx,8),%r9; dec %rcx; jnz h; dec %r8; jnz
+    let code = [&[0xf3, 0x0f, 0x7f, 0x47, 0x10, 0x66, 0x0f, 0xfe, 0xd0, 0xb9, 13, 0, 0, 0,
+        0x4c, 0x03, 0x0c, 0xce, 0x48, 0xff, 0xc9, 0x75, 0xf7, 0x49, 0xff, 0xc8, 0x75, 0xe4][..], &FOREVER].concat();
+    agree_whole(&code, |e| {
+        (e.cpu.registers[6], e.cpu.registers[7], e.cpu.registers[8]) = (DATA, DATA + 4096, 400);
+        e.cpu.vectors[0] = [7; 16];
+    });
+}
+
+#[test]
+fn a_dead_counter_still_decides_the_exit_and_its_flags() {
+    // h: shr $2,%rax; add $57,%r10; inc %ecx; cmp $1300,%ecx; jb h; mov $9,%ecx
+    let code = [0x48, 0xc1, 0xe8, 0x02, 0x49, 0x83, 0xc2, 0x39, 0xff, 0xc1, 0x81, 0xf9, 0x14, 0x05, 0, 0, 0x72, 0xee, 0xb9, 9, 0, 0, 0];
+    agree_exit(&code, 4, |e| {
+        e.cpu.registers[0] = 0xffff_ffff_ff1d_67ed;
+        e.cpu.registers[1] = 0;
+    });
+    // h: add $3,%rcx; mov %rcx,%rdx; dec %rsi; jnz h; mov $9,%ecx: a live
+    // register takes its word from the dead one.
+    let code = [0x48, 0x83, 0xc1, 0x03, 0x48, 0x89, 0xca, 0x48, 0xff, 0xce, 0x75, 0xf4, 0xb9, 9, 0, 0, 0];
+    agree_exit(&code, 3, |e| {
+        e.cpu.registers[1] = 5;
+        e.cpu.registers[6] = 3000;
+    });
+    // h: add %rsi,%rax; add %rsi,%rbx; inc %rbx; mov %rbx,%rdx; sub %rax,%rdx;
+    // cmp $3000,%rdx; jb h; xor %eax,%eax; xor %ebx,%ebx: a difference of two
+    // dead registers that moves.
+    let code = [0x48, 0x01, 0xf0, 0x48, 0x01, 0xf3, 0x48, 0xff, 0xc3, 0x48, 0x89, 0xda, 0x48, 0x29, 0xc2,
+        0x48, 0x81, 0xfa, 0xb8, 0x0b, 0, 0, 0x72, 0xe8, 0x31, 0xc0, 0x31, 0xdb];
+    agree_exit(&code, 6, |e| {
+        e.cpu.registers[0] = 5;
+        e.cpu.registers[3] = 5;
+        e.cpu.registers[6] = 77;
+    });
+}
+
+#[test]
+fn an_inner_loop_closed_by_a_jump_advances_as_one_lap() {
+    // o: xor %ecx,%ecx; h: cmpb $0,(%rsi,%rcx); je e; inc %rcx; jmp h; e: add %rcx,%rax; dec %r8; jnz o
+    let code = [0x31, 0xc9, 0x80, 0x3c, 0x0e, 0, 0x74, 5, 0x48, 0xff, 0xc1, 0xeb, 0xf5, 0x48, 0x01, 0xc8, 0x49, 0xff, 0xc8, 0x75, 0xeb];
+    let mut data = vec![7u8; 8192];
+    data[63] = 0;
+    let mut e = engine(&code, &data);
+    let p = plan(&e, &code);
+    let tail = p.operations.len() - 1;
+    let lap = Lap::at(&p, tail).expect("a proved lap");
+    assert!(matches!(lap, Lap::Whole(_)));
+    (e.cpu.registers[6], e.cpu.registers[8]) = (DATA, 400);
+    let mut cpu = e.cpu.clone();
+    let (paid, _, next) = lap.apply(&p, tail, &mut cpu, &mut e.memory, &mut e.index, false, 1_000_000, 0).unwrap();
+    let laps = 400 - cpu.registers[8];
+    assert!(laps > 390 && next == CODE);
+    assert_eq!((cpu.registers[0], u64::from(paid)), (63 * laps, laps * (1 + 63 * 4 + 2 + 3)));
+}
+
+#[test]
+fn a_fold_before_a_counter_that_keeps_the_carry_leaves_its_own() {
+    // h: movzbl (%rsi),%eax; add %rax,%rdx; inc %rsi; dec %ecx; jnz h
+    let code = [0x0f, 0xb6, 0x06, 0x48, 0x01, 0xc2, 0x48, 0xff, 0xc6, 0xff, 0xc9, 0x75, 0xf3];
+    for start in [0u64, 5u64.wrapping_neg(), 40_000u64.wrapping_neg(), 12_000u64.wrapping_neg()] {
+        agree(&code, |e| {
+            e.cpu.registers[1] = 900;
+            e.cpu.registers[2] = start;
+            e.cpu.registers[6] = DATA + 16;
+        });
+    }
+    // The same with the bytes high, so that the last addition carries.
+    // mov (%rsi),%eax; add %eax,%edx; lea 4(%rsi),%rsi; dec %ecx; jnz h
+    let words = [0x8b, 0x06, 0x01, 0xc2, 0x48, 0x8d, 0x76, 0x04, 0xff, 0xc9, 0x75, 0xf4];
+    let data = vec![0xffu8; 8192];
+    agree_on(&words, &data, |e| {
+        e.cpu.registers[1] = 900;
+        e.cpu.registers[2] = 0;
+        e.cpu.registers[6] = DATA + 16;
+    });
 }

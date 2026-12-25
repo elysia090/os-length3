@@ -10,6 +10,7 @@ use crate::{
 use Operand::{Immediate, Memory, Register as Reg};
 
 mod cells;
+pub(super) mod recur;
 mod chase;
 mod scan;
 const CAPACITY: usize = 12;
@@ -378,6 +379,7 @@ impl Body {
         let mut stores = 0;
         let mut part = 0;
         let mut fill = Vec::new();
+        let mut ramp = None;
         let mut alternating = false;
         let mut pending = 0;
         for (i, &op) in body.iter().enumerate() {
@@ -410,7 +412,13 @@ impl Body {
                         }
                         pending &= !bit(load.reg);
                     } else {
-                        if !stable(src) { return None; }
+                        // The one word a lap stores may itself advance.
+                        if !stable(src) {
+                            let Reg(r) = src else { return None };
+                            let u = *changes[r.index as usize]?;
+                            if stores != 0 || r != u.reg || r.high { return None; }
+                            ramp = Some((u, u.at < i));
+                        } else if ramp.is_some() { return None; }
                         if let Reg(r) = src { input_mask |= bit(r); }
                         fill.push((w, src));
                     }
@@ -496,11 +504,12 @@ impl Body {
             if let Reg(r) = bound { input_mask |= bit(r); }
             Limit::Compare { width, varying, bound, reverse }
         } else {
-            // The last flag writer decides the branch. An earlier writer
-            // is dead when the last one replaces every flag it wrote.
+            // The last flag writer decides the branch. An earlier one may
+            // leave the carry, which the last lap replays from the updates
+            // alone: the sum of a fold is not among them.
             let written = |u: &Update| u.flags.map_or(0, |(op, _)| crate::ir::arithmetic_flags_written(op));
             let last = updates.iter().filter(|u| u.flags.is_some()).max_by_key(|u| u.at).copied();
-            if let Some(u) = last && updates.iter().any(|v| written(v) & !written(&u) != 0) { return None; }
+            if (always || fold.is_some()) && let Some(u) = last && updates.iter().any(|v| written(v) & !written(&u) != 0) { return None; }
             if always {
                 if scan.is_none() { return None; }
                 Limit::Unbounded(last)
@@ -540,6 +549,7 @@ impl Body {
         {
             return None;
         }
+        if ramp.is_some() && width != part { return None; }
         if width > 8 && !fill.is_empty() {
             // A long fill repeats one word. Only distinct live operands
             // can still disagree after compilation.
@@ -548,7 +558,7 @@ impl Body {
         }
         let cost = (body.len() + usize::from(compare.is_some()) + 1) as u32;
         Some(Repeat {
-            input, output, fill, updates, loads, limit, cuts, input_mask, output_mask, fold, scan,
+            input, output, fill, ramp, updates, loads, limit, cuts, input_mask, output_mask, fold, scan,
             width, part, backward: stride < 0, alternating, cc, always, cost,
         })
     }
@@ -561,6 +571,8 @@ pub(crate) struct Repeat {
     input: Span,
     output: Span,
     fill: Vec<(Width, Operand)>,
+    // The stored register's update, and whether it comes before the store.
+    ramp: Option<(Update, bool)>,
     updates: InlineBuf<Update, 3>,
     loads: InlineBuf<Load, 8>,
     limit: Limit,
@@ -631,6 +643,8 @@ pub(crate) enum Lap {
     Composed(cells::Composed, Option<Box<Lap>>),
     /// Laps whose cells move with a period, as one lap on fixed cells.
     Rotated(cells::Rotated),
+    /// A loop around others, or on vectors: only complete laps advance.
+    Whole(cells::Whole),
 }
 
 impl Lap {
@@ -641,12 +655,15 @@ impl Lap {
             return Some(Self::Words(words));
         }
         if matches!(edge.rule.instruction, Instruction::Jump(_)) { return None; }
+        // The other proofs take each inner loop for one that ends at once.
+        if let Some(whole) = cells::Whole::around(plan, tail) {
+            return Some(Self::Whole(whole));
+        }
         let alone = Self::alone(plan, tail);
         if alone.as_ref().is_none_or(Self::solved) && let Some(composed) = cells::Composed::at(plan, tail) {
             return Some(Self::Composed(composed, alone.map(Box::new)));
         }
         if alone.is_none() && let Some(rotated) = cells::Rotated::at(plan, tail) {
-
             return Some(Self::Rotated(rotated));
         }
         alone
@@ -680,13 +697,14 @@ impl Lap {
         match self {
             Self::Registers { tapes, .. } => tapes.iter().map(|t| t.wanted()).max().unwrap_or(0),
             Self::Composed(_, Some(alone)) => alone.wanted(),
+            Self::Whole(whole) => whole.wanted(),
             _ => 0,
         }
     }
 
     /// A proof that advances many laps at once.
     pub(crate) fn solved(&self) -> bool {
-        matches!(self, Self::Registers { .. } | Self::Cells(_) | Self::Composed(..) | Self::Rotated(_))
+        matches!(self, Self::Registers { .. } | Self::Cells(_) | Self::Composed(..) | Self::Rotated(_) | Self::Whole(_))
     }
 
     /// Only the lap that leaves where an arm begins was proved.
@@ -725,6 +743,9 @@ impl Lap {
             Self::Rotated(rotated) => Some(Offer {
                 span: None, distance: Bound::Scan(rotated.length()), input: rotated.operands(), output: rotated.operands(), register_only: true,
             }),
+            Self::Whole(whole) => Some(Offer {
+                span: None, distance: Bound::Scan(whole.length()), input: u16::MAX, output: u16::MAX, register_only: true,
+            }),
             Self::Composed(composed, alone) => {
                 let inner = alone.as_ref().and_then(|a| a.offer(paged));
                 let mask = composed.operands() | inner.as_ref().map_or(0, |o| o.input | o.output);
@@ -758,6 +779,16 @@ impl Lap {
             }
             Self::Rotated(rotated) => {
                 let (paid, last) = rotated.apply(plan, cpu, memory, index, left)?;
+                Some((paid, last, cpu.pc))
+            }
+            Self::Whole(whole) => {
+                let Inside(head) = plan.operations[tail].taken else { return None };
+                cpu.pc = plan.operations[head as usize].pc;
+                let (paid, last) = whole.apply(cpu, memory, index, &|_| None, left)?;
+                // The laps that stay rewrite the flags, but the generated latch
+                // tests them once more now, and those it passed may be stale.
+                // A complete lap ends in the taken branch.
+                if let Instruction::Branch(cc, _) = plan.operations[tail].rule.instruction { cpu.satisfy(cc); }
                 Some((paid, last, cpu.pc))
             }
             Self::Composed(composed, alone) => match composed.apply(plan, cpu, memory, index, left) {
@@ -891,6 +922,13 @@ impl Repeat {
                 return None;
             }
             request = request.fill(seed);
+            if let Some((u, updated)) = self.ramp {
+                // A doubleword register that has not wrapped yet may hold high bits.
+                let word = cpu.read(u.reg, Width::Qword);
+                let first = if updated { word.wrapping_add_signed(u.delta) & u.width.mask() } else { word };
+                if first & !u.width.mask() != 0 { return None; }
+                request = request.fill(first).ramp(u.delta as u64, u.width.mask());
+            }
         }
         if let Some(x) = self.scan {
             request = request.until(x.bound.map_or(0, |o| value(o, x.width)), x.equal);
@@ -1018,8 +1056,8 @@ impl Stream<'_> {
                 let (a, b) = if reverse { (bound, observed) } else { (observed, bound) };
                 cpu.arithmetic(Alu::Compare, width, a, b);
             }
-            Flags::Update(u) => {
-                let (kind, operand) = u.flags.unwrap();
+            Flags::Update(last) => for u in self.updates.iter().filter(|u| u.at <= last.at) {
+                let Some((kind, operand)) = u.flags else { continue };
                 let before = cpu.read(u.reg, u.width).wrapping_add_signed(-u.delta);
                 cpu.arithmetic(kind, u.width, before, operand);
             }

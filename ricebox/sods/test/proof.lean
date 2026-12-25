@@ -263,6 +263,10 @@ example : PageGrant.fills none [1, 1, 1] + PageGrant.fills none [2, 2, 2] = 2 :=
 #print axioms Execution.control_run
 #print axioms Execution.held_run
 #print axioms Execution.claimed_run
+#print axioms Execution.rewritten_run
+#print axioms Execution.kept_part
+#print axioms Execution.symbolic_run
+#print axioms Execution.affine_run
 #print axioms Execution.low_bits_add
 #print axioms Execution.top_byte_add
 #print axioms Execution.top_byte_tests

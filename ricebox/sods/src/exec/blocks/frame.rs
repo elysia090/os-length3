@@ -430,6 +430,9 @@ pub(super) unsafe extern "C" fn sods_region_effect(
                     return 0;
                 };
             frame.committed(index, memory);
+            if let crate::exec::stream::Lap::Whole(whole) = lap && whole.wanted() != 0 {
+                frame.chain.window.wanted.set(whole.wanted());
+            }
             if paid == a as u32 {
                 frame.scratch = last;
                 frame.next = next;

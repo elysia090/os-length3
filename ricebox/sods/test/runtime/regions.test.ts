@@ -4,6 +4,8 @@ import type {RunResult} from '../../src/sdk/engine.ts';
 
 import {assemble, instantiate, module, report16} from './support.ts';
 
+// Each call loads from another address, so that no proof advances the calls
+// and the entry in the middle is one the regions have to serve.
 const diamond = `lea datum(%rip),%rsi
 mov $10000,%ecx
 xor %eax,%eax
@@ -12,6 +14,7 @@ mov $1024,%r12d
 calls:
 mov $2,%ecx
 call middle
+mov -4096(%rsp,%r12),%r13d
 dec %r12d
 jnz calls
 ${report16}

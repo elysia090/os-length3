@@ -87,6 +87,8 @@ pub struct Transfer {
     part: usize,
     alternating: bool,
     value: u64,
+    // Each element of a fill is the one before plus this, under a mask.
+    ramp: Option<(u64, u64)>,
     stop: Option<bool>,
     fold: Option<Fold>,
 }
@@ -145,12 +147,22 @@ impl Transfer {
         for address in source.into_iter().chain(destination) {
             count = count.min(page_elements(address, width, backward));
         }
-        Self { source, destination, width, backward, count, part, alternating, value: 0, stop: None, fold: None }
+        Self { source, destination, width, backward, count, part, alternating, value: 0, ramp: None, stop: None, fold: None }
     }
     pub(crate) fn fill(mut self, value: u64) -> Self {
         debug_assert!(self.source.is_none());
         self.value = value;
         self
+    }
+    /// The first element is the fill's value.
+    pub(crate) fn ramp(mut self, step: u64, mask: u64) -> Self {
+        debug_assert!(self.source.is_none() && self.width == self.part);
+        self.ramp = Some((step, mask));
+        self
+    }
+    /// The value of element `i` of a fill.
+    fn element(self, i: usize) -> u64 {
+        self.ramp.map_or(self.value, |(step, mask)| self.value.wrapping_add(step.wrapping_mul(i as u64)) & mask)
     }
     pub(crate) fn until(mut self, value: u64, equal: bool) -> Self {
         debug_assert!(self.source.is_some() && self.width == self.part);
@@ -312,7 +324,19 @@ impl Transfer {
         } else {
             let seed = &self.value.to_le_bytes()[..self.part];
             let bytes = &mut page[out.clone()];
-            if seed.iter().all(|&v| v == seed[0]) {
+            if self.ramp.is_some() {
+                fn run<const N: usize>(t: Transfer, bytes: &mut [u8]) {
+                    let store = |(i, c): (usize, &mut [u8])| c.copy_from_slice(&t.element(i).to_le_bytes()[..N]);
+                    if t.backward { bytes.rchunks_exact_mut(N).enumerate().for_each(store) }
+                    else { bytes.chunks_exact_mut(N).enumerate().for_each(store) }
+                }
+                match self.part {
+                    1 => run::<1>(self, bytes),
+                    2 => run::<2>(self, bytes),
+                    4 => run::<4>(self, bytes),
+                    _ => run::<8>(self, bytes),
+                }
+            } else if seed.iter().all(|&v| v == seed[0]) {
                 bytes.fill(seed[0]);
             } else {
                 bytes[..self.part].copy_from_slice(seed);
@@ -395,6 +419,7 @@ impl Memory {
             cut.source = input.map(|(_, at)| (at + if reverse { read - bytes } else { 0 }) as u64);
             cut.destination = Some(lo as u64);
             cut.count = 1;
+            cut.value = req.element(req.count);
             cut.width = bytes;
             cut.part = req.part.min(bytes);
             let written = ram.pages.transfer(cut, dst, input.map(|(i, _)| i));

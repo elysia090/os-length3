@@ -1,0 +1,108 @@
+// Random loops against native Linux: nests, arms, cells, buffers, vectors
+// and moving pointers, with every register, flag and buffer compared. The
+// other runners time chosen loops; this one looks for a wrong answer.
+//   SODS_WASM=compiler.wasm node test/coverage/random.ts [seed] [seconds]
+// A mismatch prints its program and ends the run with status 1.
+import {readFile} from 'node:fs/promises';
+import {performance} from 'node:perf_hooks';
+import {assemble} from '../runtime/support.ts';
+import {openDirect} from '../../src/sdk/index.ts';
+
+const name = process.argv[2] ?? '1';
+let seed = Number(name) * 1000003 + 17;
+const until = performance.now() + Number(process.argv[3] ?? 50) * 1000;
+const rnd = (n: number) => { seed = (Math.imul(seed, 1103515245) + 12345) >>> 0; return (seed >>> 8) % n; };
+const pick = <T>(a: T[]) => a[rnd(a.length)]!;
+const run = await openDirect(await readFile(process.env.SODS_WASM!));
+
+let id = 0;
+const regs = ['rax', 'rbx', 'rdx', 'r9', 'r10', 'r11'];
+const low: Record<string, string> = {rax: 'eax', rbx: 'ebx', rdx: 'edx', r9: 'r9d', r10: 'r10d', r11: 'r11d'};
+function op(idx: string | null): string[] {
+  const a = pick(regs), b = pick(regs), k = rnd(200) - 100, c = 8 * rnd(8), l = 'L' + id++;
+  switch (rnd(24)) {
+    case 0: case 1: return [`add $${k},%${a}`];
+    case 2: return [`add %${b},%${a}`];
+    case 3: return [`add %${low[b]},%${low[a]}`];
+    case 4: return [`lea ${k}(%${a},%${b},2),%${a}`];
+    case 5: return [`mov %${b},%${a}`];
+    case 6: return [`addq $${k},${c}(%rsp)`];
+    case 7: return [`mov ${c}(%rsp),%${a}`];
+    case 8: return [`mov %${a},${c}(%rsp)`];
+    case 9: return [`imul $${k | 1},%${a},%${a}`];
+    case 10: return [`xor $${k},%${a}`];
+    case 11: return ['paddq %xmm1,%xmm0'];
+    case 12: return ['paddd %xmm0,%xmm2'];
+    case 13: return idx ? [`add (%rsi,%${idx},8),%${a}`] : [`add ${c}(%rsi),%${a}`];
+    case 14: return idx ? [`mov %${a},(%rdi,%${idx},8)`] : [`mov %${a},${c}(%rdi)`];
+    case 15: return [`cmp $${k},%${a}`, `${pick(['jl', 'jb', 'je', 'js', 'jg', 'jne'])} ${l}`, `add $${rnd(9)},%${b}`, `${l}:`];
+    case 16: return [`shr $${1 + rnd(5)},%${a}`];
+    case 17: return ['movdqu (%rsi),%xmm3', 'pxor %xmm3,%xmm2'];
+    case 18: return ['movdqu %xmm0,16(%rdi)'];
+    case 19: return [`and $${rnd(255)},%${low[a]}`];
+    case 20: return [`addl $${k},${c}(%rsp)`];
+    case 21: return [`cmpq $${k},${c}(%rsi)`, `${pick(['jl', 'jb', 'je', 'ja'])} ${l}`, `add $${rnd(9)},%${b}`, `${l}:`];
+    case 22: return [`cmpb $${rnd(50)},${c}(%rsp)`, `${pick(['jl', 'jb', 'je', 'ja'])} ${l}`, `add $${rnd(9)},%${b}`, `${l}:`];
+    default: return [`push %${a}`, `pop %${b}`];
+  }
+}
+const some = (n: number, i: string | null) => Array.from({length: n}, () => op(i)).flat();
+
+function inner(): string[] {
+  const h = 'I' + id++, n = 1 + rnd(24);
+  return rnd(2)
+    ? ['xor %ecx,%ecx', h + ':', ...some(1 + rnd(3), 'rcx'), 'inc %ecx', `cmp $${n},%ecx`, `${pick(['jne', 'jl', 'jb'])} ${h}`]
+    : [`mov $${n},%ecx`, h + ':', ...some(1 + rnd(3), 'rcx'), 'dec %rcx', `jnz ${h}`];
+}
+
+// A pointer moves through a buffer, and the flags it leaves are kept.
+function stream(): string[] {
+  const h = 'S' + id++, n = pick([1, 7, 100, 900, 2000]), w = pick([8, 4]), k = rnd(200) - 100;
+  const a = w === 8 ? 'rax' : 'eax', step = pick([`add $${w},%rbp`, `lea ${w}(%rbp),%rbp`]);
+  const body = pick([
+    [`mov %${a},(%rbp)`, step, `add $${k},%${a}`],
+    [`add $${k},%${a}`, `mov %${a},(%rbp)`, step],
+    [`mov %${a},(%rbp)`, `add $${k},%rax`, step],
+    [`mov %${a},(%rbp)`, step],
+    [`mov (%rbp),%${a}`, `mov %${a},4096(%rbp)`, step],
+    [`mov (%rbp),%${a}`, `add %${a},%${w === 8 ? 'rdx' : 'edx'}`, step],
+  ]);
+  return [`lea big+${8 * rnd(9)}(%rip),%rbp`, `mov $${n},%ecx`, h + ':', ...body, pick(['dec %ecx', 'sub $1,%ecx']), `jnz ${h}`,
+    'pushfq', 'pop %rbp', 'and $0xc5,%rbp', 'xor %rbp,48(%rsp)'];
+}
+
+const eight = [0, 1, 2, 3, 4, 5, 6, 7];
+function program(): string {
+  id = 0;
+  const streams = rnd(3) === 0, laps = pick(streams ? [3, 40] : [3, 40, 150, 400, 1500]);
+  const second = streams ? stream() : rnd(3) ? [] : inner();
+  const body = [...some(rnd(3), null), ...inner(), ...some(rnd(3), null), ...second, ...some(rnd(2), null)];
+  return ['lea src(%rip),%rsi', 'lea out(%rip),%rdi', ...regs.map(r => `mov $${rnd(3) ? rnd(100) : -rnd(1 << 30)},%${r}`),
+    'pcmpeqd %xmm1,%xmm1', 'movdqa %xmm1,%xmm0', 'pxor %xmm2,%xmm2', 'sub $256,%rsp', 'and $-16,%rsp',
+    ...eight.map(k => `movq $${rnd(50)},${8 * k}(%rsp)`),
+    ...(rnd(2) ? [`mov $${laps},%r8`, 'O:', ...body, 'dec %r8', 'jnz O']
+      : ['xor %r8d,%r8d', 'O:', ...body, 'inc %r8d', `cmp $${laps},%r8d`, `${pick(['jne', 'jl', 'jb'])} O`]),
+    'pushfq', 'pop %r12', 'and $0xc5,%r12', 'lea out+256(%rip),%rdi',
+    ...[...regs, 'rcx', 'r8', 'r12'].map((r, k) => `mov %${r},${8 * k}(%rdi)`),
+    ...eight.map(k => `mov ${8 * k}(%rsp),%rax\nmov %rax,${80 + 8 * k}(%rdi)`),
+    'movdqu %xmm0,160(%rdi)', 'movdqu %xmm2,176(%rdi)',
+    'lea out(%rip),%rsi', 'mov $25088,%edx', 'mov $1,%edi', 'mov $1,%eax', 'syscall', 'mov $60,%eax', 'xor %edi,%edi', 'syscall',
+    '.data', '.balign 64', 'src:', ...Array.from({length: 32}, () => `.quad ${rnd(1 << 30)}`),
+    '.bss', '.balign 64', 'out: .skip 512', 'big: .skip 24576'].join('\n');
+}
+
+let n = 0;
+while (performance.now() < until) {
+  const text = program(), {bytes, native} = await assemble(text), out: Buffer[] = [];
+  let status: unknown;
+  try {
+    status = await run(bytes, (_: number, b: Uint8Array) => (out.push(Buffer.from(b)), b.length), {randomBytes: new Uint8Array(16)});
+  } catch (e) { status = String(e); }
+  n++;
+  if (status !== native.status || !Buffer.concat(out).equals(native.stdout)) {
+    console.log(text);
+    console.log(`seed ${name}: program ${n} ends with ${status}, native with ${native.status}, or writes something else`);
+    process.exit(1);
+  }
+}
+console.log(`seed ${name}: ${n} programs exact`);

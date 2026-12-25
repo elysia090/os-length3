@@ -224,7 +224,10 @@ impl Polynomial {
         let model = binding.as_ref()?;
         model.outputs.as_ref()?;
         // A dead register is stale at the exit. The grant must leave room
-        // for the exit block to overwrite it before the grant can end.
+        // for the exit block to overwrite it before the grant can end. A
+        // model that restores them all may stop anywhere, but only where
+        // the grant itself ends.
+        let dead = if model.exit_only { dead } else { 0 };
         let room = if dead == 0 { 0 } else { kills + 1 };
         let (paid, _, last) = model.skip(&self.steps, cpu, budget.checked_sub(room)?).ok()?;
         if last.is_none() && dead != 0 {
@@ -343,11 +346,19 @@ impl Model {
         let mut claims = Vec::new();
         let mut contiguous = true;
         let mut skips = false;
+        let mut operands: [Vec<Form>; 3] = Default::default();
         for (i, step) in steps.iter().enumerate() {
             // A resolved conditional move claims its condition like a branch.
             if let Some((cc, held)) = step.guard {
                 if !own { return None; }
                 claims.push((step.ordinal, symbols.departure(cc, held)?));
+            }
+            // The operands behind each class of flags the lap leaves.
+            for (slot, bit) in operands.iter_mut().zip([crate::arch::x86::CF, crate::arch::x86::OF, crate::arch::x86::ZF]) {
+                if step.effect.written_arithmetic_flags() & bit != 0 {
+                    let read = step.effect.registers();
+                    *slot = (0..16).filter(|r| read & 1 << r != 0).map(|r| symbols.forms[r].clone()).collect();
+                }
             }
             symbols.apply(step, &mut claims)?;
             outputs.record(i, step, &symbols, state);
@@ -389,6 +400,7 @@ impl Model {
             }
         }
         symbols.restore_constants();
+        let dead = unseen(dead, &symbols, operands.iter().flatten());
         let mut orbit = Orbit::project(&symbols.forms, symbols.narrow, symbols.output_masks()?, &claims, dead)?;
         let discount = if dead == 0 && contiguous && !skips && independent.is_empty() && symbols.projected == 0 {
             Discount::verify(steps, &claims, &symbols, &mut orbit, state)
@@ -495,6 +507,32 @@ impl Model {
             part.advance(cpu, rank as u32);
         }
         Ok((paid as u32, true, None))
+    }
+}
+
+/// The dead registers whose start of the grant may stand for their word at
+/// the last lap. That lap still computes from it: the flags it leaves, and
+/// every live register. Where a word is part of such a value, the part must
+/// not change from lap to lap (`Execution.kept_part`), as x - y when both
+/// move alike.
+fn unseen<'a>(mut dead: u16, symbols: &'a Symbols, operands: impl Iterator<Item = &'a Form> + Clone) -> u16 {
+    let variables = |key: &forms::Key| (0..16).filter(|&r| key[r] != 0).fold(0u16, |m, r| m | 1 << r);
+    loop {
+        let stale = (0..16).filter(|&r| !symbols.forms[r].is_variable(r)).fold(0, |m, r| m | 1 << r) & dead;
+        if stale == 0 { return dead; }
+        let live = symbols.forms.iter().enumerate().filter(|(r, _)| dead & 1 << r == 0).map(|(_, f)| f);
+        let mut seen = 0;
+        for f in operands.clone().chain(live) {
+            let mut part = Form::default();
+            let mut read = 0;
+            for &(key, c) in f.0.iter().filter(|(key, _)| variables(key) & stale != 0) {
+                part.add(key, c);
+                read |= variables(&key);
+            }
+            if read != 0 && (read & symbols.narrow != 0 || part.after(&symbols.forms).as_ref() != Some(&part)) { seen |= read; }
+        }
+        if seen & dead == 0 { return dead; }
+        dead &= !seen;
     }
 }
 

@@ -124,6 +124,16 @@ impl Cpu {
     pub fn condition(&self, cc: u8) -> bool {
         FlagTest::for_condition(cc).reads(self.flags) ^ (cc & 1 != 0)
     }
+    /// Give the flags a value under which `cc` holds, if it does not.
+    pub(crate) fn satisfy(&mut self, cc: u8) {
+        const TESTED: [u64; 5] = [1, 1 << 2, 1 << 6, 1 << 7, 1 << 11];
+        let rest = self.flags & !TESTED.iter().sum::<u64>();
+        for n in 0..1 << TESTED.len() {
+            if self.condition(cc) { return; }
+            self.flags = TESTED.iter().enumerate().fold(rest, |f, (k, bit)| if n >> k & 1 != 0 { f | bit } else { f });
+        }
+        debug_assert!(self.condition(cc));
+    }
     pub(crate) fn branch_destination(next: u64, displacement: i64) -> u64 {
         next.wrapping_add_signed(displacement)
     }

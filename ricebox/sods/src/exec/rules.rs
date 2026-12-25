@@ -56,6 +56,8 @@ pub struct Work {
     pub units: u64,
     pub promoted: u64,
     pub compiled_entries: u64,
+    /// Retired by generated code or by a proved lap, wherever the lap was
+    /// found: everything but single steps.
     pub compiled_retired: u64,
 }
 /// Edges borrow bytes from immutable rules. A node represents the

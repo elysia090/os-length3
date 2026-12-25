@@ -842,6 +842,51 @@ to a known word of the table, which the grant compares as for an
 indirect call; the path of the \(s\) laps follows a copy of the
 registers, and the lap built on it proves every step.
 
+Every proof so far can stop a grant at any instruction, so each
+instruction is one step of its tape. A whole lap gives this up: a grant
+advances some complete laps and leaves at least two more to ordinary
+execution. The first of those rewrites every flag, since each flag a lap
+reads must have been written earlier in the same lap. The second rewrites
+the registers that took their word from the flags. `rewritten_run` states
+that two ordinary laps after any number of these laps end in the state of
+ordinary laps alone. Three kinds of loop then fit on the tape:
+
+* One instruction may be several operations. A vector addition is one
+  addition for each lane, and each lane is a cell of the vector register.
+* A system call that only answers, such as `getuid`, is a move of its
+  answer. RCX and R11 are clobbered, so the lap must write them before it
+  reads them.
+* Many instructions may be a few. An inner loop whose branches depend on
+  known words alone has a known count, and its laps compose into one
+  affine map of the registers: `affine_run`, by `symbolic_run`.
+
+The path of a whole lap comes from running the decoded code on a copy of
+the registers and of the bytes it stores. It only chooses the path; the
+tape proves every step, and each grant decodes the code again and
+compares. No compiled region has to hold the loop. The dispatcher counts
+its arrivals at each address, follows the code from one that recurs until
+it finds the loop's head, and advances from there. This is how a jump
+table whose arms were compiled alone advances.
+
+A lap is proved first with few claims. If that fails, every register and
+every word of memory that comes back is claimed, and what follows from
+the claims is computed once (`claimed_run`). A word the lap writes before
+it reads is no state at all, and a word that changes becomes a cell. So a
+buffer that each lap fills, sums, copies or scans in the same way costs
+its size once, not once a lap. A grant compares the claimed words and
+requires that no two of its addresses reach one byte.
+
+The generated latch tests its condition once more after a grant. The
+flags of a whole lap are not known, but a complete lap ends in the taken
+branch, so the grant returns flags under which that branch is taken.
+
+A register that the exit block overwrites before any read need not be
+restored, so it may keep the word it had when the grant began. The last
+lap still computes from it: the flags it leaves and the registers that
+live on. A register is left stale only if every such value reads it
+through a part that no lap changes (`kept_part`), as the difference of
+two registers that move alike. Otherwise it is restored.
+
 A step that reads the control state but leaves it alone is a fixed function
 of the rest while the control state stays the same. `control_run` states
 this for any step on a pair, and the interval ends at the first step that
@@ -870,12 +915,12 @@ loops:
 * two cells, or a ring of four cells, chosen by a register the lap
   changes.
 
-It is still 10 to 27 for the following loops:
-
-* a jump table: its arms are compiled as separate regions before the
-  region graph has seen the jump, so no region holds the loop;
-* an SSE add;
-* a loop of system calls in a process.
+The same runner compares \(2^{18}\) with \(2^{24}\) laps, or
+\(2^{22}\) with \(2^{28}\), for jump tables, vector sums, nested loops,
+loops over a small buffer and a system call that only answers. The time
+stays level there too, between 1.4 and 54 ms at the larger size. The
+loops that remain linear are listed in
+[`test/coverage/README.md`](test/coverage/README.md#open).
 
 These loops are cases of `test/coverage/scaling.ts`, by area.
 
@@ -994,7 +1039,7 @@ statement to look for and its scope.
 | `PolynomialRoots.Compact.leaves_bound`, `storage_linear`, `height_linear`, `degree_work` | A compressed root set has at most d classes, 2d−1 nodes and height d−1. |
 | `PolynomialRoots.CosetDiff.insertCoset_partition`, `collapse_length_le`, `firstMatchCollapsed_eq` | Punctured cosets partition several guards exactly, with at most K+1 distinct truth patterns. |
 | `PolynomialRoots.LinearBridge.observability_finite`, `unipotent_admitted` | A linear transition with \((A^s-I)^d\) vanishing on the observation gives polynomial guards. |
-| `Execution.cells_run`, `cells_frame`, `slice_run`, `composed_run`, `control_run`, `held_run`, `claimed_run`, `low_bits_add`, `top_byte_add`, `top_byte_tests` | Laps on fixed cells, an invariant slice computed once, \(s\) laps as one, steps that fix the control state, a conditional step with its choice fixed, cells that move with a period under claimed bits, and a byte held in the top of a word. |
+| `Execution.cells_run`, `cells_frame`, `slice_run`, `composed_run`, `control_run`, `held_run`, `claimed_run`, `rewritten_run`, `kept_part`, `symbolic_run`, `affine_run`, `low_bits_add`, `top_byte_add`, `top_byte_tests` | Laps on fixed cells, an invariant slice computed once, \(s\) laps as one, steps that fix the control state, a conditional step with its choice fixed, cells that move with a period under claimed bits, laps that leave flags to the two ordinary laps after them, a register left stale, an inner loop as one affine map, and a byte held in the top of a word. |
 | `PolynomialRoots.Budget.charged_nodes_upper`, `BitCost.total_little_o_linear` | Tree charges and the sublinear bit bound under the specified stage, width and multiplication hypotheses. |
 
 The cost theorem takes explicit stage bounds as inputs. The derivation

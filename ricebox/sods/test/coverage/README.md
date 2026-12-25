@@ -2,8 +2,9 @@
 
 `scaling.ts` runs one loop per case in the Direct path at two sizes.
 The register loops are in `register-cases.ts`, the memory operators in
-`memory-cases.ts`, and the loops on stack cells, slices, arms and calls
-in `cell-cases.ts`.
+`memory-cases.ts`, and the loops on stack cells, slices, arms, calls,
+jump tables, vector registers, inner loops and small buffers in
+`cell-cases.ts`.
 Each loop must exit and write exactly like native Linux. A loop is
 *solved* when the larger size costs no more than the smaller one plus a
 fixed compile time; otherwise its laps ran one by one (*linear*).
@@ -16,6 +17,13 @@ area was checked against the Lean model
 and this runner. Every runner loop is exact. What is still open is
 listed under [Open](#open).
 
+`random.ts` looks for a wrong answer instead of a slow one. It writes
+random loops, with nests, arms, cells, buffers, vectors and moving
+pointers, and compares every register, flag and buffer with native
+Linux. It prints the first program that differs.
+
+    SODS_WASM=compiler.wasm node test/coverage/random.ts [seed] [seconds]
+
 | Area | Lean | Rust tests | Runtime |
 |---|---|---|---|
 | Execution and skipping | `runBatched_eq`, `target_correct` | `exec` paid accounting, orbit budget windows; `test/unit/exec/stream.rs`: an arm entry as the short lap's exit | a fixed number of outputs or system calls over 2^20–2^26 laps costs the same: about 2 µs per event |
@@ -27,28 +35,30 @@ listed under [Open](#open).
 | Memory operators | none | `test/unit/exec/stream.rs`: folds, compare, search and rotated scan against the interpreter at every budget | fill, byte copy, LZ77 copy, strlen, memcmp, byte sum and Horner hash run as page transfers at 1.8–2.9 ns/byte |
 | Restoration and hybrid | | orbit restoration and budget tests | restored state exact at every size; warp, step, warp is solved between its arms |
 | Cells, slices, arms and calls | `cells_run`, `cells_frame`, `slice_run`, `composed_run`, `held_run`, `claimed_run`, `low_bits_add`, `top_byte_add`, `top_byte_tests` | `test/unit/exec/stream.rs`: stack cells, a framed callee, a call through a slot, a byte cell, a division, a conditional move, a ring of cells, two cells and a jump table against the interpreter at every budget | a stack counter, a locked one, int locals compared with `jl`, a RIP global, a pointer read from a slot, a byte cell, a ring of four cells, a pointer between two cells, a callee with a frame, a call through a slot, a nonlinear, byte or divided invariant, three arms, a conditional move and a saturating add solved: 0.03–0.12 ns a lap at 2^26 |
+| Jump tables, vectors, nests and buffers | `rewritten_run`, `kept_part`, `symbolic_run`, `affine_run`, `claimed_run` | `test/unit/exec/stream.rs`: nests, vector lanes, a buffer filled, summed, copied or scanned every lap, a table walked from outside a region, and a dead counter the exit still reads | tables of period three and five, vector sums, nests of two and three loops, a triangular nest, five loops over a small buffer and a system call that only answers solved: 0.01–0.24 ns a lap at 2^24 or 2^28 |
 | Complexity | `total_little_o_linear`, `liftWork_le_three` | `test/unit/exec/stream.rs`: a chase into a cycle and a null-terminated list walk | 2^28 laps in under a millisecond; a pointer chase over a ring costs its ring, not its laps |
 
 ## Open
 
 The cases of area `open` run lap by lap; each is exact. Measured at
-2^22 laps:
+2^24 laps:
 
 | Case | Per lap | What it needs |
 |---|---|---|
-| jump table, period three | 576 ns | one region around the loop: its arms are compiled alone first, so the region graph never sees their edges. The lap itself is proved (`test/unit/exec/stream.rs`) |
-| vector add | 363 ns | vector registers in the tape |
+| vector xor and shift | 6.3 ns | shifts of vector lanes in the tape |
+| vector dword multiply | 363 ns | `pmuludq` in generated code and in the tape |
+| inner count from a multiply | 97 ns | the inner count is a nonlinear function of the state and changes every lap |
 
-Two cases outside that area are also still linear: `closure: nested
-affine loops` (2.6 ns a lap at 2^26: the inner loop is solved, the
-outer laps run one by one) and `memory: store-affine` (45–53 ns a lap at
-2^19).
+Every other register loop is solved. The triangular nest is solved for
+its inner laps only: its outer laps, the square root of the total, run
+one at a time because the inner count grows with them.
 
-Every other register loop is solved, and every memory loop runs as a
-page transfer, linear in its bytes at 1.6–2.5 ns per byte. What remains is a fixed cost: about 2 µs for
-each output or system call, and about half a millisecond to set up a
-guard on memory that the solver cannot read (measured at 2^12 laps
-only).
+Every memory loop runs as a page transfer. It reads or writes each byte
+once, so it stays linear in its bytes: 1.0–2.5 ns per byte at 2^22
+bytes. A small size hides this behind the fixed cost, so the runner
+prints some of them as solved. What else remains is a fixed cost: about
+2 µs for each output, and about half a millisecond to set up a guard on
+memory that the solver cannot read (measured at 2^12 laps only).
 
 ## Operating system patterns
 

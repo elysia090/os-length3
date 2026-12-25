@@ -551,6 +551,54 @@ theorem claimed_run {S : Type} (lap fixed : S → S) (P : S → Prop)
     rw [same]
     exact ⟨agree _ holds, keeps _ holds⟩
 
+/-- Laps that lose part of the state. `near` relates states that differ only
+    in what the fast lap leaves wrong, `close` those that differ only in what
+    an ordinary lap copies from it. An ordinary lap rewrites the first before
+    it reads it, and the next one the second, so two ordinary laps after any
+    number of fast ones end in the state of ordinary laps alone. -/
+theorem rewritten_run {S : Type} (lap fast : S → S) (near close : S → S → Prop)
+    (same : ∀ s, near s s) (tracks : ∀ s t, near s t → near (fast s) (lap t))
+    (first : ∀ s t, near s t → close (lap s) (lap t))
+    (second : ∀ s t, close s t → lap s = lap t) (n : Nat) (s : S) :
+    laps lap 2 (laps fast n s) = laps lap 2 (laps lap n s) := by
+  have after : near (laps fast n s) (laps lap n s) := by
+    induction n with
+    | zero => exact same s
+    | succ n ih => exact tracks _ _ ih
+  exact second _ _ (first _ _ after)
+
+/-- A part of the state that no lap changes. A last lap that reads words
+    left at their start only through such a part computes what it would
+    from the true words. -/
+theorem kept_part {S W : Type} (lap : S → S) (part : S → W)
+    (keeps : ∀ s, part (lap s) = part s) (n : Nat) (s : S) : part (laps lap n s) = part s := by
+  induction n with
+  | zero => rfl
+  | succ n ih => rw [laps, keeps, ih]
+
+/-- If a form stands for a state and stepping the form stands for stepping
+    the state, any number of steps can be taken on the form. -/
+theorem symbolic_run {F S : Type} (means : F → S) (form : F → F) (step : S → S)
+    (sound : ∀ f, means (form f) = step (means f)) (n : Nat) (f : F) :
+    means (laps form n f) = laps step n (means f) := by
+  induction n with
+  | zero => rfl
+  | succ n ih =>
+    show means (form (laps form n f)) = step (laps step n (means f))
+    rw [sound, ih]
+
+/-- An inner loop with a known count is one affine map: its laps compose on
+    the coefficients, whatever the register holds. -/
+theorem affine_run (a b n x : Nat) :
+    laps (fun x => a * x + b) n x =
+      (laps (fun p : Nat × Nat => (a * p.1, a * p.2 + b)) n (1, 0)).1 * x +
+        (laps (fun p : Nat × Nat => (a * p.1, a * p.2 + b)) n (1, 0)).2 := by
+  have run := symbolic_run (fun p : Nat × Nat => p.1 * x + p.2)
+    (fun p => (a * p.1, a * p.2 + b)) (fun x => a * x + b)
+    (fun p => by simp only [Nat.mul_add, Nat.mul_assoc, Nat.add_assoc]) n (1, 0)
+  simp only [Nat.one_mul, Nat.add_zero] at run
+  exact run.symm
+
 /-- The low k bits of a sum or a difference come from the low k bits of
     its terms alone. -/
 theorem low_bits_add (a b k : Nat) : (a + b) % 2^k = (a % 2^k + b % 2^k) % 2^k := Nat.add_mod a b (2^k)

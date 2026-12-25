@@ -106,6 +106,17 @@ impl LinuxProcessState {
         }
     }
 
+    /// The answer of a call that reads no argument and changes nothing:
+    /// the ids of the one process and its user.
+    pub(crate) fn constant(number: u32) -> Option<i64> {
+        match number {
+            39 | 111 | 186 => Some(1),
+            110 => Some(0),
+            102 | 104 | 107 | 108 => Some(65534),
+            _ => None,
+        }
+    }
+
     // The ordinary first write must not make a lazy Wasm compiler compile
     // every supported syscall. Each other domain remains an ordinary route
     // with precisely its original argument widths and commit/error order.
@@ -894,8 +905,7 @@ impl LinuxProcessState {
                 let range = (0..46).contains(&(a as i32));
                 Value(if kind & !(0xf | 0x80000 | 0x800) != 0 || range && kind & 0xf >= 11 { -22 } else { -97 })
             }
-            39 | 186 | 111 => Value(1),
-            110 => Value(0),
+            39 | 102 | 104 | 107 | 108 | 110 | 111 | 186 => Value(Self::constant(number).unwrap()),
             121 | 124 => {
                 if matches!(a as i32, 0 | 1) {
                     Value(1)
@@ -948,7 +958,6 @@ impl LinuxProcessState {
                 }
                 Value(0)
             }
-            102 | 104 | 107 | 108 => Value(65534),
             _ => Unsupported,
         }
     }

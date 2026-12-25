@@ -219,6 +219,7 @@ pub struct Engine {
     window: Box<Window>,
     recent: Vec<Box<Window>>,
     stream: Option<(u64, u64)>,
+    recur: Box<stream::recur::Recur>,
     pub(crate) hot: HotLoops,
     terminal: Option<Stop>,
     code: Box<Code>,
