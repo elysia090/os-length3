@@ -125,8 +125,10 @@ N pages need N writes, whatever the proof. The start of a static program
 walks its exception table, whose records have different lengths and are
 each read once. What can fall is the cost of a lap, 70 to 120
 instructions a page. Taking one lap apart showed three costs that are not
-part of it. Removing the first two did not make a warm lap faster, so the
-limit is still open:
+part of it. Removing the first two did not make a warm lap faster. The limit
+is the number of guest instructions, at about 1.2 ns each, and the kernel's
+[configuration](../../linux/ARCHITECTURE.md#the-kernels-own-configuration)
+lowers it: with folios one lap handles up to 16 pages. The three costs:
 
 - **Transfers between regions.** The call to a helper such as
   vm_normal_page left the body ten times a page. Samples were taken only

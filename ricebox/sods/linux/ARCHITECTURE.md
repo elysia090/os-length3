@@ -52,9 +52,10 @@ mounts Linux performed the first time. The instance owns the snapshot;
    calls `add_vmfork_randomness` and erases the seed. PID 1 reaps the
    child, and execution stops at the 0x501 notification. The host checks
    the control page's format, state and lengths and returns the result.
-6. On the next submission, only the frames saved at their first write
-   in the previous request are restored. For D changed physical pages
-   the restore moves 4096 × D bytes. Page-table A/D updates, bulk
+6. On the next submission, only the frames written in the previous
+   request are restored. For D changed physical pages the restore moves
+   4096 × D bytes. What a frame held is copied at its first write after
+   the checkpoint, once for all requests. Page-table A/D updates, bulk
    transfers and host input go through the same record. Changed code
    versions and stale access permissions are revoked. A request
    interrupted by its instruction budget also restarts from the same
@@ -307,6 +308,56 @@ compilations: larger bodies wait longer for the optimizing tier. The
 request over many pages warms up about 6% faster and ends no faster,
 although it makes far fewer transfers between regions. So transfers were
 not what limits a warm lap over the page tables.
+
+### The kernel's own configuration
+
+What limits a warm lap over the page tables is its number of guest
+instructions. A page of a fork with its exit took 393 instructions and
+0.47 µs, about 1.2 ns each, with a flat profile. A proof cannot remove
+instructions that write a different counter for every page. The kernel can.
+`kernel.sh` now builds with `-O2` instead of `-Os` and lets anonymous
+memory use folios of 16 to 64 KiB. One fault, one reference count and one
+unmap then serve up to 16 pages.
+
+Both columns use the same compiler, five runs per operation, median
+microseconds, in processes that ran old, new, new, old. No branch hints, so
+they do not compare with the table above:
+
+| Operation | Instructions | Time before | Time after |
+|---|---:|---:|---:|
+| getppid | 201 → 195 | 0.31, 0.73 | 0.27, 0.30 |
+| 64-byte read | 375 → 328 | 0.54, 0.61 | 0.44, 0.45 |
+| 64-byte write | 332 → 283 | 1.09, 0.51 | 0.57, 1.13 |
+| pipe write and read | 1,689 → 1,433 | 4.8, 5.5 | 6.4, 4.6 |
+| pipe round trip | 6,164 → 5,389 | 29, 27 | 20, 22 |
+| fork, exit, wait | 137,851 → 101,382 | 1,024, 1,107 | 852, 959 |
+| fork, exit of 64 processes, per page | 25,892 → 7,587 | 34, 35 | 12, 14 |
+| fork, exec, wait | 611,615 → 525,516 | 6,878, 8,241 | 6,344, 6,903 |
+| open and close | 5,370 → 4,835 | 28.7, 29.8 | 13.9, 14.7 |
+| stat | 2,474 → 2,247 | 6.7, 9.9 | 6.2, 6.0 |
+| first touch | 2,906 → 871 | 6.9, 10.0 | 2.6, 2.2 |
+| mmap and munmap | 8,021 → 6,741 | 32.0, 33.5 | 19.3, 19.3 |
+
+The write and the pipe are within the noise. Boot retires 17.4 instead of
+22.0 million units.
+
+Folios are not free. An exec alone in its machine takes 4.8 ms with `-O2`
+and folios off, 5.2 ms with them and 5.7 ms before, since a short program
+clears pages it never touches. A first touch takes 5.9–6.1, 1.8–1.9 and
+6.9 µs in the same order. Folios stopping at 32 KiB cost an exec about the same. Guest
+memory pays about 2 MB for the larger kernel. The Python images still run
+in 24 MiB. A machine can turn folios off with `thp_anon=16K-64K:never` on
+its command line.
+
+### Returning to the checkpoint
+
+A request ends by restoring the frames it wrote. The engine used to copy
+each of them again at its first write in every request. The copy does not
+change, so it is now kept (`rollback_kept` in the proof), and frames that
+were zero need none. A request with 4,000 first touches went from 26.6 and
+30.1 to 19.0 and 23.1 ms, and its saved machine from 99.2 to 84.7 MB.
+
+### Proofs and warm-up
 
 The kernel gains nothing from the proofs of nests, calls and vectors
 either, since its loops are short, and they must not cost it anything.
