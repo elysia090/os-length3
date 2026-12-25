@@ -41,6 +41,8 @@ pub enum Stop {
     TooLong,
     GeneralProtection,
     DivideError,
+    /// An unmasked exception: of the vector unit, or else of the x87.
+    FloatingPoint(bool),
     InvalidOpcode,
     Capacity,
     Catalog,
@@ -127,6 +129,11 @@ pub trait Io {
         None
     }
 }
+/// A process translates each start it reaches while this many units are
+/// young. Later code has to return before it is worth a region, and the
+/// regions then run on without coming back to the dispatcher.
+pub(crate) const FOLLOWED: u64 = 1 << 18;
+
 #[derive(Default)]
 pub(crate) struct Linked {
     at: Option<u64>,
@@ -330,7 +337,7 @@ mod paid_accounting_tests {
             let mut left = grant;
             let reported = crate::exec::blocks::Executed {
                 paid: retired, retired, assisted: 0, last_pc: 0x1000, fault: Some(Stop::Fault(fault)),
-                stack_transfer: false, outside_direct: false, missing: false,
+                stack_transfer: false, outside_direct: false, detour: false, missing: false,
                 closing_handoff: None, review: None,
             };
             assert_eq!(engine.account_compiled(&reported, &mut left, false), Err(Stop::Fault(fault)));

@@ -39,11 +39,11 @@ fn content_recipes_replace_without_leaks_and_survive_successful_lookups() {
     assert_eq!((code.learned.len(), code.retained_preparations), (1, 1));
     assert!(code.learn(2, record(0, 2)));
     assert!(code.learn(3, record(16, 1)));
-    let (artifact, selected) = code.learned(0).unwrap();
+    let (artifact, selected) = code.learned_plan(0).unwrap();
     assert_eq!(artifact, 2);
     assert_eq!(selected.operations[0].1.bytes.as_slice(), [0x66, 0x90]);
     assert_eq!((code.learned.len(), code.retained_preparations), (2, 2));
-    assert_eq!(code.learned(0).unwrap().0, 2);
+    assert_eq!(code.learned_plan(0).unwrap().0, 2);
     assert_eq!(code.forget_learned(0).unwrap().0, 2);
     assert_eq!((code.learned.len(), code.retained_preparations), (2, 1));
     // Reuse an explicitly rejected entry while another candidate remains live.

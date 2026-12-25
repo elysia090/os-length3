@@ -3,7 +3,7 @@
 use crate::exec::Stop;
 
 const DIVISOR: u64 = 256;
-pub(super) const HZ: u64 = 1_193_182 * DIVISOR;
+pub(crate) const HZ: u64 = 1_193_182 * DIVISOR;
 
 #[derive(Default, Clone)]
 pub(super) struct Timer {

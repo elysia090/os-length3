@@ -72,8 +72,8 @@ test('binary64 countdowns preserve serial rounding, precision, high lane and exa
   }
 });
 
-test('an out-of-domain result leaves the exact pending arithmetic instruction untouched', async t => {
-  const {bytes, symbols} = await assemble(`
+test('an overflow leaves the fast domain and keeps its result and flags', async t => {
+  const {bytes} = await assemble(`
     movsd value(%rip),%xmm15
     movsd value(%rip),%xmm8
     mov $40000,%ecx
@@ -93,15 +93,12 @@ test('an out-of-domain result leaves the exact pending arithmetic instruction un
     return instance;
   });
   try {
-    await assert.rejects(launch(bytes, () => assert.fail('no output'), {
+    assert.equal(await launch(bytes, () => assert.fail('no output'), {
       randomBytes: new Uint8Array(16),
-    }), /guest execution stopped \(3\)/);
-    assert.equal(owner.sods_pc(), symbols.get('header'));
-    assert.equal(owner.sods_register(1), 39986n);
-    assert.equal(BigInt.asUintN(64, owner.sods_context_word(20 + 2 * 15)), 0x7fee000000000000n);
-    assert.equal(owner.sods_context_word(19), 0x1f80n);
-    assert.equal(owner.sods_work(0), 45n);
-    assert.equal(owner.sods_work(10), 46n);
+    }), 37);
+    assert.equal(BigInt.asUintN(64, owner.sods_context_word(20 + 2 * 15)), 0x7ff0000000000000n);
+    // Overflow and precision, from the one lap that rounded to infinity.
+    assert.equal(owner.sods_context_word(19), 0x1fa8n);
   } finally {
     t.mock.restoreAll();
   }

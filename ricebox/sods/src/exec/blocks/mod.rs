@@ -139,6 +139,9 @@ enum Start {
 
 struct Entry {
     revoked: bool,
+    /// Exits of this version that went back to the dispatcher, because its
+    /// body cannot follow a link.
+    detours: u32,
     binding: Option<template::Binding>,
     generation: u64,
     version: Option<BoundSpan>,
@@ -200,6 +203,8 @@ pub struct Executed {
     pub stack_transfer: bool,
     pub outside_direct: bool,
     pub missing: bool,
+    /// The body left without asking for a link.
+    pub detour: bool,
     pub closing_handoff: Option<(u32, u64)>,
     pub(crate) review: Option<(Option<u8>, crate::exec::profile::LoopReturn)>,
 }
@@ -465,13 +470,32 @@ impl Code {
         {
             return false;
         }
-        let upper = self.base >= crate::mem::UPPER_HALF;
-        release(&mut self.released, e.version.take().unwrap().function);
+        self.revoke(id);
+        false
+    }
+    fn revoke(&mut self, id: u32) {
+        let upper = self.upper();
+        let e = &mut self.entries[id as usize];
+        let Some(v) = e.version.take() else { return };
+        release(&mut self.released, v.function);
         if let Some(t) = e.trace.take() { release(&mut self.released, t.span.function); }
         self.work.expire(upper);
         e.revoked = true;
         self.live_entries -= 1;
-        false
+    }
+    /// A short body translated on the first arrival returns to the
+    /// dispatcher at every exit. Once it keeps coming back, give the start
+    /// up: ordinary observation then builds a region that follows links.
+    pub(crate) fn outgrown(&mut self, pc: u64) -> bool {
+        const DETOURS: u32 = 256;
+        let Some(id) = self.root(pc) else { return false };
+        let e = &mut self.entries[id as usize];
+        if e.trace.is_some() || e.version.as_ref().is_none_or(|v| v.kernel.is_some() || v.plan.has_backedge()) { return false; }
+        e.detours += 1;
+        if e.detours < DETOURS { return false; }
+        e.binding = None;
+        self.revoke(id);
+        true
     }
     pub(crate) fn take_revocation(&mut self, pc: u64) -> bool {
         let Some(id) = self.root(pc) else { return false; };
@@ -624,7 +648,12 @@ impl Code {
     }
     /// Immutable content survives successful binding and placement eviction.
     /// It does not itself confer permission or hold a live subscription.
-    pub fn learned(&self, pc: u64) -> Option<(u32, crate::cache::preparation_records::PlanRecord)> {
+    /// Is a retained plan for this start waiting to be restored?
+    pub(crate) fn learned(&self, pc: u64) -> bool {
+        self.learned_addresses.as_ref().zip(self.offset(pc)).and_then(|(a, at)| a.get(at))
+            .is_some_and(|i| self.learned[i as usize].is_some())
+    }
+    pub fn learned_plan(&self, pc: u64) -> Option<(u32, crate::cache::preparation_records::PlanRecord)> {
         let i = self.learned_addresses.as_ref()?.get(self.offset(pc)?)?;
         self.learned[i as usize].clone()
     }
@@ -683,7 +712,7 @@ impl Code {
         }
         let mut operations = Vec::with_capacity(plan.operations.len());
         for (op, &dependency) in plan.operations.iter().zip(&plan.dependencies) {
-            if crate::jit::observed_only(op.rule.instruction) { return None; }
+            if !crate::jit::region_instruction(op.rule.instruction) { return None; }
             let id = index.get(dependency)?;
             if index.pc(dependency) != Some(op.pc) || rules.rule(id) != op.rule {
                 return None;
@@ -762,6 +791,7 @@ impl Code {
             }
             self.entries.push(Box::new(Entry {
                 revoked: false,
+                detours: 0,
                 generation: 0,
                 binding: None,
                 version: None,
@@ -798,6 +828,7 @@ impl Code {
             }
             entry.generation = generation;
             entry.revoked = false;
+            entry.detours = 0;
             entry.binding = template::Binding::capture(&p, index);
         }
         let kernel = p.plan.span_kernel(self.direct_loops);
@@ -1093,7 +1124,8 @@ impl Code {
                 // The low word of the entry scratch holds the starting
                 // ordinal. Subtract the first suffix before wrapping; even
                 // a u32::MAX grant cannot overflow. Check the actual PC.
-                let start = scratch as u32;
+                // A link enters at the head, and only what follows it ran here.
+                let (start, retired) = if frame.chain.paid == 0 { (scratch as u32, retired) } else { (0, tail) };
                 let n = ops.len() as u32;
                 let suffix = n - start;
                 let i = if retired < suffix { start + retired } else { (retired - suffix) % n };
@@ -1120,6 +1152,7 @@ impl Code {
             })).then(|| (id, self.entries[id as usize].generation)),
             review: frame.chain.review,
             missing: frame.chain.missing,
+            detour: direct_paid == tail && paid < budget && !frame.chain.missing && frame.chain.resolutions == 0,
             assisted: frame.chain.assisted,
             stack_transfer: frame.stack_transfer,
             outside_direct,

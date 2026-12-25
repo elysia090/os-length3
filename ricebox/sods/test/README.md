@@ -119,6 +119,8 @@ and an exit receipt from every requested engine. The optional browser launch is
 not a filterable Node test. As a negative control, set
 `NODE_OPTIONS=--test-name-pattern=unrelated` and pass `--chromium /nonexistent`;
 the command must fail even under that filter.
+Where only the two shells are at hand, `/path/to/guest` may also be a directory
+with `bash`, `busybox`, `passwd` and `grants.json`. The same hashes apply.
 It neither fetches a package nor substitutes a fixture. The two original
 shells are user-mode witnesses, not a booted Linux kernel. The default synthetic suite does not require the package.
 

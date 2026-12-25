@@ -4,13 +4,13 @@ use crate::system::linux::files::{InputEntry, UNAVAILABLE};
 use crate::mem::{ExternalMemory, Fault};
 use std::{cell::{Cell, RefCell}, rc::Rc};
 
-const NAME: u64 = 0x1000;
-const OUT: u64 = NAME + 2048;
+pub(super) const NAME: u64 = 0x1000;
+pub(super) const OUT: u64 = NAME + 2048;
 
 // Ordinary, owned inputs only. Count reads of a valid page so precedence
 // tests can distinguish "returned EINVAL" from "read the name, then EINVAL".
-struct Page {
-    bytes: RefCell<[u8; 4096]>,
+pub(super) struct Page {
+    pub(super) bytes: RefCell<[u8; 4096]>,
     reads: Cell<usize>,
 }
 struct MappedPage(Rc<Page>);
@@ -36,7 +36,7 @@ impl ExternalMemory for MappedPage {
     fn epoch(&self) -> u64 { 0 }
     fn authorized(&self, _: u64, _: ByteSource) -> bool { false }
 }
-struct NoDevice;
+pub(super) struct NoDevice;
 impl Io for NoDevice {
     fn write(&mut self, _: u32, _: &[u8]) -> i64 {
         panic!("a pathname syscall must not write to a device")
@@ -51,14 +51,14 @@ fn entry(path: &[u8], mode: u32, complete: bool) -> InputEntry {
     }
 }
 
-struct Fixture {
-    process: LinuxProcessState,
-    memory: Memory,
-    page: Rc<Page>,
-    index: SpanIndex,
+pub(super) struct Fixture {
+    pub(super) process: LinuxProcessState,
+    pub(super) memory: Memory,
+    pub(super) page: Rc<Page>,
+    pub(super) index: SpanIndex,
 }
 impl Fixture {
-    fn new() -> Self {
+    pub(super) fn new() -> Self {
         let mut entries = Vec::new();
         let mut prefix = Vec::new();
         for &component in b"abcdefg" {
@@ -80,7 +80,7 @@ impl Fixture {
         Self { process, memory: Memory::external(Box::new(MappedPage(Rc::clone(&page)))),
             page, index: SpanIndex::new(64) }
     }
-    fn call(&mut self, op: u64, fd: i32, name: &[u8], flags: u32) -> i64 {
+    pub(super) fn call(&mut self, op: u64, fd: i32, name: &[u8], flags: u32) -> i64 {
         assert!(name.len() < 2048);
         {
             let mut page = self.page.bytes.borrow_mut();

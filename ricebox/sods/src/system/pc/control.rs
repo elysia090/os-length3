@@ -13,11 +13,6 @@ const LMA: u64 = 1 << 10;
 const IF: u64 = 1 << 9;
 
 impl Board {
-    pub(crate) fn cpuid(cpu: &mut crate::arch::x86::Cpu, leaf: u32) {
-        let [a, b, c, d] = identify(leaf);
-        cpu.registers[..4].copy_from_slice(&[a.into(), c.into(), d.into(), b.into()]);
-    }
-
     pub(crate) fn msr(&mut self, cpu: &mut crate::arch::x86::Cpu, key: u32, write: bool, value: u64) -> Result<u64, Stop> {
         let mut s = self.ram.0.borrow_mut();
         if s.user { return Err(Stop::GeneralProtection); }
@@ -85,49 +80,8 @@ impl Board {
         &mut self, cpu: &mut crate::arch::x86::Cpu, memory: &mut crate::mem::Memory,
         index: &mut crate::mem::index::SpanIndex, at: u64, restore: bool,
     ) -> Result<(), Stop> {
-        if at & 15 != 0 {
-            return Err(Stop::GeneralProtection);
-        }
-        if self.ram.0.borrow().cr[0] & 12 != 0 {
-            return Err(Stop::Unsupported);
-        }
-        let n = if self.long { 16 } else { 8 };
-        if restore {
-            let data = memory.block::<512>(at).map_err(Stop::Fault)?;
-            let mxcsr = u32::from_le_bytes(data[24..28].try_into().unwrap());
-            if mxcsr > 65535 {
-                return Err(Stop::GeneralProtection);
-            }
-            let control = u16::from_le_bytes([data[0], data[1]]);
-            let status = u16::from_le_bytes([data[2], data[3]]);
-            self.x87 = (control, status);
-            cpu.fp_tags = data[4];
-            let top = usize::from(status >> 11 & 7);
-            for (i, bytes) in data[32..160].chunks_exact(16).enumerate() {
-                cpu.fp[(top + i) & 7].copy_from_slice(&bytes[..10]);
-            }
-            cpu.mxcsr = mxcsr;
-            for (reg, bytes) in cpu.vectors[..n].iter_mut().zip(data[160..].chunks_exact(16)) {
-                reg.copy_from_slice(bytes);
-            }
-        } else {
-            let (control, status) = self.x87;
-            let mut data = [0; 464]; // The final 48 bytes belong to software.
-            data[..2].copy_from_slice(&control.to_le_bytes());
-            data[2..4].copy_from_slice(&status.to_le_bytes());
-            data[4] = cpu.fp_tags;
-            let top = usize::from(status >> 11 & 7);
-            for (i, bytes) in data[32..160].chunks_exact_mut(16).enumerate() {
-                bytes[..10].copy_from_slice(&cpu.fp[(top + i) & 7]);
-            }
-            data[24..28].copy_from_slice(&cpu.mxcsr.to_le_bytes());
-            data[28..32].copy_from_slice(&0xffffu32.to_le_bytes());
-            for (bytes, reg) in data[160..].chunks_exact_mut(16).zip(&cpu.vectors[..n]) {
-                bytes.copy_from_slice(reg);
-            }
-            memory.write_bytes(at, &data, index).map_err(Stop::Fault)?;
-        }
-        Ok(())
+        if self.ram.0.borrow().cr[0] & 12 != 0 { return Err(Stop::Unsupported); }
+        cpu.fx_state(memory, index, at, restore, if self.long { 16 } else { 8 })
     }
 
     pub(crate) fn swap_gs(&mut self, cpu: &mut crate::arch::x86::Cpu) -> Result<(), Stop> {
@@ -292,38 +246,6 @@ impl Board {
     }
 }
 
-// Fixed single-core x86-64 guest model. These are architectural feature
-// groups of the target, not a claim of complete emulator coverage. Unknown
-// operations always stop, even for an advertised instruction family.
-fn identify(leaf: u32) -> [u32; 4] {
-    const FPU: u32 = 1;
-    const TSC: u32 = 1 << 4;
-    const MSR: u32 = 1 << 5;
-    const PAE: u32 = 1 << 6;
-    const CX8: u32 = 1 << 8;
-    const CMOV: u32 = 1 << 15;
-    const MMX: u32 = 1 << 23;
-    const FXSR: u32 = 1 << 24;
-    const SSE: u32 = 1 << 25;
-    const SSE2: u32 = 1 << 26;
-    const BASE: u32 = FPU | TSC | MSR | PAE | CX8 | CMOV;
-    match leaf {
-        0 => [0x16, u32::from_le_bytes(*b"Genu"), u32::from_le_bytes(*b"ntel"), u32::from_le_bytes(*b"ineI")],
-        1 => [0x000006f6, 1 << 16, 0, BASE | MMX | FXSR | SSE | SSE2],
-        // One virtual tick per cycle. Leaf 15 supplies the exact ratio
-        // and reference clock in Hz, leaf 16 reports whole MHz.
-        0x15 => [1, 1, super::timer::HZ as u32, 0],
-        0x16 => {
-            let mhz = (super::timer::HZ / 1_000_000) as u32;
-            [mhz, mhz, 0, 0]
-        }
-        0x80000000 => [0x80000008, 0, 0, 0],
-        0x80000001 => [0, 0, 0, (1 << 11) | (1 << 20) | (1 << 29)],
-        0x80000008 => [39 | (48 << 8), 0, 0, 0],
-        _ => [0; 4],
-    }
-}
-
 impl Engine {
     pub(crate) fn syscall_entry(&mut self, next: u64) -> Result<Option<Stop>, Stop> {
         let Environment::Guest(b) = &mut self.environment else { return Err(Stop::Unsupported) };
@@ -341,6 +263,29 @@ impl Engine {
     }
     pub(crate) fn step_system(&mut self, op: System, next: u64) -> Result<Option<Stop>, Stop> {
         use System::*;
+        // What a process may do needs no machine.
+        match op {
+            CpuId => {
+                let machine = matches!(self.environment, Environment::Guest(_));
+                self.cpu.identify(self.cpu.registers[0] as u32, machine);
+            }
+            LoadMxcsr(addr) => {
+                let value = self.read_memory(self.address(addr, next), 4).map_err(Stop::Fault)?;
+                if value > 65535 { return Err(Stop::GeneralProtection); }
+                self.cpu.mxcsr = value as u32;
+            }
+            FxState(restore, addr) if !matches!(self.environment, Environment::Guest(_)) => {
+                let at = self.address(addr, next);
+                self.cpu.fx_state(&mut self.memory, &mut self.index, at, restore, 16)?;
+            }
+            _ => return self.step_machine(op, next),
+        }
+        self.cpu.pc = next;
+        Ok(None)
+    }
+
+    fn step_machine(&mut self, op: System, next: u64) -> Result<Option<Stop>, Stop> {
+        use System::*;
         let mut pc = next;
         let mut stop = None;
         let Environment::Guest(board) = &self.environment else { return Err(Stop::Unsupported) };
@@ -351,16 +296,10 @@ impl Engine {
         if user
             && !matches!(
                 op,
-                CpuId
-                    | Tsc
+                Tsc
                     | Breakpoint
                     | Ud2
-                    | FnWait
-                    | FnInit
-                    | FnStore(..)
-                    | Fldcw(..) | Fld(_) | Fstp(_) | FstpReg(_) | Fprem | FnStatus
                     | FxState(..)
-                    | LoadMxcsr(..)
                     | ReadSegment(..)
                     | VerifySegment(..)
                     | PopFlags(..)
@@ -369,40 +308,11 @@ impl Engine {
             return Err(Stop::GeneralProtection);
         }
         match op {
-            LoadMxcsr(addr) => {
-                let value = self.read_memory(self.address(addr, next), 4).map_err(Stop::Fault)?;
-                if value > 65535 {
-                    return Err(Stop::GeneralProtection);
-                }
-                self.cpu.mxcsr = value as u32;
-            }
+            CpuId | LoadMxcsr(_) => unreachable!(),
             FxState(restore, addr) => {
                 let at = self.address(addr, next);
                 let Environment::Guest(b) = &mut self.environment else { unreachable!() };
                 b.fx_state(&mut self.cpu, &mut self.memory, &mut self.index, at, restore)?;
-            }
-            Fld(_) | Fstp(_) | FstpReg(_) | Fprem | FnStatus => self.step_x87(op, next)?,
-            FnWait => {
-                if board.x87.1 & 0x80 != 0 || board.ram.0.borrow().cr[0] & 10 == 10 {
-                    return Err(Stop::Unsupported);
-                }
-            }
-            FnInit | FnStore(..) | Fldcw(..) => {
-                if board.ram.0.borrow().cr[0] & 12 != 0 {
-                    return Err(Stop::Unsupported);
-                }
-                if let Fldcw(a) = op {
-                    let value = self.read_memory(self.address(a, next), 2).map_err(Stop::Fault)?;
-                    self.board_mut()?.x87.0 = (value as u16 & 0x1f3f) | 0x40;
-                } else if let FnStore(control, a) = op {
-                    let value = if control { board.x87.0 } else { board.x87.1 };
-                    self.memory
-                        .write(self.address(a, next), 2, value.into(), &mut self.index)
-                        .map_err(Stop::Fault)?;
-                } else {
-                    self.board_mut()?.x87 = (0x37f, 0);
-                    self.cpu.fp_tags = 0;
-                }
             }
             VerifySegment(_, src) => {
                 let selector = self.read(src, Width::Word, next)?;
@@ -521,10 +431,6 @@ impl Engine {
                 self.cpu.registers[4] = sp.wrapping_add(n as u64 * 2) & mask;
             }
             Ud2 => return Err(Stop::InvalidOpcode),
-            CpuId => {
-                let leaf = self.cpu.registers[0] as u32;
-                Board::cpuid(&mut self.cpu, leaf);
-            }
             Debug(write, index, reg) => {
                 if !matches!(index, 0..=3 | 6 | 7) {
                     return Err(Stop::Unsupported);

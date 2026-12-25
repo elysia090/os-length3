@@ -1215,13 +1215,13 @@ fn the_baseline_cpu_exposes_mmx_and_preserves_its_aliases_across_fxsave() {
     assert_eq!(e.read_memory(base + 32, 8), Ok(84));
     assert_eq!(e.read_memory(base + 40, 2), Ok(0xffff));
     assert_eq!(e.run(1, &mut NoProcessIo), Stop::Budget);
-    assert_eq!(e.cpu.fp_tags, 0);
-    e.cpu.fp[0] = [0; 10];
+    assert_eq!(e.cpu.fpu.tags, 0);
+    e.cpu.fpu.registers[0] = [0; 10];
     assert_eq!(e.run(2, &mut NoProcessIo), Stop::Budget);
-    assert_eq!((e.cpu.fp_tags, e.cpu.registers[3]), (0xff, 84));
+    assert_eq!((e.cpu.fpu.tags, e.cpu.registers[3]), (0xff, 84));
     assert_eq!(e.cpu.vectors[0], [0x55; 16]);
     assert_eq!(e.run(1, &mut NoProcessIo), Stop::Budget);
-    assert_eq!(e.cpu.fp_tags, 0);
+    assert_eq!(e.cpu.fpu.tags, 0);
 }
 
 #[test]
@@ -2187,7 +2187,7 @@ fn floating_stack_survives_a_task_switch_and_reports_the_remainder() {
     assert_eq!(cpu.run(9, &mut NoProcessIo), Stop::Budget);
     assert_eq!(cpu.read_memory(0x12010, 8), Ok(2.5f64.to_bits()));
     assert_eq!(cpu.cpu.registers[0] & 0x4700, 0x4200);
-    assert_eq!(cpu.cpu.fp_tags, 0);
+    assert_eq!(cpu.cpu.fpu.tags, 0);
 }
 
 #[test]

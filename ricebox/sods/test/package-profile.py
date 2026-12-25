@@ -32,7 +32,24 @@ def digest(data):
     return hashlib.sha256(data).hexdigest()
 
 
+PLAIN = {**{name: plain for name, (_, plain) in RECEIPTS.items()},
+         "passwd": "5c9c1e08e165816c0bdf4506b586c4012e831b86855e0589e09f08a5998edec7"}
+GRANTS = "49df364dfd43755e1784ff6460f93095f25ec1f3c54d23d6911f5930f4197f23"
+
+
+def unpacked(guest):
+    """The same files and grants, already taken out of the published packs."""
+    output = {name: (guest / name).read_bytes() for name in PLAIN}
+    for name, plain in PLAIN.items():
+        require(digest(output[name]) == plain, f"{name}: release identity")
+    grants = json.loads((guest / "grants.json").read_text())
+    require(digest(json.dumps(grants, separators=(",", ":")).encode()) == GRANTS, "grants: release identity")
+    return {"grants": grants}, output
+
+
 def inputs(guest):
+    if (guest / "grants.json").exists():
+        return unpacked(guest)
     content = (guest / f"index-{INDEX}.json").read_bytes()
     require(digest(content) == INDEX, "unexpected release index")
     index = json.loads(content)
@@ -40,8 +57,7 @@ def inputs(guest):
     entries = {row["path"]: row for row in index["files"]}
     output = {}
     for name, (packed, plain) in {**RECEIPTS, "passwd": (
-            "a2f5384935ca2ba151c110fe1b50944f027886e223278c566954383d2e55b132",
-            "5c9c1e08e165816c0bdf4506b586c4012e831b86855e0589e09f08a5998edec7")}.items():
+            "a2f5384935ca2ba151c110fe1b50944f027886e223278c566954383d2e55b132", PLAIN["passwd"])}.items():
         row = entries["/etc/passwd" if name == "passwd" else "/usr/bin/" + name]
         pack = index["packs"][row["pack"]]
         raw = (guest / "packs" / pack["name"]).read_bytes()
@@ -118,6 +134,8 @@ def native(files):
 
 
 def shell_grants(index, files):
+    if "grants" in index:
+        return index["grants"]
     dirs = {r["path"]: r for r in index["dirs"]}
     rows = {r["path"]: r for r in index["files"]}
     children = sorted(p for p in dirs if p.startswith("/usr/") and p.count("/") == 2)

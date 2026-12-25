@@ -8,6 +8,14 @@ pub(crate) mod packed;
 pub(crate) mod lower;
 // Scalar floating-point helpers apply the guest MXCSR rounding rules.
 pub(crate) mod scalar;
+pub(crate) mod float;
+#[cfg(all(test, target_arch = "x86_64", target_os = "linux"))]
+#[path = "../../../test/unit/arch/x86/native.rs"]
+mod native;
+mod transcend;
+pub(crate) mod model;
+pub mod sse;
+pub mod x87;
 
 /// PUSHF clears RF and VM in the saved image.
 pub(crate) const PUSHF_MASK: u64 = !0x30000;
@@ -81,9 +89,7 @@ pub struct Cpu {
     pub gs_base: u64,
     pub vectors: [[u8; 16]; 16],
     pub mxcsr: u32,
-    // The low 64 bits of each physical x87 register alias MM0..MM7.
-    pub fp: [[u8; 10]; 8],
-    pub fp_tags: u8,
+    pub fpu: x87::Fpu,
     /// The GS base SWAPGS exchanges with gs_base (IA32_KERNEL_GS_BASE).
     pub kernel_gs: u64,
     /// The last page-fault address (CR2).
@@ -99,8 +105,7 @@ impl Default for Cpu {
             gs_base: 0,
             vectors: [[0; 16]; 16],
             mxcsr: 0x1f80,
-            fp: [[0; 10]; 8],
-            fp_tags: 0,
+            fpu: x87::Fpu::default(),
             kernel_gs: 0,
             cr2: 0,
         }

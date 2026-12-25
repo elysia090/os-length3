@@ -110,18 +110,23 @@ impl Plan {
         }
         // A standalone module has no owner to settle element charges.
         if repeats && heads.is_none() { return None; }
-        imports.tail = paged && heads.is_some();
+        let (block, latch) = if local {
+            (None, None)
+        } else {
+            register_block::RegisterLoop::select(self)
+        };
+        // A loop that needs nothing of its owner leaves once, and one whose
+        // load is invariant would lose that to the owner's calls. Neither
+        // gains from following a link.
+        imports.tail = heads.is_some() && (paged || !local && block.is_none() && latch.is_none()
+            && (imports.read || imports.effect || imports.stack || !self.has_backedge())
+            && !(direct_loops && scoped_read::one_site(self).is_some()));
         imports.strings = granted && strings;
         if imports.tail {
             // Linked regions share one import layout, so the host can
             // place their bodies side by side in one module.
             (imports.read, imports.stack, imports.effect) = (true, true, true);
         }
-        let (block, latch) = if local {
-            (None, None)
-        } else {
-            register_block::RegisterLoop::select(self)
-        };
         // Select one paid edge per latch before scheduling blocks. A
         // standalone module has no owner to validate or apply a summary.
         const OFFERS: usize = 16;

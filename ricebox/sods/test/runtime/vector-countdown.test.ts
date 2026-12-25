@@ -88,8 +88,8 @@ for (const [name, body] of cases) {
   });
 }
 
-test('a refused FP step retires preceding padding but not the refused operation', async () => {
-  const {bytes, symbols} = await assemble(program(['nop', 'multiply: mulsd %xmm1,%xmm0'], [
+test('a FP step outside the fast domain continues in the complete evaluator', async () => {
+  const {bytes} = await assemble(program(['nop', 'mulsd %xmm1,%xmm0'], [
     'seed: .quad 0x0020000000000000, 0x7711da002edfa731', 'delta: .double 0.5',
   ]), false, false);
   const direct = bootDirect(module, bytes, () => assert.fail());
@@ -101,11 +101,10 @@ test('a refused FP step retires preceding padding but not the refused operation'
   assert.equal(direct.run(opening, true).code, 6);
   assert(await direct.compilePending());
   assert.equal(reference.run(opening).code, 0);
-  const stop = direct.run(32, true);
-  assert.equal(stop.code, 3);
-  assert.equal(stop.pc, symbols.get('multiply'));
-  assert.deepEqual(stop, reference.run(32));
-  assert.deepEqual(direct.context(), reference.context());
-  assert.equal(direct.work().compiledRetired, 1n);
-  assert.equal(direct.work().retired, BigInt(opening + 1));
+  for (const budget of [1, 1, 1, 1, 32]) {
+    assert.deepEqual(direct.run(budget, true), reference.run(budget));
+    assert.deepEqual(direct.context(), reference.context());
+    assert.equal(direct.work().retired, reference.work().retired);
+  }
+  assert(direct.work().compiledRetired > 0n);
 });

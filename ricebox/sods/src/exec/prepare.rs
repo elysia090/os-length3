@@ -593,7 +593,7 @@ impl Engine {
         if self.code.ready(pc, &self.index, &self.memory) {
             return false;
         }
-        let Some((artifact, record)) = self.code.learned(pc) else {
+        let Some((artifact, record)) = self.code.learned_plan(pc) else {
             return self.code.has_templates() && self.restore_template(pc);
         };
         let mut plan = record.plan();
@@ -626,6 +626,13 @@ impl Engine {
     }
     pub(crate) fn catalog_resume_consuming(&mut self, image: u64, reader: u64, incarnation: u64) -> bool {
         self.catalog.resume_consuming(image, reader, incarnation)
+    }
+    /// Never restore this start again in this process.
+    pub(super) fn forget_plan(&mut self, pc: u64) {
+        self.code.forget_learned(pc);
+        if let Some(at) = self.relative_pc(pc) && let Some(id) = self.catalog.plan_at(at) {
+            self.catalog.forget_plan(at, id);
+        }
     }
     pub(crate) fn catalog_request(&self) -> Option<crate::cache::Request> {
         self.catalog.request()
@@ -898,7 +905,7 @@ impl Engine {
         if self.catalog.request().is_some() {
             return false;
         }
-        if !root && let Some(h) = self.linked.as_mut() {
+        if !root && self.follows() && let Some(h) = self.linked.as_mut() {
             h.at = Some(entry);
         }
         let prepared = restored || self.prepare_entry(entry);
@@ -953,8 +960,9 @@ impl Engine {
                 self.entry_proof = EntryProofState::Off;
             }
             if linked && let Some(h) = &mut self.linked && h.at.is_some() {
-                h.at = Some(self.cpu.pc);
-                if execution.outside_direct {
+                // Only a cut by the caller's budget still owes a resumption.
+                h.at = (self.work.units < crate::exec::FOLLOWED || *left == 0).then_some(self.cpu.pc);
+                if execution.outside_direct && h.at.is_some() {
                     self.cold_entry = Some(self.cpu.pc);
                 }
             }

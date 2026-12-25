@@ -587,23 +587,6 @@ pub(crate) fn register_only(i: Instruction) -> bool {
         && !matches!(i, Instruction::Push(..) | Instruction::Pop(..))
         && memory_operand(i).is_none()
 }
-/// Keep instructions added to live observed plans out of portable recipes.
-pub(crate) fn observed_only(i: Instruction) -> bool {
-    use Instruction::*;
-    matches!(i, Exchange(_, Operand::Register(_), _) | Shift(_, _, Operand::Memory(_), _)
-        | DoubleShift(_, _, _, _, Operand::Register(_))
-        | String { .. } | Syscall | System(_) | Leave(_) | VectorScalar(..) | VectorLow(..) | VectorShuffle(..) | ExtendHigh(..) | ByteSwap(..) | VectorLoad(..) | VectorStore(..)
-        | VectorHalf(..) | VectorBinary(..) | VectorShift(..) | VectorMask(..) | Direction(_))
-}
-
-/// Portable records keep their previous terminal-return contract.
-pub(crate) fn supported_at(i: Instruction, terminal: bool) -> bool {
-    match i {
-        Instruction::Return(_) => terminal,
-        Instruction::Call(_) | Instruction::Indirect(..) => false,
-        _ => !observed_only(i) && region_instruction(i),
-    }
-}
 pub(super) fn memory_operand(i: Instruction) -> Option<(crate::arch::x86::decode::Address, Width)> {
     match i {
         Instruction::System(crate::arch::x86::decode::System::VerifySegment(_, Operand::Memory(a))) => Some((a, Width::Word)),

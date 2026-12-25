@@ -26,6 +26,14 @@ static int main_(int argc, char **argv, char **envp) {
   i64 r = sys2(SYS_mkdir, (i64)"/dev/shm", 01777);
   if (r != -EEXIST) check(r, "mkdir /dev/shm");
   mount_fs("tmpfs", "/dev/shm", MS_NODEV, "mode=1777");
+  /* The device links every distribution makes; <(...) needs the first. */
+  static const char links[] =
+    "/proc/self/fd\0/dev/fd\0/proc/self/fd/0\0/dev/stdin\0/proc/self/fd/1\0/dev/stdout\0/proc/self/fd/2\0/dev/stderr\0";
+  for (const char *to = links; *to;) {
+    const char *at = to + slen(to) + 1;
+    check(sys2(SYS_symlink, (i64)to, (i64)at), at);
+    to = at + slen(at) + 1;
+  }
   mount_fs("tmpfs", "/tmp", MS_NODEV, "mode=1777");
   mount_fs("tmpfs", "/var/tmp", MS_NODEV, "mode=1777");
   mount_fs("tmpfs", "/run", MS_NODEV, "mode=0755");

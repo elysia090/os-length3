@@ -27,6 +27,7 @@ impl Engine {
             }
             Stop::Fault(_) | Stop::GeneralProtection => (13, Some(0)),
             Stop::DivideError => (0, None),
+            Stop::FloatingPoint(vector) => (if *vector { 19 } else { 16 }, None),
             Stop::InvalidOpcode => (6, None),
             _ => return false,
         };

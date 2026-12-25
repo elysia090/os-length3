@@ -32,20 +32,20 @@ function reader(bytes: Uint8Array, at: number) {
 /** The body of a linked region, copied out of its module. */
 export function readLinked(bytes: Uint8Array): LinkedBody | undefined {
   const r = reader(bytes, 8), {number, take} = r;
-  let linked = false, hints: Bytes | undefined;
+  let linked = false, hints: Uint8Array | undefined;
   while (r.at < bytes.length) {
     const id = bytes[r.at++], length = number(), end = r.at + length;
     if (id === 0) {
-      const name = String.fromCharCode(...take(number()));
+      const size = number(), name = String.fromCharCode(...bytes.subarray(r.at, r.at += size));
       if (name === 'sods.linked.v1') linked = true;
       else if (name === 'metadata.code.branch_hint') {
         number(); number(); // one function, the region itself
-        hints = take(end - r.at);
+        hints = bytes.subarray(r.at, end);
       }
     } else if (id === 10) {
       if (!linked) return;
       const [code, link, lookup, strings] = Array.from({length: number()}, () => take(number()));
-      return {code: code!, link: link!, ...(hints && {hints}), ...(lookup && {lookup}), ...(strings && {strings})};
+      return {code: code!, link: link!, ...(hints && {hints: hints.slice() as Bytes}), ...(lookup && {lookup}), ...(strings && {strings})};
     }
     r.at = end;
   }

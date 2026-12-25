@@ -460,7 +460,7 @@ impl Memory {
         Ok(())
     }
 
-    pub(super) fn read_into(&self, address: u64, out: &mut [u8]) -> Result<(), Fault> {
+    pub(crate) fn read_into(&self, address: u64, out: &mut [u8]) -> Result<(), Fault> {
         if let Some(m) = &self.external {
             return m.read(address, out);
         }

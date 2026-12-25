@@ -269,7 +269,7 @@ impl Wire for Instruction {
             } => fields!(38, op, width, repeat, narrow, segment),
             Self::Leave(a) => fields!(39, a),
             Self::PushFlags(a) => fields!(40, a),
-            Self::System(_) | Self::Mmx(_) | Self::ByteSwap(..) | Self::ComplementCarry | Self::RotateCarry(..) | Self::PopCount(..) => unreachable!("owner-local instruction has no wire tag"),
+            Self::System(_) | Self::Mmx(_) | Self::X87(_) | Self::CountBranch(..) | Self::Sse(_) | Self::ByteSwap(..) | Self::ComplementCarry | Self::RotateCarry(..) | Self::PopCount(..) => unreachable!("owner-local instruction has no wire tag"),
         }
     }
     fn get(input: &mut Reader<'_>) -> Option<Self> {
@@ -408,7 +408,7 @@ impl RuleRecord {
     /// Owner-local scalar extensions are not part of the shared vocabulary.
     /// Keep the original profile closed even for a reader without negotiation.
     pub(crate) fn shareable(&self) -> bool {
-        !matches!(self.rule.instruction, Instruction::System(_) | Instruction::Mmx(_) | Instruction::ByteSwap(..) | Instruction::ComplementCarry | Instruction::RotateCarry(..) | Instruction::PopCount(..))
+        !matches!(self.rule.instruction, Instruction::System(_) | Instruction::Mmx(_) | Instruction::X87(_) | Instruction::CountBranch(..) | Instruction::Sse(_) | Instruction::ByteSwap(..) | Instruction::ComplementCarry | Instruction::RotateCarry(..) | Instruction::PopCount(..))
     }
     fn try_put(&self, out: &mut Vec<u8>) -> bool {
         if !self.shareable() {
@@ -534,8 +534,7 @@ pub(crate) fn read_plan(bytes: &[u8]) -> Option<PlanRecord> {
     }
     if operations
         .iter()
-        .enumerate()
-        .any(|(i, (op, _))| !crate::jit::supported_at(op.rule.instruction, i + 1 == count))
+        .any(|(op, _)| !crate::jit::region_instruction(op.rule.instruction))
     {
         if count != 6 {
             return None;

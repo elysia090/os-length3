@@ -505,7 +505,7 @@ pub(super) unsafe extern "C" fn sods_region_effect(
                     board.fx_state(cpu, memory, index, a, restore).map(|()| (0, flags))
                 }
                 System::CpuId => {
-                    crate::system::pc::Board::cpuid(unsafe { &mut *frame.cpu }, a as u32);
+                    unsafe { &mut *frame.cpu }.identify(a as u32, true);
                     Ok((0, flags))
                 }
                 System::Msr(write) => board.msr(unsafe { &mut *frame.cpu }, a as u32, write, b)

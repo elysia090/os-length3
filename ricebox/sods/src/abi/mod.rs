@@ -96,6 +96,7 @@ fn run(
             Stop::Catalog => 11,
             Stop::GeneralProtection => 8,
             Stop::DivideError => 9,
+            Stop::FloatingPoint(_) => 14,
             Stop::PreparationRequested { .. } => 6,
         };
         c.stop = Some(stop);

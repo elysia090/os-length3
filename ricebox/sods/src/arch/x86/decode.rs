@@ -1,6 +1,7 @@
 //! Scalar instruction vocabulary and instruction-body decoding shared across x86 modes. No guest-address or process data is
 //! embedded in a decoded rule; relative branches are resolved at execution.
 use crate::arch::x86::fetch::{DecodeError, InstructionBytes};
+use crate::arch::x86::{sse::{Prefix, Sse}, x87::X87};
 use crate::exec::rules::Fetch;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Width {
@@ -122,15 +123,6 @@ pub enum Mode {
 pub enum System {
     FxState(bool, Address),
     LoadMxcsr(Address),
-    FnWait,
-    FnInit,
-    FnStore(bool, Address),
-    Fldcw(Address),
-    Fld(Address),
-    Fstp(Address),
-    FstpReg(u8),
-    Fprem,
-    FnStatus,
     Task(bool, Operand),
     VerifySegment(bool, Operand),
     Interrupt(bool),
@@ -171,6 +163,8 @@ pub enum Instruction {
     PopCount(Width, Register, Operand),
     BitTest(BitOp, Width, Operand, Operand),
     Mmx(Mmx),
+    X87(X87),
+    Sse(Sse),
     VectorLoad(u8, Operand, bool),
     VectorShuffle(u8, u8, u8, u8),
     ShuffleMemory(u8, u8, Address, u8),
@@ -202,6 +196,8 @@ pub enum Instruction {
     Alu(Alu, Width, Operand, Operand),
     Jump(i64),
     Branch(u8, i64),
+    /// LOOPNE, LOOPE, LOOP and JRCXZ, or JECXZ when narrow.
+    CountBranch(u8, bool, i64),
     Call(i64),
     Indirect(bool, Operand),
     Return(u16),
@@ -285,7 +281,7 @@ pub const RULE_SYSCALL: u8 = 1 << 4;
 impl Instruction {
     pub(crate) fn rule_flags(self) -> u8 {
         match self {
-            Self::Jump(_) | Self::Branch(_, _) | Self::Call(_) | Self::Indirect(_, _) | Self::Return(_) => {
+            Self::Jump(_) | Self::Branch(_, _) | Self::CountBranch(..) | Self::Call(_) | Self::Indirect(_, _) | Self::Return(_) => {
                 RULE_CTRL
             }
             Self::Syscall => RULE_SYSCALL,
@@ -460,6 +456,7 @@ fn decode_body(f: &mut impl InstructionBytes, opcode: u8, p: Prefixes) -> Result
         }
         0xe9 => Instruction::Jump(primary_immediate(f, 4)? as u32 as i32 as i64),
         0xeb => Instruction::Jump(f.byte()? as i8 as i64),
+        0xe0..=0xe3 => Instruction::CountBranch(opcode & 3, p.narrow, f.byte()? as i8 as i64),
         0x70..=0x7f => Instruction::Branch(opcode & 15, f.byte()? as i8 as i64),
         0x0f => {
             let second = f.byte()?;
@@ -545,7 +542,7 @@ fn decode_primary_fixed(opcode: u8, p: Prefixes, width: Width) -> Result<Option<
         0xcc if p.machine() => Instruction::System(System::Breakpoint),
         0xcf if p.machine() && width == Width::Qword => Instruction::System(System::InterruptReturn),
         0xcb if p.machine() => Instruction::System(System::FarReturn(width)),
-        0x9b if p.machine() => Instruction::System(System::FnWait),
+        0x9b => Instruction::X87(X87::Wait),
         0x9d if p.machine() => Instruction::System(System::PopFlags(stack_width)),
         // F3 makes this PAUSE, a hint.
         0x90 if rex & 1 == 0 => Instruction::Nop,
@@ -602,20 +599,9 @@ fn decode_primary_other(
     let reg = |r, byte| Operand::Register(register(r, rex, byte));
     let stack_width = p.stack(word);
     Ok(match opcode {
-        0xdb if p.machine() && f.byte()? == 0xe3 => Instruction::System(System::FnInit),
-        0xd9 | 0xdd | 0xdf if p.machine() => {
+        0xd8..=0xdf => {
             let m = f.byte()?;
-            let mut address = || lea_address(f, m, rex, segment, narrow);
-            Instruction::System(match (opcode, m, (m >> 3) & 7) {
-                (0xdf, 0xe0, _) => System::FnStatus,
-                (0xd9, 0xf8, _) => System::Fprem,
-                (0xdd, 0xd8..=0xdf, _) => System::FstpReg(m & 7),
-                (0xdd, _, 0) => System::Fld(address()?),
-                (0xdd, _, 3) => System::Fstp(address()?),
-                (0xd9, _, 5) => System::Fldcw(address()?),
-                (0xd9 | 0xdd, _, 7) => System::FnStore(opcode == 0xd9, address()?),
-                _ => return Err(DecodeError::Unsupported),
-            })
+            Instruction::X87(X87::decode(opcode & 7, m, || lea_address(f, m, rex, segment, narrow))?)
         }
         0x8c | 0x8e if p.machine() => {
             let m = f.byte()?;
@@ -905,18 +891,17 @@ fn decode_extended(
         0x0b if p.machine() => Instruction::System(System::Ud2),
         0x30 | 0x32 if p.machine() => Instruction::System(System::Msr(opcode == 0x30)),
         0x31 if p.machine() => Instruction::System(System::Tsc),
-        0xa2 if p.machine() => Instruction::System(System::CpuId),
+        0xa2 => Instruction::System(System::CpuId),
         0xc6 if repeat == 0 => {
             let m = f.byte()?;
-            if m >> 6 != 3 {
-                return Err(DecodeError::Unsupported);
+            let dst = ((m >> 3) & 7) + ((rex & 4) << 1);
+            match operand(f, m, rex, false, segment, narrow)? {
+                Operand::Register(r) => Instruction::VectorSelect(word, dst, r.index, f.byte()?),
+                source => {
+                    let prefix = if word { Prefix::Word } else { Prefix::None };
+                    Instruction::Sse(Sse::new(prefix, 0xc6, false, dst, source, f.byte()?))
+                }
             }
-            Instruction::VectorSelect(
-                word,
-                ((m >> 3) & 7) + ((rex & 4) << 1),
-                (m & 7) + ((rex & 1) << 3),
-                f.byte()?,
-            )
         }
         0x77 if !word && repeat == 0 => Instruction::Mmx(Mmx::Empty),
         op @ 0x71..=0x73 if repeat == 0 => {
@@ -1087,7 +1072,7 @@ fn decode_extended(
                 Instruction::Nop
             } else {
                 let group = (m >> 3) & 7;
-                if group > 3 || (group < 3 && !p.machine()) {
+                if group > 3 {
                     return Err(DecodeError::Unsupported);
                 }
                 let a = lea_address(f, m, rex, segment, narrow)?;
@@ -1248,7 +1233,19 @@ fn decode_extended(
             )
         }
         op @ 0x80..=0x8f => Instruction::Branch(op & 15, f.immediate(4)? as u32 as i32 as i64),
-        _ => return Err(DecodeError::Unsupported),
+        op => {
+            let prefix = match repeat {
+                0xf2 => Prefix::Double,
+                0xf3 => Prefix::Single,
+                _ if word => Prefix::Word,
+                _ => Prefix::None,
+            };
+            let m = f.byte()?;
+            if lock || !Sse::known(prefix, op, m) { return Err(DecodeError::Unsupported); }
+            let source = operand(f, m, rex, false, segment, narrow)?;
+            let immediate = if Sse::immediate(op) { f.byte()? } else { 0 };
+            Instruction::Sse(Sse::new(prefix, op, rex & 8 != 0, ((m >> 3) & 7) + ((rex & 4) << 1), source, immediate))
+        }
     })
 }
 fn alu(n: u8) -> Alu {
@@ -1263,3 +1260,7 @@ fn alu(n: u8) -> Alu {
         _ => Alu::Compare,
     }
 }
+
+#[cfg(test)]
+#[path = "../../../test/unit/arch/x86/branch.rs"]
+mod tests;

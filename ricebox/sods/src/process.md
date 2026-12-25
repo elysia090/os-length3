@@ -3,12 +3,18 @@
 ## Exact scope and limits
 
 The implemented profile includes static ELF64 ET_EXEC and self-relocating static
-PIE, selected integer/vector operations, direct and indirect control flow, initial
-Linux stack/TLS, bounded anonymous memory and read-only input files. Instruction
-and syscall coverage is incomplete. Unsupported instructions stop; unimplemented
-syscalls stop explicitly; invalid uses of supported calls return Linux errors. Dynamic linking,
-complete unmodified Bash, Debian boot, consumer integration and release replay
-are not yet established by these tests.
+PIE, the integer instructions, x87, MMX, SSE and SSE2, direct and indirect control
+flow, initial Linux stack/TLS, bounded anonymous memory and read-only input files.
+Unsupported instructions stop; unimplemented syscalls stop explicitly; invalid
+uses of supported calls return Linux errors. A process mode program is alone: `fork`,
+`exec`, pipes to other programs and dynamic linking need the full system.
+
+Floating point is computed in software to the last bit where compiled code cannot
+be exact: NaNs, denormals, 80-bit operands, the exception flags and every rounding
+mode. Compiled code keeps the ordinary double operations and leaves the rest to the
+interpreter. The unit tests compare both units with the processor they run on. The
+transcendental x87 functions round once from twice the significand, so their last
+bit can differ from a processor's.
 
 A normal instruction costs one work unit. Each REP element costs one unit, while
 its instruction retires only upon completion. Inspect both `units` and `retired`.
@@ -75,9 +81,10 @@ with Linux's signed 32-bit clock ID. Each request samples the current owner's
 synchronous `realtimeMilliseconds` provider once (default `Date.now`). The
 provider must return a safe-integer Number of UTC milliseconds; the Rust engine
 normalizes signed seconds and nonnegative nanoseconds, including dates before
-1970. Backward wall-clock adjustments are retained. This is not a monotonic
-clock or a nanosecond-resolution source. Other clock IDs are explicitly refused
-without sampling. A raw root still instantiates with only `io.write`; reaching
+1970. Backward wall-clock adjustments are retained. The monotonic clocks use the
+host's monotonic source, and `clock_getres` reports the millisecond both promise.
+`nanosleep` and `clock_nanosleep` wait on the same clocks. CPU time is not measured:
+`times` and `getrusage` report zero. A raw root still instantiates with only `io.write`; reaching
 an unbound clock request traps rather than fabricating a timestamp.
 
 The 16-byte timespec uses one checked copy in a writable page. At a page seam,
@@ -128,7 +135,7 @@ counts. Traverse, missing-parent and non-directory errors retain their ordering.
 `openUserspace` refuses standalone `files`, even an empty list: its external OS
 owns namespace and descriptor services. No host pathname is consulted.
 
-A directory with `complete: true` proves that undeclared children are absent;
+A directory with `complete: true` can be listed, and proves that undeclared children are absent;
 otherwise an undeclared path is explicitly outside the admitted namespace.
 The fixed `/`, `/dev`, and `/dev/tty` metadata are virtual, not host discovery.
 Owned processes have no controlling terminal: opening `/dev/tty` returns ENXIO
@@ -424,6 +431,14 @@ Raw Wasm `run` and the synchronous external process driver use up to
 their usual stops. Raw i32 residuals represent unsigned u32 values, so
 JavaScript observers use `left >>> 0`. The mapped default of 8,192 units
 and explicit low-level budgets retain their own contracts.
+
+## When a process is translated
+
+For its first 262,144 units a process translates each start on arrival, since
+start-up code rarely comes back. After that a start has to return before it is
+grouped into a region, and regions link to each other without the dispatcher in
+between, as in the full system. A region whose links keep missing their target
+is planned again from its newer observations.
 
 ## Cooperative asynchronous execution
 

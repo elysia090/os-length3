@@ -18,17 +18,17 @@ const result=spawnSync(cargo,['rustc','--manifest-path',join(root,'Cargo.toml'),
 assert.ifError(result.error);assert.equal(result.status,0);
 const bytes=await readFile(wasm);assert.deepEqual(bytes,before,'measurement map leaves production Wasm unchanged');
 const map=await readFile(mapPath,'utf8');
-const selected={...locateFunction(bytes,map,/_ZN4sods6memory6Memory12syscall_span/),
+const selected={...locateFunction(bytes,map,/mem\.\.Memory\$GT\$12syscall_span17h/),
   lengthParameter:3,accessParameter:4};
 await writeFile(join(build,'access-meter.json'),JSON.stringify(selected,null,2)+'\n');
 console.log('checked syscall span identity:',selected.bodySha256);
-const loader={...locateFunction(bytes,map,/_ZN4sods6memory6Memory18initialize_payload/),lengthParameter:5};
+const loader={...locateFunction(bytes,map,/mem\.\.Memory\$GT\$18initialize_payload17h/),lengthParameter:5};
 assert.deepEqual(loader.args,[0x7f,0x7f,0x7f,0x7f,0x7f,0x7f]);
 assert.deepEqual(loader.results,[0x7f]);
 await writeFile(join(build,'loader-meter.json'),JSON.stringify(loader,null,2)+'\n');
 console.log('checked file payload identity:',loader.bodySha256);
 
-const clock=locateFunction(bytes,map,/_ZN4sods6memory6Memory13timespec_span/);
+const clock=locateFunction(bytes,map,/mem\.\.Memory\$GT\$13timespec_span17h/);
 assert.deepEqual(clock.args,[0x7f,0x7f,0x7e]);
 assert.deepEqual(clock.results,[]);
 console.log('checked time copy identity:',clock);

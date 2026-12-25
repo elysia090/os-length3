@@ -47,8 +47,8 @@ for(const name of ['bash','busybox'])test(`packaged ${name}: same Image, fresh h
     return result;
   });
   const compile=t.mock.method(WebAssembly,'compile',WebAssembly.compile);
-  let previous;
-  for(let owner=0;owner<2;owner++){
+  let previous,first,later=0;
+  for(let owner=0;owner<6;owner++){
     const nonce=randomBytes(12).toString('hex'),argv=name==='bash'?['bash','--noprofile','--norc','-c',command,'sh',nonce]:['busybox','sh','-c',command,'sh',nonce];
     const native=spawnSync(paths[name],argv.slice(1),{argv0:argv[0],env:{},detached:true,timeout:3000});
     assert.ifError(native.error);assert.equal(native.signal,null);assert.equal(native.status,37);
@@ -60,14 +60,20 @@ for(const name of ['bash','busybox'])test(`packaged ${name}: same Image, fresh h
     const record={owner,retired:String(work(0)),fetched:String(work(1)),decoded:String(work(2)),compiledRetired:String(work(9)),executionUnits:String(work(10)),generatedUnits:String(work(20)),emitted:String(work(24)),bindings:bindings.length-bound,actualCompileCalls:compile.mock.callCount()-calls,publicWork:{...image.work}};
     assert.ok(work(9)>0n);assert.equal(work(26),0n);t.diagnostic(JSON.stringify(record));
     if(owner){
-      assert.equal(record.actualCompileCalls,0);
-      for(const k of ['decoded','emitted','units','compiled'])assert.equal(image.work[k],previous.publicWork[k],k);
-      assert.equal(work(2),0n);assert.equal(work(20),0n);assert.equal(work(24),0n);
+      // A start can still earn its first region in a later process. No
+      // process repeats a translation or a decode that an earlier one kept.
+      later+=record.actualCompileCalls;
+      assert.equal(image.work.decoded,previous.publicWork.decoded);
+      // CPUID and the control-word loads have no shared form.
+      assert(work(2)<=2n);
+      assert(work(20)<=BigInt(record.actualCompileCalls));
       assert.equal(record.retired,previous.retired);assert.equal(record.executionUnits,previous.executionUnits);
       assert.notEqual(roots[0].memory,e.memory);
-      const firstModules=new Set(bindings.slice(0,bound).map(b=>b.module));
-      for(const b of bindings.slice(bound))assert.ok(firstModules.has(b.module));
-    }
+      const known=new Set(bindings.slice(0,bound).map(b=>b.module));
+      const fresh=new Set(bindings.slice(bound).map(b=>b.module).filter(m=>!known.has(m)));
+      assert(fresh.size<=record.actualCompileCalls);
+    } else first=record.actualCompileCalls;
     previous=record;
   }
+  assert(later<=first/20,`${later} later translations after ${first}`);
 });

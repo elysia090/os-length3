@@ -71,7 +71,7 @@ test('one mixed register plan matches raw at every budget phase and Linux at out
   assert.equal(direct.work().retired,786454n);
 });
 
-test('the first subnormal result stops at the precise mixed operation without undoing its predecessor', async () => {
+test('subnormal results continue outside the fast domain, equal at every later cut', async () => {
   const trap = assemble(guest(
     [...init,'loop:','paddd %xmm5,%xmm4',
      'mulsd %xmm1,%xmm0','addsd %xmm2,%xmm0','dec %ecx','jnz loop',
@@ -80,15 +80,12 @@ test('the first subnormal result stops at the precise mixed operation without un
       .replace('0x3ff0000000400000','0x3fe0000000000000')
       .replace('delta: .double 0.2','delta: .double 0')));
   const [direct,raw]=prepare(trap);
-  const ended=await grant(direct,1000000), reference=raw.run(1000000);
-  assert.equal(reference.code,3);
-  assert.deepEqual(ended,reference);
-  assert.deepEqual(direct.context(),raw.context());
-  assert.equal(direct.work().retired,raw.work().retired);
-  assert.equal(direct.work().retired,17n);
-  // One taken lap offered a region; the next PADD committed before
-  // the subnormal MUL refused the very next instruction.
-  assert.equal(direct.work().compiledRetired,6n);
+  for (const budget of [17,1,1,1,1,1,1,4096,1000000]) {
+    assert.deepEqual(await grant(direct,budget),raw.run(budget));
+    assert.deepEqual(direct.context(),raw.context());
+    assert.equal(direct.work().retired,raw.work().retired);
+  }
+  assert.equal(raw.run(1).exit,37);
 });
 
 test('an aligned generated lap publishes DEC flags at both signed widths', async () => {
@@ -319,19 +316,16 @@ test('every signed conversion cut preserves exact live state around signed and w
   }
 });
 
-test('a numeric refusal after exact conversion preserves the precise unsupported-instruction PC and prior work', async () => {
+test('an inexact quotient after an exact conversion keeps the native result and flags', async () => {
   const setup = signedConversionSetup('0x100000002',0,true);
   const lap = signedConversionLap('%ecx','%rcx','divsd');
   const [direct,raw] = prepare(fpFixture([...setup,'loop:',...lap,...integerReport]));
-  const begun = await grant(direct,4096);
-  const reference = raw.run(4096);
-  assert.equal(reference.code,3);
-  assert.deepEqual(begun,reference);
+  const count = setup.length+2*lap.length+2;
+  assert.deepEqual(await grant(direct,count),raw.run(count));
   assert.deepEqual(direct.context(),raw.context());
-  const before = fpFixture([...setup, ...lap.slice(0,3), ...lap.slice(0,3),lap[0],...integerReport]);
-  assert.deepEqual(fpState(direct.context()),linuxOutput(before));
-  assert.equal(direct.work().retired,BigInt(setup.length+2*lap.length+1));
-  assert.equal(direct.work().compiledRetired,BigInt(lap.length+1));
+  const same = fpFixture([...setup, ...lap.slice(0,3), ...lap.slice(0,3), ...lap.slice(0,2), ...integerReport]);
+  assert.deepEqual(fpState(direct.context()),linuxOutput(same));
+  assert.equal(direct.work().retired,BigInt(count));
 });
 
 test('integral proofs admit a clear precision bit only for every exact prefix', async t => {
@@ -476,7 +470,7 @@ test('pure dependent FP steps use low f64 locals through whole laps and exact cu
   }
 });
 
-test('a pure FP boundary preserves the last MUL and refuses the exact ADD PC', async () => {
+test('a subnormal ADD after a compiled MUL keeps the native result and flags', async () => {
   const setup=[
     'movdqu start(%rip),%xmm0','movsd factor(%rip),%xmm1','movsd delta(%rip),%xmm2',
     'movsd prime(%rip),%xmm3','movsd tiny(%rip),%xmm4','addsd %xmm4,%xmm3',
@@ -490,14 +484,11 @@ test('a pure FP boundary preserves the last MUL and refuses the exact ADD PC', a
   ].join('\n');
   const fixture=assemble(guest([...setup,'loop:',...lap,...integerReport].join('\n'),data));
   const [direct,raw]=prepare(fixture);
-  const actual=await grant(direct,4096);
-  const reference=raw.run(4096);
-  assert.equal(reference.code,3); // this profile leaves subnormal arithmetic uncommitted
-  assert.deepEqual(actual,reference);
+  const count=setup.length+2*lap.length+2;
+  assert.deepEqual(await grant(direct,count),raw.run(count));
   assert.deepEqual(direct.context(),raw.context());
-  assert.equal(direct.work().retired,BigInt(setup.length+2*lap.length+1));
-  assert.equal(direct.work().compiledRetired,5n);
+  assert.equal(direct.work().retired,BigInt(count));
   const full=lap.slice(0,3); // JNZ changes only PC; report the same real numeric prefix.
-  const prefix=assemble(guest([...setup,...full,...full,lap[0],...integerReport].join('\n'),data));
+  const prefix=assemble(guest([...setup,...full,...full,...lap.slice(0,2),...integerReport].join('\n'),data));
   assert.deepEqual(fpState(direct.context()),linuxOutput(prefix));
 });

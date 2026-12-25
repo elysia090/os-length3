@@ -1357,3 +1357,46 @@ last: .byte 99`, false, false);
     scalar.discard();
   }
 });
+
+test('a grant that ends in a register loop reached by a link resumes at its real start', async () => {
+  // The outer lap has a branch in its middle and a load, so its region has
+  // several entries and follows links. The inner lap keeps registers only.
+  const input = await assemble(`lea cell(%rip),%rdi
+mov $400,%edx
+xor %eax,%eax
+outer:
+add (%rdi),%eax
+test $1,%dl
+jz even
+add $7,%eax
+even:
+xor $11,%eax
+mov $40,%ecx
+inner:
+add %rcx,%r8
+xor %r8,%r9
+add $3,%r9
+dec %ecx
+jnz inner
+dec %edx
+jnz outer
+${report16}
+.data
+cell: .long 5`);
+  const compiled = instantiate(module, (_, b) => b.length);
+  const scalar = instantiate(module, (_, b) => b.length);
+  for (const cpu of [compiled, scalar]) cpu.load(input.bytes);
+  for (let n = 1; n < 700; n++) {
+    const end = scalar.work().units + BigInt(n);
+    while (compiled.work().units < end) {
+      if (compiled.run(Number(end - compiled.work().units)).code === 6) await compiled.compilePending();
+    }
+    while (scalar.work().units < end) scalar.run(Number(end - scalar.work().units));
+    assert.deepEqual(compiled.context(), scalar.context());
+    if (scalar.context().pc === input.symbols.get('done')) break;
+    if (scalar.work().units > 80000n) break;
+  }
+  assert(compiled.work().compiledRetired > 40000n);
+  compiled.discard();
+  scalar.discard();
+});

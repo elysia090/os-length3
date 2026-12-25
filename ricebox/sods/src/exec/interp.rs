@@ -6,6 +6,7 @@ use crate::{
     ir::{Op, Update},
     exec::{Engine, Environment, Io, Stop},
     arch::x86::decode::{Address, Alu, Instruction, Mmx, Operand, Register, StringOp, Width},
+    arch::x86::{sse::{File, Outcome, Sse}, x87::{Transfer, X87}},
 };
 impl crate::mem::Memory {
     /// One checked read and one write. The caller publishes the old word
@@ -373,6 +374,7 @@ impl Engine {
                 return Ok(Some(Stop::Exit(code)));
             }
             crate::system::linux::syscalls::SyscallOutcome::Unsupported => return Err(Stop::Unsupported),
+            crate::system::linux::syscalls::SyscallOutcome::Again => return Ok(None),
         }
         self.cpu.registers[1] = next;
         self.cpu.registers[11] = self.cpu.flags;
@@ -451,6 +453,45 @@ impl Instruction {
     }
 }
 
+impl Cpu {
+    /// FXSAVE and FXRSTOR with the first `n` vector registers.
+    pub(crate) fn fx_state(
+        &mut self, memory: &mut Memory, index: &mut SpanIndex, at: u64, restore: bool, n: usize,
+    ) -> Result<(), Stop> {
+        if at & 15 != 0 {
+            return Err(Stop::GeneralProtection);
+        }
+        if restore {
+            let data = memory.block::<512>(at).map_err(Stop::Fault)?;
+            let mxcsr = u32::from_le_bytes(data[24..28].try_into().unwrap());
+            if mxcsr > 65535 {
+                return Err(Stop::GeneralProtection);
+            }
+            let word = |i: usize| u16::from_le_bytes([data[i], data[i + 1]]);
+            self.fpu.load(word(0), word(2), data[4], &data[32..160]);
+            self.mxcsr = mxcsr;
+            for (reg, bytes) in self.vectors[..n].iter_mut().zip(data[160..].chunks_exact(16)) {
+                reg.copy_from_slice(bytes);
+            }
+        } else {
+            let mut data = [0; 464]; // The final 48 bytes belong to software.
+            data[..2].copy_from_slice(&self.fpu.control.to_le_bytes());
+            data[2..4].copy_from_slice(&self.fpu.status.to_le_bytes());
+            data[4] = self.fpu.tags;
+            for (i, bytes) in data[32..160].chunks_exact_mut(16).enumerate() {
+                bytes[..10].copy_from_slice(&self.fpu.registers[(self.fpu.top() + i) & 7]);
+            }
+            data[24..28].copy_from_slice(&self.mxcsr.to_le_bytes());
+            data[28..32].copy_from_slice(&0xffffu32.to_le_bytes());
+            for (bytes, reg) in data[160..].chunks_exact_mut(16).zip(&self.vectors[..n]) {
+                bytes.copy_from_slice(reg);
+            }
+            memory.write_bytes(at, &data, index).map_err(Stop::Fault)?;
+        }
+        Ok(())
+    }
+}
+
 /// Only ordinary instruction state is borrowed. No instruction in this
 /// view can change the dispatch window, deliver interrupts or request I/O.
 pub(crate) struct Core<'a> {
@@ -478,21 +519,6 @@ impl Core<'_> {
         o.resolve(self.cpu, next).store(self.cpu, self.memory, self.index, w, v)
     }
 
-    // A scalar register operand is the low XMM lane, not its numbered GPR.
-    // For memory, read only eight bytes before any destination or flag commit.
-    fn scalar_qword(&self, source: Operand, next: u64) -> Result<u64, Stop> {
-        match source {
-            Operand::Register(r) => Ok(u64::from_le_bytes(
-                self.cpu.vectors[r.index as usize][..8].try_into().unwrap(),
-            )),
-            Operand::Memory(a) => self
-                .memory
-                .read(self.address(a, next), 8)
-                .map_err(Stop::Fault),
-            Operand::Immediate(_) => Err(Stop::Unsupported),
-        }
-    }
-
     fn pointer_width(&self) -> Width {if self.environment.mode_bits() == 32 {Width::Dword} else {Width::Qword}}
     fn push(&mut self, value: u64, width: Width) -> Result<(), Stop> {
         let bytes = (width.bits() / 8) as usize;
@@ -504,7 +530,7 @@ impl Core<'_> {
         Ok(())
     }
     fn mm(&self, reg: u8) -> [u8; 8] {
-        self.cpu.fp[usize::from(reg & 7)][..8].try_into().unwrap()
+        self.cpu.fpu.registers[usize::from(reg & 7)][..8].try_into().unwrap()
     }
 
     fn read_mm(&self, src: Operand, next: u64) -> Result<[u8; 8], Stop> {
@@ -519,7 +545,7 @@ impl Core<'_> {
         // Resolve every faultable operand before entering MMX state.
         let update = match op {
             Mmx::Empty => {
-                self.cpu.fp_tags = 0;
+                self.cpu.fpu.tags = 0;
                 return Ok(());
             }
             Mmx::Move(true, dst, src) => Some((dst, self.read_mm(src, next)?)),
@@ -536,12 +562,45 @@ impl Core<'_> {
             Mmx::Shift(kind, width, r, n) => Some((r, packed::shift(kind, width, self.mm(r), n))),
             Mmx::Binary(op, r, src) => Some((r, packed::binary(op, self.mm(r), self.read_mm(src, next)?))),
         };
-        if let Some((r, value)) = update {
-            let slot = &mut self.cpu.fp[r as usize];
-            slot[..8].copy_from_slice(&value);
-            slot[8..].fill(0xff);
-        }
-        self.cpu.fp_tags = 0xff;
+        if let Some((r, value)) = update { self.set_mm(r, value); }
+        self.enter_mmx();
+        Ok(())
+    }
+
+    fn set_mm(&mut self, r: u8, value: [u8; 8]) {
+        let slot = &mut self.cpu.fpu.registers[usize::from(r)];
+        slot[..8].copy_from_slice(&value);
+        slot[8..].fill(0xff);
+    }
+
+    /// Every MMX instruction but EMMS marks the whole stack as in use.
+    fn enter_mmx(&mut self) {
+        self.cpu.fpu.tags = 0xff;
+        self.cpu.fpu.status &= !(7 << 11);
+    }
+
+    fn step_x87(&mut self, op: X87, next: u64) -> Result<(), Stop> {
+        self.environment.check_mmx()?;
+        let mut buffer = [0; 108];
+        let (at, n) = match op {
+            X87::Memory(_, _, a) => (self.address(a, next), op.transfer()),
+            _ => (0, Transfer::None),
+        };
+        let input = match n {
+            Transfer::Load(n) => {
+                self.memory.read_into(at, &mut buffer[..n]).map_err(Stop::Fault)?;
+                &buffer[..n]
+            }
+            _ => &[],
+        };
+        // A fault of a store leaves the unit as it was.
+        let mut fpu = self.cpu.fpu;
+        let (mut ax, mut flags) = (self.cpu.registers[0], self.cpu.flags);
+        let out = fpu.execute(op, input, &mut ax, &mut flags).map_err(|()| Stop::FloatingPoint(false))?;
+        if !out.is_empty() { self.memory.write_bytes(at, &out, self.index).map_err(Stop::Fault)?; }
+        self.cpu.fpu = fpu;
+        self.cpu.registers[0] = ax;
+        self.cpu.flags = flags;
         Ok(())
     }
 
@@ -578,6 +637,7 @@ impl Core<'_> {
                 self.cpu.vectors[dst as usize] = out;
             }
             Instruction::Mmx(op) => self.step_mmx(op, next)?,
+            Instruction::X87(op) => self.step_x87(op, next)?,
             Instruction::VectorShift(kind, width, reg, count) => {
                 let v = &mut self.cpu.vectors[reg as usize];
                 *v = packed::shift(kind, width, *v, count);
@@ -610,121 +670,25 @@ impl Core<'_> {
                 }
                 self.cpu.vectors[dst as usize] = out;
             }
-            Instruction::SignedIntToDouble(w, dst, source) => {
-                let raw = self.read(source, w, next)?;
-                let v = if w == Width::Dword {
-                    i64::from(raw as u32 as i32)
-                } else {
-                    raw as i64
-                };
-                let (bits, inexact) =
-                    crate::arch::x86::scalar::signed_to_f64_bits(v, self.cpu.mxcsr >> 13 & 3);
-                // No delivery of an unmasked SIMD precision exception in this
-                // user profile. Stop before changing the destination/status.
-                if inexact && self.cpu.mxcsr & (1 << 12) == 0 {
-                    return Err(Stop::Unsupported);
-                }
-                if inexact {
-                    self.cpu.mxcsr |= 1 << 5;
-                }
-                self.cpu.vectors[dst as usize][..8].copy_from_slice(&bits.to_le_bytes());
-            }
             Instruction::StoreMxcsr(a) => {
                 // Bits outside the modeled low sixteen are reserved and store zero.
                 let value = u64::from(self.cpu.mxcsr & 0xffff);
                 self.write(Operand::Memory(a), Width::Dword, next, value)?;
             }
-            Instruction::CompareDoubles(signaling, dst, source) => {
-                let a = u64::from_le_bytes(self.cpu.vectors[dst as usize][..8].try_into().unwrap());
-                let b = self.scalar_qword(source, next)?;
-                let (flags, csr) =
-                    crate::arch::x86::scalar::compare_scalar_doubles(a, b, signaling, self.cpu.mxcsr)
-                        .ok_or(Stop::Unsupported)?;
-                self.cpu.flags = (self.cpu.flags & !crate::arch::x86::ARITHMETIC) | flags;
-                self.cpu.mxcsr = csr;
+            // Loads clear the rest of the register, moves keep it.
+            Instruction::ScalarFloat(0x10, width, r, Operand::Memory(a)) => {
+                let raw = self.read(Operand::Memory(a), width, next)?;
+                self.cpu.vectors[r as usize] = u128::from(raw).to_le_bytes();
             }
-            Instruction::ScalarFloat(op, width, r, src) => {
-                let old = self.cpu.vectors[r as usize];
-                let n = if op == 0x2c { 4 } else { width.bits() as usize / 8 };
-                let raw = match src {
-                    Operand::Register(reg) if op != 0x2a =>
-                        u64::from_le_bytes(self.cpu.vectors[reg.index as usize][..8].try_into().unwrap()),
-                    _ if op == 0x11 => 0,
-                    _ => self.read(src, if n == 4 { Width::Dword } else { Width::Qword }, next)?,
-                };
-                match op {
-                    0x10 => {
-                        let dst = &mut self.cpu.vectors[r as usize];
-                        if matches!(src, Operand::Memory(_)) { *dst = [0; 16]; }
-                        dst[..n].copy_from_slice(&raw.to_le_bytes()[..n]);
-                    }
-                    0x11 => match src {
-                        Operand::Register(to) => self.cpu.vectors[to.index as usize][..n].copy_from_slice(&old[..n]),
-                        _ => self.write(src, width, next, u64::from_le_bytes(old[..8].try_into().unwrap()))?,
-                    },
-                    0x2c => {
-                        let value = crate::arch::x86::scalar::widen(raw as u32).ok_or(Stop::Unsupported)?;
-                        let (out, status) = crate::arch::x86::scalar::truncate_double(value, width.bits()).ok_or(Stop::Unsupported)?;
-                        if status & !(self.cpu.mxcsr >> 7) != 0 { return Err(Stop::Unsupported); }
-                        self.cpu.write(Register { index: r, high: false }, width, out);
-                        self.cpu.mxcsr |= status;
-                    }
-                    0x5a if n == 4 => {
-                        let value = crate::arch::x86::scalar::widen(raw as u32).ok_or(Stop::Unsupported)?;
-                        if f32::from_bits(raw as u32).is_nan() { return Err(Stop::Unsupported); }
-                        self.cpu.vectors[r as usize][..8].copy_from_slice(&value.to_le_bytes());
-                    }
-                    _ => {
-                        let a = u32::from_le_bytes(old[..4].try_into().unwrap());
-                        let (value, flags, csr) = crate::arch::x86::scalar::single(op, a, raw, n, self.cpu.mxcsr)
-                            .ok_or(Stop::Unsupported)?;
-                        if let Some(flags) = flags {
-                            self.cpu.flags = (self.cpu.flags & !crate::arch::x86::ARITHMETIC) | flags;
-                        } else {
-                            self.cpu.vectors[r as usize][..4].copy_from_slice(&value.to_le_bytes());
-                        }
-                        self.cpu.mxcsr = csr;
-                    }
-                }
+            Instruction::ScalarFloat(0x11, width, r, Operand::Memory(a)) => {
+                let raw = u64::from_le_bytes(self.cpu.vectors[r as usize][..8].try_into().unwrap());
+                self.write(Operand::Memory(a), width, next, raw)?;
             }
-            op @ (Instruction::MinDouble(dst, source) | Instruction::MaxDouble(dst, source)) => {
-                let a = u64::from_le_bytes(self.cpu.vectors[dst as usize][..8].try_into().unwrap());
-                let b = self.scalar_qword(source, next)?;
-                // Ordered comparison sets no CPU flags here. On equality
-                // (including opposite signed zeros), or NaN, use raw source
-                // bits, even for an SNaN; unlike the host max primitive.
-                let (flags, csr) =
-                    crate::arch::x86::scalar::compare_scalar_doubles(a, b, true, self.cpu.mxcsr)
-                        .ok_or(Stop::Unsupported)?;
-                let first = if matches!(op, Instruction::MinDouble(..)) { crate::arch::x86::CF } else { 0 };
-                let bits = if flags == first { a } else { b };
-                self.cpu.vectors[dst as usize][..8].copy_from_slice(&bits.to_le_bytes());
-                self.cpu.mxcsr = csr;
-            }
-            Instruction::TruncateDouble(width, dst, source) => {
-                let bits = self.scalar_qword(source, next)?;
-                let (out, status) = crate::arch::x86::scalar::truncate_double(bits, width.bits())
-                    .ok_or(Stop::Unsupported)?;
-                // MXCSR's exception masks are seven bits above the status.
-                if status & !(self.cpu.mxcsr >> 7) != 0 {
-                    return Err(Stop::Unsupported);
-                }
-                self.cpu.write(dst, width, out);
-                self.cpu.mxcsr |= status;
-            }
-            Instruction::NormalScalarMath(op, dst, source) => {
-                let a = u64::from_le_bytes(self.cpu.vectors[dst as usize][..8].try_into().unwrap());
-                let b = self.scalar_qword(source, next)?;
-                let (bits, inexact) =
-                    crate::arch::x86::scalar::normal_scalar_math(a, b, op, (self.cpu.mxcsr >> 13) & 3)
-                        .ok_or(Stop::Unsupported)?;
-                if inexact && self.cpu.mxcsr & (1 << 12) == 0 {
-                    return Err(Stop::Unsupported);
-                }
-                if inexact {
-                    self.cpu.mxcsr |= 1 << 5;
-                }
-                self.cpu.vectors[dst as usize][..8].copy_from_slice(&bits.to_le_bytes());
+            Instruction::ScalarFloat(op @ (0x10 | 0x11), width, r, Operand::Register(other)) => {
+                let (to, from) = if op == 0x10 { (r, other.index) } else { (other.index, r) };
+                let n = width.bits() as usize / 8;
+                let from = self.cpu.vectors[from as usize];
+                self.cpu.vectors[to as usize][..n].copy_from_slice(&from[..n]);
             }
             Instruction::VectorLow(into, r, o) => {
                 if into {
@@ -790,7 +754,67 @@ impl Core<'_> {
                 self.cpu.vectors[dst as usize] = self.cpu.vectors[src as usize];
             }
             Instruction::VectorHalf(..) | Instruction::VectorBinary(..) => return Err(Stop::Unsupported),
-            _ => unreachable!("instruction class selected by step"),
+            _ => return self.step_sse(Sse::of(instruction).ok_or(Stop::Unsupported)?, next),
+        }
+        Ok(())
+    }
+
+    fn step_sse(&mut self, op: Sse, next: u64) -> Result<(), Stop> {
+        let wide = |v: [u8; 8]| u128::from(u64::from_le_bytes(v)).to_le_bytes();
+        let n = op.bytes();
+        let mmx = op.target() == File::Mmx || op.origin() == File::Mmx && matches!(op.source, Operand::Register(_));
+        if mmx { self.environment.check_mmx()?; }
+        let own = match op.target() {
+            File::Vector => self.cpu.vectors[usize::from(op.register)],
+            File::Mmx => wide(self.mm(op.register)),
+            File::General => u128::from(self.cpu.registers[usize::from(op.register)]).to_le_bytes(),
+        };
+        let mut data = [0; 16];
+        match op.source {
+            Operand::Register(r) => data = match op.origin() {
+                File::Vector => self.cpu.vectors[usize::from(r.index)],
+                File::Mmx => wide(self.mm(r.index)),
+                File::General => u128::from(self.cpu.registers[usize::from(r.index)]).to_le_bytes(),
+            },
+            Operand::Memory(a) => {
+                let at = self.address(a, next);
+                if n == 16 && at & 15 != 0 { return Err(Stop::GeneralProtection); }
+                if op.stores() {
+                    self.memory.write_bytes(at, &own[..n], self.index).map_err(Stop::Fault)?;
+                    if mmx { self.enter_mmx(); }
+                    return Ok(());
+                }
+                self.memory.read_into(at, &mut data[..n]).map_err(Stop::Fault)?;
+            }
+            _ => return Err(Stop::Unsupported),
+        }
+        if op.masked() {
+            let at = self.address(op.destination(), next);
+            let mut old = [0; 16];
+            if data[..n].iter().any(|b| b >> 7 != 0) {
+                self.memory.read_into(at, &mut old[..n]).map_err(Stop::Fault)?;
+                for i in 0..n { if data[i] >> 7 != 0 { old[i] = own[i]; } }
+                self.memory.write_bytes(at, &old[..n], self.index).map_err(Stop::Fault)?;
+            }
+            if mmx { self.enter_mmx(); }
+            return Ok(());
+        }
+        let result = op.evaluate(own, data, &mut self.cpu.mxcsr).map_err(|()| Stop::FloatingPoint(true))?;
+        if mmx { self.enter_mmx(); }
+        let value = match result {
+            Outcome::Flags(flags) => {
+                self.cpu.flags = self.cpu.flags & !crate::arch::x86::ARITHMETIC | flags;
+                return Ok(());
+            }
+            Outcome::Value(value) => value,
+        };
+        match op.target() {
+            File::Vector => self.cpu.vectors[usize::from(op.register)] = value,
+            File::Mmx => self.set_mm(op.register, value[..8].try_into().unwrap()),
+            File::General => {
+                let raw = u64::from_le_bytes(value[..8].try_into().unwrap());
+                self.cpu.write(op.general(), if op.wide { Width::Qword } else { Width::Dword }, raw);
+            }
         }
         Ok(())
     }
@@ -954,6 +978,16 @@ impl Core<'_> {
                     *instruction, next, self.cpu.registers[4], input, width, self.index,
                 ).map_err(Stop::Fault)?;
                 self.hot.leave();
+            }
+            Instruction::CountBranch(kind, narrow, by) => {
+                let w = if narrow { Width::Dword } else { Width::Qword };
+                let rcx = Register { index: 1, high: false };
+                let count = self.cpu.read(rcx, w).wrapping_sub(u64::from(kind != 3)) & w.mask();
+                if kind != 3 { self.cpu.write(rcx, w, count); }
+                let zero = self.cpu.flags & crate::arch::x86::ZF != 0;
+                if match kind { 0 => count != 0 && !zero, 1 => count != 0 && zero, 2 => count != 0, _ => count == 0 } {
+                    destination = next.wrapping_add_signed(by) & self.pointer_width().mask();
+                }
             }
             Instruction::Push(w, Operand::Memory(a)) | Instruction::Pop(w, Operand::Memory(a)) => {
                 let n = (w.bits() / 8) as usize;

@@ -507,6 +507,9 @@ impl FileSystem {
         Ok(new as i64)
     }
     pub fn read(&self, fd: u64, count: usize) -> Result<Vec<u8>, i64> {
+        self.read_at(fd, count, self.descriptor(fd)?.description.offset.get())
+    }
+    pub fn read_at(&self, fd: u64, count: usize, offset: u64) -> Result<Vec<u8>, i64> {
         let description = &self.descriptor(fd)?.description;
         match &description.target {
             // A descriptor is not an input provider. Standalone stdin has no
@@ -521,13 +524,46 @@ impl FileSystem {
                     return Ok(Vec::new());
                 }
                 let bytes = node.bytes.as_ref().ok_or(UNAVAILABLE)?;
-                let start = usize::try_from(description.offset.get())
+                let start = usize::try_from(offset)
                     .unwrap_or(usize::MAX)
                     .min(bytes.len());
                 let end = start.saturating_add(count).min(bytes.len());
                 Ok(bytes[start..end].to_vec())
             }
         }
+    }
+    /// Whole records of a directory, and the position after them. Position
+    /// 0 is the directory itself and 1 its parent.
+    pub fn list(&self, fd: u64, size: usize) -> Result<(Vec<u8>, usize), i64> {
+        let description = &self.descriptor(fd)?.description;
+        let OpenTarget::Input { path, node } = &description.target else { return Err(-20) };
+        if node.metadata.mode & 0o170000 != 0o40000 { return Err(-20); }
+        if !node.complete { return Err(UNAVAILABLE); }
+        let up = path.iter().rposition(|&b| b == b'/').map_or(1, |at| at.max(1));
+        let parent = self.node(&path[..up.min(path.len())])?;
+        let below = |key: &[u8]| {
+            let name = key.strip_prefix(&path[..])?;
+            let name = if path.len() == 1 { name } else { name.strip_prefix(b"/")? };
+            (!name.is_empty() && !name.contains(&b'/')).then(|| name.to_vec())
+        };
+        let entries = [(b".".to_vec(), node.metadata), (b"..".to_vec(), parent.metadata)].into_iter()
+            .chain(self.nodes.range(path.clone()..).filter_map(|(key, n)| Some((below(key)?, n.metadata))));
+        let (mut out, mut read) = (Vec::new(), 0);
+        for (i, (name, metadata)) in entries.enumerate().skip(description.offset.get() as usize) {
+            let length = (19 + name.len() + 1).next_multiple_of(8);
+            if out.len() + length > size {
+                return if out.is_empty() { Err(-22) } else { Ok((out, read)) };
+            }
+            let start = out.len();
+            out.extend_from_slice(&metadata.inode.to_le_bytes());
+            out.extend_from_slice(&(i as u64 + 1).to_le_bytes());
+            out.extend_from_slice(&(length as u16).to_le_bytes());
+            out.push((metadata.mode >> 12) as u8);
+            out.extend_from_slice(&name);
+            out.resize(start + length, 0);
+            read += 1;
+        }
+        Ok((out, read))
     }
     /// Borrow immutable declared content for a synchronous NULL-offset transfer.
     /// Descriptor aliases share this open description; another process does not.

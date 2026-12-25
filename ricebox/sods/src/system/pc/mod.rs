@@ -4,13 +4,13 @@ mod boot;
 mod batch;
 use batch::{IO, ROOT};
 mod control;
-mod x87;
 mod exception;
 mod memory;
 mod pic;
 mod ports;
 mod rtc;
 mod timer;
+pub(crate) use timer::HZ as TICKS_PER_SECOND;
 use crate::{
     arch::x86::Cpu,
     mem::Memory,
@@ -29,7 +29,6 @@ pub(crate) struct Board {
     ports: ports::Ports,
     inhibit_until: u64,
     halted: bool,
-    x87: (u16, u16),
     task: Option<(u16, u64, u32)>,
     gdtr: (u64, u16),
     idtr: (u64, u16),
@@ -121,7 +120,6 @@ impl Engine {
             inhibit_until: 0,
             halted: false,
             ports: ports::Ports::default(),
-            x87: (0x37f, 0),
             task: None,
             gdtr: (GDT as u64, 31),
             idtr: (0, 0),

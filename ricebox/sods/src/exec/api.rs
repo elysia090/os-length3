@@ -245,8 +245,14 @@ impl Engine {
             .copied()
             .unwrap_or(0)
     }
+    /// Is this process still in the part that mostly runs once?
+    pub(super) fn follows(&self) -> bool { self.work.units < crate::exec::FOLLOWED }
     pub(super) fn after_scalar_linked(&mut self, op: Instruction, next: u64) {
         let target = self.cpu.pc;
+        if !self.follows() {
+            if let Some(h) = self.linked.as_mut() { h.at = None; }
+            return;
+        }
         if let Some(h) = self.linked.as_mut() {
             h.advance(op, next, target);
             if matches!(

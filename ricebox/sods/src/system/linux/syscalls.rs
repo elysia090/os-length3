@@ -7,9 +7,14 @@ pub(crate) enum SyscallOutcome {
     Value(i64),
     Exit(u8),
     Unsupported,
+    /// Ask again. The process waits for time to pass.
+    Again,
 }
 #[derive(Default)]
 pub(crate) struct LinuxProcessState {
+    umask: u32,
+    /// The end of the sleep in progress, on the clock it uses.
+    wake: Option<(i64, u32)>,
     tid_address: u64,
     files: crate::system::linux::files::FileSystem,
     heap_base: u64,
@@ -35,6 +40,7 @@ impl LinuxProcessState {
             heap_end: heap_base,
             mmap_next: 0x70000000,
             signal_actions: vec![[0; 4]; 65],
+            umask: 0o22,
             ..Self::default()
         }
     }
@@ -138,13 +144,14 @@ impl LinuxProcessState {
                 memory,
                 io,
             ),
-            0 | 2 | 3 | 4 | 5 | 6 | 8 | 16 | 21 | 32 | 33 | 40 | 72 | 79 | 80 | 81 | 257
-            | 262 | 269 | 292 | 439 => self.sys_fs(number, cpu, memory, index, io),
+            0 | 2 | 3 | 4 | 5 | 6 | 8 | 16 | 17 | 19 | 21 | 32 | 33 | 40 | 72 | 79 | 80 | 81 | 89
+            | 137 | 138 | 217 | 257 | 262 | 267 | 269 | 292 | 439 => self.sys_fs(number, cpu, memory, index, io),
             9 | 10 | 11 | 12 => self.sys_mm(number, cpu, memory, index),
             13 | 14 | 127 | 131 => self.sys_signal(number, cpu, memory, index),
-            96 | 201 | 228 => self.sys_time(number, cpu, memory, index, io),
-            39 | 63 | 97 | 102 | 104 | 107 | 108 | 109 | 110 | 111 | 112 | 115 | 118 | 120
-            | 41 | 121 | 124 | 157 | 158 | 186 | 202 | 218 | 302 => self.sys_process(number, cpu, memory, index),
+            35 | 230 => self.sys_sleep(number, cpu, memory, io),
+            96 | 100 | 201 | 228 | 229 => self.sys_time(number, cpu, memory, index, io),
+            24 | 39 | 63 | 95 | 97 | 98 | 102 | 104 | 107 | 108 | 109 | 110 | 111 | 112 | 115 | 118 | 120
+            | 41 | 121 | 124 | 157 | 158 | 186 | 202 | 204 | 218 | 273 | 302 | 334 => self.sys_process(number, cpu, memory, index),
             _ => SyscallOutcome::Unsupported,
         }
     }
@@ -392,6 +399,64 @@ impl LinuxProcessState {
                 )
             }
             3 => Value(self.files.close(fd)),
+            17 => {
+                if cpu.registers[10] as i64 <= -1 { return Value(-22); }
+                Value(match self.files.read_at(fd, c.min(MAX_RW_COUNT) as usize, cpu.registers[10]) {
+                    Ok(bytes) => {
+                        let n = memory.write_file_prefix(b, &bytes, index);
+                        if n == 0 && !bytes.is_empty() { -14 } else { n as i64 }
+                    }
+                    Err(e) => e,
+                })
+            }
+            19 => {
+                let count = c as u32;
+                if count > 1024 { return Value(-22); }
+                if b > USER_END - u64::from(count) * 16 { return Value(-14); }
+                let mut total = 0;
+                for i in 0..u64::from(count) {
+                    let Ok(pair) = memory.read_vector(b + i * 16) else {
+                        return Value(if total == 0 { -14 } else { total });
+                    };
+                    let [address, length] = [0, 8].map(|at| u64::from_le_bytes(pair[at..at + 8].try_into().unwrap()));
+                    if length > i64::MAX as u64 { return Value(-22); }
+                    let bytes = match self.files.read(fd, length.min(MAX_RW_COUNT - total as u64) as usize) {
+                        Ok(bytes) => bytes,
+                        Err(e) => return Value(e),
+                    };
+                    let n = memory.write_file_prefix(address, &bytes, index);
+                    self.files.advance(fd, n);
+                    total += n as i64;
+                    if n < bytes.len() { return Value(if total == 0 { -14 } else { total }); }
+                    if (n as u64) < length { break; }
+                }
+                Value(total)
+            }
+            // The namespace holds no symbolic link.
+            89 | 267 => {
+                let (at, name, size) = if number == 89 { (-100, a, c) } else { (a as i32, b, cpu.registers[10]) };
+                if size as i32 <= 0 { return Value(-22); }
+                let found = Self::path(memory, name).and_then(|p| self.files.stat_at(at, &p));
+                Value(found.map_or_else(|e| e, |_| -22))
+            }
+            137 | 138 => {
+                let found = if number == 138 { self.files.stat_fd(fd) }
+                    else { Self::path(memory, a).and_then(|p| self.files.stat(&p)) };
+                if let Err(e) = found { return Value(e); }
+                // Type ramfs, 4 KiB blocks without a count, read only.
+                let mut out = [0; 120];
+                for (at, value) in [(0, 0x8584_58f6u64), (8, 4096), (64, 255), (72, 4096), (80, 0x21)] {
+                    out[at..at + 8].copy_from_slice(&value.to_le_bytes());
+                }
+                Value(if memory.copy_to_user(b, &out, index).is_ok() { 0 } else { -14 })
+            }
+            217 => Value(match self.files.list(fd, c as u32 as usize) {
+                Err(e) => e,
+                Ok((bytes, entries)) => if memory.copy_to_user(b, &bytes, index).is_ok() {
+                    self.files.advance(fd, entries);
+                    bytes.len() as i64
+                } else { -14 },
+            }),
             0 => {
                 match self.files.read(fd, c.min(MAX_RW_COUNT) as usize) {
                     Ok(bytes) => {
@@ -718,6 +783,26 @@ impl LinuxProcessState {
     }
 
     #[inline(never)]
+    fn sys_sleep(&mut self, number: u32, cpu: &Cpu, memory: &Memory, io: &mut impl Io) -> SyscallOutcome {
+        use SyscallOutcome::*;
+        let r = &cpu.registers;
+        let (clock, absolute, request) = if number == 35 { (1, false, r[7]) } else { (r[7] as i32, r[6] & 1 != 0, r[2]) };
+        let source = match clock { 0 => 0, 1 | 7 => 1, 10 | 12.. => return Value(-22), _ => return Unsupported };
+        let Ok(pair) = memory.read_vector(request) else { return Value(-14) };
+        let [seconds, nanoseconds] = [0, 8].map(|at| i64::from_le_bytes(pair[at..at + 8].try_into().unwrap()));
+        if seconds < 0 || !(0..1_000_000_000).contains(&nanoseconds) { return Value(-22); }
+        if !absolute && seconds == 0 && nanoseconds == 0 { return Value(0); }
+        let Some(now) = io.clock(source) else { return Unsupported };
+        let wake = *self.wake.get_or_insert_with(|| if absolute { (seconds, nanoseconds as u32) } else {
+            let n = nanoseconds as u32 + now.nanoseconds;
+            (now.seconds.saturating_add(seconds).saturating_add(i64::from(n / 1_000_000_000)), n % 1_000_000_000)
+        });
+        if (now.seconds, now.nanoseconds) < wake { return Again; }
+        self.wake = None;
+        Value(0)
+    }
+
+    #[inline(never)]
     fn sys_time(
         &self,
         number: u32,
@@ -752,6 +837,20 @@ impl LinuxProcessState {
                 } else {
                     -14
                 })
+            }
+            // Milliseconds are the finest a host promises for every clock.
+            229 => {
+                let source = match a as i32 { 0 | 1 | 4..=7 => true, 10 | 12.. => return Value(-22), _ => false };
+                if !source { return Unsupported; }
+                let mut bytes = [0; 16];
+                bytes[8..].copy_from_slice(&1_000_000i64.to_le_bytes());
+                Value(if b == 0 || memory.write_time(b, &bytes, index).is_ok() { 0 } else { -14 })
+            }
+            // CPU time is not measured and reads as zero.
+            100 => {
+                let Some(time) = io.clock(1) else { return Unsupported };
+                if a != 0 && memory.copy_to_user(a, &[0; 32], index).is_err() { return Value(-14); }
+                Value(time.seconds * 100 + time.nanoseconds as i64 / 10_000_000)
             }
             96 | 201 => {
                 let Some(ns) = io.clock(0) else {
@@ -793,6 +892,25 @@ impl LinuxProcessState {
         let b = cpu.registers[6];
         let c = cpu.registers[2];
         match number {
+            24 => Value(0),
+            // Nothing here creates a file for the mask to change.
+            95 => Value(std::mem::replace(&mut self.umask, a as u32 & 0o777) as i64),
+            // CPU time and faults are not measured and read as zero.
+            98 => Value(match a as i32 {
+                -1..=1 if memory.copy_to_user(b, &[0; 144], index).is_ok() => 0,
+                -1..=1 => -14,
+                _ => -22,
+            }),
+            // One processor.
+            204 => {
+                if b & 7 != 0 || b as u32 == 0 { return Value(-22); }
+                if !matches!(a as i32, 0 | 1) { return Value(-3); }
+                Value(if memory.copy_to_user(c, &1u64.to_le_bytes(), index).is_ok() { 8 } else { -14 })
+            }
+            // The only thread leaves no lock behind for another.
+            273 => Value(if b == 24 { 0 } else { -22 }),
+            // Restartable sequences are an optional kernel feature.
+            334 => Value(-38),
             63 => {
                 // This identifies the declared virtual userspace, not the host OS.
                 let names: [&[u8]; 6] = [
@@ -1003,3 +1121,7 @@ mod path_resolution_tests;
 #[cfg(test)]
 #[path = "../../../test/unit/system/linux/syscalls/output.rs"]
 mod output_tests;
+
+#[cfg(test)]
+#[path = "../../../test/unit/system/linux/syscalls/coverage.rs"]
+mod coverage_tests;

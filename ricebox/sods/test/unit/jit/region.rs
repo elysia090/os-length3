@@ -293,13 +293,12 @@ fn a_closed_local_loop_needs_no_new_starts_when_the_graph_is_full() {
 }
 
 #[test]
-fn an_open_shuffle_requires_a_live_observation_and_cannot_enter_a_portable_recipe() {
+fn an_open_shuffle_enters_a_region_after_a_live_observation() {
     let mut graph = Graph::new(0, 4096);
     let mut index = SpanIndex::new(8);
     let shuffle = Rule::new(Instruction::VectorShuffle(0, 2, 2, 0x39), 5);
     let head = dependency(&mut index, 0, 5);
     graph.admit(0, shuffle, head).unwrap();
-    assert!(!crate::jit::supported_at(shuffle.instruction, false));
     let plan = graph.plan(0, &index, |_| false).unwrap();
     assert_eq!(plan.dependencies, [head]);
     assert!(!plan.owner_local());
@@ -424,7 +423,7 @@ fn publication_and_replacement_cut_only_the_affected_links() {
 fn a_grant_boundary_pays_for_its_fallthrough_only_once() {
     let mut g = Graph::new(0, 4096);
     let mut index = SpanIndex::new(4);
-    let end = Rule::new(Instruction::System(crate::arch::x86::decode::System::FnWait), 1);
+    let end = Rule::new(Instruction::System(crate::arch::x86::decode::System::Halt), 1);
     assert!(end.flags & crate::arch::x86::decode::RULE_SEQ != 0 && !end.can_chain());
     let nop = Rule::new(Instruction::Nop, 1);
     let from = g.admit(0, end, dependency(&mut index, 0, 1)).unwrap();

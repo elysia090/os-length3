@@ -59,7 +59,7 @@ fn family(instruction: Instruction) -> Family {
         | Instruction::BitScan(..) | Instruction::PopCount(..)
         | Instruction::Jump(..) | Instruction::Branch(..)
         | Instruction::System(..) | Instruction::Syscall | Instruction::String { .. } => unreachable!(),
-        Instruction::Mmx(..)
+        Instruction::Mmx(..) | Instruction::X87(..) | Instruction::Sse(..)
         | Instruction::VectorHalf(..)
         | Instruction::VectorSelect(..)
         | Instruction::VectorShift(..)
@@ -81,6 +81,7 @@ fn family(instruction: Instruction) -> Family {
         | Instruction::VectorBinary(..)
         | Instruction::VectorMask(..) => Family::Vector,
         Instruction::Call(..)
+        | Instruction::CountBranch(..)
         | Instruction::Indirect(..)
         | Instruction::Return(..)
         | Instruction::Push(..)

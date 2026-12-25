@@ -117,8 +117,7 @@ impl Engine {
                 let mut restore = true;
                 if let Some(start) = self.code.dispatch(pc).filter(|_| !seeking) {
                     let limit = floor.map_or_else(|| self.execution_limit(*left), |end| *left - end);
-                    let group = !linked && self.entry_code.is_none() && self.can_continue()
-                        && !self.code.has_preparations();
+                    let group = !linked && !self.protected() && self.can_continue();
                     let limit = if group && self.memory.has_word_pages() { limit.min(self.code.until_sample()) } else { limit };
                     // Review completed observations only on a live grant. A cut at
                     // precisely zero remaining work must not discard or starve them.
@@ -151,6 +150,9 @@ impl Engine {
                             self.window.graph.compiled_exit(execution.last_pc, self.cpu.pc);
                         }
                         restore = self.account_compiled(&execution, left, linked)?;
+                        if group && self.static_process && execution.detour && self.code.outgrown(pc) {
+                            self.forget_plan(pc);
+                        }
                         if let Some((cc, lap)) = execution.review {
                             if let Some(stop) = self.review_return(execution.last_pc, self.cpu.pc, cc, lap) {
                                 return Err(stop);
@@ -309,7 +311,7 @@ impl Engine {
                 }
             }
             let grant = if !seeking && node.is_some() && !linked && rule.can_continue()
-                && self.can_continue() && !self.code.has_preparations()
+                && self.can_continue()
             {
                 floor.map_or_else(|| self.execution_limit(*left), |end| *left - end)
             } else {
@@ -334,7 +336,7 @@ impl Engine {
         // The next instruction needs a new look at interrupts and deadlines.
         let mut ended = false;
         let outcome = 'slice: loop {
-            let extend = remaining > 1 && self.entry_code.is_none()
+            let extend = remaining > 1 && !self.protected()
                 && self.cpu.flags & (1 << 16) == 0 && active == Stamp::current(&self.memory, &self.index, self.cpu.pc);
             let end = if extend {
                 self.window.graph.end(start, active, remaining)
@@ -421,6 +423,8 @@ impl Engine {
             ended = system.is_some_and(|rule| !self.outlives(rule, remaining));
             if ended || remaining == 0 || self.cold_entry.is_some()
                 || self.entry_code.as_ref().is_some_and(|entry| entry.claims(pc))
+                || self.code.has_preparations() && self.restorable(pc)
+                || self.catalog.consumes() && self.relative_pc(pc).is_some_and(|at| self.catalog.next(at))
             {
                 self.window.graph.defer(edge);
                 break 'slice None;
@@ -469,7 +473,7 @@ impl Engine {
         if let Some(stop) = outcome {
             if !self.deliver_exception(&stop) { return Err(stop); }
         } else if !ended && *left > floor && self.stream.is_none()
-            && self.entry_code.is_none() && self.can_continue()
+            && !self.protected() && self.can_continue()
             && self.relative_pc(self.cpu.pc).is_some()
         {
             return Ok(Some(floor));
@@ -502,11 +506,21 @@ impl Engine {
         }
     }
 
+    /// Would the dispatcher restore known code at this start?
+    fn restorable(&self, pc: u64) -> bool {
+        self.code.learned(pc) || self.code.has_templates() && self.relative_pc(pc)
+            .is_some_and(|at| self.code.template_for(pc, self.catalog.plan_at(at)).is_some())
+    }
+
+    /// Does the image reserve starts that only its own checked code may cross?
+    fn protected(&self) -> bool {
+        self.entry_code.as_ref().is_some_and(|entry| entry.has_protected_starts())
+    }
+
     #[inline]
     pub(crate) fn can_continue(&self) -> bool {
         self.can_group() && self.entry_proof == EntryProofState::Off
             && self.cold_entry.is_none() && self.resident_once.is_none()
-            && !self.catalog.consumes() && !self.catalog.publishes_rules()
             && !self.linked.as_ref().is_some_and(|link| link.at.is_some())
     }
 

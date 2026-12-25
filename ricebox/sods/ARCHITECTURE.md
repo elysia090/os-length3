@@ -35,6 +35,8 @@ are not yet separate, [Open structure](#open-structure) says so.
 ```
 src/
   arch/x86/   decoding, architectural state, flags, lowering to ir
+              float: one software floating point; x87 and sse use it
+              model: what CPUID says, for both modes
   ir/         the shared integer operations and their evaluation
   exec/       the engine: grants, the interpreter, finding code to compile
     blocks/   bindings of compiled code, its frame, handoff and returns
@@ -47,7 +49,7 @@ src/
   cache/      learned entries and compiled bytes shared by one Image
   system/
     linux/    ELF loading, files and system calls of a single process
-    pc/       boot, control registers, exceptions, timers, serial, x87
+    pc/       boot, control registers, exceptions, timers, serial
   abi/        the Wasm exports and imports
   host/       a program image and its origin evidence
   sdk/        the TypeScript host API; the .mjs files are built from it

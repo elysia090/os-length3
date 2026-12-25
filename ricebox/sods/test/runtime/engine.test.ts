@@ -138,7 +138,7 @@ err: .ascii "${stderr}"`);
 });
 
 test('out-of-profile operation and syscall stop explicitly before retirement', async () => {
-  for (const instruction of ['ud2', 'mov $24,%eax\nsyscall']) {
+  for (const instruction of ['ud2', 'mov $101,%eax\nsyscall']) {
     const input = await assemble(
         `before: ${instruction}
 mov $60,%eax

@@ -21,7 +21,7 @@ for name,data in files.items(): (out/name).write_bytes(data)
 print(json.dumps(p.shell_grants(index,files),separators=(',',':')))`;
 
 test('original shells use installed Node and Chromium modules with private native oracles',async t=>{
-  const build=resolve(process.env.SODS_PACKAGE_DIR),guest=resolve(process.env.SODS_GUEST);
+  const build=resolve(process.env.SODS_PACKAGE_DIR),guest=resolve(process.env.SODS_GUEST??dirname(process.env.SODS_BASH_ELF));
   const compilerFile=resolve(process.env.SODS_WASM),browser=process.env.CHROMIUM||'chromium';
   const work=mkdtempSync(join(tmpdir(),'sods-shell-install-'));
   try {
@@ -33,9 +33,7 @@ test('original shells use installed Node and Chromium modules with private nativ
     const require=createRequire(join(consumer,'package.json')),entry=require.resolve('sods');
     const installed=resolve(dirname(entry),'..'),cc=require.resolve('sods/compiler.wasm');
     const compiler=readFileSync(cc);assert.deepEqual(compiler,readFileSync(compilerFile));
-    const expected=['README.md','package.json','compiler.wasm','userspace.mjs','userspace.d.mts',
-      'src/index.mjs','src/image.mjs','src/mapped.mjs','src/mapped.d.mts','src/write-ticket.mjs','src/write-ticket.d.mts',
-      'src/engine.mjs','src/input.mjs','src/learning.mjs','src/mapped-memory.mjs','src/work.mjs'].sort();
+    const expected=['package.json',...pkg.files.map(name=>name.replace(/^\.\//,''))].sort();
     const inventory=[];
     function visit(dir){for(const name of readdirSync(dir,{withFileTypes:true})){
       const path=join(dir,name.name);if(name.isDirectory())visit(path);else{assert(name.isFile(),'regular package member');inventory.push(relative(installed,path));}
