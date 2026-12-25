@@ -26,7 +26,44 @@ impl Memory {
         let m = maps.view(page).ok_or(Fault { address, access, present: false })?;
         let t = Translation { page, frame: m.frame.slot, mapping: m.id, permissions: m.permissions };
         slot.set(Some(t));
+        self.grant(t, READ, 0);
         Ok(t)
+    }
+
+    /// Lend generated code the whole page of a completed access. Both this
+    /// cache and the grants end with any change of a mapping, so a grant
+    /// never outlives its translation. A write grant also needs a frame
+    /// that no placement watches. Storage of a load extent that is still
+    /// implicit is written only up to `fresh` bytes ahead for a grant.
+    fn grant(&self, t: Translation, access: u8, fresh: usize) {
+        if t.permissions & (READ | access) != READ | access || !self.local_read_scope() { return; }
+        let frame = &self.frames[t.frame as usize];
+        let backing = &self.allocations[frame.allocation].base;
+        let end = frame.offset + PAGE;
+        if end > backing.initialized().saturating_add(fresh) { return; }
+        if backing.initialized() != usize::MAX { backing.materialize(end); }
+        self.grants.borrow_mut().fill(t.page, backing.address() + frame.offset, access);
+    }
+
+    /// After a store through the owner: the next one may need no owner.
+    #[inline]
+    fn grant_store(&self, address: u64, source: ByteSource, index: &SpanIndex) {
+        if self.grants.borrow().stores(address >> 12) || index.watches_frame(source.frame) { return; }
+        if let Some(t) = self.translations[(address >> 12) as usize % TRANSLATIONS].get()
+            && t.page == address >> 12 {
+            // An earlier view may still hold grants from before a new watch.
+            self.grants.borrow_mut().view(index.watch_epoch());
+            // The store materialized this page.
+            self.grant(t, READ, 0);
+            self.grant(t, WRITE, 0);
+        }
+    }
+
+    /// Generated code asked for a word it holds no grant for.
+    pub(crate) fn grant_load(&self, address: u64) {
+        if self.grants.borrow().loads(address >> 12) { return; }
+        if let Some(t) = self.translations[(address >> 12) as usize % TRANSLATIONS].get()
+            && t.page == address >> 12 { self.grant(t, READ, 16 * PAGE); }
     }
 
     /// The direct view shares the authoritative page map, not CPU state. It is
@@ -383,6 +420,7 @@ impl Memory {
         if length != 0 && length <= PAGE - (address as usize & (PAGE - 1)) {
             let source = self.source(address, WRITE)?;
             store_word(self.run_destination(source, length, index), value);
+            self.grant_store(address, source, index);
             return Ok(());
         }
         self.write_bytes(address, &value.to_le_bytes()[..length], index)
@@ -407,13 +445,19 @@ impl Memory {
     }
 
     pub(crate) fn read_vector(&self, address: u64) -> Result<[u8; 16], Fault> {
-        self.block(address)
+        let bytes = self.block(address)?;
+        if !self.is_external() { self.grant_load(address); }
+        Ok(bytes)
     }
 
     pub(crate) fn write_vector(
         &mut self, address: u64, bytes: &[u8; 16], index: &mut SpanIndex,
     ) -> Result<(), Fault> {
-        self.write_block(address, bytes, index)
+        self.write_block(address, bytes, index)?;
+        if !self.is_external() && let Ok(source) = self.source(address, WRITE) {
+            self.grant_store(address, source, index);
+        }
+        Ok(())
     }
 
     pub(super) fn read_into(&self, address: u64, out: &mut [u8]) -> Result<(), Fault> {

@@ -60,6 +60,65 @@ pub(super) fn multiply(b: &mut Bytes, w: Width, r: Register, lhs: Operand, rhs: 
     b.write(r, w);
 }
 
+/// The status of a shift by a nonzero count from its operand in A, the
+/// count in B and the result: nothing before the shift enters it.
+pub(super) fn publish_shift(b: &mut Bytes, op: Shift, w: Width, live: u64) {
+    if live == 0 { return; }
+    let top = u64::from(w.bits() - 1);
+    publish_arithmetic(b, Alu::Test, w, live);
+    if live & (CF | OF) == 0 || op == Shift::Arithmetic && live & CF == 0 { return; }
+    b.local(FLAGS);
+    // The last bit shifted out, including sign fill past a narrow lane.
+    b.flag(live & CF, |b| {
+        b.local(A);
+        b.local(B);
+        b.i64(1);
+        b.op(0x7d);
+        b.op(match op { Shift::Left => 0x86, Shift::Right => 0x88, _ => 0x87 });
+        if op == Shift::Left {
+            b.i64(top);
+            b.op(0x88);
+        }
+        b.i64(1);
+        b.op(0x83);
+    });
+    if op != Shift::Arithmetic {
+        b.flag(live & OF, |b| {
+            b.local(A);
+            if op == Shift::Left {
+                b.local(A);
+                b.i64(1);
+                b.op(0x86);
+                b.op(0x85);
+            }
+            b.i64(top);
+            b.op(0x88);
+            b.i64(1);
+            b.op(0x83);
+            b.i64(11);
+            b.op(0x86);
+        });
+    }
+    b.set(FLAGS);
+}
+
+/// Shift a register by a nonzero constant and leave operand, count and
+/// result for `publish_shift`.
+pub(super) fn shift_result(b: &mut Bytes, op: Shift, w: Width, r: Register, n: u8) {
+    b.value(Operand::Register(r), w);
+    if op == Shift::Arithmetic { b.sign_extend(w); }
+    b.op(0x22);
+    b.u(A.into());
+    b.i64(n.into());
+    b.op(0x22);
+    b.u(B.into());
+    b.op(match op { Shift::Left => 0x86, Shift::Right => 0x88, _ => 0x87 });
+    b.mask(w);
+    b.set(RESULT);
+    b.local(RESULT);
+    b.write(r, w);
+}
+
 /// Keep the low-width result in RESULT. Count and value are i64. A shift
 /// by zero still performs the ordinary destination write (including the
 /// dword zero extension), but leaves all status bits untouched.
@@ -131,7 +190,9 @@ pub(super) fn shift(
             b.set(RESULT);
         }
     }
-    if live != 0 {
+    if live != 0 && fill.is_none() && matches!(op, Left | Right | Arithmetic) {
+        publish_shift(b, op, w, live);
+    } else if live != 0 {
         match op {
             RotateLeft | RotateRight => {
                 b.local(RESULT);

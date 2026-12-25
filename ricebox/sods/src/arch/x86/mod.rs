@@ -419,8 +419,17 @@ impl Cpu {
         } else {
             0
         };
-        flags = (flags & !(CF | PF | ZF | SF))
+        // The manual leaves AF, and OF for a count above one, undefined. The
+        // processors clear the one and derive the other from the operand
+        // alone, so nothing of the status before a shift survives it.
+        let of = match op {
+            Shift::Left => (a >> (bits - 1)) ^ (a >> (bits - 2)),
+            Shift::Right => a >> (bits - 1),
+            _ => 0,
+        };
+        flags = (flags & !ARITHMETIC)
             | cf
+            | (of & 1) << 11
             | if r == 0 { ZF } else { 0 }
             | if r >> (bits - 1) != 0 { SF } else { 0 }
             | if (r as u8).count_ones() % 2 == 0 {
@@ -428,14 +437,6 @@ impl Cpu {
             } else {
                 0
             };
-        if n == 1 {
-            let of = match op {
-                Shift::Left => (r >> (bits - 1)) ^ cf,
-                Shift::Right => a >> (bits - 1),
-                _ => 0,
-            };
-            flags = (flags & !OF) | ((of & 1) << 11);
-        }
         (r, flags)
     }
 }

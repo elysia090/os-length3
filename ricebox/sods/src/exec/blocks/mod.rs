@@ -995,7 +995,7 @@ impl Code {
             dst: 0,
             next: 0,
             // A linked transfer owes a notification to its owner.
-            words: if link.is_none() { memory.word_view(v.epochs.get().1) } else { Default::default() },
+            words: if link.is_none() { memory.word_view(v.epochs.get().1, index) } else { Default::default() },
             version: v,
             environment,
             link,

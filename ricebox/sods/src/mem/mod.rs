@@ -324,6 +324,7 @@ pub struct Memory {
     free: Vec<u32>,
     maps: Rc<RefCell<PageTable>>,
     translations: [Cell<Option<Translation>>; TRANSLATIONS],
+    grants: RefCell<pages::ProcessGrants>,
     lookups: Rc<Cell<Option<LookupRequest>>>,
     lookup_slot: Option<u32>,
     next_mapping: u32,
@@ -354,8 +355,12 @@ impl Memory {
     pub(crate) fn has_word_pages(&self) -> bool {
         self.word_pages.is_some()
     }
-    pub(crate) fn word_view(&self, epoch: u64) -> pages::WordView {
-        self.word_pages.as_ref().map_or_else(Default::default, |p| p.view(epoch))
+    pub(crate) fn word_view(&self, epoch: u64, index: &SpanIndex) -> pages::WordView {
+        match &self.word_pages {
+            Some(pages) => pages.view(epoch),
+            None if self.local_read_scope() => self.grants.borrow_mut().view(index.watch_epoch()),
+            None => Default::default(),
+        }
     }
     pub fn is_external(&self) -> bool {
         self.external.is_some()

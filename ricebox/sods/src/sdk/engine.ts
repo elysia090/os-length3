@@ -194,7 +194,8 @@ export function attach(e: EngineExports, {realtimeMilliseconds = Date.now, priva
   let compilations = 0;
   // Live linked regions by table slot: those in the shared module, and
   // those still in a module of their own.
-  const packed = new Map<number, LinkedBody>(), loose = new Map<number, LinkedBody>();
+  // The packed modules, each larger than all after it when it was made.
+  const packed: Map<number, LinkedBody>[] = [], loose = new Map<number, LinkedBody>();
   let boundAt = 0n;
   const regionImports = {memory, table: e.__indirect_function_table, target: e.sods_region_target!,
     read: e.sods_region_read, stack: e.sods_region_stack, effect: e.sods_region_effect!};
@@ -210,7 +211,7 @@ export function attach(e: EngineExports, {realtimeMilliseconds = Date.now, priva
   function release(slot: number) {
     e.__indirect_function_table.set(slot, null);
     ownedSlots.delete(slot);
-    packed.delete(slot);
+    for (const module of packed) module.delete(slot);
     loose.delete(slot);
     freeSlots.push(slot);
   }
@@ -350,25 +351,27 @@ export function attach(e: EngineExports, {realtimeMilliseconds = Date.now, priva
   }
   // An engine places every module's code apart from the others, so a guest
   // path across hundreds of regions spends its time on instruction fetch.
-  // Once the set of regions has settled, put all bodies in one module.
+  // Once the set of regions has settled, put the new bodies in one module.
   // A slot keeps its meaning: the same body runs behind the same index.
+  // A new module starts in the engine's baseline tier, so a body moves only
+  // with at least as many others that are newer: a few times in its life.
   function pack() {
-    if (loose.size < PACK_MINIMUM || packed.size >= PACK_LIMIT) return;
+    if (loose.size < PACK_MINIMUM) return;
     const settled = BigInt.asUintN(64, e.sods_work(52) - boundAt) >= PACK_SETTLED;
-    if (loose.size < (settled ? packed.size / 8 : Math.max(256, packed.size))) return;
-    const all = [...packed, ...loose].slice(0, PACK_LIMIT);
+    if (!settled && loose.size < Math.max(256, packed[0]?.size ?? 0)) return;
+    const all = [...loose];
+    while (packed.length && packed.at(-1)!.size <= all.length) all.push(...packed.pop()!);
+    all.length = Math.min(all.length, PACK_LIMIT);
     const functions = packLinked(all.map(([, body]) => body), regionImports);
-    all.forEach(([slot, body], i) => {
-      e.__indirect_function_table.set(slot, functions[i]!);
-      loose.delete(slot);
-      packed.set(slot, body);
-    });
+    all.forEach(([slot], i) => e.__indirect_function_table.set(slot, functions[i]!));
+    for (const [slot] of all) loose.delete(slot);
+    packed.push(new Map(all));
   }
   /** All live translated code, for an engine that starts from a copy of this memory. */
   function saveCode(): {table: SavedTable; code: Bytes} {
     if (e.sods_loop_request() !== 0n) throw new Error('a compilation is pending');
     drainReleased();
-    const live = [...packed, ...loose];
+    const live = [...packed.flatMap(module => [...module]), ...loose];
     if (live.length !== ownedSlots.size) throw new Error('this engine holds code it cannot save');
     return {
       table: {length: e.__indirect_function_table.length, slots: live.map(([slot]) => slot), free: [...freeSlots]},

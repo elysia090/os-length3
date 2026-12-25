@@ -529,6 +529,47 @@ impl Default for WordView {
     }
 }
 
+/// The same grants over the memory of one process. Its owner is the page
+/// map: there is no privilege, no second root and no translation cache to
+/// refill from, so only a completed access through the owner fills one.
+#[derive(Default)]
+pub(crate) struct ProcessGrants {
+    grants: Option<Box<Grants>>,
+    watched: u64,
+}
+
+impl ProcessGrants {
+    /// Grants to store end when any placement starts to watch a frame.
+    pub(super) fn view(&mut self, watched: u64) -> WordView {
+        let Some(grants) = &mut self.grants else { return WordView::default() };
+        if self.watched != watched {
+            grants.revoke_writes();
+            self.watched = watched;
+        }
+        WordView { grants: core::ptr::from_mut(&mut **grants) as usize as u32, ..WordView::default() }
+    }
+
+    pub(super) fn revoke(&mut self) {
+        if let Some(grants) = &mut self.grants { grants.revoke(); }
+    }
+
+    pub(super) fn loads(&self, page: u64) -> bool {
+        self.grants.as_ref().is_some_and(|g| g.read[page as usize % STREAMS].base == page << 12)
+    }
+
+    pub(super) fn stores(&self, page: u64) -> bool {
+        self.grants.as_ref().is_some_and(|g| g.write[page as usize % STREAMS].base == page << 12)
+    }
+
+    pub(super) fn fill(&mut self, page: u64, data: usize, access: u8) {
+        let grants = self.grants.get_or_insert_with(|| Box::new(Grants::EMPTY));
+        let (i, base) = (page as usize % STREAMS, page << 12);
+        let (bank, class) = if access == WRITE { (&mut grants.write, 1) } else { (&mut grants.read, 0) };
+        bank[i] = Grant { base, bias: (data as u32).wrapping_sub(base as u32), pfn: u32::MAX };
+        grants.filled[(base >> 63) as usize][class] |= 1 << (i / LINE);
+    }
+}
+
 impl WordPages {
     pub(super) fn view(&self, expected: u64) -> WordView {
         let mut space = self.0.borrow_mut();

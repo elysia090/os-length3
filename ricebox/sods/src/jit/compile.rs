@@ -89,6 +89,8 @@ impl Plan {
             return None;
         }
         let mut imports = Imports::default();
+        // A frame lends the page grants. A standalone module has none.
+        let granted = paged || heads.is_some();
         let mut words = false;
         let mut repeats = false;
         let mut strings = false;
@@ -102,14 +104,14 @@ impl Plan {
             imports.stack |= matches!(ins, Instruction::Push(Width::Qword, Operand::Memory(_))
                 | Instruction::Pop(Width::Qword, Operand::Memory(_)));
             strings |= words::repeats(ins).is_some();
-            words |= paged && (read.is_some() || single_word(ins) || imports.stack || strings
+            words |= granted && (read.is_some() || single_word(ins) || imports.stack || strings
                 || matches!(ins, Instruction::System(crate::arch::x86::decode::System::Interrupt(_) | crate::arch::x86::decode::System::SwapGs
                     | crate::arch::x86::decode::System::Control(false, 2, _))));
         }
         // A standalone module has no owner to settle element charges.
         if repeats && heads.is_none() { return None; }
         imports.tail = paged && heads.is_some();
-        imports.strings = imports.tail && strings;
+        imports.strings = granted && strings;
         if imports.tail {
             // Linked regions share one import layout, so the host can
             // place their bodies side by side in one module.
@@ -144,11 +146,14 @@ impl Plan {
         let waits = offers.iter().filter(|(_, offer)| offer.register_only).count() as u32;
         let closes = closed.iter().any(Option::is_some);
         imports.effect |= !offers.is_empty();
-        let guard = if words {
+        // Reading an unchanged word once is cheaper than checking its page
+        // on every lap, where the owner has no other observer.
+        let once = if direct_loops && !paged && !local && !imports.effect { scoped_read::one_site(self) } else { None };
+        let guard = if let Some(site) = once {
+            ReadGuard::Invariant(site)
+        } else if words {
             // run follows the imports, then the link, word lookup and string functions.
             ReadGuard::Paged(imports.count() + 2 * u64::from(imports.tail) + 1)
-        } else if direct_loops && !local && !imports.effect {
-            scoped_read::one_site(self).map_or(ReadGuard::Ordinary, ReadGuard::Invariant)
         } else {
             ReadGuard::Ordinary
         };
@@ -565,8 +570,8 @@ impl Plan {
                             Instruction::VectorShuffle(..) | Instruction::SignedIntToDouble(..) => {
                                 xmm_loop::decode(instruction)?.emit(&mut b);
                             }
-                            Instruction::Alu(op, w, dst, src) if deferred.as_ref().is_some_and(|d| d.delayed(i))
-                                || pending.is_some() && k + 2 == block.len() =>
+                            _ if deferred.as_ref().is_some_and(|d| d.delayed(i)) => deferred::Status::leave(&mut b, instruction),
+                            Instruction::Alu(op, w, dst, src) if pending.is_some() && k + 2 == block.len() =>
                                 arithmetic(&mut b, op, w, dst, src, 0),
                             _ => emit_value(&mut b, o, self.entry, demand[i]),
                         }

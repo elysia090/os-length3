@@ -106,6 +106,7 @@ impl Engine {
                     let limit = floor.map_or_else(|| self.execution_limit(*left), |end| *left - end);
                     let group = !linked && self.entry_code.is_none() && self.can_continue()
                         && !self.code.has_preparations();
+                    let limit = if group && self.memory.has_word_pages() { limit.min(self.code.until_sample()) } else { limit };
                     // Review completed observations only on a live grant. A cut at
                     // precisely zero remaining work must not discard or starve them.
                     if group

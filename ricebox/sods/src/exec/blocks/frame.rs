@@ -201,7 +201,7 @@ impl CallFrame<'_> {
             self.chain.ticket = self.chain.current().ticket_at(&self.chain.window.work, now, memory);
         }
         // The view also selects the grants of the current privilege.
-        if self.link.is_none() { self.words = memory.word_view(now.1); }
+        if self.link.is_none() { self.words = memory.word_view(now.1, index); }
         3
     }
 
@@ -366,8 +366,10 @@ pub unsafe extern "C" fn sods_region_read(
     if memory.is_null() || out.is_null() || length > 8 {
         return 0;
     }
-    match unsafe { &*memory }.read(address, length as usize) {
+    let memory = unsafe { &*memory };
+    match memory.read(address, length as usize) {
         Ok(value) => {
+            memory.grant_load(address);
             unsafe { *out = value };
             1
         }

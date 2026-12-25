@@ -6,6 +6,7 @@
 //! recipe, and in the one cold exit every fault, watch and short grant takes.
 //! No recipe survives a region return, including a tail transfer.
 use super::*;
+use crate::arch::x86::decode::Shift;
 
 /// What stands for the arithmetic flags at a point of the layout.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -20,7 +21,7 @@ enum State {
 
 pub(super) struct Status {
     tag: u32,
-    forms: Vec<(Alu, Width)>,
+    forms: Vec<(Form, Width)>,
     /// Before each operation, and what of the word it needs built.
     before: Vec<(State, u64)>,
     after: Vec<State>,
@@ -29,8 +30,34 @@ pub(super) struct Status {
     edges: Vec<[u64; 2]>,
 }
 
+/// How status follows from A, B and RESULT.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(super) enum Form {
+    Alu(Alu),
+    /// A shift of A by the nonzero constant B.
+    Shift(Shift),
+}
+
+/// A register shifted by a nonzero constant: its whole status is new.
+fn constant_shift(ins: Instruction) -> Option<(Shift, Width, Register, u8)> {
+    match crate::ir::Op::lower(ins) {
+        Some(crate::ir::Op::Shift(op @ (Shift::Left | Shift::Right | Shift::Arithmetic), w, r, n)) if n != 0 => Some((op, w, r, n)),
+        _ => None,
+    }
+}
+
+/// The arithmetic flags an operation that can leave a recipe replaces.
+fn written(ins: Instruction) -> u64 {
+    match ins {
+        Instruction::Alu(op, ..) => crate::ir::arithmetic_flags_written(op),
+        _ if constant_shift(ins).is_some() => ARITHMETIC,
+        _ => 0,
+    }
+}
+
 /// The recipe an operation leaves: its formula and its width.
-fn recipe(ins: Instruction) -> Option<(Alu, Width)> {
+fn recipe(ins: Instruction) -> Option<(Form, Width)> {
+    if let Some((op, w, ..)) = constant_shift(ins) { return Some((Form::Shift(op), w)); }
     let Instruction::Alu(op, width, ..) = ins else { return None };
     if owner_effect(ins).is_some() { return None; }
     let op = match op {
@@ -39,7 +66,7 @@ fn recipe(ins: Instruction) -> Option<(Alu, Width)> {
         Alu::Add | Alu::Inc | Alu::Dec => op,
         _ => return None,
     };
-    Some((op, width))
+    Some((Form::Alu(op), width))
 }
 
 /// The condition an operation decides on, if it reads no other status.
@@ -75,6 +102,7 @@ fn passes(op: &crate::jit::region::Operation, live: u64) -> bool {
 /// Replaces every arithmetic flag that is live behind it, reading none.
 fn replaces(ins: Instruction, live: u64) -> bool {
     match ins {
+        _ if constant_shift(ins).is_some() => true,
         Instruction::Alu(op, ..) => !matches!(op, Alu::Adc | Alu::Sbb)
             && live & !crate::ir::arithmetic_flags_written(op) == 0,
         Instruction::ExchangeAdd(_, Operand::Memory(_), _) | Instruction::CompareExchange(_, Operand::Memory(_), _) => true,
@@ -83,7 +111,8 @@ fn replaces(ins: Instruction, live: u64) -> bool {
 }
 
 /// Whether a recipe decides a condition without the flags word.
-fn decides(form: Alu, cc: u8) -> bool {
+fn decides(form: Form, cc: u8) -> bool {
+    let Form::Alu(form) = form else { return matches!(cc, 4 | 5 | 8 | 9) };
     match form {
         Alu::Sub => matches!(cc, 2..=9 | 12..),
         Alu::Test => !matches!(cc, 10 | 11),
@@ -94,7 +123,9 @@ fn decides(form: Alu, cc: u8) -> bool {
 }
 
 /// The condition of a recipe as zero or one.
-pub(super) fn decide(b: &mut Bytes, (form, w): (Alu, Width), cc: u8) {
+pub(super) fn decide(b: &mut Bytes, (form, w): (Form, Width), cc: u8) {
+    // Zero and sign follow from the result of either.
+    let form = match form { Form::Alu(op) => op, Form::Shift(_) => Alu::Test };
     let signed = |b: &mut Bytes, slot: u32| { b.local(slot); b.sign_extend(w); };
     let not = u8::from(cc & 1 != 0);
     match (form, cc >> 1) {
@@ -131,6 +162,13 @@ pub(super) fn decide(b: &mut Bytes, (form, w): (Alu, Width), cc: u8) {
             b.i64(0);
             b.op(match cc { 14 => 0x57, 15 => 0x55, _ if not == 0 => 0x53, _ => 0x59 });
         }
+    }
+}
+
+fn publish(b: &mut Bytes, (form, w): (Form, Width), live: u64) {
+    match form {
+        Form::Alu(op) => publish_arithmetic(b, op, w, live & crate::ir::arithmetic_flags_written(op)),
+        Form::Shift(op) => bits::publish_shift(b, op, w, live),
     }
 }
 
@@ -182,7 +220,7 @@ impl Status {
                 let op = &plan.operations[i];
                 let mut build = 0;
                 let mut next = state;
-                let written = match ins(i) { Instruction::Alu(op, ..) => crate::ir::arithmetic_flags_written(op), _ => 0 };
+                let written = written(ins(i));
                 if let Some(form) = recipe(ins(i)).filter(|_| demand[i] & written != 0) {
                     // INC and DEC keep the carry in the word.
                     if state != State::Word { build = demand[i] & !written; }
@@ -245,12 +283,23 @@ impl Status {
         out
     }
 
-    fn form(&self, state: State) -> Option<(Alu, Width)> {
+    fn form(&self, state: State) -> Option<(Form, Width)> {
         if let State::Recipe(k) = state { Some(self.forms[usize::from(k) - 1]) } else { None }
     }
 
     /// Whether the operation leaves its recipe instead of flags.
     pub(super) fn delayed(&self, i: usize) -> bool { self.leaves[i] }
+
+    /// Emit such an operation.
+    pub(super) fn leave(b: &mut Bytes, ins: Instruction) {
+        match ins {
+            Instruction::Alu(op, w, dst, src) => arithmetic(b, op, w, dst, src, 0),
+            _ => {
+                let (op, w, r, n) = constant_shift(ins).unwrap();
+                bits::shift_result(b, op, w, r, n);
+            }
+        }
+    }
 
     /// Build what the operation reads. Its operands are loaded, so a fault
     /// has already left with the recipe outstanding.
@@ -274,8 +323,7 @@ impl Status {
     }
 
     fn build(&self, b: &mut Bytes, state: State, live: u64) {
-        let Some((op, width)) = self.form(state) else { return };
-        publish_arithmetic(b, op, width, live & crate::ir::arithmetic_flags_written(op));
+        if let Some(form) = self.form(state) { publish(b, form, live); }
     }
 
     /// Build the word on one edge of a block, or on both before the branch
@@ -297,11 +345,11 @@ impl Status {
         if self.forms.is_empty() { return; }
         b.local(self.tag);
         b.0.extend([0x04, 0x40]);
-        for (j, (op, width)) in self.forms.into_iter().enumerate() {
+        for (j, form) in self.forms.into_iter().enumerate() {
             b.local(self.tag);
             b.i32(j as i32 + 1);
             b.0.extend([0x46, 0x04, 0x40]);
-            publish_arithmetic(b, op, width, crate::ir::arithmetic_flags_written(op));
+            publish(b, form, ARITHMETIC);
             b.op(0x0b);
         }
         b.op(0x0b);

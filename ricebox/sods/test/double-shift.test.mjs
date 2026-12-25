@@ -45,3 +45,14 @@ test("a double shift by CL, into memory and past a word agrees with the CPU",asy
     mov $1,%edi; lea rows(%rip),%rsi; mov $${3*code.length},%edx; mov $1,%eax; syscall; ${exit}`,'.data\nrows:.zero '+3*code.length)));
   assert.equal(out.status,37);
 });
+test("a shift by any count leaves the complete status the CPU leaves",async()=>{
+  // AF, and OF past a count of one, are undefined in the manual only.
+  const at={b:'b',w:'w',l:'d',q:''},code=[];
+  for(const op of ['shl','shr','sar'])for(const w of 'bwlq')for(const n of [0,1,2,5,7,8,9,12,16,17,31,...(w==='q'?[32,63]:[])])
+    for(const v of ['0x8000000080008081','0x4000000040004041','0x7fffffff0001ff80','0'])for(const count of ['$'+n,'%cl'])
+      code.push(`movabs $${v},%r12; mov $${n},%ecx; mov $0x7f,%eax; ${n&2?'add':'cmp'} $${n&1?1:0x7f},%al
+        ${op}${w} ${count},%r12${at[w]}; pushf; pop %rax; and $0x8d5,%eax; mov %ax,(%r14); add $2,%r14`);
+  const out=await compare(assemble(guest(`lea rows(%rip),%r14; ${code.join('\n')}
+    mov $1,%edi; lea rows(%rip),%rsi; mov $${2*code.length},%edx; mov $1,%eax; syscall; ${exit}`,'.data\nrows:.zero '+2*code.length)));
+  assert.equal(out.status,37);
+});

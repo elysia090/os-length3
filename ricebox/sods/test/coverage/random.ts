@@ -27,7 +27,7 @@ const regs = ['rax', 'rbx', 'rdx', 'r9', 'r10', 'r11'];
 const low: Record<string, string> = {rax: 'eax', rbx: 'ebx', rdx: 'edx', r9: 'r9d', r10: 'r10d', r11: 'r11d'};
 function op(idx: string | null): string[] {
   const a = pick(regs), b = pick(regs), k = rnd(200) - 100, c = 8 * rnd(8), l = 'L' + id++;
-  switch (rnd(27)) {
+  switch (rnd(30)) {
     case 0: case 1: return [`add $${k},%${a}`];
     case 2: return [`add %${b},%${a}`];
     case 3: return [`add %${low[b]},%${low[a]}`];
@@ -43,7 +43,7 @@ function op(idx: string | null): string[] {
     case 13: return idx ? [`add (%rsi,%${idx},8),%${a}`] : [`add ${c}(%rsi),%${a}`];
     case 14: return idx ? [`mov %${a},(%rdi,%${idx},8)`] : [`mov %${a},${c}(%rdi)`];
     case 15: return [`cmp $${k},%${a}`, `${pick(['jl', 'jb', 'je', 'js', 'jg', 'jne'])} ${l}`, `add $${rnd(9)},%${b}`, `${l}:`];
-    case 16: return [`shr $${1 + rnd(5)},%${a}`];
+    case 16: return [`${pick(['shr', 'shl', 'sar'])} $${1 + rnd(5)},%${a}`];
     case 17: return ['movdqu (%rsi),%xmm3', 'pxor %xmm3,%xmm2'];
     case 18: return ['movdqu %xmm0,16(%rdi)'];
     case 19: return [`and $${rnd(255)},%${low[a]}`];
@@ -51,6 +51,11 @@ function op(idx: string | null): string[] {
     case 21: return [`cmpq $${k},${c}(%rsi)`, `${pick(['jl', 'jb', 'je', 'ja'])} ${l}`, `add $${rnd(9)},%${b}`, `${l}:`];
     case 22: return [`cmpb $${rnd(50)},${c}(%rsp)`, `${pick(['jl', 'jb', 'je', 'ja'])} ${l}`, `add $${rnd(9)},%${b}`, `${l}:`];
     case 23: case 24: return [`call ${callee()}`];
+    // Updates and loads of every width, some across a page boundary.
+    case 25: return [`${pick([`xorq $${k},`, `addl $${k},`, `subw $${k},`, `orb $${k},`, 'incb ', 'negl '])}`
+      + (idx ? `(%rdi,%${idx},${pick([1, 2, 8])})` : `${c + rnd(8)}(%rdi)`)];
+    case 26: return [`${pick(['movzbl', 'movsbl', 'movzwl', 'movswl'])} ${idx ? `${rnd(8)}(%rsi,%${idx},${pick([1, 4])})` : `${c + rnd(8)}(%rsi)`},%${low[a]}`];
+    case 27: return [`${pick(['add', 'mov', 'xor'])} %${a},big+${4096 * rnd(2) + 4089 + rnd(8)}(%rip)`];
     default: return [`push %${a}`, `pop %${b}`];
   }
 }
@@ -111,9 +116,12 @@ function stream(): string[] {
     [`mov %${a},(%rbp)`, step],
     [`mov (%rbp),%${a}`, `mov %${a},4096(%rbp)`, step],
     [`mov (%rbp),%${a}`, `add %${a},%${w === 8 ? 'rdx' : 'edx'}`, step],
+    [`mov (%rbp),%${a}`, `xor %${a},%${w === 8 ? 'rdx' : 'edx'}`, step],
+    [`xor${w === 8 ? 'q' : 'l'} $${k},(%rbp)`, step],
+    [`cmp${w === 8 ? 'q' : 'l'} $${k},(%rbp)`, 'setb %dl', 'movzbl %dl,%edx', 'add %rdx,%rbx', step],
   ]);
   return [`lea big+${8 * rnd(9)}(%rip),%rbp`, `mov $${n},%ecx`, h + ':', ...body, pick(['dec %ecx', 'sub $1,%ecx']), `jnz ${h}`,
-    'pushfq', 'pop %rbp', 'and $0xc5,%rbp', 'xor %rbp,48(%rsp)'];
+    'pushfq', 'pop %rbp', 'and $0x8d5,%rbp', 'xor %rbp,48(%rsp)'];
 }
 
 const eight = [0, 1, 2, 3, 4, 5, 6, 7];
@@ -128,7 +136,7 @@ function program(): string {
     ...eight.map(k => `movq $${rnd(50)},${8 * k}(%rsp)`),
     ...(rnd(2) ? [`mov $${laps},%r8`, 'O:', ...body, 'dec %r8', 'jnz O']
       : ['xor %r8d,%r8d', 'O:', ...body, 'inc %r8d', `cmp $${laps},%r8d`, `${pick(['jne', 'jl', 'jb'])} O`]),
-    'pushfq', 'pop %r12', 'and $0xc5,%r12', 'lea out+256(%rip),%rdi',
+    'pushfq', 'pop %r12', 'and $0x8d5,%r12', 'lea out+256(%rip),%rdi',
     ...[...regs, 'rcx', 'r8', 'r12'].map((r, k) => `mov %${r},${8 * k}(%rdi)`),
     ...eight.map(k => `mov ${8 * k}(%rsp),%rax\nmov %rax,${80 + 8 * k}(%rdi)`),
     'movdqu %xmm0,160(%rdi)', 'movdqu %xmm2,176(%rdi)',

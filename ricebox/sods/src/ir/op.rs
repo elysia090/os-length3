@@ -2,7 +2,7 @@
 //! the interpreter evaluates them on a `Cpu`, the loop solver evaluates
 //! them on polynomial forms, and both read the same variant.
 use crate::arch::x86::{
-    ARITHMETIC, CF, Cpu, OF, PF, SF, ZF,
+    ARITHMETIC, CF, Cpu, OF, ZF,
     decode::{Address, Alu, BitOp, Operand, Register, Shift, Width},
 };
 
@@ -98,13 +98,13 @@ pub(crate) fn arithmetic_flags_written(op: Alu) -> u64 {
 pub(crate) const PRODUCT_FLAGS: u64 = CF | OF;
 
 /// The flags a shift by a masked, nonzero count replaces. A zero count
-/// replaces nothing. OF is defined only for a count of one.
+/// replaces nothing. A rotate changes OF only for a count of one.
 pub(crate) fn shift_flags_written(op: Shift, count: u8) -> u64 {
-    let of = if count == 1 { OF } else { 0 };
     match (op, count) {
         (_, 0) => 0,
-        (Shift::RotateLeft | Shift::RotateRight, _) => CF | of,
-        _ => CF | PF | ZF | SF | of,
+        (Shift::RotateLeft | Shift::RotateRight, 1) => CF | OF,
+        (Shift::RotateLeft | Shift::RotateRight, _) => CF,
+        _ => ARITHMETIC,
     }
 }
 

@@ -69,6 +69,19 @@ int main(int argc, char **argv) {
             int status;
             if (waitpid(child, &status, 0) != child || status) fail("wait");
         }
+    } else if (!strcmp(op, "pages")) {
+        // Each of n touched pages through 64 forks: its entry is copied
+        // once and removed once per fork.
+        char *m = mmap(0, (size_t)n << 12, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+        if (m == MAP_FAILED) fail("mmap");
+        for (long i = 0; i < n; i++) m[i << 12] = 1;
+        for (int i = 0; i < 64; i++) {
+            pid_t child = fork();
+            if (child < 0) fail("fork");
+            if (!child) _exit(0);
+            int status;
+            if (waitpid(child, &status, 0) != child || status) fail("wait");
+        }
     } else if (!strcmp(op, "exec")) {
         for (long i = 0; i < n; i++) {
             pid_t child = fork();

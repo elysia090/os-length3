@@ -409,6 +409,7 @@ impl Memory {
             frame.aliases = 1;
         }
         self.translations = Default::default();
+        self.grants.get_mut().revoke();
         self.lookups.set(None);
         self.maps.borrow_mut().install_initial_extent(InitialExtent {
             lo, hi, first, mapping, offset, allocation,
@@ -474,6 +475,7 @@ impl Memory {
         }
         let page = address >> 12;
         self.translations = Default::default();
+        self.grants.get_mut().revoke();
         let old = self.maps.borrow().view(page).map(|m| (m.id, m.frame));
         self.lookups.set(None);
         let id = if let Some(ref old) = old {
@@ -511,6 +513,7 @@ impl Memory {
     }
     pub fn unmap(&mut self, address: u64, index: &mut SpanIndex) {
         self.translations = Default::default();
+        self.grants.get_mut().revoke();
         self.lookups.set(None);
         let mapping = self.maps.borrow_mut().remove(&(address >> 12));
         if let Some((id, frame)) = mapping {
@@ -566,6 +569,7 @@ impl Memory {
         if !maps.covers(lo, hi) { return Err("unmapped page"); }
         self.lookups.set(None);
         self.translations = Default::default();
+        self.grants.get_mut().revoke();
         let mut page = lo;
         while page < hi && index.has_mapping_watches() {
             let (id, end) = maps.mapping_run(page);

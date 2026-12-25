@@ -168,6 +168,7 @@ pub struct SpanIndex {
     scratch: Vec<Id>,
     logical_memberships: usize,
     write_generation: u64,
+    watch_epoch: u64,
     code_epoch: u64,
     revision: u64,
     clock: Ring,
@@ -242,6 +243,7 @@ impl SpanIndex {
             scratch: Vec::new(),
             logical_memberships: 0,
             write_generation: 0,
+            watch_epoch: 0,
             code_epoch: 0,
             revision: 0,
             clock: Ring::new(),
@@ -255,13 +257,19 @@ impl SpanIndex {
     pub(crate) fn watches_frame(&self, frame: u32) -> bool {
         self.physical.watches_frame(frame)
     }
+    /// Advances whenever a store may have to notify a new subscriber. A
+    /// grant to store without this index is good for one value only.
+    #[inline]
+    pub(crate) fn watch_epoch(&self) -> u64 { self.watch_epoch }
     pub(crate) fn clear_placements(&mut self) {
+        let watched = self.watch_epoch;
         let work = self.work;
         let epoch = self.code_epoch;
         let revision = self.revision;
         *self = Self::with_watches(self.capacity, self.watch_writes);
         self.code_epoch = epoch + UPPER_STEP + 1;
         self.revision = revision + 1;
+        self.watch_epoch = watched + 1;
         self.work = work;
     }
     /// Retiring any placement ends the current run of stable handles.
@@ -618,6 +626,7 @@ impl SpanIndex {
     fn subscribe_run(&mut self, id: Id, start: ByteSource, len: u16) {
         let range = Interval { frame: start.frame, start: start.offset, end: start.offset + len };
         if self.watch_writes {
+            self.watch_epoch += u64::from(!self.physical.watches_frame(range.frame));
             let class = self.physical.intern(range);
             self.subscribe(id, Head::Physical(class, start.mapping));
         } else {

@@ -39,7 +39,7 @@ pub(super) struct Locals {
     pub(super) shared: u16,
     /// The recipe standing for the arithmetic flags at this operation, if
     /// it is known and the flags word is not current.
-    pub(super) status: Option<(crate::arch::x86::decode::Alu, Width)>,
+    pub(super) status: Option<(deferred::Form, Width)>,
     pub(super) windows: words::Windows,
     pub(super) projected: bool,
     /// The region suspends itself at some call and may resume there.

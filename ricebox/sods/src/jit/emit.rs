@@ -1284,10 +1284,9 @@ pub(super) fn flags_before(ins: Instruction, live: u64) -> u64 {
         return ARITHMETIC;
     }
     match crate::ir::Op::lower(ins) {
-        // A shift's emitted status keeps earlier producers live.
-        Some(crate::ir::Op::Shift(..)) => live,
         Some(op) => live & !op.written_arithmetic_flags() | op.read_flags(),
         None => match ins {
+            // A count of zero keeps the status.
             Instruction::Shift(..) | Instruction::DoubleShift(..) => live,
             _ => ARITHMETIC,
         },
