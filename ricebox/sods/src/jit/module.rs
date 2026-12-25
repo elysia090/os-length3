@@ -32,6 +32,11 @@ pub(super) struct Locals {
     pub(super) written: u32,
     pub(super) tail: Option<(u32, u64)>,
     pub(super) cyclic: bool,
+    /// The shared page check of the next access, the first pointer local
+    /// and which of them hold a pointer.
+    pub(super) site: Option<shared::Site>,
+    pub(super) pointers: u32,
+    pub(super) shared: u16,
     /// The recipe standing for the arithmetic flags at this operation, if
     /// it is known and the flags word is not current.
     pub(super) status: Option<(crate::arch::x86::decode::Alu, Width)>,

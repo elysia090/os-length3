@@ -238,6 +238,11 @@ impl Plan {
         (0..0x7000_0000).contains(&entry) || (-0x8000_0000..-0x1000_0000).contains(&entry)
     }
 
+    /// Every operation inside the plan that can follow one.
+    pub(crate) fn inside(&self, i: usize) -> impl Iterator<Item = u32> + '_ {
+        self.operations[i].inside().chain(self.fanout(i))
+    }
+
     pub(crate) fn fanout(&self, i: usize) -> impl Iterator<Item = u32> + '_ {
         self.fanout.iter().filter(move |f| f.0 as usize == i).map(|f| f.1)
     }

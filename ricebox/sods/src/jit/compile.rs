@@ -184,7 +184,7 @@ impl Plan {
         let inlines = imports.tail && self.operations.iter().any(|op| matches!(op.taken, Target::Inside(_))
             && matches!(op.rule.instruction, Instruction::Call(_) | Instruction::Indirect(true, _)));
         b.u(5 + u64::from(imports.tail) + u64::from(inlines) + u64::from(windows.dynamic != 0) + u64::from(spans) + u64::from(auxiliary) + u64::from(guard.lookup().is_some())
-            + u64::from(imports.tail) + u64::from(registers));
+            + 2 * u64::from(imports.tail) + u64::from(registers));
         b.u(17);
         b.byte(0x7e);
         b.u(1);
@@ -219,7 +219,7 @@ impl Plan {
             + u32::from(cyclic_region) + u32::from(registers);
         if spans { b.0.extend([3, 0x7f]); }
         if windows.dynamic != 0 { b.0.extend([windows.dynamic.count_ones() as u8, 0x7e]); }
-        if imports.tail { b.0.extend([1, 0x7e]); }
+        if imports.tail { b.0.extend([shared::SLOTS as u8, 0x7f, 1, 0x7e]); }
         if inlines { b.0.extend([1, 0x7e]); }
         b.1.extra = extra_locals(&b.0);
         if block.is_some() || latch.is_some() || dag.is_some() {
@@ -250,6 +250,7 @@ impl Plan {
         b.1.extra = header.1.extra;
         b.1.again = imports.tail.then_some(LAST + header.1.extra.0 - u32::from(inlines));
         b.1.inlined = inlines.then_some(LAST + header.1.extra.0);
+        if let Some(again) = b.1.again { b.1.pointers = again - shared::SLOTS; }
         if imports.tail {
             b.1.cyclic = cyclic;
             b.1.windows = windows;
@@ -332,11 +333,15 @@ impl Plan {
                     inputs[pos] = live;
                 }
             }
+            let offered = |i| offers.binary_search_by_key(&i, |&(index, _)| index).is_ok();
             let deferred = if bound_labels && projection.is_none() && guard.lookup().is_some()
                 && let Some((flag, _)) = b.1.tail {
-                Some(deferred::Status::analyze(self, &labels, &demand, &inputs, flag + 1,
-                    |i| offers.binary_search_by_key(&i, |&(index, _)| index).is_ok()))
+                Some(deferred::Status::analyze(self, &labels, &demand, &inputs, flag + 1, offered))
             } else { None };
+            // A window has its own pointers.
+            // Operations a bulk copy skips cannot open a group.
+            let shared = (deferred.is_some() && windows.locals() == 0 && !spans)
+                .then(|| shared::Shared::analyze(self, &labels, offered));
             if labels.stride != 0 && let Some((flag, _)) = b.1.tail {
                 debug_assert!(cyclic_region);
                 let turns = flag + 2 + u32::from(windows.locals());
@@ -392,17 +397,26 @@ impl Plan {
                     if bound && copied.is_none() && stacked == 0 && let Some(f) = guard.lookup()
                         && let Some(count) = stack_run(self, &block[k..block.len() - 1])
                     {
-                        b.stack_run(self, &block[k..k + count], f);
+                        let run = &block[k..k + count];
+                        // Every push of a run is at a lower address.
+                        b.1.site = shared.as_ref().and_then(|s| s.run(run.iter().copied()));
+                        b.1.shared = shared.as_ref().map_or(0, |s| run.iter().fold(0, |live, &i| live | s.live[i]));
+                        if b.1.site.is_none() && let Some(shared) = &shared { shared.skip(&mut b, run); }
+                        b.stack_run(self, run, f);
                         stacked = k + count;
                     }
                     let depth = depth + u32::from(stacked != 0);
                     let check = |b: &mut Bytes, nested| prefix(k).require(b, o.pc, depth + nested);
                     let instruction = o.rule.instruction;
                     if bound && !replay && let Some(f) = guard.lookup()
-                        && let Some(end) = b.read_fields(prefix(k), block, depth, f)
+                        && let Some(end) = b.read_fields(prefix(k), block, depth, f, shared.as_ref())
                     {
                         grouped = end;
                         continue;
+                    }
+                    if let Some(shared) = &shared {
+                        b.1.site = shared.sites[i];
+                        b.1.shared = shared.live[i];
                     }
                     if let Some((a, w)) = memory_operand(instruction) {
                         guarded_operand(
@@ -548,6 +562,7 @@ impl Plan {
                         }
                         retired(&mut b);
                     }
+                    debug_assert!(b.1.site.is_none());
                     if checked {
                         let depth = depth + u32::from(joined);
                         b.local(INDEX);

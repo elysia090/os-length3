@@ -145,11 +145,7 @@ impl Status {
         let block = |j: usize| &labels.order[labels.starts[j]..labels.starts[j + 1]];
         let ins = |i: usize| plan.operations[i].rule.instruction;
         let rank = |j: u32| labels.rank[j as usize] as usize;
-        let inside = |i: usize| {
-            let op = &plan.operations[i];
-            [Some(op.taken), op.has_two_targets().then_some(op.fallthrough)].into_iter().flatten()
-                .filter_map(|t| if let Target::Inside(j) = t { Some(j) } else { None }).chain(plan.fanout(i))
-        };
+        let inside = |i: usize| plan.inside(i);
         // Blocks which nothing but a full overwrite can follow. A cycle of
         // only passing blocks conservatively needs the word.
         let mut ignores = vec![false; blocks];

@@ -18,6 +18,7 @@ mod words;
 mod xmm_bitlap;
 pub(crate) mod xmm_loop;
 mod register_block;
+mod shared;
 pub(crate) use register_block::unfinished_register_chain;
 
 /// The compiled function at Wasm table index `index`, as `F`. Only the Wasm

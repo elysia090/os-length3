@@ -499,6 +499,8 @@ fn forget(b: &mut Bytes) {
     let (extra, wide) = b.1.extra;
     for i in 0..extra {
         if b.1.inlined == Some(LAST + 1 + i) { continue; } // still inside that callee
+        // No group reaches past an entry.
+        if (b.1.pointers..b.1.pointers + super::shared::SLOTS).contains(&(LAST + 1 + i)) { continue; }
         if wide >> i & 1 != 0 { b.i64(0); } else { b.i32(0); }
         b.set(LAST + 1 + i);
     }

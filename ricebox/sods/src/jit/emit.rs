@@ -872,6 +872,12 @@ pub(super) struct Labels {
 }
 
 impl crate::jit::region::Operation {
+    /// Every operation where this one can go on inside its region.
+    pub(super) fn inside(&self) -> impl Iterator<Item = u32> + use<> {
+        [Some(self.taken), self.has_two_targets().then_some(self.fallthrough)].into_iter().flatten()
+            .filter_map(|t| if let Target::Inside(j) = t { Some(j) } else { None })
+    }
+
     pub(super) fn has_two_targets(&self) -> bool {
         matches!(self.rule.instruction, Instruction::Branch(..))
             || matches!(self.rule.instruction, Instruction::Call(_) | Instruction::Return(_) | Instruction::Indirect(..))

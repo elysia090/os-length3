@@ -106,7 +106,9 @@ impl Projection {
 
 impl Bytes {
     pub(super) fn forget_words(&mut self) {
-        let mut clear = (GRANT..GRANT + u32::from(self.1.projected)).chain(self.1.windows.pointers());
+        let (first, held) = (self.1.pointers, self.1.shared);
+        let mut clear = (GRANT..GRANT + u32::from(self.1.projected)).chain(self.1.windows.pointers())
+            .chain((0..shared::SLOTS).filter(|i| held >> i & 1 != 0).map(|i| first + i));
         let Some(last) = clear.next() else { return };
         self.i32(0);
         for slot in clear {
@@ -332,6 +334,38 @@ impl Bytes {
     /// With a width, each arm loads the word itself: the pointer of a hit
     /// then needs no register of its own and no second zero extension.
     fn paged(&mut self, lookup: u64, bytes: i32, access: u8, reject: Option<u8>, load: Option<Width>) {
+        let Some(site) = self.1.site.take() else { return self.checked_page(lookup, bytes, access, reject, load) };
+        let pointer = self.1.pointers + site.slot;
+        if let Some(range) = site.range {
+            let shift = |b: &mut Self, by: u64| if site.offset != 0 {
+                b.local(LOADED);
+                b.i64(by);
+                b.op(0x7c);
+                b.set(LOADED);
+            };
+            shift(self, u64::from(site.offset).wrapping_neg());
+            self.checked_page(lookup, range as i32, access, None, None);
+            self.set(pointer);
+            shift(self, site.offset.into());
+        }
+        self.local(pointer);
+        self.op(0x45);
+        self.likely(false);
+        self.0.extend([0x04, if load.is_some() { 0x40 } else { 0x7f }]);
+        self.checked_page(lookup, bytes, access, reject.map(|d| d + 1), load);
+        self.op(0x05);
+        self.local(pointer);
+        if let Some(w) = load {
+            self.load_at(w, site.offset);
+        } else if site.offset != 0 {
+            self.i32(site.offset as i32);
+            self.op(0x6a);
+        }
+        self.op(0x0b);
+    }
+
+    /// An access with its own check.
+    fn checked_page(&mut self, lookup: u64, bytes: i32, access: u8, reject: Option<u8>, load: Option<Width>) {
         let bank = self.grant(access);
         self.i64(PAGE as u64 - bytes as u64);
         self.op(0x56);
@@ -1374,10 +1408,19 @@ impl Bytes {
     /// A funded prefix may have a single checked read on a page hit.
     /// A miss replays the original reads, retaining the exact fault PC.
     pub(super) fn read_fields(
-        &mut self, prefix: Prefix<'_>, block: &[usize], depth: u32, lookup: u64,
+        &mut self, prefix: Prefix<'_>, block: &[usize], depth: u32, lookup: u64, shared: Option<&shared::Shared>,
     ) -> Option<usize> {
         let (plan, k) = (prefix.plan, prefix.done.len());
         let (start, word, count) = fields(plan, &block[k..])?;
+        if let Some(shared) = shared {
+            let reads = block[k..k + count].iter().copied()
+                .filter(|&i| memory_operand(plan.operations[i].rule.instruction).is_some());
+            self.1.site = shared.run(reads.clone());
+            // Without a common pointer keep the separate accesses, each
+            // of which may be the first of its group.
+            if self.1.site.is_none() && reads.clone().any(|i| shared.sites[i].is_some()) { return None; }
+            self.1.shared = reads.fold(0, |live, i| live | shared.live[i]);
+        }
         self.address(start, &plan.operations[block[k]], plan.entry);
         self.set(LOADED);
         self.read_window(lookup, start, word);
