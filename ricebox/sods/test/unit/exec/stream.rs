@@ -317,7 +317,7 @@ fn agree_cells_at(code: &[u8], end: usize, edges: impl Fn(&mut Plan), setup: imp
     edges(&mut p);
     let tail = p.operations.iter().position(|op| op.pc + u64::from(op.rule.length) == CODE + end as u64).unwrap();
     let Some(lap) = Lap::at(&p, tail) else { return 0 };
-    assert!(matches!(lap, Lap::Cells(_) | Lap::Composed(..)), "a lap on cells");
+    assert!(matches!(lap, Lap::Cells(_) | Lap::Composed(..) | Lap::Rotated(_)), "a lap on cells");
     let cost = p.operations.len() as u32;
     let mut proved = 0;
     for budget in [cost, 2 * cost, 7 * cost, 100 * cost, 1000 * cost, 5000 * cost, 5000 * cost + 2] {
@@ -538,4 +538,51 @@ fn a_conditional_move_claims_its_condition() {
         e.cpu.registers[1] = 3000;
     });
     assert!(proved > 3);
+}
+
+#[test]
+fn cells_that_move_with_a_period_advance_as_fixed_cells() {
+    // A ring of four: mov %edx,%r8d; and $3,%r8d; addq $3,-64(%rbp,%r8,8); inc %edx; dec %rcx; jnz
+    let ring = [0x41, 0x89, 0xd0, 0x41, 0x83, 0xe0, 0x03, 0x4a, 0x83, 0x44, 0xc5, 0xc0, 0x03, 0xff, 0xc2, 0x48, 0xff, 0xc9, 0x75, 0xec];
+    for start in [0, 1, 6] {
+        let proved = agree_cells(&ring, |e| {
+            e.cpu.registers[5] = DATA + 256;
+            e.cpu.registers[2] = start;
+            e.cpu.registers[1] = 3000;
+        });
+        assert!(proved > 3, "from {start}");
+    }
+    // Two cells: addq $3,(%rdx); xor $8,%rdx; dec %rcx; jnz
+    let two = [0x48, 0x83, 0x02, 0x03, 0x48, 0x83, 0xf2, 0x08, 0x48, 0xff, 0xc9, 0x75, 0xf3];
+    let proved = agree_cells(&two, |e| {
+        e.cpu.registers[2] = DATA + 64;
+        e.cpu.registers[1] = 3000;
+    });
+    assert!(proved > 3);
+}
+
+#[test]
+fn a_jump_table_whose_index_comes_back_advances_as_one_lap() {
+    // 0: jmp *(%r8,%rdx,8); t0: add $1,%rax; mov $1,%edx; jmp s
+    // t1: add $2,%rax; mov $2,%edx; jmp s; t2: add $4,%rax; xor %edx,%edx
+    // s: dec %rcx; jnz 0
+    let code = [0x41, 0xff, 0x24, 0xd0, 0x48, 0x83, 0xc0, 0x01, 0xba, 0x01, 0x00, 0x00, 0x00, 0xeb, 0x11, 0x48,
+        0x83, 0xc0, 0x02, 0xba, 0x02, 0x00, 0x00, 0x00, 0xeb, 0x06, 0x48, 0x83, 0xc0, 0x04, 0x31, 0xd2,
+        0x48, 0xff, 0xc9, 0x75, 0xdb];
+    let edges = |p: &mut Plan| {
+        p.operations[0].taken = Inside(1);
+        p.operations[0].fallthrough = Inside(4);
+        p.fanout.push((0, 7));
+    };
+    for index in [0u64, 2] {
+        let proved = agree_cells_at(&code, code.len(), edges, |e| {
+            e.cpu.registers[8] = DATA;
+            e.cpu.registers[2] = index;
+            e.cpu.registers[1] = 3000;
+            for (k, t) in [4u64, 0xf, 0x1a].into_iter().enumerate() {
+                e.write_memory(DATA + 8 * k as u64, 8, CODE + t).unwrap();
+            }
+        });
+        assert!(proved > 3, "from {index}");
+    }
 }

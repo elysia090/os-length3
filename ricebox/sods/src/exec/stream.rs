@@ -629,6 +629,8 @@ pub(crate) enum Lap {
     Cells(Box<[cells::Cells]>),
     /// Laps composed over the period of their arms, else the lap alone.
     Composed(cells::Composed, Option<Box<Lap>>),
+    /// Laps whose cells move with a period, as one lap on fixed cells.
+    Rotated(cells::Rotated),
 }
 
 impl Lap {
@@ -642,6 +644,10 @@ impl Lap {
         let alone = Self::alone(plan, tail);
         if alone.as_ref().is_none_or(Self::solved) && let Some(composed) = cells::Composed::at(plan, tail) {
             return Some(Self::Composed(composed, alone.map(Box::new)));
+        }
+        if alone.is_none() && let Some(rotated) = cells::Rotated::at(plan, tail) {
+
+            return Some(Self::Rotated(rotated));
         }
         alone
     }
@@ -680,7 +686,7 @@ impl Lap {
 
     /// A proof that advances many laps at once.
     pub(crate) fn solved(&self) -> bool {
-        matches!(self, Self::Registers { .. } | Self::Cells(_) | Self::Composed(..))
+        matches!(self, Self::Registers { .. } | Self::Cells(_) | Self::Composed(..) | Self::Rotated(_))
     }
 
     /// Only the lap that leaves where an arm begins was proved.
@@ -716,6 +722,9 @@ impl Lap {
                 let length = tapes.iter().map(|t| t.length()).max().unwrap();
                 Some(Offer { span: None, distance: Bound::Scan(length), input: mask, output: mask, register_only: true })
             }
+            Self::Rotated(rotated) => Some(Offer {
+                span: None, distance: Bound::Scan(rotated.length()), input: rotated.operands(), output: rotated.operands(), register_only: true,
+            }),
             Self::Composed(composed, alone) => {
                 let inner = alone.as_ref().and_then(|a| a.offer(paged));
                 let mask = composed.operands() | inner.as_ref().map_or(0, |o| o.input | o.output);
@@ -745,6 +754,10 @@ impl Lap {
             }
             Self::Cells(tapes) => {
                 let (paid, last) = tapes.iter().find_map(|t| t.apply(cpu, memory, index, left))?;
+                Some((paid, last, cpu.pc))
+            }
+            Self::Rotated(rotated) => {
+                let (paid, last) = rotated.apply(plan, cpu, memory, index, left)?;
                 Some((paid, last, cpu.pc))
             }
             Self::Composed(composed, alone) => match composed.apply(plan, cpu, memory, index, left) {

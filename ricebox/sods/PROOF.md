@@ -823,6 +823,25 @@ composed laps are \(sk\) laps; `search_correct` already allows any stride
 \(s>0\). A byte test of a bit below the sign bit sets every flag as the
 same test of the doubleword does, so the tape reads it at that width.
 
+A cell may also move with a period, when its address comes from a
+register the lap changes: a ring of slots indexed by a counter, or a
+pointer that flips between two slots. The owner then claims bits of the
+registers an address depends on: their values when the lap is offered,
+as many low bits of each as come back unchanged after \(s\) laps, for
+the first \(s\) from one to eight that works. The low bits of a sum
+depend only on the low bits of its terms (`low_bits_add`), and a mask, a
+move, a doubleword write and an address keep what they can of the known
+bits. Every address in the \(s\) laps is then a known word, so the
+\(s\) laps are one lap on fixed cells. A move whose word matters only in
+known bits becomes a move of that word; it changes no flag. A grant
+checks the claimed bits first. `claimed_run` states that a lap which
+agrees with the lap on fixed cells wherever the claim holds, and keeps
+the claim, is that lap for every count. One lap is built for each set of
+claimed bits. A jump through a table indexed by a claimed register goes
+to a known word of the table, which the grant compares as for an
+indirect call; the path of the \(s\) laps follows a copy of the
+registers, and the lap built on it proves every step.
+
 A step that reads the control state but leaves it alone is a fixed function
 of the rest while the control state stays the same. `control_run` states
 this for any step on a pair, and the interval ends at the first step that
@@ -847,13 +866,15 @@ loops:
 * a call to a leaf function, to a function with a frame pointer, or
   through a slot;
 * an invariant slice with a byte extension, a shift or a division;
-* a conditional move that alternates every lap.
+* a conditional move that alternates every lap;
+* two cells, or a ring of four cells, chosen by a register the lap
+  changes.
 
 It is still 10 to 27 for the following loops:
 
-* a jump table;
+* a jump table: its arms are compiled as separate regions before the
+  region graph has seen the jump, so no region holds the loop;
 * an SSE add;
-* two cells, or a ring of cells, chosen by a register the lap changes;
 * a loop of system calls in a process.
 
 These loops are cases of `test/coverage/scaling.ts`, by area.
@@ -973,7 +994,7 @@ statement to look for and its scope.
 | `PolynomialRoots.Compact.leaves_bound`, `storage_linear`, `height_linear`, `degree_work` | A compressed root set has at most d classes, 2d−1 nodes and height d−1. |
 | `PolynomialRoots.CosetDiff.insertCoset_partition`, `collapse_length_le`, `firstMatchCollapsed_eq` | Punctured cosets partition several guards exactly, with at most K+1 distinct truth patterns. |
 | `PolynomialRoots.LinearBridge.observability_finite`, `unipotent_admitted` | A linear transition with \((A^s-I)^d\) vanishing on the observation gives polynomial guards. |
-| `Execution.cells_run`, `cells_frame`, `slice_run`, `composed_run`, `control_run`, `held_run`, `top_byte_add`, `top_byte_tests` | Laps on fixed cells, an invariant slice computed once, \(s\) laps as one, steps that fix the control state, a conditional step with its choice fixed, and a byte held in the top of a word. |
+| `Execution.cells_run`, `cells_frame`, `slice_run`, `composed_run`, `control_run`, `held_run`, `claimed_run`, `low_bits_add`, `top_byte_add`, `top_byte_tests` | Laps on fixed cells, an invariant slice computed once, \(s\) laps as one, steps that fix the control state, a conditional step with its choice fixed, cells that move with a period under claimed bits, and a byte held in the top of a word. |
 | `PolynomialRoots.Budget.charged_nodes_upper`, `BitCost.total_little_o_linear` | Tree charges and the sublinear bit bound under the specified stage, width and multiplication hypotheses. |
 
 The cost theorem takes explicit stage bounds as inputs. The derivation

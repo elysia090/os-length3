@@ -70,6 +70,8 @@ pub(crate) struct Cells {
     // register no lap writes, and the target the lap went to.
     targets: Box<[(u8, u64)]>,
     operands: u16,
+    // Bits of registers the lap was built for; a grant needs them.
+    claims: Box<[(u8, Bits)]>,
 }
 
 /// An operation of the lap's straight head whose inputs no lap changes.
@@ -237,24 +239,39 @@ struct Rename<'a> {
     guards: Vec<(u32, u8, bool)>,
     // The return address each cell holds now.
     holds: [Option<u64>; LIMIT],
+    // The bits of each register known now, as a mask and their values,
+    // and those the lap was given at its start.
+    known: [Bits; 16],
+    claims: [Bits; 16],
     spare: &'a [u8],
 }
 
 impl Rename<'_> {
-    fn new(spare: &[u8]) -> Rename<'_> {
+    fn new<'s>(spare: &'s [u8], claims: &[Bits; 16]) -> Rename<'s> {
         Rename {
             cells: Vec::new(), origin: std::array::from_fn(|r| Some(Origin::Start(r as u8))), shift: [0; 16],
             saved: [None; LIMIT], written: 0, bases: 0,
-            last: 0, delta: 0, stack: Vec::new(), calls: Vec::new(), targets: Vec::new(), tops: Vec::new(), divides: Vec::new(), guards: Vec::new(), holds: [None; LIMIT], spare,
+            last: 0, delta: 0, stack: Vec::new(), calls: Vec::new(), targets: Vec::new(), tops: Vec::new(), divides: Vec::new(), guards: Vec::new(), holds: [None; LIMIT],
+            known: *claims, claims: *claims, spare,
         }
     }
 
     fn cell(&mut self, a: Address, width: Width, next: u64, write: bool, constant: bool) -> Option<Register> {
-        if a.index.is_some() || a.narrow { return None; }
-        let displacement = a.displacement as i64 as u64;
+        if a.narrow { return None; }
+        let full = |r: u8| self.known[usize::from(r)].full();
+        let mut displacement = a.displacement as i64 as u64;
+        // A register whose every bit is known adds its word.
+        if let Some(x) = a.index {
+            if !full(x) { return None; }
+            displacement = displacement.wrapping_add(self.known[usize::from(x)].value << a.scale);
+        }
         let (origin, offset) = match (a.rip, a.base) {
             (true, _) => (Origin::Fixed, next.wrapping_add(displacement)),
             (false, None) => (Origin::Fixed, displacement),
+            (false, Some(b)) if full(b) => {
+                self.bases |= 1 << b;
+                (Origin::Fixed, displacement.wrapping_add(self.known[usize::from(b)].value))
+            }
             (false, Some(b)) => {
                 self.bases |= 1 << b;
                 let moved = if b == 4 { self.delta } else { self.shift[usize::from(b)] } as u64;
@@ -422,6 +439,9 @@ impl Rename<'_> {
             }
         };
         let written = destinations(op) | divided;
+        let before = self.known;
+        for r in 0..16 { if written & (1 << r) != 0 { self.known[r] = Bits::default(); } }
+        if divided == 0 && let Some((r, bits)) = Bits::after(op, next, &before) { self.known[r] = bits; }
         self.written |= written;
         for r in 0..16 {
             if written & (1 << r) != 0 { (self.origin[r], self.shift[r]) = (None, 0); }
@@ -446,13 +466,156 @@ impl Rename<'_> {
             Some(c) => !c.written,
             None => self.written & 1 << (g - LIMIT as u8) == 0,
         };
-        self.delta == 0 && self.targets.iter().all(fixed) && self.cells.iter().all(|c| match c.origin {
+        // The bits the lap was given are known again at its end, with the
+        // same values: by induction every lap sees them.
+        let again = self.claims.iter().zip(&self.known)
+            .all(|(c, k)| c.mask & !k.mask == 0 && (c.value ^ k.value) & c.mask == 0);
+        again && self.delta == 0 && self.targets.iter().all(fixed) && self.cells.iter().all(|c| match c.origin {
             // A register written in the lap must end it holding its own
             // start again, as a pop of its pushed word leaves it.
             Origin::Start(r) => r == 4 || self.origin[usize::from(r)] == Some(Origin::Start(r)) && self.shift[usize::from(r)] == 0,
             Origin::Loaded(k) => !self.cells[usize::from(k)].written,
             Origin::Fixed => true,
         })
+    }
+}
+
+/// Some bits of a register: those set in `mask` have the values in `value`.
+#[derive(Clone, Copy, Default, PartialEq, Eq, Hash)]
+pub(crate) struct Bits {
+    mask: u64,
+    value: u64,
+}
+
+impl Bits {
+    fn full(self) -> bool { self.mask == u64::MAX }
+    fn word(value: u64) -> Self { Self { mask: u64::MAX, value } }
+    /// The low `n` bits of a word.
+    fn low(value: u64, n: u32) -> Self {
+        let mask = if n >= 64 { u64::MAX } else { (1u64 << n) - 1 };
+        Self { mask, value: value & mask }
+    }
+    // The low bits known without a gap.
+    fn run(self) -> u32 { self.mask.trailing_ones() }
+
+    /// The register an operation writes and the bits of it that follow
+    /// from the bits known before. Only whole doublewords and words.
+    fn after(op: Op, next: u64, before: &[Bits; 16]) -> Option<(usize, Self)> {
+        use crate::arch::x86::decode::Alu as A;
+        let of = |v: Operand| match v {
+            Operand::Immediate(i) => Self::word(i),
+            Operand::Register(r) if r.index < 16 && !r.high => before[usize::from(r.index)],
+            _ => Self::default(),
+        };
+        let (w, r, bits) = match op {
+            Op::Move(w, d, v) => (w, d, of(v)),
+            Op::Arithmetic(alu, w, d, v) => {
+                let (a, b) = (before[usize::from(d.index & 15)], match alu { A::Inc | A::Dec => Self::word(1), _ => of(v) });
+                let low = |f: fn(u64, u64) -> u64| {
+                    let n = a.run().min(b.run());
+                    Self::low(f(a.value, b.value), n)
+                };
+                let bits = match alu {
+                    A::And => {
+                        let mask = (a.mask & b.mask) | (a.mask & !a.value) | (b.mask & !b.value);
+                        Self { mask, value: a.value & b.value & mask }
+                    }
+                    A::Or => {
+                        let mask = (a.mask & b.mask) | (a.mask & a.value) | (b.mask & b.value);
+                        Self { mask, value: (a.value | b.value) & mask }
+                    }
+                    A::Xor => { let mask = a.mask & b.mask; Self { mask, value: (a.value ^ b.value) & mask } }
+                    A::Add | A::Inc => low(u64::wrapping_add),
+                    A::Sub | A::Dec => low(u64::wrapping_sub),
+                    _ => return None,
+                };
+                (w, d, bits)
+            }
+            Op::Address(w, d, a) if a.segment == crate::arch::x86::decode::Segment::Flat => {
+                let base = if a.rip { Self::word(next) } else { a.base.map_or(Self::word(0), |b| before[usize::from(b)]) };
+                let index = a.index.map_or(Self::word(0), |x| before[usize::from(x)]);
+                if !base.full() || !index.full() { return None; }
+                (w, d, Self::word(base.value.wrapping_add(index.value << a.scale).wrapping_add(a.displacement as i64 as u64)))
+            }
+            _ => return None,
+        };
+        if r.index >= 16 || r.high { return None; }
+        let bits = match w {
+            Width::Qword => bits,
+            // A doubleword write clears the high half.
+            Width::Dword => Self { mask: bits.mask | 0xffff_ffff_0000_0000, value: bits.value & 0xffff_ffff },
+            _ => return None,
+        };
+        Some((usize::from(r.index), bits))
+    }
+}
+
+/// Each move whose word matters only in bits the given bits fix becomes
+/// a move of that word. A move changes no flag, so the lap is the same
+/// wherever the word is read.
+fn fold(ops: &mut [Op], lap: &[Visit], claims: &[Bits; 16]) {
+    use crate::arch::x86::decode::Alu as A;
+    // The bits of each register that a later operation or the lap's end
+    // can see, after each operation.
+    let mut demanded = vec![[0u64; 16]; ops.len()];
+    let mut live = [u64::MAX; 16];
+    for (k, &op) in ops.iter().enumerate().rev() {
+        demanded[k] = live;
+        let all = |r: Register, live: &mut [u64; 16]| if r.index < 16 { live[usize::from(r.index)] = u64::MAX; };
+        let read = |v: Operand, live: &mut [u64; 16], bits: u64| match v {
+            Operand::Register(r) if r.index < 16 && !r.high => live[usize::from(r.index)] |= bits,
+            Operand::Register(r) => all(r, live),
+            Operand::Memory(a) => { for r in a.base.into_iter().chain(a.index) { live[usize::from(r)] = u64::MAX; } }
+            Operand::Immediate(_) => {}
+        };
+        match op {
+            Op::Move(w, d, v) if d.index < 16 && !d.high && matches!(w, Width::Qword | Width::Dword) => {
+                let want = live[usize::from(d.index)] & w.mask();
+                live[usize::from(d.index)] = 0;
+                read(v, &mut live, want);
+            }
+            // Its result and flags come from the bits of the mask alone.
+            Op::Arithmetic(A::And, w @ (Width::Qword | Width::Dword), d, Operand::Immediate(m)) if d.index < 16 && !d.high => {
+                live[usize::from(d.index)] = m & w.mask();
+            }
+            op => {
+                let written = destinations(op);
+                for r in 0..16 { if written & 1 << r != 0 && op.registers() & 1 << r == 0 { live[r] = 0; } }
+                for r in 0..16 { if op.registers() & 1 << r != 0 { live[r] = u64::MAX; } }
+            }
+        }
+    }
+    let mut known = *claims;
+    for (k, op) in ops.iter_mut().enumerate() {
+        let before = known;
+        // A mask that keeps every bit of a known word keeps the word: the
+        // register with itself gives the same result and flags.
+        if let Op::Arithmetic(A::And, w, r, Operand::Immediate(m)) = *op
+            && r.index < 16 && !r.high
+            && let b = before[usize::from(r.index)]
+            && b.full() && b.value & w.mask() & !m == 0
+        {
+            *op = Op::Arithmetic(A::And, w, r, Operand::Register(r));
+        }
+        for r in 0..16 { if destinations(*op) & 1 << r != 0 { known[r] = Bits::default(); } }
+        let Some((r, bits)) = Bits::after(*op, lap[k].next, &before) else { continue };
+        known[r] = bits;
+        if matches!(op, Op::Move(..) | Op::Address(..)) && demanded[k][r] & !bits.mask == 0 {
+            *op = Op::Move(Width::Qword, Register { index: r as u8, high: false }, Operand::Immediate(bits.value));
+            known[r] = Bits::word(bits.value);
+        }
+    }
+}
+
+/// The memory operand of an instruction, for the forms a lap renames.
+fn address(i: Instruction) -> Option<Address> {
+    use Instruction::*;
+    let memory = |o: Operand| if let Operand::Memory(a) = o { Some(a) } else { None };
+    match i {
+        Mov(_, a, b) | Alu(_, _, a, b) => memory(a).or(memory(b)),
+        Multiply(_, _, a, b) => memory(a).or(memory(b)),
+        Extend(_, _, _, _, a) | Conditional(_, _, _, a) | Indirect(_, a) | Divide(_, _, a) => memory(a),
+        _ => None,
     }
 }
 
@@ -546,7 +709,12 @@ impl Cells {
     }
 
     fn build(lap: &[Visit], bare: bool) -> Option<Self> {
-        let mut first = Rename::new(&[]);
+        Self::claimed(lap, bare, &[Bits::default(); 16])
+    }
+
+    /// The same, given the bits of some registers at the lap's start.
+    fn claimed(lap: &[Visit], bare: bool, claims: &[Bits; 16]) -> Option<Self> {
+        let mut first = Rename::new(&[], claims);
         let mut used = 0u16;
         for (k, &v) in lap.iter().enumerate() {
             first.rename(k as u32, v)?;
@@ -556,8 +724,9 @@ impl Cells {
         if !first.check() { return None; }
         let spare: Box<[u8]> = (0..16u8).filter(|r| used & (1 << r) == 0).take(first.cells.len()).collect();
         if spare.len() < first.cells.len() { return None; }
-        let mut rename = Rename::new(&spare);
-        let ops = lap.iter().enumerate().map(|(k, &v)| rename.rename(k as u32, v)).collect::<Option<Vec<_>>>()?;
+        let mut rename = Rename::new(&spare, claims);
+        let mut ops = lap.iter().enumerate().map(|(k, &v)| rename.rename(k as u32, v)).collect::<Option<Vec<_>>>()?;
+        if claims.iter().any(|c| c.mask != 0) { fold(&mut ops, lap, claims); }
         if !rename.check() { return None; }
         // Each byte operation's parity and adjust flags are replaced
         // before anything reads them, within the lap.
@@ -592,6 +761,7 @@ impl Cells {
             stack: if moved { lap.iter().map(|v| v.pc).zip(stack).collect() } else { Box::default() },
             calls: calls.into(), targets: targets.into(),
             operands: used & !(1 << 4) | first.bases,
+            claims: (0..16u8).filter(|&r| claims[usize::from(r)].mask != 0).map(|r| (r, claims[usize::from(r)])).collect(),
         })
     }
 
@@ -621,6 +791,7 @@ impl Cells {
     pub(crate) fn apply(
         &self, cpu: &mut Cpu, memory: &mut crate::mem::Memory, index: &mut SpanIndex, left: u32,
     ) -> Option<(u32, u64)> {
+        if self.claims.iter().any(|&(r, b)| (cpu.registers[usize::from(r)] ^ b.value) & b.mask != 0) { return None; }
         let mut at = [0u64; LIMIT];
         let mut places = [0u64; LIMIT];
         let mut value = [0u64; LIMIT];
@@ -792,5 +963,161 @@ impl Composed {
             built.push((key.to_vec(), lap.and_then(|lap| Cells::build(&lap, true))));
         }
         built.iter().find(|(k, _)| k == key)?.1.as_ref()?.apply(cpu, memory, index, left)
+    }
+}
+
+/// A lap whose cells move with a period: their addresses come from
+/// registers the lap changes. Given the bits of those registers at its
+/// start, `period` laps are one lap on fixed cells, if the same bits come
+/// back at its end. The bits are those of the registers when the lap is
+/// offered; one lap is built for each set of them.
+pub(crate) struct Rotated {
+    tail: usize,
+    operands: u16,
+    length: u32,
+    built: std::cell::RefCell<Vec<(Vec<(u8, Bits)>, Option<Cells>)>>,
+    rest: std::cell::Cell<u8>,
+}
+
+const PERIOD: usize = 8;
+
+impl Rotated {
+    pub(crate) fn at(plan: &Plan, tail: usize) -> Option<Self> {
+        let path = walk(plan, tail, 1, |_| Some(false))?;
+        // An address from a register the lap writes.
+        let written = path.iter().filter_map(|v| Op::lower(v.instruction)).fold(0u32, |m, op| m | destinations(op));
+        let moving = path.iter().any(|v| address(v.instruction).is_some_and(|a|
+            a.base.into_iter().chain(a.index).any(|r| r != 4 && written & 1 << r != 0)));
+        if !moving { return None; }
+        let operands = plan.operations.iter().fold(0, |m, op| m | registers(op.rule.instruction)) & !(1 << 4);
+        Some(Self { tail, operands, length: path.len() as u32, built: Default::default(), rest: Default::default() })
+    }
+
+    pub(crate) fn operands(&self) -> u16 { self.operands }
+    pub(crate) fn length(&self) -> u32 { self.length }
+
+    /// The registers whose start values an address of the path depends on.
+    fn feeding(path: &[Visit]) -> u16 {
+        let mut need = 0u16;
+        for v in path.iter().rev() {
+            if let Some(op) = Op::lower(v.instruction) {
+                let written = destinations(op) as u16;
+                if need & written != 0 {
+                    need = need & !written | sources(op).unwrap_or(0) | (registers(v.instruction) & !written);
+                }
+            }
+            if let Some(a) = address(v.instruction) {
+                need |= a.base.map_or(0, |b| 1 << b) | a.index.map_or(0, |x| 1 << x);
+            }
+        }
+        need & !(1 << 4)
+    }
+
+    /// The most bits of each fed register, from `cpu`, that come back after
+    /// the path: the low bits of a sum depend only on low bits.
+    fn claims(path: &[Visit], need: u16, cpu: &Cpu) -> [Bits; 16] {
+        let mut claims = [Bits::default(); 16];
+        for r in (0..16).filter(|r| need >> r & 1 != 0) { claims[r] = Bits::word(cpu.registers[r]); }
+        loop {
+            let mut known = claims;
+            for v in path {
+                let Some(op) = Op::lower(v.instruction) else { continue };
+                let before = known;
+                for r in 0..16 { if destinations(op) & 1 << r != 0 { known[r] = Bits::default(); } }
+                if let Some((r, bits)) = Bits::after(op, v.next, &before) { known[r] = bits; }
+            }
+            let mut changed = false;
+            for r in 0..16 {
+                let (c, k) = (claims[r], known[r]);
+                if c.mask & !k.mask != 0 || (c.value ^ k.value) & c.mask != 0 {
+                    claims[r] = Bits::low(c.value, c.run().saturating_sub(1));
+                    changed = true;
+                }
+            }
+            if !changed { return claims; }
+        }
+    }
+
+    pub(crate) fn apply(
+        &self, plan: &Plan, cpu: &mut Cpu, memory: &mut crate::mem::Memory, index: &mut SpanIndex, left: u32,
+    ) -> Option<(u32, u64)> {
+        if self.rest.get() != 0 {
+            self.rest.set(self.rest.get() - 1);
+            return None;
+        }
+        // A lap already built for the bits the registers hold now.
+        {
+            let built = self.built.borrow();
+            let fits = |claims: &[(u8, Bits)]| claims.iter().all(|&(r, b)| (cpu.registers[usize::from(r)] ^ b.value) & b.mask == 0);
+            if let Some((_, lap)) = built.iter().find(|(c, _)| fits(c)) {
+                let lap = lap.as_ref()?;
+                return lap.apply(cpu, memory, index, left);
+            }
+        }
+        let found = (1..=PERIOD).find_map(|period| {
+            let path = trace(plan, self.tail, period, cpu, memory)?;
+            let claims = Self::claims(&path, Self::feeding(&path), cpu);
+            let lap = Cells::claimed(&path, true, &claims)?;
+            Some(lap)
+        });
+        let mut built = self.built.borrow_mut();
+        if built.len() >= 8 { built.remove(0); }
+        let Some(lap) = found else {
+            self.rest.set(15);
+            return None;
+        };
+        built.push((lap.claims.to_vec(), Some(lap)));
+        built.last()?.1.as_ref()?.apply(cpu, memory, index, left)
+    }
+}
+
+/// The path of `laps` laps from `cpu`, run on a copy: each branch, move
+/// and jump through memory goes where the copy goes. Only the choice of
+/// path comes from here; the lap built on it proves every step.
+fn trace(plan: &Plan, tail: usize, laps: usize, cpu: &Cpu, memory: &crate::mem::Memory) -> Option<Vec<Visit>> {
+    let Inside(head) = plan.operations.get(tail)?.taken else { return None };
+    let (mut at, mut path, mut seen) = (head as usize, Vec::<Visit>::new(), 0);
+    let mut copy = cpu.clone();
+    loop {
+        let op = plan.operations.get(at)?;
+        if path.len() >= STEPS || op.rule.length == 0 { return None; }
+        if let Some(last) = path.last_mut() { last.successor = op.pc; }
+        let next = op.pc + u64::from(op.rule.length);
+        let i = op.rule.instruction;
+        let held = match i { Instruction::Conditional(cc, ..) => Some(copy.condition(cc)), _ => None };
+        path.push(Visit { pc: op.pc, next, successor: 0, instruction: i, held });
+        if at == tail {
+            seen += 1;
+            if seen == laps {
+                path.last_mut()?.successor = plan.operations[head as usize].pc;
+                return Some(path);
+            }
+        }
+        let word = |a: Address, w: Width| {
+            let address = copy.address_with_stack(a, next, None);
+            memory.read(address, (w.bits() / 8) as usize).ok()
+        };
+        let to = match i {
+            Instruction::Indirect(false, Operand::Memory(a)) => Some(word(a, Width::Qword)?),
+            _ => match Op::lower(i) {
+                Some(effect) => {
+                    let loaded = match effect.load() { Some((w, a)) => word(a, w)?, None => 0 };
+                    effect.apply_with(&mut copy, next, loaded)
+                }
+                None => None,
+            },
+        };
+        let edge = match i {
+            Instruction::Branch(..) if at != tail => if to.is_some() { op.taken } else { op.fallthrough },
+            Instruction::Indirect(false, _) => {
+                let to = to?;
+                [op.taken, op.fallthrough].into_iter().filter_map(|t| if let Inside(j) = t { Some(j) } else { None })
+                    .chain(plan.fanout(at))
+                    .find(|&j| plan.operations.get(j as usize).is_some_and(|o| o.pc == to)).map(Inside)?
+            }
+            _ => op.taken,
+        };
+        let Inside(j) = edge else { return None };
+        at = j as usize;
     }
 }

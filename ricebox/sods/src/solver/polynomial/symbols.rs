@@ -73,8 +73,11 @@ impl Symbols {
             .filter(|s| !super::Independent::handles(s.effect))
             .fold(0, |bits, s| bits | s.effect.registers());
         for step in steps {
+            // A register set to a word in the lap is a constant there.
+            let constant = |r: Register| steps.iter().any(|s| matches!(s.effect, Op::Move(_, d, Operand::Immediate(_)) if d == r));
             if let Op::Arithmetic(Alu::And, w, r, v) = step.effect
                 && used & (1 << r.index) != 0
+                && !constant(r)
                 && let Some(c) = Form::read(v, &s.forms).constant()
             {
                 let mask = c & w.mask();
@@ -201,9 +204,17 @@ impl Symbols {
                     self.zero_only = true;
                     return Some(());
                 }
-                if matches!(op, Alu::Xor | Alu::Test | Alu::Or | Alu::And) && !same {
+                // Of two constants a logical operation is a constant.
+                let folded = match (op, lhs.constant(), rhs.constant()) {
+                    (Alu::And, Some(a), Some(b)) => Some(a & b),
+                    (Alu::Or, Some(a), Some(b)) => Some(a | b),
+                    (Alu::Xor, Some(a), Some(b)) => Some(a ^ b),
+                    _ => None,
+                }.filter(|_| prior == 0 && !same);
+                if matches!(op, Alu::Xor | Alu::Test | Alu::Or | Alu::And) && !same && folded.is_none() {
                     return None;
                 }
+                if let Some(v) = folded { lhs = Form::single(ONE, v & w.mask()); }
                 let scale = 1u64 << (64 - w.bits());
                 if matches!(op, Alu::Compare | Alu::Sub) {
                     self.last_order = Some(([lhs.scale(scale), rhs.scale(scale)], true));
@@ -220,8 +231,8 @@ impl Symbols {
                             lhs.add(ONE, u64::MAX);
                         }
                     }
-                    Alu::Xor => lhs = Form::default(),
-                    Alu::Test | Alu::Or | Alu::And => {}
+                    Alu::Xor if folded.is_none() => lhs = Form::default(),
+                    Alu::Xor | Alu::Test | Alu::Or | Alu::And => {}
                     _ => return None,
                 }
                 if written & ZF != 0 {

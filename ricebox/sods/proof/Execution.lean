@@ -537,6 +537,24 @@ theorem held_run {S : Type} (step : Bool → S → S) (cond : S → Bool) (b : B
       = step b (laps (step b) n s)
     rw [before, holds n (Nat.lt_succ_self n)]
 
+/-- A lap that agrees with a lap on fixed cells wherever a claim holds,
+    and that keeps the claim, is that lap from a state where the claim
+    holds. The claim is on bits of registers that address the cells. -/
+theorem claimed_run {S : Type} (lap fixed : S → S) (P : S → Prop)
+    (agree : ∀ s, P s → lap s = fixed s) (keeps : ∀ s, P s → P (fixed s))
+    (n : Nat) (s : S) (h : P s) : laps lap n s = laps fixed n s ∧ P (laps fixed n s) := by
+  induction n with
+  | zero => exact ⟨rfl, h⟩
+  | succ n ih =>
+    obtain ⟨same, holds⟩ := ih
+    show lap (laps lap n s) = fixed (laps fixed n s) ∧ P (fixed (laps fixed n s))
+    rw [same]
+    exact ⟨agree _ holds, keeps _ holds⟩
+
+/-- The low k bits of a sum or a difference come from the low k bits of
+    its terms alone. -/
+theorem low_bits_add (a b k : Nat) : (a + b) % 2^k = (a % 2^k + b % 2^k) % 2^k := Nat.add_mod a b (2^k)
+
 /-- A byte held in the top eight bits of a word. A sum of two such words is
     the byte sum in the same place. Its carry, sign and zero test are those
     of the byte operation. -/
