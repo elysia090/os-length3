@@ -421,12 +421,14 @@ pub(super) unsafe extern "C" fn sods_region_effect(
         Instruction::Branch(..) | Instruction::Jump(_) => {
             let tail = ordinal as usize;
             let plan = &version.plan;
+            frame.scratch = 0;
             let Some(lap) = version.repeats.get(plan, tail) else { return 0 };
             let (cpu, memory, index) = unsafe { (&mut *frame.cpu, &mut *frame.memory, &mut *frame.index) };
             cpu.flags = flags;
             let Some((paid, last, next)) =
                 lap.apply(plan, tail, cpu, memory, index, frame.single_mapping, a as u32, b) else {
                     frame.chain.window.wanted.set(lap.wanted());
+                    frame.scratch = version.repeats.wait(tail, 0).into();
                     return 0;
                 };
             frame.committed(index, memory);
@@ -436,6 +438,8 @@ pub(super) unsafe extern "C" fn sods_region_effect(
             if paid == a as u32 {
                 frame.scratch = last;
                 frame.next = next;
+            } else {
+                frame.scratch = version.repeats.wait(tail, paid).into();
             }
             return paid;
         }

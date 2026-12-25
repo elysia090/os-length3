@@ -106,7 +106,7 @@ impl Table {
                     let src = self.read(src)?;
                     (dst, self.rotate(src, control)?)
                 }
-                OperationKind::FromI32 { .. } | OperationKind::Shift { .. } => return None,
+                OperationKind::FromI32 { .. } | OperationKind::Shift { .. } | OperationKind::MultiplyDwords { .. } => return None,
             };
             self.values[dst as usize] = Some(value);
         }

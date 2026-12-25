@@ -55,6 +55,21 @@ fn plan(e: &Engine, code: &[u8]) -> Plan {
     Plan { entry: CODE, operations, dependencies: vec![], handoffs: 0, fanout: Vec::new(), tree: false }
 }
 
+/// Apply a lap as a generated latch does: it hands over only the registers
+/// of the offer's input and takes back only those of its output.
+#[allow(clippy::too_many_arguments)]
+fn latch(
+    lap: &Lap, plan: &Plan, tail: usize, cpu: &mut crate::arch::x86::Cpu, memory: &mut crate::mem::Memory, index: &mut crate::mem::index::SpanIndex,
+    static_process: bool, left: u32, previous: u64,
+) -> Option<(u32, u64, u64)> {
+    let live = cpu.registers;
+    let (input, output) = lap.offer(true).map_or((u16::MAX, u16::MAX), |o| (o.input, o.output));
+    for r in (0..16).filter(|r| input >> r & 1 == 0) { cpu.registers[r] = 0xdead_beef_dead_0000 + r as u64; }
+    let done = lap.apply(plan, tail, cpu, memory, index, static_process, left, previous);
+    for r in (0..16).filter(|r| done.is_none() || output >> r & 1 == 0) { cpu.registers[r] = live[r]; }
+    done
+}
+
 fn agree(code: &[u8], setup: impl Fn(&mut Engine)) {
     let mut data = vec![0u8; 8192];
     for (i, b) in data.iter_mut().enumerate() { *b = (i * 37 % 251) as u8 ^ 0x5a; }
@@ -78,7 +93,7 @@ fn agree_on(code: &[u8], data: &[u8], setup: impl Fn(&mut Engine)) {
         let mut oracle = engine(code, data);
         oracle.cpu = start.0.clone();
         let mut cpu = start.0.clone();
-        let Some((paid, _, next)) = lap.apply(&p, tail, &mut cpu, &mut e.memory, &mut e.index, false, budget, 0)
+        let Some((paid, _, next)) = latch(&lap, &p, tail, &mut cpu, &mut e.memory, &mut e.index, false, budget, 0)
             else { refused.set(refused.get() + 1); continue };
         // Generated code resumes at the head or the exit, or has no grant left.
         assert!(paid == budget || next == CODE || next == CODE + code.len() as u64, "budget {budget} paid {paid}");
@@ -226,7 +241,7 @@ fn agree_exit(code: &[u8], tail: usize, setup: impl Fn(&mut Engine)) {
     let mut reached = false;
     for budget in [3, 48, 49, 50, 51, 52, 1000, 1001, 1002, 1003, 100_000, 10_000_000] {
         let mut cpu = start.clone();
-        let Some((paid, _, next)) = lap.apply(&p, tail, &mut cpu, &mut e.memory, &mut e.index, false, budget, 0)
+        let Some((paid, _, next)) = latch(&lap, &p, tail, &mut cpu, &mut e.memory, &mut e.index, false, budget, 0)
             else { continue };
         assert!(paid == budget || next == CODE || next == exit, "budget {budget} paid {paid}");
         let mut oracle = engine(code, &data);
@@ -334,7 +349,7 @@ fn agree_cells_at(code: &[u8], end: usize, edges: impl Fn(&mut Plan), setup: imp
         start(&mut e);
         start(&mut oracle);
         let mut cpu = e.cpu.clone();
-        let Some((paid, _, next)) = lap.apply(&p, tail, &mut cpu, &mut e.memory, &mut e.index, false, budget, 0)
+        let Some((paid, _, next)) = latch(&lap, &p, tail, &mut cpu, &mut e.memory, &mut e.index, false, budget, 0)
             else { continue };
         proved += 1;
         let goal = oracle.work.retired + u64::from(paid);
@@ -764,7 +779,7 @@ fn a_whole_lap_leaves_flags_under_which_its_branch_was_taken() {
             (e.cpu.registers[6], e.cpu.registers[8]) = (DATA, 200);
             e.cpu.flags = 0x202 | stale;
             let mut cpu = e.cpu.clone();
-            assert!(lap.apply(&p, tail, &mut cpu, &mut e.memory, &mut e.index, false, 10_000, 0).is_some());
+            assert!(latch(&lap, &p, tail, &mut cpu, &mut e.memory, &mut e.index, false, 10_000, 0).is_some());
             assert!(cpu.condition(cc & 15), "{name} with {stale:#x}");
             assert_eq!(cpu.flags & 0x202, 0x202);
         }
@@ -835,7 +850,7 @@ fn an_inner_loop_closed_by_a_jump_advances_as_one_lap() {
     assert!(matches!(lap, Lap::Whole(_)));
     (e.cpu.registers[6], e.cpu.registers[8]) = (DATA, 400);
     let mut cpu = e.cpu.clone();
-    let (paid, _, next) = lap.apply(&p, tail, &mut cpu, &mut e.memory, &mut e.index, false, 1_000_000, 0).unwrap();
+    let (paid, _, next) = latch(&lap, &p, tail, &mut cpu, &mut e.memory, &mut e.index, false, 1_000_000, 0).unwrap();
     let laps = 400 - cpu.registers[8];
     assert!(laps > 390 && next == CODE);
     assert_eq!((cpu.registers[0], u64::from(paid)), (63 * laps, laps * (1 + 63 * 4 + 2 + 3)));
@@ -861,4 +876,53 @@ fn a_fold_before_a_counter_that_keeps_the_carry_leaves_its_own() {
         e.cpu.registers[2] = 0;
         e.cpu.registers[6] = DATA + 16;
     });
+}
+
+#[test]
+fn vector_shifts_and_products_advance_by_lanes() {
+    let seed = |e: &mut Engine| {
+        e.cpu.registers[1] = 3000;
+        for k in 0..16 { e.cpu.vectors[0][k] = 0xf0 ^ k as u8; e.cpu.vectors[1][k] = 0x91 + 7 * k as u8; }
+    };
+    // movdqa %xmm0,%xmm1; psllq $13,%xmm1; pxor %xmm1,%xmm0; dec %rcx; jnz
+    let code = [&[0x66, 0x0f, 0x6f, 0xc8, 0x66, 0x0f, 0x73, 0xf1, 13, 0x66, 0x0f, 0xef, 0xc1, 0x48, 0xff, 0xc9, 0x75, 0xee][..], &FOREVER].concat();
+    assert!(agree_whole(&code, seed) >= 4);
+    // The same in doublewords: movdqa; psrld $5,%xmm1; pxor
+    let code = [&[0x66, 0x0f, 0x6f, 0xc8, 0x66, 0x0f, 0x72, 0xd1, 5, 0x66, 0x0f, 0xef, 0xc1, 0x48, 0xff, 0xc9, 0x75, 0xee][..], &FOREVER].concat();
+    assert!(agree_whole(&code, seed) >= 4);
+    // A count past the lane clears it: psrlq $64,%xmm0; dec %rcx; jnz
+    let code = [&[0x66, 0x0f, 0x73, 0xd0, 64, 0x48, 0xff, 0xc9, 0x75, 0xf6][..], &FOREVER].concat();
+    agree_whole(&code, seed);
+    // pmuludq %xmm1,%xmm0; dec %rcx; jnz
+    let code = [&[0x66, 0x0f, 0xf4, 0xc1, 0x48, 0xff, 0xc9, 0x75, 0xf7][..], &FOREVER].concat();
+    assert!(agree_whole(&code, seed) >= 4);
+    // The high halves are read: paddd %xmm0,%xmm2 after the product.
+    let code = [&[0x66, 0x0f, 0xf4, 0xc1, 0x66, 0x0f, 0xfe, 0xd0, 0x48, 0xff, 0xc9, 0x75, 0xf3][..], &FOREVER].concat();
+    agree_whole(&code, seed);
+}
+
+#[test]
+fn a_latch_waits_longer_after_offers_that_gain_little() {
+    // h: add $3,%rax; dec %rcx; jnz h
+    let code = [0x48, 0x83, 0xc0, 3, 0x48, 0xff, 0xc9, 0x75, 0xf7];
+    let e = engine(&code, &[0; 8192]);
+    let (p, index) = (plan(&e, &code), super::Index::default());
+    assert!(index.get(&p, 2).is_some());
+    let waits: Vec<u32> = (0..20).map(|_| index.wait(2, 96)).collect();
+    assert_eq!(waits[..6], [0, 0, 0, 2, 4, 8]);
+    assert_eq!(waits[19], 4096);
+    // One long run and the latch asks every time again.
+    assert_eq!((index.wait(2, 100_000), index.wait(2, 0)), (0, 0));
+}
+
+#[test]
+fn a_callee_that_writes_through_a_copied_argument_returns() {
+    // call g; dec %r12; jnz; g: mov %rdi,%rbx; addq $1,(%rbx); ret
+    let code = [0xe8, 5, 0, 0, 0, 0x49, 0xff, 0xcc, 0x75, 0xf6, 0x48, 0x89, 0xfb, 0x48, 0x83, 0x03, 0x01, 0xc3];
+    let proved = agree_cells_at(&code, 10, |p| p.operations[5].taken = Inside(1), |e| {
+        e.cpu.registers[4] = DATA + 4096;
+        e.cpu.registers[7] = DATA + 256;
+        e.cpu.registers[12] = 3000;
+    });
+    assert!(proved > 3);
 }

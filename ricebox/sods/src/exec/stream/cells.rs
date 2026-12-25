@@ -316,6 +316,8 @@ struct Rename<'a> {
     // that the instruction keeps; `aligned` are cells that must be aligned.
     lane: Option<Width>,
     extra: Vec<(u32, Op, bool)>,
+    // Lanes whose new word the tape does not hold.
+    lost: u16,
     aligned: Vec<u8>,
     words: Option<Words<'a>>,
     spare: &'a [u8],
@@ -327,7 +329,7 @@ impl Rename<'_> {
             cells: Vec::new(), origin: std::array::from_fn(|r| Some(Origin::Start(r as u8))), shift: [0; 16],
             saved: [None; LIMIT], written: 0, bases: 0,
             last: 0, delta: 0, stack: Vec::new(), calls: Vec::new(), targets: Vec::new(), tops: Vec::new(), divides: Vec::new(), guards: Vec::new(), sets: Vec::new(), holds: [None; LIMIT],
-            known: *claims, claims: *claims, lane: None, extra: Vec::new(), aligned: Vec::new(), words: None, spare,
+            known: *claims, claims: *claims, lane: None, extra: Vec::new(), lost: 0, aligned: Vec::new(), words: None, spare,
         }
     }
 
@@ -497,7 +499,7 @@ impl Rename<'_> {
     /// addition is an address and a copy a move, which keep the flags;
     /// the other operations change flags the instruction does not.
     fn vector(&mut self, ordinal: u32, i: Instruction, next: u64) -> Option<()> {
-        use crate::arch::x86::decode::{Alu, VectorOp};
+        use crate::arch::x86::decode::{Alu, Shift, VectorOp};
         use Instruction::*;
         use Operand::{Immediate, Memory, Register as Reg};
         let w = self.lane?;
@@ -513,6 +515,25 @@ impl Rename<'_> {
                     self.extra.push((ordinal, Op::Move(Width::Qword, d, Immediate(0)), false));
                 }
             }
+            VectorShift(kind, width, r, count) if u64::from(width) == bytes => for byte in lanes {
+                let d = self.lane(r, byte, true)?;
+                let op = match (kind, u32::from(count)) {
+                    (_, 0) => continue,
+                    (Shift::Arithmetic, n) => Op::Shift(kind, w, d, n.min(w.bits() - 1) as u8),
+                    (_, n) if n >= w.bits() => Op::Move(Width::Qword, d, Immediate(0)),
+                    _ => Op::Shift(kind, w, d, count),
+                };
+                self.extra.push((ordinal, op, op.written_arithmetic_flags() != 0));
+            },
+            // The low half of each product. Nothing may read the high half
+            // before a lap writes it again.
+            VectorBinary(VectorOp::MulUnsignedDwords, r, Reg(s)) if w == Width::Dword => for byte in [0, 8] {
+                let (s, d) = (self.lane(s.index, byte, false)?, self.lane(r, byte, true)?);
+                self.extra.push((ordinal, Op::Product(w, d, Reg(d), Reg(s)), true));
+                let high = self.lane(r, byte + 4, true)?;
+                if high.index >= 16 { return None; }
+                self.lost |= 1 << high.index;
+            },
             VectorBinary(VectorOp::Xor | VectorOp::Sub(_), r, src) if same(r, src) => for byte in lanes {
                 let d = self.lane(r, byte, true)?;
                 self.extra.push((ordinal, Op::Move(Width::Qword, d, Immediate(0)), false));
@@ -585,13 +606,15 @@ impl Rename<'_> {
         use Instruction::*;
         use Operand::{Immediate, Memory, Register as Reg};
         let (next, i) = (v.next, self.forward(ordinal, v)?);
+        self.lost = 0;
         let mut loaded = None;
         let mut aliased = None;
         let mut divided = 0;
         let mut clobbered = 0;
         let op = match i {
-            VectorScalar(..) | VectorBinary(..) | VectorLoad(..) | VectorStore(..) => {
+            VectorScalar(..) | VectorBinary(..) | VectorShift(..) | VectorLoad(..) | VectorStore(..) => {
                 self.vector(ordinal, i, next)?;
+                clobbered = u32::from(self.lost);
                 Op::Nop
             }
             // The answer depends on the number alone. The registers the
@@ -958,6 +981,7 @@ fn registers(i: Instruction) -> u16 {
         Divide(_, _, a) => RAX_RDX | operand(a),
         Syscall => 1 | CLOBBERED,
         VectorScalar(_, _, _, a) => operand(a),
+        VectorShift(..) => 0,
         // Only a memory operand names general registers.
         VectorBinary(_, _, a) | VectorLoad(_, a, _) | VectorStore(a, _, _) => if let Operand::Memory(_) = a { operand(a) } else { 0 },
         i => Op::lower(i).map_or(u16::MAX, Op::registers),
@@ -1331,7 +1355,8 @@ impl Rotated {
         let moving = path.iter().any(|v| address(v.instruction).is_some_and(|a|
             a.base.into_iter().chain(a.index).any(|r| r != 4 && written & 1 << r != 0)));
         if !moving { return None; }
-        let operands = plan.operations.iter().fold(0, |m, op| m | registers(op.rule.instruction)) & !(1 << 4);
+        // The stack pointer too: a pushed word is a cell at its address.
+        let operands = plan.operations.iter().fold(1 << 4, |m, op| m | registers(op.rule.instruction));
         Some(Self { tail, operands, length: path.len() as u32, built: Default::default(), rest: Default::default() })
     }
 

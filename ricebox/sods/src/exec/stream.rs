@@ -621,12 +621,31 @@ pub(crate) struct SpanCopy {
 #[derive(Default)]
 pub(crate) struct Index(std::cell::OnceCell<Box<[Slot]>>);
 
-type Slot = std::cell::OnceCell<Option<Box<Lap>>>;
+#[derive(Default)]
+struct Slot {
+    lap: std::cell::OnceCell<Option<Box<Lap>>>,
+    // Offers in a row that advanced too little to pay for themselves.
+    idle: std::cell::Cell<u32>,
+}
 
 impl Index {
     pub(crate) fn get(&self, plan: &crate::jit::region::Plan, tail: usize) -> Option<&Lap> {
-        let slots = self.0.get_or_init(|| (0..plan.operations.len()).map(|_| Slot::new()).collect());
-        slots[tail].get_or_init(|| Lap::at(plan, tail).map(Box::new)).as_deref()
+        let slots = self.0.get_or_init(|| (0..plan.operations.len()).map(|_| Slot::default()).collect());
+        slots[tail].lap.get_or_init(|| Lap::at(plan, tail).map(Box::new)).as_deref()
+    }
+
+    /// How many arrivals the latch lets pass before its next offer. An
+    /// inner loop of a few laps is cheaper in its own code than any proof;
+    /// each offer that gains little doubles the wait. The bound keeps what
+    /// a later long run can lose independent of its laps.
+    pub(crate) fn wait(&self, tail: usize, paid: u32) -> u32 {
+        const WORTH: u32 = 2048;
+        const FREE: u32 = 3;
+        const MOST: u32 = 12;
+        let Some(slot) = self.0.get().and_then(|s| s.get(tail)) else { return 0 };
+        let idle = if paid >= WORTH { 0 } else { (slot.idle.get() + 1).min(FREE + MOST) };
+        slot.idle.set(idle);
+        if idle <= FREE { 0 } else { 1 << (idle - FREE) }
     }
 }
 

@@ -114,7 +114,7 @@ impl Whole {
             match v.instruction {
                 Instruction::Branch(_, d) | Instruction::Jump(d) => wide |= d < 0,
                 Instruction::Mov(..) | Instruction::Alu(..) | Instruction::Push(..) | Instruction::Pop(..) => {}
-                Instruction::VectorBinary(..) | Instruction::VectorLoad(..) | Instruction::VectorStore(..) => wide = true,
+                Instruction::VectorBinary(..) | Instruction::VectorShift(..) | Instruction::VectorLoad(..) | Instruction::VectorStore(..) => wide = true,
                 i => { Op::lower(i)?; }
             }
         }
@@ -255,7 +255,7 @@ fn path(
             }
             // Their registers steer nothing here: a lap that moves a lane
             // to a general register is not one the tape has.
-            VectorScalar(true, ..) | VectorBinary(..) | VectorLoad(..) | VectorStore(..) => {}
+            VectorScalar(true, ..) | VectorBinary(..) | VectorShift(..) | VectorLoad(..) | VectorStore(..) => {}
             Mov(w, Memory(a), src) => {
                 let x = value(&cpu, &stored, src, w)?;
                 store(&mut stored, cpu.address_with_stack(a, next, None), w, x);
@@ -478,7 +478,7 @@ const PASSES: usize = 24;
 
 fn narrow(i: Instruction) -> bool {
     use crate::arch::x86::decode::VectorOp;
-    matches!(i, Instruction::VectorBinary(VectorOp::Add(4) | VectorOp::Sub(4), ..))
+    matches!(i, Instruction::VectorBinary(VectorOp::Add(4) | VectorOp::Sub(4) | VectorOp::MulUnsignedDwords, ..) | Instruction::VectorShift(_, 4, ..))
 }
 
 /// The operations of a path, renamed. A jump on the path goes where the
@@ -492,7 +492,7 @@ fn translate(rename: &mut Rename, path: &[Visit]) -> Option<Vec<Micro>> {
             next: v.next, op, taken: v.successor != v.next, dirty: if rename.tops.len() > tops { PF | AF } else { 0 }, keeps: false,
             guard: rename.guards.get(guards).map(|&(_, cc, held)| (cc, held)),
             sets: rename.sets.get(sets).map(|s| (s.1, s.2)),
-            clobbered: if v.call.is_some() { CLOBBERED } else { 0 },
+            clobbered: if v.call.is_some() { CLOBBERED } else { rename.lost },
         };
         let steers = matches!(op, Op::Branch { cc: Some(_), .. }) || k + 1 == path.len();
         if steers || m.guard.is_some() || m.sets.is_some() || m.clobbered != 0 || !matches!(op, Op::Nop | Op::Branch { .. }) { micros.push(m); }

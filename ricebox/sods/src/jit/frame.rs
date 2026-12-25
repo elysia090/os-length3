@@ -178,7 +178,7 @@ pub(super) fn string(
 // A zero debit is a refusal and leaves even a delayed status intact.
 pub(super) fn repeat(
     b: &mut Bytes, tail: usize, bias: usize, suffix: usize, effect: u64,
-    offer: &crate::exec::stream::Offer, retry: u32,
+    offer: &crate::exec::stream::Offer, wait: u32,
     depth: u32, fallthrough: impl FnOnce(&mut Bytes),
 ) {
     use super::INDEX;
@@ -206,9 +206,13 @@ pub(super) fn repeat(
         b.0.extend([0x4b, 0x71]); // credit > suffix
     }
     if offer.register_only {
-        b.local(retry);
-        b.i32(tail as i32 + 1);
-        b.0.extend([0x47, 0x71]); // last unsuccessful latch != this one
+        b.local(wait);
+        b.0.extend([0x45, 0x71]); // no arrival left to let pass
+        b.local(wait);
+        b.local(wait);
+        b.i32(0);
+        b.0.extend([0x47, 0x6b]);
+        b.set(wait);
     }
     b.0.extend([0x04, 0x40]);
     let input = u32::from(offer.input) << REGS;
@@ -227,6 +231,11 @@ pub(super) fn repeat(
     b.u(effect);
     b.op(0x22);
     b.u(INDEX.into());
+    if offer.register_only {
+        b.local(FRAME);
+        b.memarg(0x28, 2, frame_offset::SCRATCH);
+        b.set(wait);
+    }
     b.0.extend([0x04, 0x40]);
     for r in REGS..FLAGS {
         if output & (1 << r) != 0 { b.load((r - REGS) * 8); b.set(r); }
@@ -249,6 +258,7 @@ pub(super) fn repeat(
         b.memarg(0x29, 3, field);
         b.set(dst);
     }
+    if offer.register_only { b.i32(0); b.set(wait); }
     if let Some(batch) = b.1.batch { b.i32(0); b.set(batch.turns); }
     b.i32(suffix as i32);
     b.set(LEFT);
@@ -257,11 +267,6 @@ pub(super) fn repeat(
     b.op(0x0b);
     if let Some(batch) = b.1.batch { batch.retain(b, bias + suffix); }
     fallthrough(b);
-    if offer.register_only {
-        b.op(0x05);
-        b.i32(tail as i32 + 1);
-        b.set(retry);
-    }
     b.op(0x0b);
     b.op(0x0b);
 }

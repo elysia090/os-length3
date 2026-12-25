@@ -121,6 +121,7 @@ impl Plan {
         };
         // Select one paid edge per latch before scheduling blocks. A
         // standalone module has no owner to validate or apply a summary.
+        const OFFERS: usize = 16;
         let mut offers = Vec::new();
         if heads.is_some() && !local && block.is_none() && latch.is_none()
             && n <= crate::jit::region::OBSERVED_LIMIT {
@@ -131,13 +132,14 @@ impl Plan {
                     // A lap that only exits at its arm does not replace a
                     // load the whole region can keep invariant.
                     && !(lap.exits_at_arm() && direct_loops && scoped_read::one_site(self).is_some())
+                    && offers.len() < OFFERS
                 {
                     offers.push((i, offer));
                 }
             }
         }
         let spans = offers.iter().any(|(_, offer)| offer.span.is_some());
-        let registers = offers.iter().any(|(_, offer)| offer.register_only);
+        let waits = offers.iter().filter(|(_, offer)| offer.register_only).count() as u32;
         imports.effect |= !offers.is_empty();
         let guard = if words {
             // run follows the imports, then the link, word lookup and string functions.
@@ -176,7 +178,7 @@ impl Plan {
         let cyclic_region = imports.tail && projection.is_none();
         if cyclic_region {
             windows.tag_base = words::ANCHOR + 3 + u32::from(windows.locals())
-                + u32::from(registers) + 3 * u32::from(spans);
+                + waits + 3 * u32::from(spans);
         } else {
             windows.dynamic = 0;
         }
@@ -184,7 +186,7 @@ impl Plan {
         let inlines = imports.tail && self.operations.iter().any(|op| matches!(op.taken, Target::Inside(_))
             && matches!(op.rule.instruction, Instruction::Call(_) | Instruction::Indirect(true, _)));
         b.u(5 + u64::from(imports.tail) + u64::from(inlines) + u64::from(windows.dynamic != 0) + u64::from(spans) + u64::from(auxiliary) + u64::from(guard.lookup().is_some())
-            + 2 * u64::from(imports.tail) + u64::from(registers));
+            + 2 * u64::from(imports.tail) + u64::from(waits != 0));
         b.u(17);
         b.byte(0x7e);
         b.u(1);
@@ -207,16 +209,17 @@ impl Plan {
             // Tail-transfer flag, status tag, live range pointers and turns.
             b.0.extend([2 + u8::from(cyclic) + windows.locals() + u8::from(cyclic_region), 0x7f]);
         }
-        // Do not repeatedly ask a failed register proof inside one
-        // activation. The next grant starts with fresh operands.
-        let retry = if registers {
-            b.0.extend([1, 0x7f]);
+        // Each register proof has a count of arrivals to let pass. The next
+        // grant starts with fresh operands.
+        let first_wait = if waits != 0 {
+            b.u(waits.into());
+            b.byte(0x7f);
             let first = if words { words::ANCHOR } else { LAST + 1 };
             first + if imports.tail { 2 + u32::from(windows.locals()) + u32::from(cyclic_region) } else { 0 }
         } else { 0 };
         // Scratch for a page-bounded transfer only lives inside its block.
         let span_locals = words::ANCHOR + 2 + u32::from(windows.locals())
-            + u32::from(cyclic_region) + u32::from(registers);
+            + u32::from(cyclic_region) + waits;
         if spans { b.0.extend([3, 0x7f]); }
         if windows.dynamic != 0 { b.0.extend([windows.dynamic.count_ones() as u8, 0x7e]); }
         if imports.tail { b.0.extend([shared::SLOTS as u8, 0x7f, 1, 0x7e]); }
@@ -356,6 +359,7 @@ impl Plan {
                 let tail = *block.last().unwrap();
                 let mut offer = offers.binary_search_by_key(&tail, |&(index, _)| index).ok()
                     .map(|i| &offers[i].1);
+                let wait = first_wait + offers.iter().filter(|(i, offer)| *i < tail && offer.register_only).count() as u32;
                 // A failed range check leaves the original operations
                 // intact. Success returns the last committed group.
                 let copied = if let Some(batch) = b.1.batch
@@ -647,7 +651,7 @@ impl Plan {
                             Target::Inside(j) if labels.rank[j as usize] > pos as u32 => labels.reserve,
                             _ => 0,
                         };
-                        frame::repeat(&mut b, tail, bias, suffix, imports.count() - 1, offer, retry, depth, |b| {
+                        frame::repeat(&mut b, tail, bias, suffix, imports.count() - 1, offer, wait, depth, |b| {
                             predicate(b, cc);
                             b.0.extend([0x45, 0x04, 0x40]);
                             // A final branch can spend the original forward
@@ -677,7 +681,7 @@ impl Plan {
                         Target::Inside(j) if labels.rank[j as usize] > pos as u32 => labels.reserve,
                         _ => 0,
                     };
-                    frame::repeat(&mut b, tail, bias, suffix, imports.count() - 1, offer, retry, depth, |_| {});
+                    frame::repeat(&mut b, tail, bias, suffix, imports.count() - 1, offer, wait, depth, |_| {});
                     b.op(0x0b);
                     labels.edge(&mut b, pos, o.taken, end, 0);
                 } else {
@@ -856,13 +860,13 @@ fn stack_run(plan: &Plan, ops: &[usize]) -> Option<usize> {
 /// How many locals follow LAST in a declaration, and which are i64.
 fn extra_locals(bytes: &[u8]) -> (u32, u64) {
     // Every count is below 128: one byte each.
-    let (mut at, mut wide) = (0, 0);
+    let (mut at, mut wide) = (0, 0u128);
     for group in bytes[1..].chunks_exact(2) {
         for _ in 0..group[0] {
-            if group[1] == 0x7e { wide |= 1u64 << at; }
+            if group[1] == 0x7e { wide |= 1 << at; }
             at += 1;
         }
     }
     let first = LAST + 1 - 2; // two parameters precede the declaration
-    (at - first, wide >> first)
+    (at - first, (wide >> first) as u64)
 }

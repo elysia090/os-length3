@@ -1,26 +1,33 @@
-// Random loops against native Linux: nests, arms, cells, buffers, vectors
-// and moving pointers, with every register, flag and buffer compared. The
-// other runners time chosen loops; this one looks for a wrong answer.
+// Random loops against native Linux: nests, arms, cells, buffers, vectors,
+// calls and moving pointers, with every register, flag and buffer compared. The
+// other runners time chosen loops; this one looks for a wrong answer, with
+// hot loops compiled (`open`) and without (`openDirect`).
 //   SODS_WASM=compiler.wasm node test/coverage/random.ts [seed] [seconds]
 // A mismatch prints its program and ends the run with status 1.
 import {readFile} from 'node:fs/promises';
 import {performance} from 'node:perf_hooks';
 import {assemble} from '../runtime/support.ts';
-import {openDirect} from '../../src/sdk/index.ts';
+import {open, openDirect, run} from '../../src/sdk/index.ts';
 
 const name = process.argv[2] ?? '1';
 let seed = Number(name) * 1000003 + 17;
 const until = performance.now() + Number(process.argv[3] ?? 50) * 1000;
 const rnd = (n: number) => { seed = (Math.imul(seed, 1103515245) + 12345) >>> 0; return (seed >>> 8) % n; };
 const pick = <T>(a: T[]) => a[rnd(a.length)]!;
-const run = await openDirect(await readFile(process.env.SODS_WASM!));
+const compiler = await readFile(process.env.SODS_WASM!);
+const direct = await openDirect(compiler), image = await open(compiler);
+type Write = (fd: number, bytes: Uint8Array) => number;
+const paths: Record<string, (elf: Uint8Array, write: Write) => Promise<unknown>> = {
+  direct: (elf, write) => direct(elf, write, {randomBytes: new Uint8Array(16)}),
+  compiled: (elf, write) => run(image(elf), write, {randomBytes: new Uint8Array(16)}),
+};
 
 let id = 0;
 const regs = ['rax', 'rbx', 'rdx', 'r9', 'r10', 'r11'];
 const low: Record<string, string> = {rax: 'eax', rbx: 'ebx', rdx: 'edx', r9: 'r9d', r10: 'r10d', r11: 'r11d'};
 function op(idx: string | null): string[] {
   const a = pick(regs), b = pick(regs), k = rnd(200) - 100, c = 8 * rnd(8), l = 'L' + id++;
-  switch (rnd(24)) {
+  switch (rnd(27)) {
     case 0: case 1: return [`add $${k},%${a}`];
     case 2: return [`add %${b},%${a}`];
     case 3: return [`add %${low[b]},%${low[a]}`];
@@ -43,8 +50,24 @@ function op(idx: string | null): string[] {
     case 20: return [`addl $${k},${c}(%rsp)`];
     case 21: return [`cmpq $${k},${c}(%rsi)`, `${pick(['jl', 'jb', 'je', 'ja'])} ${l}`, `add $${rnd(9)},%${b}`, `${l}:`];
     case 22: return [`cmpb $${rnd(50)},${c}(%rsp)`, `${pick(['jl', 'jb', 'je', 'ja'])} ${l}`, `add $${rnd(9)},%${b}`, `${l}:`];
+    case 23: case 24: return [`call ${callee()}`];
     default: return [`push %${a}`, `pop %${b}`];
   }
+}
+// A function saves registers, may set up a frame, and works through its
+// pointer arguments or copies of them.
+let functions: string[] = [];
+function callee(): string {
+  if (functions.length > 2) return pick(functions).split(':')[0]!;
+  const f = 'F' + id++, saved = regs.filter(() => rnd(3) === 0).concat(rnd(2) ? ['r8'] : []), at = 256 + 8 * rnd(8);
+  const a = pick(regs), b = saved.length ? pick(saved) : a, k = rnd(200) - 100, frame = rnd(2) === 0;
+  const body = Array.from({length: 1 + rnd(3)}, () => pick([
+    [`mov %rdi,%${b}`, `addq $${k},${at}(%${b})`], [`mov ${at}(%rdi),%${b}`, `add %${b},%${a}`], [`addl $${k},${at}(%rdi)`],
+    [`lea ${k}(%${a},%${b}),%${a}`], [`mov %${a},-24(%rsp)`, `addq $${k},-24(%rsp)`, `mov -24(%rsp),%${b}`],
+  ])).flat();
+  functions.push([f + ':', ...(frame ? ['push %rbp', 'mov %rsp,%rbp'] : []), ...saved.map(r => `push %${r}`), ...body,
+    ...saved.toReversed().map(r => `pop %${r}`), ...(frame ? ['pop %rbp'] : []), 'ret'].join('\n'));
+  return f;
 }
 const some = (n: number, i: string | null) => Array.from({length: n}, () => op(i)).flat();
 
@@ -74,6 +97,7 @@ function stream(): string[] {
 const eight = [0, 1, 2, 3, 4, 5, 6, 7];
 function program(): string {
   id = 0;
+  functions = [];
   const streams = rnd(3) === 0, laps = pick(streams ? [3, 40] : [3, 40, 150, 400, 1500]);
   const second = streams ? stream() : rnd(3) ? [] : inner();
   const body = [...some(rnd(3), null), ...inner(), ...some(rnd(3), null), ...second, ...some(rnd(2), null)];
@@ -86,23 +110,26 @@ function program(): string {
     ...[...regs, 'rcx', 'r8', 'r12'].map((r, k) => `mov %${r},${8 * k}(%rdi)`),
     ...eight.map(k => `mov ${8 * k}(%rsp),%rax\nmov %rax,${80 + 8 * k}(%rdi)`),
     'movdqu %xmm0,160(%rdi)', 'movdqu %xmm2,176(%rdi)',
-    'lea out(%rip),%rsi', 'mov $25088,%edx', 'mov $1,%edi', 'mov $1,%eax', 'syscall', 'mov $60,%eax', 'xor %edi,%edi', 'syscall',
+    'lea out(%rip),%rsi', 'mov $25088,%edx', 'mov $1,%edi', 'mov $1,%eax', 'syscall', 'mov $60,%eax', 'xor %edi,%edi', 'syscall', ...functions,
     '.data', '.balign 64', 'src:', ...Array.from({length: 32}, () => `.quad ${rnd(1 << 30)}`),
     '.bss', '.balign 64', 'out: .skip 512', 'big: .skip 24576'].join('\n');
 }
 
 let n = 0;
 while (performance.now() < until) {
-  const text = program(), {bytes, native} = await assemble(text), out: Buffer[] = [];
-  let status: unknown;
-  try {
-    status = await run(bytes, (_: number, b: Uint8Array) => (out.push(Buffer.from(b)), b.length), {randomBytes: new Uint8Array(16)});
-  } catch (e) { status = String(e); }
+  const text = program(), {bytes, native} = await assemble(text);
   n++;
-  if (status !== native.status || !Buffer.concat(out).equals(native.stdout)) {
+  for (const [path, execute] of Object.entries(paths)) {
+    const out: Buffer[] = [];
+    let status: unknown;
+    try {
+      status = await execute(bytes, (_, b) => (out.push(Buffer.from(b)), b.length));
+    } catch (e) { status = String(e); }
+    if (status === native.status && Buffer.concat(out).equals(native.stdout)) continue;
     console.log(text);
-    console.log(`seed ${name}: program ${n} ends with ${status}, native with ${native.status}, or writes something else`);
+    console.log(`seed ${name}: program ${n} (${path}) ends with ${status}, native with ${native.status}, or writes something else`);
     process.exit(1);
   }
 }
 console.log(`seed ${name}: ${n} programs exact`);
+process.exit(0);

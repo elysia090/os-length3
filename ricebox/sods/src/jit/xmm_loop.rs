@@ -5,6 +5,7 @@ use crate::{jit::region::Operation, arch::x86::decode::{Shift, VectorOp}};
 pub(crate) enum OperationKind {
     Packed { dst: u8, src: u8, opcode: u8, swap: bool },
     ShuffleDwords { dst: u8, src: u8, control: u8 },
+    MultiplyDwords { dst: u8, src: u8 },
     FromI32 { dst: u8, src: u8 },
     Shift { reg: u8, kind: Shift, width: u8, count: u8 },
 }
@@ -47,6 +48,7 @@ pub(super) fn binary(insn: Instruction) -> Option<OperationKind> {
     let Instruction::VectorBinary(op, dst, Operand::Register(src)) = insn else { return None };
     if dst >= 16 || src.index >= 16 || src.high { return None; }
     let opcode = match op {
+        VectorOp::MulUnsignedDwords => return Some(OperationKind::MultiplyDwords { dst, src: src.index }),
         VectorOp::Equal(1) => 0x23,
         VectorOp::Equal(2) => 0x2d,
         VectorOp::Equal(4) => 0x37,
@@ -211,6 +213,16 @@ impl OperationKind {
                 load_vector(b, src);
                 load_vector(b, src);
                 shuffle(b, control);
+                store_vector(b, dst);
+            }
+            Self::MultiplyDwords { dst, src } => {
+                // The even doublewords, side by side for the widening product.
+                for r in [dst, src] {
+                    load_vector(b, r);
+                    load_vector(b, r);
+                    shuffle(b, 0x08);
+                }
+                simd(b, 0xde); // i64x2.extmul_low_i32x4_u
                 store_vector(b, dst);
             }
             Self::Shift { reg, kind, width, count } => {

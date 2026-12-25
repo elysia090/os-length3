@@ -853,6 +853,9 @@ ordinary laps alone. Three kinds of loop then fit on the tape:
 
 * One instruction may be several operations. A vector addition is one
   addition for each lane, and each lane is a cell of the vector register.
+  The widening product of doublewords keeps the low half of each product.
+  The high half is clobbered, so nothing may read it before a lap writes
+  it again.
 * A system call that only answers, such as `getuid`, is a move of its
   answer. RCX and R11 are clobbered, so the lap must write them before it
   reads them.
@@ -879,6 +882,14 @@ requires that no two of its addresses reach one byte.
 The generated latch tests its condition once more after a grant. The
 flags of a whole lap are not known, but a complete lap ends in the taken
 branch, so the grant returns flags under which that branch is taken.
+
+A proof reads only the registers its latch hands over. The unit tests
+apply every lap with all other registers destroyed.
+
+An offer costs more than a short run of the same laps in generated code.
+A latch whose offers gain little waits a growing but bounded number of
+arrivals before the next one, which changes when a proof is asked for,
+never what it answers.
 
 A register that the exit block overwrites before any read need not be
 restored, so it may keep the word it had when the grant began. The last

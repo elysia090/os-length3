@@ -39,7 +39,7 @@ impl Step {
                 Some(Self::Shuffle { dst, src, control }),
             xmm_loop::OperationKind::FromI32 { dst, src } =>
                 Some(Self::FromI32 { dst, src }),
-            xmm_loop::OperationKind::Shift { .. } => None,
+            xmm_loop::OperationKind::Shift { .. } | xmm_loop::OperationKind::MultiplyDwords { .. } => None,
         }
     }
 }
