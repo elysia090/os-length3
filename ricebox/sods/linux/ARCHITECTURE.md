@@ -170,14 +170,13 @@ the difference from the previous line.
 [saved.mjs](test/saved.mjs) measures from the compiler and its inputs in
 memory to the end of the first request. Each sample is a fresh Node 22.24
 process with 64 MiB of guest RAM, and each number is the median of five,
-in ms. A copy was saved once the request compiled nothing new, or after
-40 repetitions. Each cell gives readiness + request = total; the medians
+in ms. A copy was saved after 32 requests. Each cell gives readiness + request = total; the medians
 are taken separately.
 
 | Request, with `sods` on stdin | Boot | Resumed | Resumed, prepared |
 |---|---:|---:|---:|
-| `sh -c 'read x; echo $x \| tr a-z A-Z'` | 585 + 239 = 801 | 39 + 185 = 230 | 38 + 157 = 194 |
-| `python3 -c 'import sys,json; print(json.dumps(sys.stdin.read()))'` | 588 + 2716 = 3296 | 91 + 1565 = 1657 | 110 + 210 = 314 |
+| `sh -c 'read x; echo $x \| tr a-z A-Z'` | 664 + 249 = 911 | 42 + 149 = 189 | 41 + 138 = 182 |
+| `python3 -c 'import sys,json; print(json.dumps(sys.stdin.read()))'` | 709 + 3122 = 3773 | 112 + 2447 = 2557 | 113 + 349 = 486 |
 
 `prepare(argv)` runs one command to its first read or poll of stdin,
 where `vmio.c` signals port 0x502 again. The checkpoint moves there, and
@@ -191,8 +190,8 @@ region delayed the host's optimizer. Requests now share what they
 observed only in requests 1, 2, 4, 8 and so on
 ([replay.rs](../src/exec/replay.rs)), and only for starts that repay a
 module. `review_wait` and `review_count` in the proof bound the wait and
-the number of reviews. For the two prepared commands above, three
-alternating runs each, with ranges over the runs:
+the number of reviews. When this was introduced, for the two prepared
+commands above, three alternating runs each, with ranges over the runs:
 
 | Prepared requests in one process | Before | After |
 |---|---:|---:|
@@ -201,10 +200,47 @@ alternating runs each, with ranges over the runs:
 | Python, all of the first 64, ms | 4081–4908 | 3656–4074 |
 | Python, median of 33–64, ms | 50–58 | 41–46 |
 
-Compressed with gzip, the saved copies are 13.4 to 49.5 MB including the
-kernel and the root file system. The first request of a resumed machine
-still includes the host's compilation of the Wasm code, because Node
-keeps no compiled modules between processes.
+A review used to take the starts that were due in that very request, so
+each one found others. It now takes those that became due once in 16
+requests, or 16 times. Translations at each review for `exec 20` of
+[bench.c](test/bench.c), and the time of 130 requests in two alternating
+runs:
+
+| Request | 1 | 2 | 4 | 8 | 16 | 32 | 64 | 128 | 130 requests, s |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| Before | 246 | 125 | 142 | 116 | 104 | 99 | 90 | 128 | 22.7, 23.3 |
+| After | 246 | 125 | 216 | 218 | 339 | 29 | 39 | 22 | 19.1, 20.6 |
+
+Few translations follow request 32, so that is when to save a copy. A
+request that compiles nothing, the earlier rule, comes long before that.
+Saving also drops the evidence for starts that are not worth translating
+yet, which only the original has paid for (`copy_quiet` in the proof). The
+first 40 requests of a resumed copy, fresh processes:
+
+| Copy | Largest waves of translations | Total, s |
+|---|---:|---:|
+| `exec 20`, earlier rule | 104 and 99 | 6.0, 6.4 |
+| `exec 20`, 32 requests | 24 | 5.3, 5.2 |
+| `fork 60`, earlier rule | 55, 52 and 28 | 3.3, 3.2 |
+| `fork 60`, 32 requests | 14 | 3.0, 3.0 |
+
+A copy may learn other requests and be saved again. Right after it was
+resumed, that gives back the same bytes.
+
+Compressed with gzip, the saved copies are 12.7 to 52.5 MB including the
+kernel and the root file system. Every copy has its own memory: Wasm has
+no copy-on-write mapping, and writing the 79 MB of one `exec` copy takes
+27 of its 45 ms to resume. Compiled code is shared within a
+process: copies of `fork 60` started after earlier copies had served 6 to
+12 requests ran their first at full speed.
+
+The first request of a resumed machine in a new process still includes
+the host's compilation of the Wasm code, because Node keeps no compiled
+modules between processes. V8 compiles each function when it is first
+called, one after another. With `--no-wasm-lazy-compilation` it compiles
+all of them in parallel beforehand: the first Python request took 1.9 to
+2.1 s instead of 3.1 to 3.2 s in two alternating runs, and resuming 0.5 s
+instead of 0.3 s.
 
 ```sh
 node linux/test/saved.mjs compiler.wasm "$kernel" "$build/images/core" '["true"]' 5
