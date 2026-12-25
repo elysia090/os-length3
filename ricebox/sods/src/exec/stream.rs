@@ -67,8 +67,8 @@ impl Engine {
             return None;
         }
         let proof = body.finish(cc, false)?;
-        let lap = proof.bind(&self.cpu, limit)?;
-        let done = self.memory.transfer(lap.request, self.static_process, &mut self.index).ok()?;
+        let mut lap = proof.bind(&self.cpu, limit)?;
+        let done = lap.complete(|request| self.memory.transfer(request, self.static_process, &mut self.index).ok())?;
         let paid = cost * done.count;
         let repeat = self.window.graph.remember_stream(head, tail, paid);
         lap.restore(&mut self.cpu, done);
@@ -96,6 +96,13 @@ struct Update {
 }
 
 impl Update {
+    /// The flags this update left, from the value it left.
+    fn replay(&self, cpu: &mut Cpu) {
+        let Some((kind, operand)) = self.flags else { return };
+        let before = cpu.read(self.reg, self.width).wrapping_add_signed(-self.delta);
+        cpu.arithmetic(kind, self.width, before, operand);
+    }
+
     fn read(at: usize, op: Instruction) -> Option<Self> {
         let (reg, width, delta, flags) = match op {
             Instruction::Alu(kind, w @ (Width::Qword | Width::Dword), Reg(r), Immediate(v)) => {
@@ -293,7 +300,7 @@ impl Body {
             Instruction::Alu(Alu::Compare, w, a, b) if self.middle.is_none() && self.exit.is_none() => {
                 self.middle = Some((i, w, a, b));
             }
-            // Only Repeat::at offers a branch here, and only one leaving the loop.
+            // Laps are complete while it is not taken, wherever it goes.
             Instruction::Branch(cc @ (4 | 5), _) if !last => {
                 let (at, w, a, b) = self.middle.take().filter(|m| m.0 + 1 == i)?;
                 self.exit = Some((at, w, a, b, cc == 4));
@@ -451,7 +458,10 @@ impl Body {
         // operand, with an invariant or a second stream.
         let scan = if let Some((at, width, a, b, equal)) = exit {
             let bytes = width.bits() as usize / 8;
-            let loaded = |o: Operand| matches!(o, Reg(r) if loads.len() == 1 && loads[0].reg == r && part == bytes);
+            // Compared before it is loaded, the register holds the word of
+            // the lap before.
+            let loaded = |o: Operand| matches!(o, Reg(r) if loads.len() == 1 && loads[0].reg == r && part == bytes)
+                && body[..at].iter().any(|op| matches!(op, Instruction::Mov(_, Reg(_), Memory(_)) | Instruction::Extend(_, _, _, _, Memory(_))));
             let (reverse, other) = if loaded(a) { (false, b) } else if loaded(b) { (true, a) }
                 else if loads.is_empty() && matches!(a, Memory(_)) { (false, b) }
                 else if loads.is_empty() && matches!(b, Memory(_)) { (true, a) }
@@ -866,9 +876,11 @@ impl Repeat {
         body.cuts[0].ordinal = tail as u32;
         for length in 1..=CAPACITY {
             let op = plan.operations.get(next as usize)?;
-            // A middle branch may leave the loop; the lap goes on in order.
+            // A middle branch may leave the loop when it is taken. One
+            // taken to stay in it has the opposite condition.
             let j = match (op.rule.instruction, op.taken, op.fallthrough) {
                 (Instruction::Branch(..), Outside(_), Inside(j)) => j,
+                (Instruction::Branch(..), ..) => return None,
                 (_, Inside(j), _) => j,
                 _ => return None,
             };
@@ -1005,14 +1017,7 @@ impl Repeat {
             } else {
                 memory.transfer(request, static_process, index).ok()
             };
-            let mut done = send(lap.request)?;
-            // The lap that stops leaves in its middle. Run the laps before
-            // it and leave that one to the ordinary code.
-            if let Some(x) = self.scan && (done.last == done.extra[0]) == x.equal {
-                if done.count < 2 { return None; }
-                lap.request.count = done.count as usize - 1;
-                done = send(lap.request)?;
-            }
+            let done = lap.complete(&mut send)?;
             count = done.count;
             lap.restore(cpu, done);
         }
@@ -1038,6 +1043,18 @@ impl Repeat {
 }
 
 impl Stream<'_> {
+    /// Transfer the complete laps. The lap that stops a scan leaves in its
+    /// middle: run those before it and leave that one to the ordinary code.
+    fn complete(
+        &mut self, mut send: impl FnMut(crate::mem::Transfer) -> Option<crate::mem::Progress>,
+    ) -> Option<crate::mem::Progress> {
+        let done = send(self.request)?;
+        if self.scan.is_none_or(|x| (done.last == done.extra[0]) != x.equal) { return Some(done); }
+        if done.count < 2 { return None; }
+        self.request.count = done.count as usize - 1;
+        send(self.request)
+    }
+
     // Materialize the last completed group. All updates are independent,
     // and a partial destination register retains its untouched high bits.
     fn restore(&self, cpu: &mut Cpu, done: crate::mem::Progress) {
@@ -1051,34 +1068,27 @@ impl Stream<'_> {
         }
         // Each flag producer of the last lap, replayed in lap order. The
         // IMUL of a fold is replaced by its ADD.
-        let limit = match self.flags {
+        let last = match self.flags {
             Flags::Update(u) => Some(u.at),
-            Flags::Compare { .. } => Some(usize::MAX),
-            Flags::None => None,
+            _ => None,
         };
-        let mut events = [
-            (self.fold.map(|f| f.add), 1),
-            (self.scan.map(|x| x.compare), 2),
-            (limit, 0),
-        ];
-        events.sort_by_key(|e| e.0);
-        for (at, kind) in events {
-            if at.is_none() { continue; }
-            match kind {
-                0 => self.status(cpu, done.last),
-                1 => {
-                    let f = self.fold.unwrap();
-                    let product = done.fold[0].wrapping_mul(f.multiplier.map_or(1, |(_, k)| k)) & f.width.mask();
-                    cpu.arithmetic(Alu::Add, f.width, product, cpu.read(f.source, f.width));
-                }
-                _ => {
-                    let x = self.scan.unwrap();
-                    let (a, b) = (done.last, done.extra[0]);
-                    let (a, b) = if x.reverse { (b, a) } else { (a, b) };
-                    cpu.arithmetic(Alu::Compare, x.width, a, b);
-                }
-            }
+        let replay = |cpu: &mut Cpu, range: std::ops::Range<usize>| {
+            for u in self.updates.iter().filter(|u| range.contains(&u.at) && last.is_some_and(|at| u.at <= at)) { u.replay(cpu); }
+        };
+        // A lap has a fold or a middle exit, never both.
+        let middle = self.fold.map(|f| f.add).or(self.scan.map(|x| x.compare)).unwrap_or(0);
+        replay(cpu, 0..middle);
+        if let Some(f) = self.fold {
+            let product = done.fold[0].wrapping_mul(f.multiplier.map_or(1, |(_, k)| k)) & f.width.mask();
+            cpu.arithmetic(Alu::Add, f.width, product, cpu.read(f.source, f.width));
         }
+        if let Some(x) = self.scan {
+            let (a, b) = (done.last, done.extra[0]);
+            let (a, b) = if x.reverse { (b, a) } else { (a, b) };
+            cpu.arithmetic(Alu::Compare, x.width, a, b);
+        }
+        replay(cpu, middle..usize::MAX);
+        if let Flags::Compare { .. } = self.flags { self.status(cpu, done.last); }
     }
 
     fn restore_loads(&self, cpu: &mut Cpu, done: crate::mem::Progress, count: usize) {
@@ -1097,11 +1107,7 @@ impl Stream<'_> {
                 let (a, b) = if reverse { (bound, observed) } else { (observed, bound) };
                 cpu.arithmetic(Alu::Compare, width, a, b);
             }
-            Flags::Update(last) => for u in self.updates.iter().filter(|u| u.at <= last.at) {
-                let Some((kind, operand)) = u.flags else { continue };
-                let before = cpu.read(u.reg, u.width).wrapping_add_signed(-u.delta);
-                cpu.arithmetic(kind, u.width, before, operand);
-            }
+            Flags::Update(last) => for u in self.updates.iter().filter(|u| u.at <= last.at) { u.replay(cpu); }
             Flags::None => {}
         }
     }

@@ -25,6 +25,15 @@ program that differs. It found registers left stale after a loop, and a
 stack pointer that generated code did not hand to a lap with calls, and a
 doubleword below zero that added a carry to a whole word.
 
+It had no search, a loop that leaves in the middle of its lap, and four
+wrong answers hid there. A branch taken to stay was read as one taken to
+leave, which made GCC ask for a negative amount of memory. A comparison of
+two streams in the memory of a full system compared the first with zero. The
+interpreter's group transfer ran on through the stopping lap. The carry after
+a search came from an update before its comparison. Searches of all these
+forms are now a part of the random programs. The first two need a whole
+system to show; `linux/test/batch.mjs` with `gcc` and `mapping` runs GCC in it.
+
     SODS_WASM=compiler.wasm node test/coverage/random.ts [seed] [seconds]
 
 | Area | Lean | Rust tests | Runtime |

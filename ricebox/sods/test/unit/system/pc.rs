@@ -781,6 +781,64 @@ fn stream_review_stops_at_the_first_unsupported_op_and_retries_after_a_change() 
 }
 
 #[test]
+fn a_search_stops_in_the_same_lap_in_grants_of_any_length() {
+    // movzbl 1(%rsi),%eax; cmp $65,%al; a branch taken to leave, one taken
+    // over a jump out, or one that goes on either way; add $1,%rsi;
+    // dec %ecx; jnz; hlt
+    let head = [0x0f, 0xb6, 0x46, 0x01, 0x3c, 0x41];
+    let step = [0x48, 0x83, 0xc6, 0x01, 0xff, 0xc9, 0x75];
+    // The same against a second stream: cmp 64(%rsi),%al
+    let pair = [0x0f, 0xb6, 0x46, 0x01, 0x3a, 0x46, 0x40];
+    let cases: [(&[u8], &[u8], u8); 4] = [
+        (&head, &[0x75, 0x08], 0xf0), (&head, &[0x74, 0x02, 0xeb, 0x08], 0xee), (&head, &[0x74, 0x00], 0xf0),
+        (&pair, &[0x75, 0x08], 0xef),
+    ];
+    for (test, branch, back) in cases {
+        let code = [test, branch, &step, &[back, 0xf4]].concat();
+        let end = (START + code.len() - 1) as u64;
+        for run in [70, 75, 82, 95, 120, 300] {
+            let start = || {
+                let (mut e, ram) = paged(&code);
+                ram.write(0x12000, &vec![65; run]).unwrap();
+                ram.write(0x12000 + run as u64, &[32; 900]).unwrap();
+                e.cpu.registers[1] = 400;
+                e.cpu.registers[6] = 0x12000;
+                e
+            };
+            let mut slow = start();
+            while slow.cpu.pc < end { slow.run(1, &mut NoProcessIo); }
+            slow.run(1, &mut NoProcessIo);
+            // Grants that double as well: a group then starts at any lap. No
+            // grant is cut to the work left, so a group could go too far.
+            for grant in [8, 64, 128, 1024, 0] {
+                let mut fast = start();
+                let mut next = 1;
+                while fast.cpu.pc < end {
+                    fast.run(if grant == 0 { next } else { grant }, &mut NoProcessIo);
+                    next = next.saturating_mul(2);
+                }
+                fast.run(1, &mut NoProcessIo);
+                let name = format!("{branch:x?} after {run} in grants of {grant}");
+                assert_eq!((fast.cpu.pc, fast.cpu.registers), (slow.cpu.pc, slow.cpu.registers), "{name}");
+                assert_eq!(fast.cpu.flags & 0x8d5, slow.cpu.flags & 0x8d5, "{name}");
+            }
+        }
+    }
+}
+
+#[test]
+fn a_committed_scan_reads_both_of_its_streams() {
+    let (e, ram) = paged(&[0xf4]);
+    ram.write(0x12000, &[65; 100]).unwrap();
+    ram.write(0x12000 + 100, &[32; 100]).unwrap();
+    let mut memory = e.memory;
+    for at in [0x12000, 0x12040] { memory.check(at, 1, crate::mem::READ).unwrap(); memory.read(at, 1).unwrap(); }
+    let request = crate::mem::Transfer::new(Some(0x12000), Some(0x12040), 1, false, 100).until(0, false);
+    let done = memory.committed(request).unwrap();
+    assert_eq!((done.count, done.last, done.extra[0]), (37, 65, 32));
+}
+
+#[test]
 fn a_store_replacing_the_next_instruction_ends_a_live_chain() {
     // mov [rdi], al / add bl, 1 / jnz head
     let (mut e, ram) = paged(&[0x88, 7, 0x80, 0xc3, 1, 0x75, 0xf9]);

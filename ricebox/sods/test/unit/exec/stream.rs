@@ -169,6 +169,68 @@ fn a_byte_search_stops_before_the_match() {
     });
 }
 
+/// The word loop proof of a lap whose middle branch is changed by `edges`.
+fn words(code: &[u8], edges: impl Fn(&mut Plan)) -> Option<super::Repeat> {
+    let e = engine(code, &[0; 8192]);
+    let mut p = plan(&e, code);
+    edges(&mut p);
+    super::Repeat::at(&p, p.operations.len() - 1)
+}
+
+#[test]
+fn a_branch_taken_to_stay_in_the_loop_is_no_exit() {
+    // Skip blanks backwards: movzbl -1(%rsi),%eax; cmp $32,%al; je on; on: sub $1,%rsi; jmp
+    let code = [0x0f, 0xb6, 0x46, 0xff, 0x3c, 0x20, 0x74, 0x00, 0x48, 0x83, 0xee, 0x01, 0xeb, 0xf2];
+    assert!(words(&code, |p| middle(p, 2)).is_some());
+    let stay = |p: &mut Plan| {
+        let op = &mut p.operations[2];
+        (op.taken, op.fallthrough) = (Inside(3), Outside(Exit { pc: 0, kind: ExitKind::Cold }));
+    };
+    assert!(words(&code, stay).is_none());
+}
+
+#[test]
+fn a_word_compared_before_its_load_is_the_one_of_the_lap_before() {
+    // cmp $9,%al; je out; movzbl (%rsi),%eax; inc %rsi; jmp
+    let late = [0x3c, 0x09, 0x74, 0x08, 0x0f, 0xb6, 0x06, 0x48, 0xff, 0xc6, 0xeb, 0xf4];
+    // movzbl (%rsi),%eax; cmp $9,%al; je out; inc %rsi; jmp
+    let first = [0x0f, 0xb6, 0x06, 0x3c, 0x09, 0x74, 0x05, 0x48, 0xff, 0xc6, 0xeb, 0xf4];
+    assert!(words(&late, |p| middle(p, 1)).is_none());
+    assert!(words(&first, |p| middle(p, 2)).is_some());
+}
+fn middle(p: &mut Plan, at: usize) {
+    p.operations[at].taken = Outside(Exit { pc: 0, kind: ExitKind::Cold });
+    p.operations[at].fallthrough = Inside(at as u32 + 1);
+}
+
+#[test]
+fn a_search_keeps_the_carry_of_its_comparison() {
+    // movzbl -1(%rsi),%eax; add $1,%rsi; cmp $9,%al; je out; dec %ecx; jnz
+    let code = [0x0f, 0xb6, 0x46, 0xff, 0x48, 0x83, 0xc6, 0x01, 0x3c, 0x09, 0x74, 0x04, 0xff, 0xc9, 0x75, 0xf0];
+    for byte in [3, 200] {
+        agree_on(&code, &[byte; 8192], |e| {
+            e.cpu.registers[6] = DATA + 1;
+            e.cpu.registers[1] = 3000;
+        });
+    }
+}
+
+#[test]
+fn a_run_ends_where_its_bytes_stop_repeating() {
+    // movzbl 1(%rsi),%eax; cmp DISP(%rsi),%al; jne out; inc %rsi; dec %ecx; jnz
+    for distance in [64u8, 20, 1] {
+        let code = [0x0f, 0xb6, 0x46, 0x01, 0x3a, 0x46, distance, 0x75, 0x07, 0x48, 0xff, 0xc6, 0xff, 0xc9, 0x75, 0xf0];
+        let mut data = vec![32u8; 8192];
+        data[..500].fill(65);
+        for left in [100, 1000] {
+            agree_on(&code, &data, |e| {
+                e.cpu.registers[6] = DATA + 400;
+                e.cpu.registers[1] = left;
+            });
+        }
+    }
+}
+
 #[test]
 fn a_rotated_string_length_runs_to_the_byte_before_its_end() {
     // h: cmpb $0,(%rdi); je out; inc %rdi; jmp h

@@ -124,12 +124,35 @@ function stream(): string[] {
     'pushfq', 'pop %rbp', 'and $0x8d5,%rbp', 'xor %rbp,48(%rsp)'];
 }
 
+// A search leaves in the middle of its lap: at a byte or past a run of it,
+// forwards or backwards, by a branch taken to leave or taken to stay, and on
+// the byte loaded in this lap or in the one before. Each byte of `text` recurs
+// before both ends, so a search without a counter stops as well.
+const letters = [32, 9, 65, 0];
+const ends = letters.concat(letters).map(c => `.byte ${c}`);
+function search(): string[] {
+  const h = 'T' + id++, out = 'X' + id++, on = 'N' + id++, c = pick(letters), back = rnd(2) === 0;
+  const at = pick([0, -1, 1]), step = [`${back ? 'sub' : 'add'} $1,%rbp`], leave = pick(['je', 'jne']);
+  const load = [`${pick(['movzbl', 'movsbl'])} ${at}(%rbp),%eax`], test = [`cmp $${c},%al`];
+  const exit = pick([[`${leave} ${out}`], [`${leave === 'je' ? 'jne' : 'je'} ${on}`, `jmp ${out}`, `${on}:`]]);
+  const body = pick([
+    [...load, ...test, ...exit, ...step], [...load, ...step, ...test, ...exit], [...step, ...load, ...test, ...exit],
+    [...test, ...exit, ...load, ...step], [`cmpb $${c},${at}(%rbp)`, ...exit, ...step],
+    [...load, `cmp ${pick([1, 64, 4096])}(%rbp),%al`, `jne ${out}`, ...step],
+  ]);
+  const count = rnd(2) || body.some(l => l.startsWith('cmp ') && l.includes('(')) ? pick([3, 100, 900]) : 0;
+  return [`lea text+${rnd(4096)}(%rip),%rbp`, `mov $${count},%ecx`, h + ':', ...body,
+    ...(count ? ['dec %ecx', `jnz ${h}`] : [`jmp ${h}`]), out + ':',
+    'pushfq', 'pop %rbx', 'and $0x8d5,%rbx', 'add %rbp,%rbx', 'lea text(%rip),%rbp', 'sub %rbp,%rbx', 'xor %rbx,48(%rsp)',
+    'add %rcx,48(%rsp)', 'add %rax,56(%rsp)'];
+}
+
 const eight = [0, 1, 2, 3, 4, 5, 6, 7];
 function program(): string {
   id = 0;
   functions = [];
   const streams = rnd(3) === 0, laps = pick(streams ? [3, 40] : [3, 40, 150, 400, 1500]);
-  const second = streams ? stream() : rnd(3) ? [] : inner();
+  const second = streams ? pick([stream, search])() : rnd(3) ? [] : inner();
   const body = [...some(rnd(3), null), ...inner(), ...some(rnd(3), null), ...second, ...some(rnd(2), null)];
   return ['lea src(%rip),%rsi', 'lea out(%rip),%rdi', ...regs.map(r => `mov $${rnd(3) ? rnd(100) : -rnd(1 << 30)},%${r}`),
     'pcmpeqd %xmm1,%xmm1', 'movdqa %xmm1,%xmm0', 'pxor %xmm2,%xmm2', 'sub $256,%rsp', 'and $-16,%rsp',
@@ -142,7 +165,8 @@ function program(): string {
     'movdqu %xmm0,160(%rdi)', 'movdqu %xmm2,176(%rdi)',
     'lea out(%rip),%rsi', 'mov $25088,%edx', 'mov $1,%edi', 'mov $1,%eax', 'syscall', 'mov $60,%eax', 'xor %edi,%edi', 'syscall', ...functions,
     '.data', '.balign 64', 'src:', ...Array.from({length: 32}, () => `.quad ${rnd(1 << 30)}`),
-    '.bss', '.balign 64', 'out: .skip 512', 'big: .skip 24576'].join('\n');
+    '.balign 64', 'text:', ...ends, ...Array.from({length: 128}, () => `.fill ${1 + rnd(pick([4, 60, 300]))},1,${pick(letters)}`), ...ends,
+    '.org text+20480', '.bss', '.balign 64', 'out: .skip 512', 'big: .skip 24576'].join('\n');
 }
 
 let n = 0;

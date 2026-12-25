@@ -378,7 +378,14 @@ impl Memory {
             Some(a) => Some(ram.plain_page(a, READ)?),
             None => None,
         };
-        if request.read_only() { return Some(request.read(ram.pages.data(src?), None)); }
+        if request.read_only() {
+            // Two streams compared: the second is read as well.
+            let peer = match request.destination {
+                Some(a) => Some(ram.plain_page(a, READ)?),
+                None => None,
+            };
+            return Some(request.read(ram.pages.data(src?), peer.map(|p| ram.pages.data(p))));
+        }
         let to = ram.plain_page(request.destination?, WRITE)?;
         Some(ram.pages.transfer(request, to, src))
     }

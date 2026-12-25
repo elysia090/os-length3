@@ -791,6 +791,17 @@ a committed translation of ordinary RAM can participate. A write to
 code, a watched page or an absent translation leaves the next operation
 live. Scans stop at the first matching or mismatching word.
 
+A search leaves in the middle of a lap, by a branch taken after its
+comparison. While that branch is not taken the laps are complete, so if the
+scan stops at element \(k\), exactly \(k-1\) laps are one transfer. The
+stopping lap runs as ordinary code: it does not finish its updates, and only
+its own branch knows the exit. The compared word must be the one loaded in the
+same lap, before the comparison; a register compared before its load holds the
+word of the lap before. A branch taken to stay in the loop leaves on the
+opposite condition and is not such a search. After the last complete lap the
+flags come from replaying its comparison and its updates in instruction order,
+because a decrement keeps the carry of whatever ran before it.
+
 For a [generated copy](src/jit/words.rs) let `k` be the
 number of extra laps covered by the counter, the reserved turns and
 the remaining room on both pages. Both first groups must already fit.
