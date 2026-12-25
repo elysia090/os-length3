@@ -15,9 +15,8 @@ const bodies = new WeakMap<WebAssembly.Module, LinkedBody>();
 export function rememberLinked(module: WebAssembly.Module, body: LinkedBody) { bodies.set(module, body); }
 export function linkedBody(module: WebAssembly.Module) { return bodies.get(module); }
 
-/** The body of a linked region, copied out of its module. */
-export function readLinked(bytes: Uint8Array): LinkedBody | undefined {
-  let at = 8, linked = false, hints: Bytes | undefined;
+/** Reads a module from `at` on. */
+function reader(bytes: Uint8Array, at: number) {
   const number = () => {
     let value = 0;
     for (let shift = 0; ; shift += 7) {
@@ -26,26 +25,57 @@ export function readLinked(bytes: Uint8Array): LinkedBody | undefined {
       if (byte < 128) return value >>> 0;
     }
   };
-  while (at < bytes.length) {
-    const id = bytes[at++], length = number(), end = at + length;
+  return {number, get at() { return at; }, set at(value) { at = value; },
+    take: (size: number) => bytes.slice(at, at += size) as Bytes};
+}
+
+/** The body of a linked region, copied out of its module. */
+export function readLinked(bytes: Uint8Array): LinkedBody | undefined {
+  const r = reader(bytes, 8), {number, take} = r;
+  let linked = false, hints: Bytes | undefined;
+  while (r.at < bytes.length) {
+    const id = bytes[r.at++], length = number(), end = r.at + length;
     if (id === 0) {
-      const size = number(), name = String.fromCharCode(...bytes.subarray(at, at += size));
+      const name = String.fromCharCode(...take(number()));
       if (name === 'sods.linked.v1') linked = true;
       else if (name === 'metadata.code.branch_hint') {
         number(); number(); // one function, the region itself
-        hints = bytes.slice(at, end) as Bytes;
+        hints = take(end - r.at);
       }
     } else if (id === 10) {
       if (!linked) return;
-      const count = number();
-      const [code, link, lookup, strings] = Array.from({length: count}, () => {
-        const size = number();
-        return bytes.slice(at, at += size) as Bytes;
-      });
+      const [code, link, lookup, strings] = Array.from({length: number()}, () => take(number()));
       return {code: code!, link: link!, ...(hints && {hints}), ...(lookup && {lookup}), ...(strings && {strings})};
     }
-    at = end;
+    r.at = end;
   }
+}
+
+/** The bodies `linkedModule` put into this module, in their order. */
+export function unpackLinked(bytes: Uint8Array): LinkedBody[] {
+  const r = reader(bytes, 8), {number, take} = r;
+  const hints = new Map<number, Bytes>();
+  while (r.at < bytes.length) {
+    const id = bytes[r.at++], length = number(), end = r.at + length;
+    if (id === 0) {
+      take(number());
+      for (let n = number(); n; n--) {
+        const index = number(), from = r.at;
+        for (let k = number(); k; k--) { number(); take(number()); }
+        hints.set(index, bytes.slice(from, r.at) as Bytes);
+      }
+    } else if (id === 10) {
+      const [first, link, lookup, strings, ...rest] = Array.from({length: number()}, () => take(number()));
+      const shared = {link: link!, ...(lookup!.length > unused.length && {lookup: lookup!}),
+        ...(strings!.length > unused.length && {strings: strings!})};
+      return [first!, ...rest].map((code, i) => {
+        const hint = hints.get(place(i));
+        return {code, ...shared, ...(hint && {hints: hint})};
+      });
+    }
+    r.at = end;
+  }
+  return [];
 }
 
 const u = (value: number) => {
@@ -68,6 +98,8 @@ const imports = [
 ].flatMap(entry => [...engine, ...entry]);
 // Four imported functions, one region, the three shared ones, more regions.
 const place = (i: number) => i ? 7 + i : 4;
+// `unreachable` where no region calls a shared function.
+const unused = [0, 0, 0x0b];
 
 /** One instance holding every body; the result keeps their order. */
 export function packLinked(list: readonly LinkedBody[], owner: LinkedImports): Function[] {
@@ -85,8 +117,7 @@ export function linkedModule(list: readonly LinkedBody[]): Bytes {
     parts.push([id, ...u(content.reduce((n, part) => n + part.length, 0))], ...content);
   };
   if (!list.length) return Uint8Array.from(parts[0]!);
-  // `unreachable` where no region calls the function.
-  const shared = (name: 'lookup' | 'strings') => list.find(body => body[name])?.[name] ?? [0, 0, 0x0b];
+  const shared = (name: 'lookup' | 'strings') => list.find(body => body[name])?.[name] ?? unused;
   section(1, [u(types.length), ...types]);
   section(2, [u(6), imports]);
   section(3, [u(list.length + 3), [0, 4, 5, 6], new Uint8Array(list.length - 1)]);

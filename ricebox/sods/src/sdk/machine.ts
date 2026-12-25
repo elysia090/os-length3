@@ -129,7 +129,8 @@ function control(e: EngineExports, cpu: Engine, build: string, shape: Shape) {
       await untilHalt(maxUnits);
       return finish(restoredPages);
     } catch (err) {
-      if (submitted) e.sods_abandon_batch!();
+      // A trap ends the engine. Another call would only hide the cause.
+      if (submitted && !(err instanceof WebAssembly.RuntimeError)) e.sods_abandon_batch!();
       throw err;
     } finally { executing = false; }
   }
@@ -164,9 +165,11 @@ function control(e: EngineExports, cpu: Engine, build: string, shape: Shape) {
     discard: cpu.discard, mode: e.sods_mode, linkResolutions: cpu.linkResolutions,
     submitBatch, runBatch, prepare, runInput, untilHalt, resources: cpu.resources,
     /** Copy the machine between two runs. The copy holds everything in guest
-     * RAM, including the last request. */
+     * RAM, including the last request. Starts this machine has not found
+     * worth translating begin their count anew, here and in every copy. */
     save() {
       if (executing) throw new Error('a batch is running');
+      e.sods_batch_forget?.();
       return save(e, cpu, build, shape);
     },
     /** Drain one byte from COM1. An empty queue has no byte. */
@@ -253,7 +256,9 @@ export async function resumeMachine(compiler: CompilerInput, saved: {state: Byte
   if (state.length < 8 || view.getUint32(0, true) !== MAGIC) throw new TypeError('expected a saved machine');
   const data = 8 + view.getUint32(4, true);
   const {build, bytes, table, shape, runs} = JSON.parse(new TextDecoder().decode(state.subarray(8, data))) as Header;
-  const [module, code] = await Promise.all([compileResident(compiler), compileResident(saved.code)]);
+  // Kept to save this machine again. A compiled module has no bytes to read.
+  const bodies = saved.code instanceof WebAssembly.Module ? undefined : ownedBytes(saved.code).slice() as Bytes;
+  const [module, code] = await Promise.all([compileResident(compiler), compileResident(bodies ?? saved.code)]);
   if (buildOf(module) !== build) throw new TypeError('the machine was saved by another compiler build');
   if (runs.reduce((n, run) => n + run[1], 0) * PAGE !== state.length - data) throw new RangeError('truncated saved machine');
   const e = residentExports(module, () => { throw new Error('unexpected process write from guest CPU'); });
@@ -265,5 +270,5 @@ export async function resumeMachine(compiler: CompilerInput, saved: {state: Byte
   for (const [page, n] of runs) {
     memory.set(state.subarray(at, at += n * PAGE), page * PAGE);
   }
-  return control(e, attach(e, {saved: {...table, module: code}}), build, shape);
+  return control(e, attach(e, {saved: {...table, module: code, code: bodies}}), build, shape);
 }

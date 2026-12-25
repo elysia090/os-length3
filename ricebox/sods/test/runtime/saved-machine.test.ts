@@ -68,6 +68,28 @@ test('a saved machine continues exactly where the original does, with its transl
   } finally { original.discard(); }
 });
 
+test('a resumed machine learns more and is saved again', async () => {
+  const original = await startMachine(module, {image, ramBytes});
+  assert.equal(await advance(original, 60_000n), false);
+  const first = original.save();
+  original.discard();
+  const second = await resumeMachine(module, first);
+  // Saving at once gives the same code and the same machine.
+  assert.deepEqual(second.save(), first);
+  assert.equal(await advance(second, 120_000n), false);
+  const saved = second.save();
+  const third = await resumeMachine(module, saved);
+  try {
+    assert.deepEqual(observe(third), observe(second));
+    assert.equal(await advance(third, 10_000_000n), true);
+    assert.equal(await advance(second, 10_000_000n), true);
+    assert.deepEqual(observe(third), observe(second));
+  } finally { second.discard(); third.discard(); }
+  // A compiled module does not give its bytes back.
+  const fixed = await resumeMachine(module, {state: first.state, code: new WebAssembly.Module(first.code)});
+  try { assert.throws(() => fixed.save(), TypeError); } finally { fixed.discard(); }
+});
+
 test('a machine saved before any translation resumes', async () => {
   const original = await startMachine(module, {image, ramBytes});
   const saved = original.save();

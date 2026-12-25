@@ -223,6 +223,22 @@ theorem review_count (r k : Nat) (h : 2^k ≤ r) : k < r.log2 + 1 := by
     omega
   exact Nat.lt_succ_of_le ((Nat.le_log2 hr).2 h)
 
+/-- How often a start must have become due when request n reviews it. -/
+def price (n : Nat) : Nat := max 1 (min 16 (n / 16))
+
+theorem price_mono {m n : Nat} (h : m ≤ n) : price m ≤ price n := by
+  have := Nat.div_le_div_right (c := 16) h
+  unfold price
+  omega
+
+/-- A start costs c in each request and becomes due after each T of cost. The
+original refused it after R requests, and a copy counts from nothing. For
+R more requests of the same kind no review of the copy takes it either. -/
+theorem copy_quiet (c T R r n : Nat) (refused : c * R / T < price R) (hr : r ≤ R)
+    (hn : R ≤ n) : c * r / T < price n :=
+  Nat.lt_of_le_of_lt (Nat.div_le_div_right (Nat.mul_le_mul_left c hr))
+    (Nat.lt_of_lt_of_le refused (price_mono hn))
+
 /-- A start that costs c in each request and is due at request n waits for a
 review. By then it has cost less than twice what it cost when due. -/
 theorem review_wait (n c : Nat) (hn : 0 < n) (hc : 0 < c) :

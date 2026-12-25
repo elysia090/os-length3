@@ -581,6 +581,25 @@ next sample is due. The points are then evenly spaced in paid work, and
 an edge is seen in proportion to how often work passes it. Ending a
 grant early is free of meaning by `runBatched_eq`.
 
+### What a saved copy still pays
+
+A review once translated the starts that were due in that very request. A
+start that becomes due in every third request was taken only if the
+request number happened to match, so each review found others, and the
+number of translations per review did not fall. What decides now is how
+often a start became due: once in 16 requests, or 16 times (`price`).
+
+A copy of a saved machine repeats the requests that warmed the original.
+With the evidence copied along, a start just below its price would cross
+it in every copy, although only the original had paid for the wait. The
+evidence is therefore dropped when a machine is saved, and the request
+number is kept. `copy_quiet` shows that a start which the original
+refused after R requests is refused by the copy for R more, if its cost
+per request stays the same. Costs vary a little from request to request,
+and trees are weighed by samples, so some translations remain in
+practice. They are measured in
+[the Linux notes](linux/ARCHITECTURE.md#starting-from-a-saved-machine).
+
 ### Page grants without a page walk
 
 Compiled code may touch a page again without its owner while three facts

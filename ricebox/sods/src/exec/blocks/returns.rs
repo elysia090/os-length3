@@ -115,6 +115,11 @@ impl Profile {
         Some(heat.entry)
     }
 
+    /// Keep what trees were built from: those edges still need twice that.
+    fn forget(&mut self) {
+        for h in &mut self.0 { (h.count, h.before, h.replay) = (h.spent, h.spent, 0); }
+    }
+
     fn spend(&mut self, edges: &[Edge]) {
         for &edge in edges {
             let heat = &mut self.0[Self::slot(edge)];
@@ -298,6 +303,12 @@ impl Code {
             return None;
         }
         self.review_returns(graph, index, memory, parked)
+    }
+
+    pub(crate) fn forget_evidence(&mut self) {
+        self.returns.edges.get_mut().clear();
+        self.returns.profile.get_mut().forget();
+        self.returns.prior = None;
     }
 
     #[cold]

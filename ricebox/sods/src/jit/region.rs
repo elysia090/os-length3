@@ -93,10 +93,6 @@ struct Node {
 const _: () = assert!(START_LIMIT - 1 <= u16::MAX as usize);
 const _: () = assert!(crate::exec::profile::COLD_WORK <= u16::MAX as u64);
 
-// How often a start must reach its threshold in different requests before
-// a review translates it.
-const HELD: u8 = 16;
-
 impl Node {
     // Frequencies only choose layout. An unrecorded arm still executes
     // the guest condition and leaves with the exact successor and cost.
@@ -996,9 +992,11 @@ impl Graph {
     }
 
     /// Hold a due start until the next review, unless this replay alone
-    /// has paid for it since it was first held.
-    pub(crate) fn hold(&mut self, id: NodeId, replay: u32) -> bool {
+    /// has paid for it since it was first held. A review holds only what
+    /// became due less often than its `price`.
+    pub(crate) fn hold(&mut self, id: NodeId, replay: u32, price: Option<u8>) -> bool {
         let n = &mut self.nodes[id as usize];
+        if price.is_some_and(|price| n.crossings.saturating_add(1) >= price) { return false; }
         if std::mem::replace(&mut n.held, replay) == replay { return false; }
         n.crossings = n.crossings.saturating_add(1);
         n.entry_work = n.entry_work.min(1);
@@ -1009,13 +1007,20 @@ impl Graph {
     /// Make a start due at its next arrival once it was held often enough
     /// to pay for a module of its own. The threshold alone does not: it
     /// is low because a run that has just become hot gets hotter.
-    pub(crate) fn redeem(&mut self) {
+    pub(crate) fn redeem(&mut self, price: u8) {
         for n in &mut self.nodes {
-            if n.crossings >= HELD && n.request != Request::Offered {
+            if n.crossings >= price && n.request != Request::Offered {
                 (n.held, n.crossings) = (0, 0);
                 n.entry_work = 2 * n.entry_cost();
                 n.exits = u8::MAX;
             }
+        }
+    }
+
+    pub(crate) fn forget_evidence(&mut self) {
+        for n in &mut self.nodes {
+            (n.held, n.crossings, n.exits) = (0, 0, 0);
+            n.entry_work = n.entry_work.min(1);
         }
     }
 

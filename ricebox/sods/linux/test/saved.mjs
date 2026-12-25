@@ -40,11 +40,9 @@ try {
   const cpu = await (await boot())();
   const samples = {boot: [], resume: []}, sizes = {};
   async function save(kind, request) {
-    // Warm until a request compiles nothing new.
-    for (let i = 0, before = -1; i < 40 && before !== cpu.resources().compilations; i++) {
-      before = cpu.resources().compilations;
-      await request(cpu);
-    }
+    // Requests 1, 2, 4, 8 and so on translate what the others showed to be
+    // hot, so a request that compiles nothing says little. Few follow 32.
+    for (let i = 0; i < 32; i++) await request(cpu);
     const {state, code} = cpu.save();
     await writeFile(join(work, kind + '.state'), state);
     await writeFile(join(work, kind + '.wasm'), code);

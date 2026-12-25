@@ -46,6 +46,7 @@ interface ResidentBindings {
   sods_linux_boot?(kernel: number, initrd: number, ram: number, size: number, kind: number, seed: number): number;
   sods_batch_ready?(): number;
   sods_abandon_batch?(): void;
+  sods_batch_forget?(): void;
   sods_batch?(argBytes: number): number;
   sods_batch_prepare?(argBytes: number): number;
   sods_batch_output?(): number;

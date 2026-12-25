@@ -86,7 +86,9 @@ bytes. Each machine accepts one request at a time. A work limit bounds
 guest units and includes repeated instruction elements.
 
 To skip the boot and the translation, save a machine that has already
-served the requests you expect, and distribute the copy:
+served the requests you expect, and distribute the copy. Run them 32
+times first. A machine translates in its requests 1, 2, 4, 8 and so on,
+so a request that compiles nothing does not mean that it has finished:
 
 ```js
 const {state, code} = vm.save();          // two Uint8Arrays, between two requests
@@ -97,7 +99,8 @@ const copy = await resumeMachine(compiler, {state, code});
 `WebAssembly.Module`. The copy accepts only the compiler build that saved
 it. It runs with the compiler's authority, so take it from the same
 source, and it contains the last request and its result. Each request
-still gets fresh entropy. A resumed machine cannot itself be saved.
+still gets fresh entropy. A copy can be saved again after it has learned
+other requests, unless it got `code` as a compiled module.
 
 If only stdin differs between requests, prepare the command first. It
 runs once up to its first look at stdin, and each input starts there:

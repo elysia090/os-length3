@@ -4,9 +4,9 @@ use super::*;
 
 impl Engine {
     pub(crate) fn resume_batch(&mut self) {
-        if self.replays.number() > 1 && self.replays.reviews(self.work.units) {
-            self.window.graph.redeem();
-            for window in &mut self.recent { window.graph.redeem(); }
+        if self.replays.number() > 1 && let Some(price) = self.replays.price(self.work.units) {
+            self.window.graph.redeem(price);
+            for window in &mut self.recent { window.graph.redeem(price); }
         }
         self.terminal = None;
         self.repeat_flags = None;
@@ -15,6 +15,19 @@ impl Engine {
         self.resident_once = None;
         self.hot.leave();
         self.window.graph.leave();
+    }
+
+    /// Start counting anew what no review has translated. Every copy of a
+    /// saved machine would otherwise reach a threshold that only the
+    /// original's requests paid for: `Execution.copy_quiet` in the proof.
+    pub(crate) fn forget_evidence(&mut self) {
+        if self.replays.number() == 0 { return; }
+        self.window.graph.forget_evidence();
+        self.code.forget_evidence();
+        for window in &mut self.recent {
+            window.graph.forget_evidence();
+            if let Some((code, _)) = &mut window.cached { code.forget_evidence(); }
+        }
     }
 
     // One full control-flow graph fits in the lazy placement budget.
@@ -230,8 +243,7 @@ impl Engine {
                     && self.extend_image(node, rule);
                 if !resident_once
                     && (terminal || (exiting || self.window.graph.bridge_due(node))
-                        && (self.replays.reviews(self.work.units)
-                            || !self.window.graph.hold(node, self.replays.number())))
+                        && !self.window.graph.hold(node, self.replays.number(), self.replays.price(self.work.units)))
                     && !self.code.ready(pc, &self.index, &self.memory)
                 {
                     self.window.graph.requested(node);

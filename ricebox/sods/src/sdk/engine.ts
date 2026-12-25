@@ -2,7 +2,7 @@ import {memoryBridge,bindingNames,memoryBindings,type MemoryObserver} from './ma
 import type {EngineExports, StopCode} from './abi.ts';
 import type {Bytes, OutputSink, ProcessInput} from './contracts.ts';
 import {localModules,type PreparationCache} from './learning.ts';
-import {linkedBody,readLinked,rememberLinked,linkedModule,packLinked,placeLinked,type LinkedBody} from './linked.ts';
+import {linkedBody,readLinked,rememberLinked,linkedModule,packLinked,placeLinked, unpackLinked,type LinkedBody} from './linked.ts';
 import type {WorkSnapshot} from './work.ts';
 import type {MappedContext, MappedSpace} from '../mapped.d.mts';
 import type {UserMemory} from '../../userspace.d.mts';
@@ -14,7 +14,7 @@ interface EngineOptions {
   realtimeMilliseconds?: () => number;
   privateCatalog?: boolean;
   directSnapshot?: boolean;
-  saved?: SavedTable & {module: WebAssembly.Module};
+  saved?: SavedTable & {module: WebAssembly.Module; code?: Bytes};
 }
 /** The translated part of the function table, in the order of its module. */
 export interface SavedTable { length: number; slots: readonly number[]; free: readonly number[] }
@@ -196,6 +196,8 @@ export function attach(e: EngineExports, {realtimeMilliseconds = Date.now, priva
   // those still in a module of their own.
   // The packed modules, each larger than all after it when it was made.
   const packed: Map<number, LinkedBody>[] = [], loose = new Map<number, LinkedBody>();
+  // The slots of a saved machine's code that still hold it.
+  const inherited = new Set<number>(saved?.slots);
   let boundAt = 0n;
   const regionImports = {memory, table: e.__indirect_function_table, target: e.sods_region_target!,
     read: e.sods_region_read, stack: e.sods_region_stack, effect: e.sods_region_effect!};
@@ -213,6 +215,7 @@ export function attach(e: EngineExports, {realtimeMilliseconds = Date.now, priva
     ownedSlots.delete(slot);
     for (const module of packed) module.delete(slot);
     loose.delete(slot);
+    inherited.delete(slot);
     freeSlots.push(slot);
   }
   function drainReleased() {
@@ -371,7 +374,10 @@ export function attach(e: EngineExports, {realtimeMilliseconds = Date.now, priva
   function saveCode(): {table: SavedTable; code: Bytes} {
     if (e.sods_loop_request() !== 0n) throw new Error('a compilation is pending');
     drainReleased();
-    const live = [...packed.flatMap(module => [...module]), ...loose];
+    if (inherited.size && !saved!.code) throw new TypeError('this machine was resumed from a compiled module, not from bytes');
+    const bodies = inherited.size ? unpackLinked(saved!.code!) : [];
+    const live = [...saved?.slots.flatMap((slot, i) => inherited.has(slot) ? [[slot, bodies[i]!] as const] : []) ?? [],
+      ...packed.flatMap(module => [...module]), ...loose];
     if (live.length !== ownedSlots.size) throw new Error('this engine holds code it cannot save');
     return {
       table: {length: e.__indirect_function_table.length, slots: live.map(([slot]) => slot), free: [...freeSlots]},

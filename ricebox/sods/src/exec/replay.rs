@@ -41,6 +41,16 @@ impl Replays {
         self.number & self.number.wrapping_sub(1) == 0 || (units - self.start) / 2 > self.longest
     }
 
+    /// How often a start must have become due to be translated now. A review
+    /// takes what became due once in 16 requests, or 16 times in all. That
+    /// it is due in this very request is chance: judged by that, every
+    /// review would find other starts. `Execution.copy_quiet` in the proof
+    /// says what a saved copy gains from it.
+    pub(crate) fn price(&self, units: u64) -> Option<u8> {
+        if (units - self.start) / 2 > self.longest { return Some(1); }
+        self.reviews(units).then(|| (self.number / 16).clamp(1, 16) as u8)
+    }
+
     /// All work done, including what was rolled back.
     pub(crate) fn total(&self, units: u64) -> u64 { self.past + units }
 }
@@ -64,5 +74,12 @@ mod tests {
         assert!(!r.reviews(121) && r.reviews(122));
         r.checkpoint(110);
         assert!(r.reviews(110) && r.number() == 1);
+        let prices: Vec<_> = (1..=128).filter_map(|_| {
+            let price = r.price(120);
+            r.restart(120);
+            price
+        }).collect();
+        assert_eq!(prices, [1, 1, 1, 1, 1, 2, 4, 8]);
+        assert!(r.price(130).is_none() && r.price(132) == Some(1));
     }
 }
