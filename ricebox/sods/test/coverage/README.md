@@ -65,10 +65,29 @@ fewer than 2,048 instructions makes its latch wait, doubling up to 4,096
 arrivals, also across entries of the region, so a later long run loses a
 bounded number of laps.
 
-Every memory loop runs as a page transfer. It reads or writes each byte
-once, so it stays linear in its bytes: 1.0–2.5 ns per byte at 2^22
+A memory loop reads or writes each element once, so it stays linear. What
+can fall is the cost of an element. Fills, copies, scans, sums, Horner
+hashes and compares run as page transfers: 1.0–2.5 ns per byte at 2^22
 bytes. A small size hides this behind the fixed cost, so the runner
-prints some of them as solved. What else remains is a fixed cost: about
+prints some of them as solved.
+
+Every other form runs lap by lap. The list had no such case, which hid
+that a process asked the host for each word: only the full system kept
+the pages it had checked. Now compiled code of a process keeps them too
+([page grants](../../PROOF.md#page-grants-without-a-page-walk)). Two runs
+of each compiler, in nanoseconds per lap at the larger size, with program
+start and compilation:
+
+| Loop | Before | After |
+|---|---:|---:|
+| XOR of bytes | 18.3, 18.7 | 9.3, 9.1 |
+| count of matching bytes | 20.1, 17.4 | 9.2, 8.6 |
+| add to every byte | 119.8, 109.2 | 7.9, 7.8 |
+| XOR into every quadword | 117.9, 114.9 | 20.4, 12.5 |
+| increment one word in 64 bytes | 143.1, 142.8 | 82.8, 65.8 |
+| copy by 16-byte vectors | 113.5, 114.9 | 37.0, 25.7 |
+
+What else remains is a fixed cost: about
 2 µs for each output, and about half a millisecond to set up a guard on
 memory that the solver cannot read (measured at 2^12 laps only).
 
@@ -91,12 +110,30 @@ REP runs are single transfers already. copy_page_range, 13% of the forks,
 is mostly missing from the first column: its path rarely repeats four
 times in a row.
 
-The others are still linear, and no closed form can change that. A lap of
-unmap_page_range or copy_page_range handles one page and writes that
-page's own table entry and counters, so N pages need N writes. The start
-of a static program walks its exception table, whose records have
-different lengths and are each read once. What could fall is the cost of
-a lap, now 70 to 120 instructions a page, not the number of laps.
+The others are still linear. A lap of unmap_page_range or copy_page_range
+handles one page and writes that page's own table entry and counters, so
+N pages need N writes, whatever the proof. The start of a static program
+walks its exception table, whose records have different lengths and are
+each read once. What can fall is the cost of a lap, 70 to 120
+instructions a page. Taking one lap apart showed three costs that are not
+part of it. Removing the first two did not make a warm lap faster, so the
+limit is still open:
+
+- **Transfers between regions.** The call to a helper such as
+  vm_normal_page left the body ten times a page. Samples were taken only
+  right after an entry from the host, so an edge inside a long loop was
+  never seen, and cold edges filled the tree before hot ones. With even
+  samples and hottest edges first, a request that forks over 1,000 pages
+  64 times makes 236,000 transfers instead of 612,000.
+- **The status word.** Shifts of page numbers rebuilt all flags, and kept
+  alive the ones from before. A shift is now a recipe that is only read
+  at an exit.
+- **Page checks.** Each distinct address is still checked once per lap.
+
+The operation `pages` of `linux/test/bench.c` measures this lap; see
+[its results](../../linux/ARCHITECTURE.md#operating-system-costs). A run
+of entries of one kind could still be handled together, as a map over the
+table plus one count for each page. That is not done.
 
 ## Operating system patterns
 

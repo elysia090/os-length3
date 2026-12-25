@@ -217,7 +217,8 @@ node linux/test/saved.mjs compiler.wasm "$kernel" "$build/images/core" '["true"]
 of 64 bytes through one pipe, a one-byte round trip between two
 processes, fork with exit and wait, fork with exec of /usr/bin/true and
 wait, open with close, stat, the first touch of an anonymous page, and
-mmap with munmap. Two user-mode operations separate compiled bodies
+mmap with munmap. `pages` forks 64 times over N touched pages, so each
+page's table entry is copied and removed 64 times. Two user-mode operations separate compiled bodies
 from transfers: `mix` is a data-dependent step the solver cannot close,
 and `calls` runs the same step through a call and a return.
 [os-bench.mjs](test/os-bench.mjs) reports boot to the first request,
@@ -235,29 +236,45 @@ fastest run of a fork and an exec in parentheses:
 
 | Operation | Instructions | Before | After |
 |---|---:|---:|---:|
-| getppid | 201 | 0.36, 0.29 | 0.27, 0.35 |
-| 64-byte read | 375 | 0.38, 0.45 | 0.39, 0.38 |
-| 64-byte write | 332 | 0.40, 0.55 | 0.39, 0.41 |
-| pipe write and read | 1,689 | 4.2, 3.9 | 3.9, 4.4 |
-| pipe round trip | 6,164 | 20, 20 | 24, 21 |
-| fork, exit, wait | 137,851 | 597 (465), 713 (471) | 589 (504), 693 (491) |
-| fork, exec, wait | 611,618 | 5,260 (4,225), 6,549 (4,982) | 4,325 (3,603), 5,751 (3,069) |
-| open and close | 5,370 | 8.8, 8.8 | 9.3, 9.2 |
-| stat | 2,474 | 5.0, 6.0 | 5.2, 5.5 |
-| first touch | 2,906 | 6.8, 13.1 | 8.3, 13.3 |
-| mmap and munmap | 8,021 | 18.8, 37.5 | 21.4, 38.4 |
-| mix | 16 | 0.008, 0.008 | 0.008, 0.010 |
-| calls | 19 | 0.007, 0.011 | 0.007, 0.011 |
+| getppid | 201 | 0.22, 0.22 | 0.21, 0.23 |
+| 64-byte read | 375 | 0.34, 0.34 | 0.34, 0.34 |
+| 64-byte write | 332 | 0.37, 0.37 | 0.40, 0.42 |
+| pipe write and read | 1,689 | 3.9, 3.9 | 3.9, 3.9 |
+| pipe round trip | 6,164 | 26, 39 | 23, 34 |
+| fork, exit, wait | 137,851 | 765 (507), 554 (512) | 704 (593), 552 (472) |
+| fork, exec, wait | 611,618 | 4,319 (3,632), 4,156 (3,098) | 6,051 (3,932), 4,667 (4,037) |
+| open and close | 5,370 | 9.2, 8.9 | 7.7, 8.3 |
+| stat | 2,474 | 5.2, 5.2 | 2.8, 2.9 |
+| first touch | 2,906 | 9.8, 7.9 | 8.7, 8.0 |
+| mmap and munmap | 8,021 | 19.1, 19.3 | 18.9, 18.4 |
+| mix | 16 | 0.007, 0.007 | 0.008, 0.007 |
+| calls | 19 | 0.006, 0.008 | 0.005, 0.004 |
 
 Five runs, with `--experimental-wasm-branch-hinting`, once with each
-compiler first; the two numbers are the two orders. "Before" is the tree
-before laps with nests, calls and vectors were proved. Median boot in
-fresh processes was 627 ms before and 646 ms after (eight pairs). The
-host was shared: one compiler's medians differ by up to a factor of two
-between the orders, so only fork, exec and boot say anything here.
+compiler first; the two numbers are the two orders. "After" samples
+transfers at even distances of work, joins the hottest edges first and
+leaves the status of a shift as a recipe. Only stat clearly gains, and
+its fastest run falls as well, from 5.0 and 4.8 to 2.6 and 2.7.
 
-The kernel gains nothing from those proofs, since its loops are short,
-and they must not cost it anything. A first version did: it examined a
+A fork or an exec is too long for five runs: the wave of compilation at
+every power of two of requests falls into some of them. So the same
+request was repeated 40 times in a fresh machine, three times per
+compiler, alternating:
+
+| Request | All 40, seconds | Fastest, ms |
+|---|---:|---:|
+| 120 forks | 5.9, 5.8, 5.4 → 6.4, 6.5, 6.1 | 67, 65, 62 → 64, 61, 65 |
+| 64 forks over 4,352 pages | 12.7, 12.9, 12.4 → 12.5, 11.4, 12.0 | 147, 146, 150 → 154, 152, 157 |
+
+A warm fork costs the same. Its warm-up is about 10% longer, with as many
+compilations: larger bodies wait longer for the optimizing tier. The
+request over many pages warms up about 6% faster and ends no faster,
+although it makes far fewer transfers between regions. So transfers were
+not what limits a warm lap over the page tables.
+
+The kernel gains nothing from the proofs of nests, calls and vectors
+either, since its loops are short, and they must not cost it anything.
+A first version did: it examined a
 loop again on every entry of its region. Boot went from about 570 to
 775 ms, a first touch from 8 to 50–75 µs, a fork from 530 to 795 µs
 and an exec from 4.0 to 5.0 ms. The rules that
