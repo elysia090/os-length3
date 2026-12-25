@@ -430,6 +430,8 @@ impl Code {
         let hit = self.recent[slot].get();
         if hit.pc == pc && hit.publication == publication && publication != 0
         {
+            // A link out of this window names an entry of the other table.
+            self.offset(pc)?;
             return (hit.id != u32::MAX).then_some((hit.id, u64::from(hit.selector)));
         }
         let (i, bit) = Self::bit(pc);
@@ -892,6 +894,13 @@ impl Code {
         let id = self.root(pc)?;
         let e = &self.entries[id as usize];
         Some((e.generation, e.version.as_ref()?.artifact))
+    }
+    /// What a transfer from here into another window leaves in this table.
+    #[cfg(test)]
+    pub(crate) fn remember_foreign(&self, pc: u64, id: u32) {
+        self.recent[Self::link_slot(pc)].set(Resolution {
+            publication: self.link_generation(), pc, ticket: 4, id, ..Resolution::default()
+        });
     }
     pub fn released(&mut self) -> Option<u32> {
         self.released.pop()

@@ -51,3 +51,17 @@ fn window_pressure_keeps_more_bindings_and_breaks_ties_by_age() {
     assert_eq!(e.code.released(), Some(10));
     assert_eq!(e.code.released(), None);
 }
+
+#[test]
+fn a_link_into_another_window_names_no_entry_of_this_one() {
+    let mut e = Engine::new(0, u32::MAX);
+    install(&mut e, 10, 0);
+    let foreign = (1 << 32) + 5;
+    // In range the number names an unrelated entry, else none at all.
+    for id in [0, 9] {
+        e.code.remember_foreign(foreign, id);
+        assert!(!e.code.ready(foreign, &e.index, &e.memory));
+        assert!(!e.code.covers(foreign, 0, foreign));
+    }
+    assert!(e.code.ready(0, &e.index, &e.memory));
+}
