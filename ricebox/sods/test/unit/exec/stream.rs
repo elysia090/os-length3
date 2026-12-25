@@ -44,7 +44,7 @@ fn plan(e: &Engine, code: &[u8]) -> Plan {
     let operations = rules.iter().map(|&(pc, rule)| {
         let next = pc + u64::from(rule.length);
         let (taken, fallthrough) = match rule.instruction {
-            Branch(_, d) | Jump(d) => {
+            Branch(_, d) | Jump(d) | crate::arch::x86::decode::Instruction::Call(d) => {
                 let target = next.wrapping_add_signed(d as i64);
                 (at(target), at(next))
             }
@@ -301,4 +301,144 @@ fn a_list_walk_stops_at_its_null_link() {
     agree_on(&[0x48, 0x8b, 0x7f, 0x08, 0x48, 0xff, 0xc0, 0x48, 0x85, 0xff, 0x75, 0xf4], &data, |e| {
         e.cpu.registers[7] = DATA;
     });
+}
+
+/// A lap on fixed cells: registers, flags, the next instruction and
+/// every data byte agree with the interpreter at each budget.
+fn agree_cells(code: &[u8], setup: impl Fn(&mut Engine)) -> u32 {
+    agree_cells_at(code, code.len(), |_| {}, setup)
+}
+
+/// The same for a loop that ends at `end`, with the plan's dynamic
+/// edges set by `edges`.
+fn agree_cells_at(code: &[u8], end: usize, edges: impl Fn(&mut Plan), setup: impl Fn(&mut Engine)) -> u32 {
+    let data = vec![0u8; 8192];
+    let mut p = plan(&engine(code, &data), code);
+    edges(&mut p);
+    let tail = p.operations.iter().position(|op| op.pc + u64::from(op.rule.length) == CODE + end as u64).unwrap();
+    let Some(lap) = Lap::at(&p, tail) else { return 0 };
+    assert!(matches!(lap, Lap::Cells(_) | Lap::Composed(..)), "a lap on cells");
+    let cost = p.operations.len() as u32;
+    let mut proved = 0;
+    for budget in [cost, 2 * cost, 7 * cost, 100 * cost, 1000 * cost, 5000 * cost, 5000 * cost + 2] {
+        let start = |e: &mut Engine| {
+            e.cpu.pc = CODE;
+            setup(e);
+            e.run(1, &mut NoProcessIo);
+            while e.cpu.pc != CODE { e.run(1, &mut NoProcessIo); }
+        };
+        let (mut e, mut oracle) = (engine(code, &data), engine(code, &data));
+        start(&mut e);
+        start(&mut oracle);
+        let mut cpu = e.cpu.clone();
+        let Some((paid, _, next)) = lap.apply(&p, tail, &mut cpu, &mut e.memory, &mut e.index, false, budget, 0)
+            else { continue };
+        proved += 1;
+        let goal = oracle.work.retired + u64::from(paid);
+        while oracle.work.retired < goal {
+            match oracle.run(1, &mut NoProcessIo) {
+                Stop::Budget | Stop::PreparationRequested { .. } => {}
+                stop => panic!("{stop:?} at budget {budget}"),
+            }
+        }
+        assert_eq!(cpu.registers, oracle.cpu.registers, "budget {budget}");
+        assert_eq!(cpu.flags & 0x8d5, oracle.cpu.flags & 0x8d5, "budget {budget}");
+        assert_eq!(next, oracle.cpu.pc, "budget {budget}");
+        for a in (DATA..DATA + 8192).step_by(8) {
+            assert_eq!(e.memory.read(a, 8).unwrap(), oracle.memory.read(a, 8).unwrap(), "budget {budget} at {a:#x}");
+        }
+    }
+    proved
+}
+
+#[test]
+fn a_stack_counter_advances_in_place() {
+    // addq $3,-8(%rbp); dec %rcx; jnz
+    let proved = agree_cells(&[0x48, 0x83, 0x45, 0xf8, 0x03, 0x48, 0xff, 0xc9, 0x75, 0xf6], |e| {
+        e.cpu.registers[5] = DATA + 64;
+        e.cpu.registers[1] = 3000;
+    });
+    assert!(proved > 3);
+}
+
+#[test]
+fn spilled_locals_advance_in_place() {
+    // addl $3,-8(%rbp); addl $1,-16(%rbp); movl -16(%rbp),%edx; cmpl -12(%rbp),%edx; jl
+    let proved = agree_cells(&[0x83, 0x45, 0xf8, 0x03, 0x83, 0x45, 0xf0, 0x01, 0x8b, 0x55, 0xf0, 0x3b, 0x55, 0xf4, 0x7c, 0xf0], |e| {
+        e.cpu.registers[5] = DATA + 64;
+        e.write_memory(DATA + 64 - 12, 4, 2500).unwrap();
+    });
+    assert!(proved > 3);
+}
+
+#[test]
+fn a_cell_located_by_another_advances() {
+    // mov -40(%rbp),%rdx; addq $3,8(%rdx); dec %rcx; jnz
+    let code = [0x48, 0x8b, 0x55, 0xd8, 0x48, 0x83, 0x42, 0x08, 0x03, 0x48, 0xff, 0xc9, 0x75, 0xf2];
+    let proved = agree_cells(&code, |e| {
+        e.cpu.registers[5] = DATA + 256;
+        e.cpu.registers[1] = 3000;
+        e.write_memory(DATA + 256 - 40, 8, DATA + 1024).unwrap();
+    });
+    assert!(proved > 3);
+    // The located cell is the pointer itself: the lap changes its own origin.
+    let proved = agree_cells(&code, |e| {
+        e.cpu.registers[5] = DATA + 256;
+        e.cpu.registers[1] = 3000;
+        e.write_memory(DATA + 256 - 40, 8, DATA + 256 - 48).unwrap();
+    });
+    assert_eq!(proved, 0);
+}
+
+#[test]
+fn an_invariant_slice_runs_once() {
+    // mov %r9,%r10; popcnt %r9,%r11; imul %r11,%r10; movzbl %r10b,%r8d; add %r8,%rax; dec %rcx; jnz
+    let proved = agree_cells(&[0x4d, 0x89, 0xca, 0xf3, 0x4d, 0x0f, 0xb8, 0xd9, 0x4d, 0x0f, 0xaf, 0xd3, 0x45, 0x0f,
+        0xb6, 0xc2, 0x4c, 0x01, 0xc0, 0x48, 0xff, 0xc9, 0x75, 0xe8], |e| {
+        e.cpu.registers[9] = 12345;
+        e.cpu.registers[1] = 3000;
+    });
+    assert!(proved > 3);
+}
+
+#[test]
+fn a_called_leaf_advances_with_its_return_address() {
+    // call f; dec %rcx; jnz; f: add $3,%rax; ret
+    let code = [0xe8, 5, 0, 0, 0, 0x48, 0xff, 0xc9, 0x75, 0xf6, 0x48, 0x83, 0xc0, 0x03, 0xc3];
+    let proved = agree_cells_at(&code, 10, |p| p.operations[4].taken = Inside(1), |e| {
+        e.cpu.registers[4] = DATA + 4096;
+        e.cpu.registers[1] = 3000;
+    });
+    assert!(proved > 3);
+}
+
+#[test]
+fn a_callee_saved_register_advances_through_its_stack_slot() {
+    // call f; dec %rcx; jnz; f: push %rbx; mov %rcx,%rbx; add %rbx,%rax; pop %rbx; ret
+    let code = [0xe8, 5, 0, 0, 0, 0x48, 0xff, 0xc9, 0x75, 0xf6, 0x53, 0x48, 0x89, 0xcb, 0x48, 0x01, 0xd8, 0x5b, 0xc3];
+    let proved = agree_cells_at(&code, 10, |p| p.operations[7].taken = Inside(1), |e| {
+        e.cpu.registers[4] = DATA + 4096;
+        e.cpu.registers[3] = 77;
+        e.cpu.registers[1] = 3000;
+    });
+    assert!(proved > 3);
+}
+
+#[test]
+fn arms_with_periods_three_and_two_compose_into_six_laps() {
+    // inc %edx; cmp $3,%edx; jne 1f; xor %edx,%edx; add $5,%rax
+    // 1: test $1,%ecx; jz 2f; add $7,%rax; 2: add $1,%rax; dec %rcx; jnz
+    let code = [0xff, 0xc2, 0x83, 0xfa, 0x03, 0x75, 0x06, 0x31, 0xd2, 0x48, 0x83, 0xc0, 0x05, 0xf7, 0xc1, 0x01,
+        0x00, 0x00, 0x00, 0x74, 0x04, 0x48, 0x83, 0xc0, 0x07, 0x48, 0x83, 0xc0, 0x01, 0x48, 0xff, 0xc9, 0x75, 0xde];
+    let proved = agree_cells(&code, |e| { e.cpu.registers[1] = 30000; });
+    assert!(proved > 3);
+}
+
+#[test]
+fn a_byte_test_composes_as_its_doubleword() {
+    // The same loop with test $1,%cl.
+    let code = [0xff, 0xc2, 0x83, 0xfa, 0x03, 0x75, 0x06, 0x31, 0xd2, 0x48, 0x83, 0xc0, 0x05, 0xf6, 0xc1, 0x01,
+        0x74, 0x04, 0x48, 0x83, 0xc0, 0x07, 0x48, 0x83, 0xc0, 0x01, 0x48, 0xff, 0xc9, 0x75, 0xe1];
+    let proved = agree_cells(&code, |e| { e.cpu.registers[1] = 30000; });
+    assert!(proved > 3);
 }

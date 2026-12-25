@@ -70,7 +70,7 @@ impl Engine {
     }
 }
 impl crate::arch::x86::Cpu {
-    fn segment_base(&self, segment: crate::arch::x86::decode::Segment) -> u64 {
+    pub(crate) fn segment_base(&self, segment: crate::arch::x86::decode::Segment) -> u64 {
         use crate::arch::x86::decode::Segment::*;
         match segment { Flat => 0, Fs => self.fs_base, Gs => self.gs_base }
     }

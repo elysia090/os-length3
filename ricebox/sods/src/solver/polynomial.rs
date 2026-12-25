@@ -143,6 +143,17 @@ impl Polynomial {
     /// the arm's entry into an exit. A join must land on this same tape.
     /// No missing arm can confer authority.
     pub(crate) fn from_return(plan: &crate::jit::region::Plan, tail: usize, short: bool) -> Option<Self> {
+        let mut tape = Self::along(plan, tail, short, |_, _, i| normalize(i))?;
+        let branch = &plan.operations[tail];
+        tape.exit = Some(branch.pc + u64::from(branch.rule.length));
+        Some(tape)
+    }
+
+    /// The same walk, with each instruction, its address and end given a meaning
+    /// by `lower` in lap order. Without an exit block, no register is dead after it.
+    pub(crate) fn along(
+        plan: &crate::jit::region::Plan, tail: usize, short: bool, mut lower: impl FnMut(u64, u64, Instruction) -> Option<Op>,
+    ) -> Option<Self> {
         use crate::jit::region::Target::Inside;
         let branch = plan.operations.get(tail)?;
         let Inside(mut at) = branch.taken else { return None };
@@ -161,7 +172,7 @@ impl Polynomial {
                 pc = op.pc;
             }
             let length = op.rule.length;
-            let effect = normalize(op.rule.instruction)?;
+            let effect = lower(pc, pc + u64::from(length), op.rule.instruction)?;
             let ordinal = steps.len() as u32;
             steps.push(Step { ordinal, count: 1, pc, length, effect, live: 0 });
             pc = pc.checked_add(u64::from(length))?;
@@ -190,9 +201,7 @@ impl Polynomial {
             at = j;
         }
         if short && !skipped { return None; }
-        let mut tape = Self::ordinary(steps, true);
-        tape.exit = Some(branch.pc + u64::from(branch.rule.length));
-        Some(tape)
+        Some(Self::ordinary(steps, true))
     }
 
     /// The grant that would reach the exit, once, after a refusal.
@@ -358,8 +367,8 @@ impl Model {
                 if !taken && (cc.is_none() || successor != step.end() || target == head) {
                     return None;
                 }
-                // A taken forward edge lands on the next step of this tape.
-                if own && taken && successor != head && successor > step.pc {
+                // A taken edge lands on the next step of this tape.
+                if own && taken && successor != head {
                     skips = true;
                 } else {
                     contiguous &= !taken || successor == head;
@@ -512,9 +521,9 @@ fn exit_writes(mut pc: u64, written: u16, decode: impl Fn(u64) -> Option<(Instru
     (dead, used)
 }
 
+// A composed or calling tape visits addresses out of order.
 fn is_start(steps: &[Step], target: u64) -> bool {
-    let i = steps.partition_point(|s| s.pc <= target);
-    i > 0 && steps[i - 1].position(target).is_some()
+    steps.iter().any(|s| s.position(target).is_some())
 }
 
 /// A run is a compact sequence of identical decoder witnesses. Repetition
@@ -533,7 +542,11 @@ impl Step {
         let Op::Branch { displacement, .. } = self.effect else { return None };
         Some(Cpu::branch_destination(self.end(), displacement))
     }
-    pub(super) fn decode(w: &EntryDecode, ordinal: u32, count: u32) -> Option<Self> {
+    /// One instruction of a lap with the meaning it has on that lap.
+    pub(crate) fn new(ordinal: u32, pc: u64, length: u8, effect: Op) -> Self {
+        Self { ordinal, count: 1, pc, length, effect, live: 0 }
+    }
+        pub(super) fn decode(w: &EntryDecode, ordinal: u32, count: u32) -> Option<Self> {
         let rule = w.record().rule;
         let effect = normalize(rule.instruction)?;
         if count == 0 || count > 1 && !effect.repeatable() {

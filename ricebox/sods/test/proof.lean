@@ -256,6 +256,17 @@ example : PageGrant.fills none [1, 1, 1] + PageGrant.fills none [2, 2, 2] = 2 :=
 #print axioms Execution.tree_attempts
 #print axioms Execution.walk_moved
 #print axioms Execution.generation_keeps_walk
+#print axioms Execution.cells_frame
+#print axioms Execution.cells_run
+#print axioms Execution.slice_run
+#print axioms Execution.composed_run
+#print axioms Execution.control_run
+
+-- Three laps of a counter in cell 0 leave cell 1 alone; two laps composed
+-- three times are six laps.
+example : (Execution.laps (fun m : Execution.Machine Nat Nat Nat =>
+    ⟨m.regs + 1, fun a => if a = 0 then m.mem 0 + 3 else m.mem a⟩) 3 ⟨0, fun a => a⟩).mem 1 = 1 := by decide
+example : Execution.laps (Execution.laps (· + 5) 2) 3 0 = Execution.laps (· + 5) 6 0 := by decide
 #print axioms Execution.target_correct
 #print axioms Execution.Formula.execute_eq
 #print axioms PolynomialRoots.first_root

@@ -436,6 +436,33 @@ impl Memory {
 
     // Permission checks need no backing or logical range. Stop at the
     // same first denied byte, including a request wrapping past u64::MAX.
+    /// A cell of ordinary memory within one page: readable, writable when
+    /// `write`, and with no watch, device or code there. Its accesses
+    /// change nothing but its own bytes, so a later access may replace
+    /// several earlier ones. The answer names the cell's physical place,
+    /// the same for every virtual address that aliases it.
+    pub(crate) fn plain_cell(&self, address: u64, length: usize, write: bool) -> Option<u64> {
+        let offset = address as usize & (PAGE - 1);
+        if length == 0 || length > PAGE - offset { return None; }
+        let execute = crate::arch::x86::fetch::EXECUTE;
+        let frame = match (&self.external, self.word_pages()) {
+            (None, _) => {
+                let read = self.source(address, READ).ok()?;
+                if write && (self.source(address, WRITE).ok()?.frame != read.frame
+                    || self.check_local(address, length, execute).is_ok()) { return None; }
+                read.frame as usize
+            }
+            (Some(_), Some(pages)) => {
+                let pages = pages.0.borrow();
+                let read = pages.plain_page(address, READ)?;
+                if write && pages.plain_page(address, WRITE)? != read { return None; }
+                read
+            }
+            _ => return None,
+        };
+        Some((frame * PAGE + offset) as u64)
+    }
+
     fn check_local(&self, address: u64, length: usize, access: u8) -> Result<(), (usize, Fault)> {
         if length == 0 { return Ok(()); }
         if length <= PAGE - (address as usize & (PAGE - 1)) {

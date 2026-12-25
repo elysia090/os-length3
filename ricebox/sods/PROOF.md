@@ -747,6 +747,72 @@ the already committed laps. The Lean check `grant_split` gives the
 decomposition. This is constant control per admitted group at the
 fixed body limit and linear worst-case work for the observed bytes.
 
+### Laps on memory cells, invariant slices and composed arms
+
+The register tape above has no loads. A [lap on cells](src/exec/stream/cells.rs)
+widens its state with words of memory. Each memory operand of the lap names
+a cell: a fixed offset from an origin that no lap changes. An origin is a
+register the lap never writes, the stack pointer as the lap's calls,
+returns, pushes and pops have moved it, a whole word read from a cell the
+lap never writes, or the instruction's own address. Operands with one
+origin either name the same cell at the same width or do not overlap. The
+lap must leave the stack pointer where it found it, and only a call writes
+and only a return reads a return address. A return must go to the address
+its call stored.
+
+Each cell is renamed to a register the lap does not use, so the lap is a
+register lap and the same tape proves it. This tape follows the lap in
+execution order, not by address, so a call, a return and a composed lap
+may revisit or go back to an address. Before a grant the owner binds
+every cell to its address, refuses the lap if two cells overlap or a cell
+is not plain memory, reads each cell once into its register, advances the
+tape and writes the changed cells back once. Plain memory is a resident
+page with the needed rights, no watch and no code; device memory never
+qualifies. The Lean check `cells_run` states that this agrees with the
+laps on the full state whenever the lap touches only those cells, and
+`cells_frame` that every other cell keeps its value. An origin read from a
+cell stays fixed while that cell does, as `generation_keeps_walk` states for
+watched cells. After a partial lap the stack pointer and each return
+address are those of the last instruction paid.
+
+An invariant slice is an operation before the lap's first branch whose
+inputs no lap writes or the slice wrote before it. Every writer of a slice
+register is in the slice, nothing reads it before its first writer, and only
+the slice reads it before its last. Each flag the slice writes is written
+again outside the slice before any reader. The slice runs once before the
+grant and the tape reads its registers as constants. A grant that stops
+inside the slice recomputes the registers the slice wrote before that
+point. `slice_run` gives the equation. The slice may hold operations that
+the tape cannot model, such as an extension of a byte.
+
+A loop whose arms repeat with a period of two to six laps is composed.
+Twelve laps observed on a copy of the registers fix the arms; that many
+laps form one composed lap, and the tape proves the composed lap. A lap
+that would leave the observed arms is an exit of the composed lap, so a
+wrong period only shortens the grant. `composed_run` states that \(k\)
+composed laps are \(sk\) laps; `search_correct` already allows any stride
+\(s>0\). A byte test of a bit below the sign bit sets every flag as the
+same test of the doubleword does, so the tape reads it at that width.
+
+A step that reads the control state but leaves it alone is a fixed function
+of the rest while the control state stays the same. `control_run` states
+this for any step on a pair, and the interval ends at the first step that
+writes the control state.
+
+These laps are offered at a compiled latch. Measured on one host with
+loops of \(N\) laps at \(N=10^6\) and \(1.6\cdot10^7\), the time ratio
+is 0.9 to 1.4 for a counter in a stack slot, four spilled locals with a
+compare against a slot, a cell located by a pointer read from a slot, a
+call to a leaf function, and an invariant slice with a byte extension.
+Across runs it is still 9 to 27 for three kinds of loop:
+
+* A ring of cells chosen by a masked index. The index is not yet a
+  coordinate of the composed lap.
+* Arms with periods three and two in a program image. Such loops run in the
+  checked entry cuts, which still prove at most two arms.
+* A loop of system calls in a process. The call leaves the compiled region.
+  The control-state equation is not yet applied to a guest kernel's path.
+
 ### Scope of the complexity comparison
 
 For the certified zero and nonzero tests at fixed word width, dimension and guard count, the admission and first event are bounded independently of the number of skipped laps. Binary powering gives the upper bound \(O(1+\log(N+1))\) wide-word operations including state reconstruction, excluding mandatory external work. For \(b>0\) certified intervals summing to \(N\) skipped laps, concavity of \(\log(1+x)\) bounds the total by \(O(b[1+\log(1+N/b)])\) plus mandatory work; zero intervals contribute zero. At fixed width, each zero-exit guard has period dividing \(p2^{w-1}\) for any stride \(p\) certified with \(W(A^p-I)\subseteq2W\). This follows by repeatedly doubling the update and increasing its divisibility on \(W\). Passing only the ordinary degree test for a smaller stride does not give this period bound. It suffices to take the same ambient dyadic stride for every zero-exit guard. A nonzero-exit guard either fires within \(n\) laps or never fires, by its recurrence, whether or not it is periodic. Thus an actual first exit occurs before \(\max(n,p2^{w-1})\). For collections of intervals all terminated by exits, fixed width also forces \(b=\Omega(N)\); this is not an asymptotic speed claim for those collections.
@@ -862,6 +928,7 @@ statement to look for and its scope.
 | `PolynomialRoots.Compact.leaves_bound`, `storage_linear`, `height_linear`, `degree_work` | A compressed root set has at most d classes, 2d−1 nodes and height d−1. |
 | `PolynomialRoots.CosetDiff.insertCoset_partition`, `collapse_length_le`, `firstMatchCollapsed_eq` | Punctured cosets partition several guards exactly, with at most K+1 distinct truth patterns. |
 | `PolynomialRoots.LinearBridge.observability_finite`, `unipotent_admitted` | A linear transition with \((A^s-I)^d\) vanishing on the observation gives polynomial guards. |
+| `Execution.cells_run`, `cells_frame`, `slice_run`, `composed_run`, `control_run` | Laps on fixed cells, an invariant slice computed once, \(s\) laps as one, and steps that fix the control state. |
 | `PolynomialRoots.Budget.charged_nodes_upper`, `BitCost.total_little_o_linear` | Tree charges and the sublinear bit bound under the specified stage, width and multiplication hypotheses. |
 
 The cost theorem takes explicit stage bounds as inputs. The derivation

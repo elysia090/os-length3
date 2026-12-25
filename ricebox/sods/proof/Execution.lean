@@ -389,6 +389,140 @@ theorem generation_keeps_walk {A V R : Type} (m : Nat → A → V) (g : Nat → 
   have h := (walk_moved id (m i) (m (i+k)) w fun a ha => (kept k equal a (seen a ha)).2).1
   rwa [id_move] at h
 
+/-! ## 2b. Laps on cells, invariant slices, composed laps and control state
+
+Four facts let one proof advance many laps of loops that keep words in
+memory, compute words that never change, choose arms with a period, or
+execute system instructions.
+
+* cells_frame and cells_run: a lap that reads and writes memory only at a
+  fixed set of cells leaves every other cell alone, and its laps agree with
+  laps from any state with the same registers and the same cells. So the
+  cells can be read once into registers, advanced with them, and written
+  back once. A cell's address is fixed when its origin is a register the lap
+  never writes, or a word read from a cell the lap never writes; by
+  generation_keeps_walk the second kind stays fixed while the generation does.
+* slice_run: a word that every lap computes from inputs no lap changes, and
+  that no lap reads before computing it, can be computed once before the laps.
+* composed_run: s laps are one lap. A proof about the composed lap advances
+  s laps at a time, and with search_correct any s > 0 is allowed.
+* control_run: while a step leaves the control state σ alone, it is a fixed
+  function of the rest of the state. The interval ends at the first step
+  that writes σ.
+-/
+
+/-- n laps, the last one outermost. -/
+def laps {α : Type u} (f : α → α) : Nat → α → α
+  | 0, x => x
+  | n+1, x => f (laps f n x)
+
+theorem laps_add {α : Type u} (f : α → α) (m n : Nat) (x : α) :
+    laps f (m + n) x = laps f m (laps f n x) := by
+  induction m with
+  | zero => rw [Nat.zero_add]; rfl
+  | succ m ih => rw [Nat.succ_add, laps, ih]; rfl
+
+/-- s laps composed k times are s·k laps. -/
+theorem composed_run {α : Type u} (f : α → α) (s k : Nat) (x : α) :
+    laps (laps f s) k x = laps f (s * k) x := by
+  induction k with
+  | zero => rw [Nat.mul_zero]; rfl
+  | succ k ih => rw [laps, ih, ← laps_add, Nat.mul_succ, Nat.add_comm]
+
+structure Machine (R A V : Type) where
+  regs : R
+  mem : A → V
+
+theorem Machine.ext' {R A V : Type} {x y : Machine R A V}
+    (h1 : x.regs = y.regs) (h2 : x.mem = y.mem) : x = y := by
+  cases x; cases y; cases h1; cases h2; rfl
+
+/-- A lap on the cells `inside`: its effect on the registers and on those
+    cells depends on nothing else, and it leaves every other cell alone. -/
+structure OnCells {R A V : Type} (lap : Machine R A V → Machine R A V) (inside : A → Prop) : Prop where
+  agree : ∀ x y : Machine R A V, x.regs = y.regs → (∀ a, inside a → x.mem a = y.mem a) →
+    (lap x).regs = (lap y).regs ∧ ∀ a, inside a → (lap x).mem a = (lap y).mem a
+  frame : ∀ (x : Machine R A V) a, ¬ inside a → (lap x).mem a = x.mem a
+
+theorem cells_frame {R A V : Type} {lap : Machine R A V → Machine R A V} {inside : A → Prop}
+    (h : OnCells lap inside) (n : Nat) (x : Machine R A V) (a : A) (out : ¬ inside a) :
+    (laps lap n x).mem a = x.mem a := by
+  induction n with
+  | zero => rfl
+  | succ n ih => rw [laps, h.frame _ a out, ih]
+
+theorem cells_agree {R A V : Type} {lap : Machine R A V → Machine R A V} {inside : A → Prop}
+    (h : OnCells lap inside) (n : Nat) (x y : Machine R A V)
+    (hr : x.regs = y.regs) (hm : ∀ a, inside a → x.mem a = y.mem a) :
+    (laps lap n x).regs = (laps lap n y).regs ∧
+      ∀ a, inside a → (laps lap n x).mem a = (laps lap n y).mem a := by
+  induction n with
+  | zero => exact ⟨hr, hm⟩
+  | succ n ih => exact h.agree _ _ ih.1 ih.2
+
+/-- Read the cells once into a state y with the same registers and cells,
+    advance y by n laps, then write the cells back over the old memory. -/
+theorem cells_run {R A V : Type} {lap : Machine R A V → Machine R A V} {inside : A → Prop}
+    [DecidablePred inside] (h : OnCells lap inside) (n : Nat) (x y : Machine R A V)
+    (hr : x.regs = y.regs) (hm : ∀ a, inside a → x.mem a = y.mem a) :
+    laps lap n x = ⟨(laps lap n y).regs,
+      fun a => if inside a then (laps lap n y).mem a else x.mem a⟩ := by
+  have ag := cells_agree h n x y hr hm
+  refine Machine.ext' (y := ⟨(laps lap n y).regs,
+    fun a => if inside a then (laps lap n y).mem a else x.mem a⟩) ag.1 ?_
+  funext a
+  show (laps lap n x).mem a = if inside a then (laps lap n y).mem a else x.mem a
+  by_cases ha : inside a
+  · simp only [ha, ite_true]; exact ag.2 a ha
+  · simp only [ha, ite_false]; exact cells_frame h n x a ha
+
+/-- A word set by `set` and computed in every lap as `h` of inputs that no
+    lap and no setting of the word changes. Each lap ignores the word's old
+    value. Setting it to its value first changes no lap, and from that state
+    every lap keeps it. -/
+theorem slice_run {S W : Type} (lap : S → S) (set : W → S → S) (h : S → W)
+    (ignores : ∀ s c, lap (set c s) = lap s)
+    (keeps : ∀ s, h (lap s) = h s) (inputs : ∀ s c, h (set c s) = h s)
+    (idem : ∀ s c, set c (set c s) = set c s)
+    (computes : ∀ s, set (h s) (lap s) = lap s) (n : Nat) (s : S) :
+    laps lap (n+1) (set (h s) s) = laps lap (n+1) s ∧
+      ∀ m, set (h s) (laps lap m (set (h s) s)) = laps lap m (set (h s) s) := by
+  have same : ∀ m, h (laps lap m (set (h s) s)) = h s := by
+    intro m
+    induction m with
+    | zero => exact inputs s (h s)
+    | succ m ih => rw [laps, keeps, ih]
+  refine ⟨?_, ?_⟩
+  · rw [show n + 1 = n + 1 from rfl, laps_add lap n 1, laps_add lap n 1]
+    simp only [laps]
+    rw [ignores]
+  · intro m
+    cases m with
+    | zero => exact idem s (h s)
+    | succ m =>
+      have := computes (laps lap m (set (h s) s))
+      rw [same m] at this
+      exact this
+
+/-- While the steps leave the control state σ alone, they are a fixed
+    function of the rest of the state. -/
+theorem control_run {C U : Type} (step : C × U → C × U) (σ : C) (u : U) (n : Nat)
+    (still : ∀ i, i ≤ n → (laps step i (σ, u)).1 = σ) :
+    laps step n (σ, u) = (σ, laps (fun v => (step (σ, v)).2) n u) := by
+  induction n with
+  | zero => rfl
+  | succ n ih =>
+    have before := ih fun i hi => still i (Nat.le_succ_of_le hi)
+    have after := still (n+1) (Nat.le_refl _)
+    rw [laps, before] at after
+    show step (laps step n (σ, u)) = (σ, (step (σ, laps (fun v => (step (σ, v)).snd) n u)).2)
+    rw [before]
+    generalize laps (fun v => (step (σ, v)).snd) n u = v at after ⊢
+    cases e : step (σ, v) with
+    | mk a b =>
+      rw [e] at after
+      rw [← after]
+
 /-! ## 3. Choosing the interval length
 
 If the condition first holds at position i, it never holds in the first k steps

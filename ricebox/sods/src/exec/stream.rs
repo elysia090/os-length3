@@ -9,6 +9,7 @@ use crate::{
 };
 use Operand::{Immediate, Memory, Register as Reg};
 
+mod cells;
 mod chase;
 mod scan;
 const CAPACITY: usize = 12;
@@ -624,6 +625,10 @@ pub(crate) enum Lap {
     Chase(chase::Chase),
     /// The long arm, then the lap that leaves at the arm's entry.
     Registers { tapes: Box<[crate::solver::polynomial::Polynomial]>, long: bool },
+    /// The same, with fixed memory cells as further coordinates.
+    Cells(Box<[cells::Cells]>),
+    /// Laps composed over the period of their arms, else the lap alone.
+    Composed(cells::Composed, Option<Box<Lap>>),
 }
 
 impl Lap {
@@ -634,12 +639,24 @@ impl Lap {
             return Some(Self::Words(words));
         }
         if matches!(edge.rule.instruction, Instruction::Jump(_)) { return None; }
+        let alone = Self::alone(plan, tail);
+        if alone.as_ref().is_none_or(Self::solved) && let Some(composed) = cells::Composed::at(plan, tail) {
+            return Some(Self::Composed(composed, alone.map(Box::new)));
+        }
+        alone
+    }
+
+    fn alone(plan: &crate::jit::region::Plan, tail: usize) -> Option<Self> {
         use crate::solver::polynomial::Polynomial;
         let long = Polynomial::from_return(plan, tail, false);
         let has_long = long.is_some();
         let tapes: Box<[_]> = long.into_iter().chain(Polynomial::from_return(plan, tail, true)).collect();
         if !tapes.is_empty() {
             return Some(Self::Registers { tapes, long: has_long });
+        }
+        let cells: Box<[_]> = [false, true].into_iter().filter_map(|short| cells::Cells::at(plan, tail, short)).collect();
+        if !cells.is_empty() {
+            return Some(Self::Cells(cells));
         }
         if let Some(scan) = scan::Scan::at(plan, tail) {
             return Some(Self::Scan(scan));
@@ -654,13 +671,22 @@ impl Lap {
     pub(crate) fn wanted(&self) -> u32 {
         match self {
             Self::Registers { tapes, .. } => tapes.iter().map(|t| t.wanted()).max().unwrap_or(0),
+            Self::Composed(_, Some(alone)) => alone.wanted(),
             _ => 0,
         }
     }
 
+    /// A proof that advances many laps at once.
+    pub(crate) fn solved(&self) -> bool {
+        matches!(self, Self::Registers { .. } | Self::Cells(_) | Self::Composed(..))
+    }
+
     /// Only the lap that leaves where an arm begins was proved.
     pub(crate) fn exits_at_arm(&self) -> bool {
-        matches!(self, Self::Registers { long: false, .. })
+        match self {
+            Self::Composed(_, Some(alone)) => alone.exits_at_arm(),
+            _ => matches!(self, Self::Registers { long: false, .. }),
+        }
     }
 
     pub(crate) fn offer(&self, paged: bool) -> Option<Offer> {
@@ -683,6 +709,18 @@ impl Lap {
                 let length = tapes.iter().map(|t| t.length).max().unwrap();
                 Some(Offer { span: None, distance: Bound::Scan(length), input: mask, output: mask, register_only: true })
             }
+            Self::Cells(tapes) => {
+                let mask = tapes.iter().fold(0, |m, t| m | t.operands());
+                let length = tapes.iter().map(|t| t.length()).max().unwrap();
+                Some(Offer { span: None, distance: Bound::Scan(length), input: mask, output: mask, register_only: true })
+            }
+            Self::Composed(composed, alone) => {
+                let inner = alone.as_ref().and_then(|a| a.offer(paged));
+                let mask = composed.operands() | inner.as_ref().map_or(0, |o| o.input | o.output);
+                Some(Offer {
+                    span: None, distance: Bound::Scan(composed.length()), input: mask, output: mask, register_only: true,
+                })
+            }
         }
     }
 
@@ -703,6 +741,14 @@ impl Lap {
                 let (paid, last) = tapes.iter().find_map(|t| t.prefix(cpu, left, decode))?;
                 Some((paid, last, cpu.pc))
             }
+            Self::Cells(tapes) => {
+                let (paid, last) = tapes.iter().find_map(|t| t.apply(cpu, memory, index, left))?;
+                Some((paid, last, cpu.pc))
+            }
+            Self::Composed(composed, alone) => match composed.apply(plan, cpu, memory, index, left) {
+                Some((paid, last)) => Some((paid, last, cpu.pc)),
+                None => alone.as_ref()?.apply(plan, tail, cpu, memory, index, static_process, left, previous),
+            },
             Self::Words(words) => {
                 debug_assert_eq!(words.cuts[0].ordinal as usize, tail);
                 let (paid, part) = words.run(cpu, memory, index, static_process, left, previous)?;
