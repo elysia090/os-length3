@@ -8,7 +8,7 @@ fn query(orbit: &Orbit, state: &[u64; 16], length: u32, start: u32, budget: u32)
 
 fn advance(orbit: &Orbit, state: &[u64; 16], n: u64) -> [u64; 16] {
     let mut buffer = [0; forms::CAPACITY];
-    orbit.advance(state, orbit.pack(state, &mut buffer), n)
+    orbit.advance(state, orbit.pack(state, &mut buffer), n).0
 }
 
 fn zero(r: usize, target: u64) -> ObservedForm {

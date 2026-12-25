@@ -599,6 +599,41 @@ theorem affine_run (a b n x : Nat) :
   simp only [Nat.one_mul, Nat.add_zero] at run
   exact run.symm
 
+/-- The triangular number of a count: what a sum of the counts 0..n-1 is. -/
+def triangle (n : Nat) : Nat := n * (n - 1) / 2
+
+theorem triangle_succ (n : Nat) : triangle (n + 1) = triangle n + n := by
+  unfold triangle
+  cases n with
+  | zero => rfl
+  | succ k =>
+    have h : (k + 1 + 1) * (k + 1 + 1 - 1) = (k + 1) * (k + 1 - 1) + (k + 1) * 2 := by
+      simp only [Nat.add_sub_cancel]
+      rw [← Nat.mul_add, Nat.mul_comm]
+    rw [h, Nat.add_mul_div_right _ _ (by decide)]
+
+/-- An inner loop whose sum gains a multiple of a counter that itself moves
+    by a constant: both words after n laps are one map of the words before
+    them, of n and of its triangular number. The count n is no constant
+    here, so it may differ in every outer lap. Any ring map, such as the
+    residue modulo 2^w, preserves the equations. -/
+theorem counted_run (a s x c : Int) (n : Nat) :
+    laps (fun p : Int × Int => (p.1 + a * p.2, p.2 + s)) n (x, c) =
+      (x + a * c * n + a * s * triangle n, c + s * n) := by
+  induction n with
+  | zero => simp [laps, triangle]
+  | succ n ih =>
+    show (fun p : Int × Int => (p.1 + a * p.2, p.2 + s)) (laps _ n (x, c)) = _
+    rw [ih, triangle_succ]
+    simp only [Int.natCast_add, Int.mul_add, Int.mul_assoc]
+    refine Prod.ext ?_ ?_ <;> simp only [] <;> ac_rfl
+
+/-- The triangular number of the next count, when the count moves by d. -/
+theorem triangle_add (n d : Nat) : triangle (n + d) = triangle n + n * d + triangle d := by
+  induction d with
+  | zero => simp [triangle]
+  | succ d ih => rw [← Nat.add_assoc, triangle_succ, triangle_succ, ih, Nat.mul_succ]; omega
+
 /-- The low k bits of a sum or a difference come from the low k bits of
     its terms alone. -/
 theorem low_bits_add (a b k : Nat) : (a + b) % 2^k = (a % 2^k + b % 2^k) % 2^k := Nat.add_mod a b (2^k)

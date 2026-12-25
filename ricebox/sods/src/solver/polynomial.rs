@@ -204,6 +204,16 @@ impl Polynomial {
         Some(Self::ordinary(steps, true))
     }
 
+    pub(crate) fn effects(&self) -> impl Iterator<Item = Op> + '_ { self.steps.iter().map(|s| s.effect) }
+
+    /// Whether the lap can have a closed form at all. That depends on its
+    /// shape and on the words it only reads, never on the counters, so a
+    /// shape that no kind of such word closes is not worth an offer.
+    pub(crate) fn closes(&self) -> bool {
+        const WORDS: [u64; 6] = [1, 0, u64::MAX, 0xff, 4096, 5];
+        self.laps.iter().any(|lap| WORDS.iter().any(|&w| lap.model(&self.steps, &[w; 16]).is_some()))
+    }
+
     /// The grant that would reach the exit, once, after a refusal.
     pub(crate) fn wanted(&self) -> u32 { self.wanted.take() }
 
@@ -467,30 +477,33 @@ impl Model {
             if self.exit_only && !(span.observed && tail == self.length) { return Ok((0, false, None)); }
             if rank == 0 && !close { return Ok((0, false, None)); }
             let mut last = None;
-            let finish = |cpu: &mut Cpu, k: u64, n: u32| {
+            let mut words = cpu.registers;
+            let finish = |cpu: &mut Cpu, words: &mut [u64; 16], k: u64, n: u32| {
                 if let Some(a) = &self.discount && n > a.fork + 1 && price.takes_join(k) {
-                    a.outputs.finish(steps, cpu, n + a.join - a.fork - 1)
+                    a.outputs.finish(steps, cpu, words, n + a.join - a.fork - 1)
                 } else {
-                    long.finish(steps, cpu, n)
+                    long.finish(steps, cpu, words, n)
                 }
             };
             if rank > 0 {
                 let k = rank - 1;
                 if !self.independent.iter().all(|p| p.ready(cpu, k as u32)) { return Ok((0, false, None)); }
-                cpu.registers = self.orbit.advance(&cpu.registers, x, k);
+                (cpu.registers, words) = self.orbit.advance(&cpu.registers, x, k);
                 if k > 0 {
+                    let before = cpu.registers;
                     for part in &self.independent { part.advance(cpu, k as u32); }
+                    for r in 0..16 { if cpu.registers[r] != before[r] { words[r] = cpu.registers[r]; } }
                 }
                 if let Some(a) = &self.discount {
                     let short = price.short(k);
-                    for (word, d) in cpu.registers.iter_mut().zip(a.delta) {
+                    for (word, d) in cpu.registers.iter_mut().chain(&mut words).zip(a.delta.into_iter().cycle()) {
                         *word = word.wrapping_add(short.wrapping_mul(d));
                     }
                 }
-                last = Some(finish(cpu, k, (complete - price.paid(k)) as u32));
+                last = Some(finish(cpu, &mut words, k, (complete - price.paid(k)) as u32));
                 debug_assert_eq!(cpu.pc, steps[0].pc);
             }
-            if close && tail > 0 { last = Some(finish(cpu, rank, tail)); }
+            if close && tail > 0 { last = Some(finish(cpu, &mut words, rank, tail)); }
             return Ok((if close { span.units } else { complete as u32 }, rank != 0, last));
         }
         if u64::from(budget) - price.paid(rank) < u64::from(self.flags_after) {
@@ -502,7 +515,7 @@ impl Model {
             return Err(CutRefusal::Meaning);
         }
         if !self.independent.iter().all(|p| p.ready(cpu, rank as u32)) { return Ok((0, false, None)); }
-        cpu.registers = self.orbit.advance(&cpu.registers, x, rank);
+        cpu.registers = self.orbit.advance(&cpu.registers, x, rank).0;
         for part in &self.independent {
             part.advance(cpu, rank as u32);
         }

@@ -98,7 +98,7 @@ impl Engine {
     // this address or another, means what it did.
     fn may_recur(&self) -> bool {
         self.can_group() && self.entry_proof == crate::exec::EntryProofState::Off
-            && !self.catalog.consumes() && !self.catalog.publishes_rules()
+
     }
 
     #[cold]

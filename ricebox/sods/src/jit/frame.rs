@@ -179,11 +179,25 @@ pub(super) fn string(
 pub(super) fn repeat(
     b: &mut Bytes, tail: usize, bias: usize, suffix: usize, effect: u64,
     offer: &crate::exec::stream::Offer, wait: u32,
-    depth: u32, fallthrough: impl FnOnce(&mut Bytes),
+    depth: u32, fallthrough: impl FnOnce(&mut Bytes, u32),
 ) {
     use super::INDEX;
     const MIN_LAPS: u64 = 2;
     use crate::exec::stream::Bound;
+    // An arrival to let pass costs one subtraction and one branch.
+    let nested = u32::from(offer.register_only);
+    if offer.register_only {
+        b.local(wait);
+        b.i32(1);
+        b.op(0x6b);
+        b.op(0x22);
+        b.u(wait.into());
+        b.i32(0);
+        b.op(0x48); // i32.lt_s
+        b.0.extend([0x04, 0x40]);
+        b.i32(0);
+        b.set(wait);
+    }
     match offer.distance {
         Bound::Counter(width, hi, lo, step) => {
             b.value(hi, width);
@@ -204,15 +218,6 @@ pub(super) fn repeat(
         if bias != 0 { b.i32(bias as i32); b.op(0x6b); }
         b.i32(suffix as i32);
         b.0.extend([0x4b, 0x71]); // credit > suffix
-    }
-    if offer.register_only {
-        b.local(wait);
-        b.0.extend([0x45, 0x71]); // no arrival left to let pass
-        b.local(wait);
-        b.local(wait);
-        b.i32(0);
-        b.0.extend([0x47, 0x6b]);
-        b.set(wait);
     }
     b.0.extend([0x04, 0x40]);
     let input = u32::from(offer.input) << REGS;
@@ -263,12 +268,13 @@ pub(super) fn repeat(
     b.i32(suffix as i32);
     b.set(LEFT);
     b.op(0x0c);
-    b.u(u64::from(depth) + 5); // branch, distance, paid, exhausted, loop
+    b.u(u64::from(depth + nested) + 5); // branch, distance, paid, exhausted, loop
     b.op(0x0b);
     if let Some(batch) = b.1.batch { batch.retain(b, bias + suffix); }
-    fallthrough(b);
+    fallthrough(b, nested);
     b.op(0x0b);
     b.op(0x0b);
+    if offer.register_only { b.op(0x0b); }
 }
 
 // A transfer has one of three effects. Positive tags 1..3 suspend

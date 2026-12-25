@@ -9,7 +9,7 @@ use crate::{
 };
 use Operand::{Immediate, Memory, Register as Reg};
 
-mod cells;
+pub(crate) mod cells;
 pub(super) mod recur;
 mod chase;
 mod scan;
@@ -626,13 +626,31 @@ struct Slot {
     lap: std::cell::OnceCell<Option<Box<Lap>>>,
     // Offers in a row that advanced too little to pay for themselves.
     idle: std::cell::Cell<u32>,
+    // Entries of the region whose first offer is refused unseen.
+    skip: std::cell::Cell<u32>,
 }
 
 impl Index {
     pub(crate) fn get(&self, plan: &crate::jit::region::Plan, tail: usize) -> Option<&Lap> {
         let slots = self.0.get_or_init(|| (0..plan.operations.len()).map(|_| Slot::default()).collect());
-        slots[tail].lap.get_or_init(|| Lap::at(plan, tail).map(Box::new)).as_deref()
+        slots[tail].lap.get_or_init(|| {
+            let lap = Lap::at(plan, tail)?;
+            if let Lap::Whole(whole) = &lap { whole.defer(); }
+            Some(Box::new(lap))
+        }).as_deref()
     }
+
+    /// A refusal without a look, and the arrivals to let pass after it. The
+    /// wait in the generated code ends with its activation; a loop that is
+    /// entered often and never gains must not be examined on every entry.
+    pub(crate) fn skip(&self, tail: usize) -> Option<u32> {
+        let slot = self.0.get()?.get(tail)?;
+        let left = slot.skip.get().checked_sub(1)?;
+        slot.skip.set(left);
+        Some(Self::PAUSE)
+    }
+
+    const PAUSE: u32 = 64;
 
     /// How many arrivals the latch lets pass before its next offer. An
     /// inner loop of a few laps is cheaper in its own code than any proof;
@@ -643,9 +661,13 @@ impl Index {
         const FREE: u32 = 3;
         const MOST: u32 = 12;
         let Some(slot) = self.0.get().and_then(|s| s.get(tail)) else { return 0 };
+        // A transfer of words pays from its first page and has its own bound.
+        if matches!(slot.lap.get().and_then(|l| l.as_deref()), Some(Lap::Words(_))) { return 0; }
         let idle = if paid >= WORTH { 0 } else { (slot.idle.get() + 1).min(FREE + MOST) };
         slot.idle.set(idle);
-        if idle <= FREE { 0 } else { 1 << (idle - FREE) }
+        let wait = if idle <= FREE { 0 } else { 1 << (idle - FREE) };
+        slot.skip.set(wait / Self::PAUSE);
+        wait
     }
 }
 
@@ -694,7 +716,7 @@ impl Lap {
         let has_long = long.is_some();
         let tapes: Box<[_]> = long.into_iter().chain(Polynomial::from_return(plan, tail, true)).collect();
         let cells: Box<[_]> = [(false, true), (true, true), (false, false), (true, false)].into_iter()
-            .filter_map(|(short, held)| cells::Cells::at(plan, tail, short, held)).collect();
+            .filter_map(|(short, held)| cells::Cells::at(plan, tail, short, held)).filter(cells::Cells::closes).collect();
         // A slice computed once leaves a tape free of its nonlinear words.
         if !tapes.is_empty() && !cells.iter().any(cells::Cells::sliced) {
             return Some(Self::Registers { tapes, long: has_long });

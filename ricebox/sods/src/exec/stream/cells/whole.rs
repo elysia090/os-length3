@@ -15,7 +15,7 @@
 //! starts. Failing that, every register and word that comes back to its
 //! value is claimed (`Execution.claimed_run`), and what follows from the
 //! claims is computed once.
-use super::*;
+use super::{*, count::{Counted, body}};
 use crate::arch::x86::{ARITHMETIC, decode::Alu};
 use std::collections::{HashMap, HashSet};
 
@@ -33,13 +33,13 @@ const KEPT: u32 = 2;
 
 /// One operation of a lap, after renaming.
 #[derive(Clone, Copy)]
-struct Micro {
+pub(super) struct Micro {
     next: u64,
-    op: Op,
+    pub(super) op: Op,
     taken: bool,
-    guard: Option<(u8, bool)>,
+    pub(super) guard: Option<(u8, bool)>,
     // Flags that are not the guest's after this operation.
-    dirty: u64,
+    pub(super) dirty: u64,
     // The instruction leaves the flags alone, whatever the operation does.
     keeps: bool,
     // Flags known without the operation, and their values.
@@ -48,6 +48,10 @@ struct Micro {
 }
 
 impl Micro {
+    pub(super) fn plain(op: Op) -> Self {
+        Self { next: 0, op, taken: false, guard: None, dirty: 0, keeps: false, sets: None, clobbered: 0 }
+    }
+
     /// The guest's flags that change here.
     fn written(&self) -> u64 {
         match self.sets {
@@ -73,10 +77,16 @@ struct Built {
     // The return address that each call of the lap leaves in its cell.
     returns: Box<[(u8, u64)]>,
     aligned: Box<[u8]>,
-    // A register no operand names, for one term of an affine map.
-    scratch: Option<u8>,
+    // Registers no operand names, for the terms of an affine map and for
+    // inner loops with a count.
+    scratch: u16,
+    // The work of the counted loops so far, and for each that needs it the
+    // count expected next and its triangular number.
+    work: Option<u8>,
+    series: Box<[(u8, u8)]>,
     code: Box<[(u64, Instruction)]>,
-    // The guest instructions of a lap and the last one's address.
+    // The guest instructions of a lap outside counted loops, and the last
+    // one's address.
     length: u32,
     last: u64,
 }
@@ -121,12 +131,20 @@ impl Whole {
         wide.then(|| Self { length: path.len() as u32, ..Self::new(path[0].pc, 1 << 15) })
     }
 
+    /// Prove nothing before the loop has come back some times: most loops
+    /// of a program that starts run a few laps, for less than a proof costs.
+    pub(crate) fn defer(&self) {
+        const LOOPS: u32 = 4;
+        self.failed.set(LOOPS);
+        self.rest.set((1 << LOOPS) - 1);
+    }
+
     pub(crate) fn length(&self) -> u32 { self.length }
 
     /// The head of the loop that returns to `cpu.pc`: where the last
     /// branch back goes that the lap takes once.
     pub(crate) fn head(cpu: &Cpu, memory: &crate::mem::Memory, call: Call, steps: usize) -> Option<u64> {
-        let lap = follow(cpu, memory, call, steps, 1)?.pop()?;
+        let lap = follow(cpu, memory, call, steps, 1, true)?.pop()?;
         let once = |pc| lap.iter().filter(|v| v.pc == pc).count() == 1;
         let back = |v: &&Visit| v.successor <= v.pc && once(v.pc) && once(v.successor);
         lap.iter().rev().filter(back).find(|v| matches!(v.instruction, Instruction::Branch(..)))
@@ -138,7 +156,7 @@ impl Whole {
     /// ending: where a later branch goes back past this head.
     pub(crate) fn outside(cpu: &Cpu, memory: &crate::mem::Memory, call: Call, steps: usize) -> Option<u64> {
         let head = cpu.pc;
-        let path = path(cpu, memory, call, steps, usize::MAX, |_| false)?.pop()?;
+        let path = path(cpu, memory, call, steps, usize::MAX, true, |_| false)?.pop()?;
         path.iter().find(|v| v.pc >= head && v.successor < head && matches!(v.instruction, Instruction::Branch(..) | Instruction::Jump(_)))
             .map(|v| v.successor)
     }
@@ -149,18 +167,25 @@ impl Whole {
         &self, cpu: &mut Cpu, memory: &mut crate::mem::Memory, index: &mut SpanIndex, call: Call, left: u32,
     ) -> Option<(u32, u64)> {
         if cpu.pc != self.head || left <= self.short.get() { return None; }
-        if self.rest.get() != 0 {
+        self.wanted.set(0);
+        let ready = self.built.borrow().iter().find_map(|b| b.apply(cpu, memory, index, left).map(|d| (d, b.last)));
+        // Only new proofs wait. A loop that ends often, inside another, is
+        // proved already, and its end is no reason to prove it again.
+        if ready.is_none() && self.rest.get() != 0 {
             self.rest.set(self.rest.get() - 1);
             return None;
         }
-        self.wanted.set(0);
-        let ready = self.built.borrow().iter().find_map(|b| b.apply(cpu, memory, index, left).map(|d| (d, b.last)));
-        let done = ready.or_else(|| {
-            let laps = follow(cpu, memory, call, self.steps, LAPS)?;
+        let proved = ready.is_some();
+        // First each inner loop as one map with its count, which may change
+        // with every lap, then as the laps it takes now.
+        let done = ready.or_else(|| [true, false].into_iter().find_map(|counts| {
+            let laps = follow(cpu, memory, call, self.steps, LAPS, counts)?;
+            if counts && !laps[0].iter().any(|v| v.counted.is_some()) { return None; }
             (1..=laps.len()).find_map(|period| {
                 let path = laps[..period].concat();
+                let after = laps[period..].iter().take(period).flatten();
                 let (built, done) = [false, true].into_iter().find_map(|all| {
-                    let built = Built::new(&path, cpu, memory, all)?;
+                    let built = Built::new(&path, after.clone(), cpu, memory, all)?;
                     let done = built.apply(cpu, memory, index, left)?;
                     Some((built, done))
                 })?;
@@ -170,9 +195,9 @@ impl Whole {
                 kept.push(built);
                 Some((done, last))
             })
-        });
+        }));
         // Each failure in a row doubles the arrivals until the next try.
-        self.failed.set(if done.is_some() { 0 } else { (self.failed.get() + 1).min(24) });
+        if !proved { self.failed.set(if done.is_some() { 0 } else { (self.failed.get() + 1).min(24) }); }
         let Some(((paid, wanted), last)) = done else {
             self.rest.set((1 << self.failed.get()) - 1);
             return None;
@@ -188,9 +213,9 @@ impl Whole {
 }
 
 /// Up to `laps` laps from `cpu.pc` back to it.
-fn follow(cpu: &Cpu, memory: &crate::mem::Memory, call: Call, steps: usize, laps: usize) -> Option<Vec<Vec<Visit>>> {
+fn follow(cpu: &Cpu, memory: &crate::mem::Memory, call: Call, steps: usize, laps: usize, counts: bool) -> Option<Vec<Vec<Visit>>> {
     let head = cpu.pc;
-    let mut found = path(cpu, memory, call, steps, laps, |pc| pc == head)?;
+    let mut found = path(cpu, memory, call, steps, laps, counts, |pc| pc == head)?;
     // The last one did not come back.
     found.pop();
     (!found.is_empty()).then_some(found)
@@ -199,9 +224,10 @@ fn follow(cpu: &Cpu, memory: &crate::mem::Memory, call: Call, steps: usize, laps
 /// The next instructions from `cpu` on a copy: the registers, and the
 /// bytes they store, in runs that end where `ends` says. Only the choice
 /// of path comes from here. A path that touches anything but plain
-/// memory has no answer.
+/// memory has no answer. With `counts`, an inner loop with a closed form
+/// is one of its laps and their number.
 fn path(
-    cpu: &Cpu, memory: &crate::mem::Memory, call: Call, steps: usize, laps: usize, ends: impl Fn(u64) -> bool,
+    cpu: &Cpu, memory: &crate::mem::Memory, call: Call, steps: usize, laps: usize, counts: bool, ends: impl Fn(u64) -> bool,
 ) -> Option<Vec<Vec<Visit>>> {
     use Instruction::*;
     use Operand::Memory;
@@ -236,7 +262,7 @@ fn path(
             }
         };
         let next = pc.wrapping_add(length.into());
-        let mut v = Visit { pc, next, successor: next, instruction: i, held: None, call: None };
+        let mut v = Visit { pc, next, successor: next, instruction: i, held: None, call: None, counted: None };
         let value = |cpu: &Cpu, stored: &HashMap<u64, u8>, o: Operand, w: Width| match o {
             Operand::Register(r) => Some(cpu.read(r, w)),
             Operand::Immediate(x) => Some(x & w.mask()),
@@ -304,6 +330,18 @@ fn path(
         }
         cpu.pc = v.successor;
         lap.push(v);
+        if counts && v.successor <= v.pc && !ends(cpu.pc) && matches!(i, Branch(..))
+            && let Some(first) = lap.iter().rposition(|o| o.pc == v.successor)
+            && let Some(body) = body(&lap[first..]) && let Some(counted) = Counted::of(&body)
+            && let Some(more) = counted.count(&cpu.registers)
+        {
+            // The last lap runs as it is, for what it computes anew.
+            counted.advance(&mut cpu.registers, more - 1);
+            for (op, v) in body.iter().zip(&lap[first..]) { op.apply_with(&mut cpu, v.next, 0); }
+            cpu.pc = next;
+            let last = lap.last_mut()?;
+            (last.successor, last.counted) = (next, Some((body.len() as u32, more + 1)));
+        }
         if ends(cpu.pc) {
             found.push(std::mem::take(&mut lap));
             if found.len() == laps || count >= STEPS && found.len() >= LONG { break; }
@@ -315,8 +353,9 @@ fn path(
 
 impl Built {
     /// Prove `path`, some laps from the state `cpu`, as one lap. With
-    /// `all`, claim every register and word that comes back.
-    fn new(path: &[Visit], cpu: &Cpu, memory: &crate::mem::Memory, all: bool) -> Option<Self> {
+    /// `all`, claim every register and word that comes back. The laps in
+    /// `after` show how each count changes.
+    fn new<'a>(path: &[Visit], after: impl Iterator<Item = &'a Visit>, cpu: &Cpu, memory: &crate::mem::Memory, all: bool) -> Option<Self> {
         let last = path.last()?;
         if !matches!(last.instruction, Instruction::Branch(..) | Instruction::Jump(_)) || last.successor != path[0].pc { return None; }
         let mut used = 1u16 << 4;
@@ -327,6 +366,9 @@ impl Built {
             memory.plain_cell(at, n, false)?;
             memory.read(at, n).ok()
         };
+        let counts = |v: &Visit| v.counted.map(|c| c.1);
+        let next: Vec<u64> = after.filter_map(counts).collect();
+        let steps: Vec<i64> = path.iter().filter_map(counts).zip(next).map(|(a, b)| b.wrapping_sub(a) as i64).collect();
         let mut claims = if all {
             std::array::from_fn(|r| if used & 1 << r != 0 { Bits::word(cpu.registers[r]) } else { Bits::default() })
         } else {
@@ -346,7 +388,7 @@ impl Built {
                 });
             }
             let micros = translate(&mut rename, path);
-            if !all { return Self::prove(path, rename, micros?, &claims, &free); }
+            if !all { return Self::prove(path, rename, micros?, &claims, &free, &steps); }
             let words = rename.words.as_ref()?;
             if let Some(at) = words.promote {
                 if !cells.insert(at) { return None; }
@@ -363,7 +405,7 @@ impl Built {
             }
             let changed: Vec<u64> = words.claims.iter().filter(|c| words.now[&c.0].1 != Some(c.2)).map(|c| c.0).collect();
             if lost.is_empty() && fewer.is_empty() && changed.is_empty() {
-                return Self::prove(path, rename, micros, &claims, &free);
+                return Self::prove(path, rename, micros, &claims, &free, &steps);
             }
             drop(rename);
             for (r, less) in lost { claims[r] = less; }
@@ -373,12 +415,15 @@ impl Built {
         None
     }
 
-    fn prove(path: &[Visit], rename: Rename, micros: Vec<Micro>, claims: &[Bits; 16], free: &[u8]) -> Option<Self> {
-        if !rename.check() || !rename.divides.is_empty() || !rewritten(&micros) { return None; }
+    fn prove(path: &[Visit], rename: Rename, micros: (Vec<Micro>, Vec<(usize, usize)>), claims: &[Bits; 16], free: &[u8], steps: &[i64]) -> Option<Self> {
+        if !rename.check() || !rename.divides.is_empty() || !rewritten(&micros.0) { return None; }
         let n = rename.cells.len();
         if free.len() < n { return None; }
         let spare: Box<[u8]> = free[..n].into();
-        let scratch = free.get(n).copied();
+        let mut rest = free[n..].iter().copied();
+        let (micros, work, series) = close(path, micros, &mut rest, steps)?;
+        // Not one the closed loops use: their words live between operations.
+        let scratch = rest.next();
         let all = rename.words.is_some();
         let mut starts = *claims;
         let words = rename.words.as_ref();
@@ -410,7 +455,9 @@ impl Built {
             words: words.map_or(Box::default(), |w| w.claims.clone().into()),
             touched: touched.into(), pages: pages.into_iter().collect(),
             cells: rename.cells.into(), targets: rename.targets.into(), aligned: rename.aligned.into(),
-            returns, scratch, code: code.into(), length: path.len() as u32, last: path.last()?.pc, spare,
+            returns, scratch: free[n..].iter().fold(0, |m, r| m | 1 << r), work, series, code: code.into(),
+            length: path.len() as u32 - path.iter().filter_map(|v| v.counted).map(|c| c.0).sum::<u32>(),
+            last: path.last()?.pc, spare,
         })
     }
 
@@ -445,12 +492,45 @@ impl Built {
         // How far the lap goes, then the state before the laps that stay.
         let unit = self.tape.length;
         let most = u32::MAX / unit.max(self.length);
+        for r in 0..16 { if self.scratch >> r & 1 != 0 { state.registers[r] = 0; } }
+        self.expect(&mut state)?;
         let (paid, _) = self.tape.prefix(&mut state.clone(), most * unit, |_| None)?;
-        let (ahead, funded) = (paid / unit, left / self.length);
+        let ahead = paid / unit;
         if ahead <= KEPT { return None; }
-        let wanted = if ahead > funded { ahead * self.length } else { 0 };
-        let laps = ahead.min(funded).saturating_sub(KEPT);
+        // The work of some laps grows with each: no sum of it wraps, since
+        // every count is bounded.
+        let cost = |laps: u32| {
+            let own = u64::from(laps) * u64::from(self.length);
+            let Some(w) = self.work.filter(|_| laps != 0) else { return Some(own) };
+            let mut state = state.clone();
+            let (paid, _) = self.tape.prefix(&mut state, laps * unit, |_| None)?;
+            (paid == laps * unit).then(|| own + state.registers[usize::from(w)])
+        };
+        let all = cost(ahead)?;
+        let left = u64::from(left);
+        let mut funded = ahead;
+        if all > left {
+            // The laps that fit, or some fewer: any number of complete laps
+            // is right. A guess is on the line between the bounds or, for a
+            // cost that bends, at their geometric mean.
+            const GUESSES: usize = 12;
+            let (mut low, mut high) = ((0, 0), (ahead, all));
+            for k in 0..if self.work.is_some() { GUESSES } else { 0 } {
+                if high.0 - low.0 <= 1 || low.1 > left - left / 16 { break; }
+                let laps = if k % 2 == 0 {
+                    low.0 + (u128::from(left - low.1) * u128::from(high.0 - low.0) / u128::from(high.1 - low.1)) as u32
+                } else {
+                    (u64::from(low.0 + 1) * u64::from(high.0)).isqrt() as u32
+                }.clamp(low.0 + 1, high.0 - 1);
+                let paid = cost(laps)?;
+                if paid <= left { low = (laps, paid); } else { high = (laps, paid); }
+            }
+            funded = if self.work.is_some() { low.0 } else { (left / u64::from(self.length)) as u32 };
+        }
+        let wanted = if ahead > funded { all.min(u32::MAX.into()) as u32 } else { 0 };
+        let laps = funded.saturating_sub(KEPT);
         if laps == 0 { return Some((0, wanted)); }
+        let work = cost(laps)? as u32;
         let (paid, _) = self.tape.prefix(&mut state, laps * unit, |_| None)?;
         if paid != laps * unit { return None; }
         for (k, (c, &s)) in self.cells.iter().zip(&self.spare).enumerate() {
@@ -467,9 +547,36 @@ impl Built {
             debug_assert!(written.is_ok());
         }
         for r in 0..16u8 {
-            if !self.spare.contains(&r) && self.scratch != Some(r) { cpu.registers[usize::from(r)] = state.registers[usize::from(r)]; }
+            if !self.spare.contains(&r) && self.scratch >> r & 1 == 0 { cpu.registers[usize::from(r)] = state.registers[usize::from(r)]; }
         }
-        Some((laps * self.length, wanted))
+        Some((work, wanted))
+    }
+
+    /// The first count of each loop with a series. The guards of the tape
+    /// hold each later one to what is expected.
+    fn expect(&self, state: &mut Cpu) -> Option<()> {
+        if self.series.is_empty() { return Some(()); }
+        let (mut copy, mut left) = (state.clone(), self.series.len());
+        for op in self.tape.effects() {
+            if let Op::Arithmetic(Alu::Compare, Width::Qword, r, v) = op
+                && let Some(&(expected, pairs)) = self.series.iter().find(|s| s.0 == r.index)
+            {
+                let count = match v {
+                    Operand::Register(r) => copy.registers[usize::from(r.index)],
+                    Operand::Immediate(v) => v,
+                    Operand::Memory(_) => return None,
+                };
+                let triangle = (u128::from(count) * u128::from(count.wrapping_sub(1)) / 2) as u64;
+                for cpu in [&mut *state, &mut copy] {
+                    cpu.registers[usize::from(expected)] = count;
+                    cpu.registers[usize::from(pairs)] = triangle;
+                }
+                left -= 1;
+                if left == 0 { return Some(()); }
+            }
+            op.apply_with(&mut copy, 0, 0);
+        }
+        None
     }
 }
 
@@ -481,11 +588,56 @@ fn narrow(i: Instruction) -> bool {
     matches!(i, Instruction::VectorBinary(VectorOp::Add(4) | VectorOp::Sub(4) | VectorOp::MulUnsignedDwords, ..) | Instruction::VectorShift(_, 4, ..))
 }
 
+/// The operations, the register that holds the work of the counted loops,
+/// and the registers of each series.
+type Closed = (Vec<Micro>, Option<u8>, Box<[(u8, u8)]>);
+
+/// The operations with each counted loop closed: one map of the registers
+/// for all its laps.
+fn close(
+    path: &[Visit], (micros, ends): (Vec<Micro>, Vec<(usize, usize)>), rest: &mut dyn Iterator<Item = u8>, steps: &[i64],
+) -> Option<Closed> {
+    if ends.is_empty() { return Some((micros, None, Box::default())); }
+    // One operation for each instruction, so the work of a lap is right.
+    let lengths = path.iter().filter_map(|v| v.counted).map(|c| c.0 as usize);
+    if ends.len() > 4 || !lengths.eq(ends.iter().map(|e| e.1 - e.0)) { return None; }
+    let (scratch, count, work) = (rest.next()?, rest.next()?, rest.next()?);
+    let (mut out, mut from, mut series) = (Vec::new(), 0, Vec::new());
+    for (k, &(first, end)) in ends.iter().enumerate() {
+        out.extend_from_slice(&micros[from..first]);
+        if micros[first..end].iter().any(|m| m.guard.is_some() || m.sets.is_some() || m.dirty != 0 || m.clobbered != 0) { return None; }
+        let counted = Counted::of(&micros[first..end].iter().map(|m| m.op).collect::<Vec<_>>())?;
+        let own = if counted.series() {
+            let (expected, pairs) = (rest.next()?, rest.next()?);
+            series.push((expected, pairs));
+            Some((expected, pairs, *steps.get(k)?))
+        } else {
+            None
+        };
+        counted.emit(&count::Spare { count, scratch, work, series: own }, &mut out)?;
+        from = end;
+    }
+    out.extend_from_slice(&micros[from..]);
+    Some((out, Some(work), series.into()))
+}
+
 /// The operations of a path, renamed. A jump on the path goes where the
 /// path goes, so only the last one and those with a condition stay.
-fn translate(rename: &mut Rename, path: &[Visit]) -> Option<Vec<Micro>> {
+/// Also the operations that each counted loop became.
+fn translate(rename: &mut Rename, path: &[Visit]) -> Option<(Vec<Micro>, Vec<(usize, usize)>)> {
     let mut micros = Vec::with_capacity(path.len());
+    let (mut ends, mut first) = (Vec::new(), 0);
     for (k, &v) in path.iter().enumerate() {
+        let inner = path[k..].iter().take(32).enumerate().find_map(|(j, v)| v.counted.filter(|c| c.0 as usize == j + 1));
+        if let Some((n, _)) = inner {
+            // What is known in every lap of the loop is known after any of
+            // them: only of words it does not change.
+            for v in &path[k..k + n as usize] {
+                let written = destinations(Op::lower(v.instruction)?);
+                for r in 0..16 { if written & 1 << r != 0 { rename.known[r] = Bits::default(); } }
+            }
+            first = micros.len();
+        }
         let (tops, guards, sets, extra) = (rename.tops.len(), rename.guards.len(), rename.sets.len(), rename.extra.len());
         let op = rename.rename(k as u32, v)?;
         let m = Micro {
@@ -500,8 +652,9 @@ fn translate(rename: &mut Rename, path: &[Visit]) -> Option<Vec<Micro>> {
             let dirty = if keeps { op.written_arithmetic_flags() } else { 0 };
             micros.push(Micro { op, dirty, keeps, guard: None, sets: None, clobbered: 0, ..m });
         }
+        if v.counted.is_some() { ends.push((first, micros.len())); }
     }
-    Some(micros)
+    Some((micros, ends))
 }
 
 /// The registers an operation writes whole, without reading them first.
@@ -567,19 +720,19 @@ fn lay(micros: &[Micro]) -> Option<Vec<Step>> {
 /// loop's start: a known word, or a sum of multiples of them. A narrow
 /// sum is reduced to its low 32 bits.
 #[derive(Clone, Copy, PartialEq)]
-enum Value {
+pub(crate) enum Value {
     Known(u64),
     Sum { terms: [u64; 16], constant: u64, narrow: bool },
 }
 
 impl Value {
-    fn start(r: usize) -> Self {
+    pub(super) fn start(r: usize) -> Self {
         let mut terms = [0; 16];
         terms[r] = 1;
         Self::Sum { terms, constant: 0, narrow: false }
     }
     /// The word an operation of width `w` reads, as a sum before reduction.
-    fn read(self, w: Width) -> Option<([u64; 16], u64)> {
+    pub(super) fn read(self, w: Width) -> Option<([u64; 16], u64)> {
         match self {
             Self::Known(v) => Some(([0; 16], v & w.mask())),
             Self::Sum { narrow: true, .. } if w == Width::Qword => None,
@@ -590,7 +743,7 @@ impl Value {
 
 /// Evaluate one operation. Where every input is known it runs on `cpu`;
 /// otherwise its result is a sum and its flags are unknown.
-fn evaluate(m: &Micro, state: &mut [Value; 16], cpu: &mut Cpu, flags: &mut u64) -> Option<()> {
+pub(super) fn evaluate(m: &Micro, state: &mut [Value; 16], cpu: &mut Cpu, flags: &mut u64) -> Option<()> {
     let known = |mask: u16, state: &[Value; 16]| (0..16).all(|r| mask >> r & 1 == 0 || matches!(state[r], Value::Known(_)));
     let tests = |cc| crate::arch::x86::FlagTest::for_condition(cc).mask();
     if let Some((cc, held)) = m.guard && (tests(cc) & !*flags != 0 || cpu.condition(cc) != held) { return None; }

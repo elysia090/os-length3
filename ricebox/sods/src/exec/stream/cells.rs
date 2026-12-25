@@ -18,6 +18,7 @@ use crate::jit::region::{Plan, Target::Inside};
 use crate::mem::index::SpanIndex;
 use crate::solver::polynomial::{Polynomial, Step, normalize};
 
+pub(crate) mod count;
 mod whole;
 pub(crate) use whole::Whole;
 
@@ -59,6 +60,9 @@ struct Visit {
     held: Option<bool>,
     // A system call that only answers: its number and the answer.
     call: Option<(u32, u64)>,
+    // An inner loop that ends here, shown by one of its laps: their length
+    // and number.
+    counted: Option<(u32, u64)>,
 }
 
 /// Memory at known addresses that a lap uses as plain words. A word read
@@ -1015,7 +1019,7 @@ fn walk(plan: &Plan, tail: usize, laps: usize, mut taken: impl FnMut(usize) -> O
             Instruction::Conditional(..) => Some(taken(at)?),
             _ => None,
         };
-        path.push(Visit { pc: op.pc, next, successor: 0, instruction: op.rule.instruction, held, call: None });
+        path.push(Visit { pc: op.pc, next, successor: 0, instruction: op.rule.instruction, held, call: None, counted: None });
         if at == tail {
             seen += 1;
             if seen == laps {
@@ -1157,6 +1161,7 @@ impl Cells {
 
     pub(crate) fn operands(&self) -> u16 { self.operands }
     pub(crate) fn length(&self) -> u32 { self.tape.length }
+    pub(crate) fn closes(&self) -> bool { self.tape.closes() }
     pub(crate) fn sliced(&self) -> bool { !self.slice.is_empty() }
 
     /// The slice operations before `end`, in lap order, without their flags.
@@ -1249,11 +1254,29 @@ pub(crate) struct Composed {
 
 const OBSERVED: usize = 12;
 
+/// An operation that `Composed::observe` can follow on registers alone.
+fn observed(instruction: Instruction) -> bool {
+    Op::lower(instruction).is_some_and(|op| op.load().is_none() && !matches!(op, Op::Jump(_)))
+}
+
 impl Composed {
     pub(crate) fn at(plan: &Plan, tail: usize) -> Option<Self> {
         let path = walk(plan, tail, 1, |_| Some(false))?;
         let (_, body) = path.split_last()?;
         if !body.iter().any(|v| matches!(v.instruction, Instruction::Branch(..) | Instruction::Conditional(..))) { return None; }
+        // Every lap runs what precedes the first branch, and `observe`
+        // follows register operations only.
+        if !path.iter().take_while(|v| !matches!(v.instruction, Instruction::Branch(..))).all(|v| observed(v.instruction)) {
+            return None;
+        }
+        // If no path of one lap closes, no sequence of paths does.
+        const CHOICES: u32 = 4;
+        let closes = |arms: u32| {
+            let mut made = 0;
+            let lap = walk(plan, tail, 1, |_| { made += 1; Some(arms.checked_shr(made - 1).unwrap_or(0) & 1 != 0) });
+            made > CHOICES || lap.and_then(|lap| Cells::build(&lap, true)).is_some_and(|lap| lap.closes())
+        };
+        if !(0..1 << CHOICES).any(closes) { return None; }
         let operands = plan.operations.iter().fold(0, |m, op| m | registers(op.rule.instruction)) & !(1 << 4);
         Some(Self { tail, operands, length: path.len() as u32, built: Default::default(), rest: Default::default() })
     }
@@ -1273,8 +1296,8 @@ impl Composed {
             loop {
                 let op = plan.operations.get(at)?;
                 let next = op.pc + u64::from(op.rule.length);
+                if !observed(op.rule.instruction) { return None; }
                 let effect = Op::lower(op.rule.instruction)?;
-                if effect.load().is_some() || matches!(effect, Op::Jump(_)) { return None; }
                 if let Op::Select(cc, ..) = effect {
                     if arms >> 62 != 0 { return None; }
                     arms = arms << 1 | u64::from(copy.condition(cc));
@@ -1397,7 +1420,10 @@ impl Rotated {
             for r in 0..16 {
                 let (c, k) = (claims[r], known[r]);
                 if c.mask & !k.mask != 0 || (c.value ^ k.value) & c.mask != 0 {
-                    claims[r] = Bits::low(c.value, c.run().saturating_sub(1));
+                    // Fewer claims never leave more known, so no smaller
+                    // set keeps a bit that this one loses.
+                    let agree = (k.mask & !(c.value ^ k.value)).trailing_ones();
+                    claims[r] = Bits::low(c.value, agree.min(c.run().saturating_sub(1)));
                     changed = true;
                 }
             }
@@ -1452,7 +1478,7 @@ fn trace(plan: &Plan, tail: usize, laps: usize, cpu: &Cpu, memory: &crate::mem::
         let next = op.pc + u64::from(op.rule.length);
         let i = op.rule.instruction;
         let held = match i { Instruction::Conditional(cc, ..) => Some(copy.condition(cc)), _ => None };
-        path.push(Visit { pc: op.pc, next, successor: 0, instruction: i, held, call: None });
+        path.push(Visit { pc: op.pc, next, successor: 0, instruction: i, held, call: None, counted: None });
         if at == tail {
             seen += 1;
             if seen == laps {

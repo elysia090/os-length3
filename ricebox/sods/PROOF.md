@@ -862,6 +862,26 @@ ordinary laps alone. Three kinds of loop then fit on the tape:
 * Many instructions may be a few. An inner loop whose branches depend on
   known words alone has a known count, and its laps compose into one
   affine map of the registers: `affine_run`, by `symbolic_run`.
+* An inner loop may also run a different number of laps in each outer lap.
+  If its registers keep their words, gain constants, or gain multiples of
+  its counters, every register after \(n\) laps is one map of the start,
+  of \(n\) and of \(n(n-1)/2\): `counted_run`. The latch compares words
+  whose difference moves by one, so \(n\) is itself a linear form of the
+  start. When \(n\) moves by a constant from one outer lap to the next,
+  its triangular number follows a linear recurrence (`triangle_add`) and
+  is one more coordinate of the state. The outer lap then closes, and so
+  does a triangular nest. Its laps cost different amounts of work, so the
+  work is a coordinate too, and the grant ends at a lap found by
+  searching the closed form of the work paid.
+
+Generated code uses the same map alone: an inner loop whose count follows
+no law closes all but its last lap in place, and the last one runs as it
+is, for its flags.
+
+A narrow word is followed before its reduction modulo \(2^{32}\), so that
+its guards stay linear. The forms of the last lap start from that
+unreduced word too: \(-1\) and \(2^{32}-1\) are one doubleword, but not one
+summand of a whole word.
 
 The path of a whole lap comes from running the decoded code on a copy of
 the registers and of the bytes it stores. It only chooses the path; the
@@ -929,7 +949,7 @@ loops:
 The same runner compares \(2^{18}\) with \(2^{24}\) laps, or
 \(2^{22}\) with \(2^{28}\), for jump tables, vector sums, nested loops,
 loops over a small buffer and a system call that only answers. The time
-stays level there too, between 1.4 and 54 ms at the larger size. The
+stays level there too, between 1.6 and 59 ms at the larger size. The
 loops that remain linear are listed in
 [`test/coverage/README.md`](test/coverage/README.md#open).
 
@@ -1050,7 +1070,7 @@ statement to look for and its scope.
 | `PolynomialRoots.Compact.leaves_bound`, `storage_linear`, `height_linear`, `degree_work` | A compressed root set has at most d classes, 2d−1 nodes and height d−1. |
 | `PolynomialRoots.CosetDiff.insertCoset_partition`, `collapse_length_le`, `firstMatchCollapsed_eq` | Punctured cosets partition several guards exactly, with at most K+1 distinct truth patterns. |
 | `PolynomialRoots.LinearBridge.observability_finite`, `unipotent_admitted` | A linear transition with \((A^s-I)^d\) vanishing on the observation gives polynomial guards. |
-| `Execution.cells_run`, `cells_frame`, `slice_run`, `composed_run`, `control_run`, `held_run`, `claimed_run`, `rewritten_run`, `kept_part`, `symbolic_run`, `affine_run`, `low_bits_add`, `top_byte_add`, `top_byte_tests` | Laps on fixed cells, an invariant slice computed once, \(s\) laps as one, steps that fix the control state, a conditional step with its choice fixed, cells that move with a period under claimed bits, laps that leave flags to the two ordinary laps after them, a register left stale, an inner loop as one affine map, and a byte held in the top of a word. |
+| `Execution.cells_run`, `cells_frame`, `slice_run`, `composed_run`, `control_run`, `held_run`, `claimed_run`, `rewritten_run`, `kept_part`, `symbolic_run`, `affine_run`, `counted_run`, `triangle_add`, `low_bits_add`, `top_byte_add`, `top_byte_tests` | Laps on fixed cells, an invariant slice computed once, \(s\) laps as one, steps that fix the control state, a conditional step with its choice fixed, cells that move with a period under claimed bits, laps that leave flags to the two ordinary laps after them, a register left stale, an inner loop as one affine map, or as a map of its trip count, and a byte held in the top of a word. |
 | `PolynomialRoots.Budget.charged_nodes_upper`, `BitCost.total_little_o_linear` | Tree charges and the sublinear bit bound under the specified stage, width and multiplication hypotheses. |
 
 The cost theorem takes explicit stage bounds as inputs. The derivation

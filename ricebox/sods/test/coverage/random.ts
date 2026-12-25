@@ -71,7 +71,29 @@ function callee(): string {
 }
 const some = (n: number, i: string | null) => Array.from({length: n}, () => op(i)).flat();
 
+// Additions alone, so that the loop has a closed form.
+function simple(): string[] {
+  const a = pick(regs), b = pick(regs), k = rnd(200) - 100;
+  return pick([[`add $${k},%${a}`], [`add %rcx,%${a}`], [`add %${b},%${a}`], [`add %${low[b]},%${low[a]}`], [`lea ${k}(%${a},%rcx,4),%${a}`],
+    [`lea ${k}(%rcx,%rcx,2),%${a}`], [`add %ecx,%${low[a]}`], [`mov %${b},%${a}`], [`imul $${k},%ecx,%${low[a]}`]]);
+}
+
+// A count that changes with the lap, with the outer counter or at random.
+function counted(): string[] {
+  const h = 'V' + id++, body = Array.from({length: 1 + rnd(3)}, simple).flat(), a = low[pick(regs)];
+  return pick([
+    ['lea 1(%r8),%rcx', h + ':', ...body, pick(['dec %rcx', 'sub $1,%rcx']), `jnz ${h}`],
+    ['lea 1(%r8),%ecx', h + ':', ...body, pick(['dec %ecx', 'add $-1,%ecx']), `jnz ${h}`],
+    ['xor %ecx,%ecx', h + ':', ...body, 'inc %rcx', 'cmp %r8,%rcx', `${pick(['jl', 'jb'])} ${h}`],
+    ['xor %ecx,%ecx', h + ':', ...body, 'inc %ecx', 'cmp %ecx,%r8d', `${pick(['jg', 'ja'])} ${h}`],
+    ['mov %r8d,%ecx', h + ':', ...body, 'inc %ecx', `cmp $${rnd(1600)},%ecx`, `${pick(['jl', 'jb'])} ${h}`],
+    [`mov %${a},%ecx`, 'and $63,%ecx', 'inc %ecx', h + ':', ...body, 'dec %ecx', `jnz ${h}`],
+    [`mov %${a},%ecx`, 'and $63,%ecx', h + ':', ...body, 'dec %ecx', 'cmp $-3,%ecx', `jg ${h}`],
+  ]);
+}
+
 function inner(): string[] {
+  if (rnd(3) === 0) return counted();
   const h = 'I' + id++, n = 1 + rnd(24);
   return rnd(2)
     ? ['xor %ecx,%ecx', h + ':', ...some(1 + rnd(3), 'rcx'), 'inc %ecx', `cmp $${n},%ecx`, `${pick(['jne', 'jl', 'jb'])} ${h}`]

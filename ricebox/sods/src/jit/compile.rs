@@ -3,6 +3,7 @@
 use super::*;
 use crate::{
     arch::x86::ARITHMETIC,
+    exec::stream::cells::count::Counted,
     jit::region::{Head, Plan, Target},
     arch::x86::decode::{Instruction, Operand, Register, Width},
 };
@@ -122,7 +123,7 @@ impl Plan {
         // Select one paid edge per latch before scheduling blocks. A
         // standalone module has no owner to validate or apply a summary.
         const OFFERS: usize = 16;
-        let mut offers = Vec::new();
+        let (mut offers, mut closed) = (Vec::new(), Vec::new());
         if heads.is_some() && !local && block.is_none() && latch.is_none()
             && n <= crate::jit::region::OBSERVED_LIMIT {
             for (i, op) in self.operations.iter().enumerate() {
@@ -135,11 +136,13 @@ impl Plan {
                     && offers.len() < OFFERS
                 {
                     offers.push((i, offer));
+                    closed.push(Counted::at(self, i));
                 }
             }
         }
         let spans = offers.iter().any(|(_, offer)| offer.span.is_some());
         let waits = offers.iter().filter(|(_, offer)| offer.register_only).count() as u32;
+        let closes = closed.iter().any(Option::is_some);
         imports.effect |= !offers.is_empty();
         let guard = if words {
             // run follows the imports, then the link, word lookup and string functions.
@@ -186,7 +189,7 @@ impl Plan {
         let inlines = imports.tail && self.operations.iter().any(|op| matches!(op.taken, Target::Inside(_))
             && matches!(op.rule.instruction, Instruction::Call(_) | Instruction::Indirect(true, _)));
         b.u(5 + u64::from(imports.tail) + u64::from(inlines) + u64::from(windows.dynamic != 0) + u64::from(spans) + u64::from(auxiliary) + u64::from(guard.lookup().is_some())
-            + 2 * u64::from(imports.tail) + u64::from(waits != 0));
+            + 2 * u64::from(imports.tail) + u64::from(waits != 0) + u64::from(closes));
         b.u(17);
         b.byte(0x7e);
         b.u(1);
@@ -224,6 +227,7 @@ impl Plan {
         if windows.dynamic != 0 { b.0.extend([windows.dynamic.count_ones() as u8, 0x7e]); }
         if imports.tail { b.0.extend([shared::SLOTS as u8, 0x7f, 1, 0x7e]); }
         if inlines { b.0.extend([1, 0x7e]); }
+        if closes { b.0.extend([1, 0x7e]); }
         b.1.extra = extra_locals(&b.0);
         if block.is_some() || latch.is_some() || dag.is_some() {
             // A zero grant has no effect: return before reading even a valid frame.
@@ -251,8 +255,9 @@ impl Plan {
         b.1.absolute = imports.tail && bound && Plan::absolute(self.entry)
             && self.operations.iter().all(|op| (op.pc.wrapping_sub(self.entry) as i64).unsigned_abs() < 1 << 27);
         b.1.extra = header.1.extra;
-        b.1.again = imports.tail.then_some(LAST + header.1.extra.0 - u32::from(inlines));
-        b.1.inlined = inlines.then_some(LAST + header.1.extra.0);
+        b.1.again = imports.tail.then_some(LAST + header.1.extra.0 - u32::from(inlines) - u32::from(closes));
+        b.1.inlined = inlines.then_some(LAST + header.1.extra.0 - u32::from(closes));
+        let laps = LAST + header.1.extra.0;
         if let Some(again) = b.1.again { b.1.pointers = again - shared::SLOTS; }
         if imports.tail {
             b.1.cyclic = cyclic;
@@ -359,6 +364,7 @@ impl Plan {
                 let tail = *block.last().unwrap();
                 let mut offer = offers.binary_search_by_key(&tail, |&(index, _)| index).ok()
                     .map(|i| &offers[i].1);
+                let closed = offers.binary_search_by_key(&tail, |&(index, _)| index).ok().and_then(|i| closed[i].as_ref());
                 let wait = first_wait + offers.iter().filter(|(i, offer)| *i < tail && offer.register_only).count() as u32;
                 // A failed range check leaves the original operations
                 // intact. Success returns the last committed group.
@@ -651,18 +657,23 @@ impl Plan {
                             Target::Inside(j) if labels.rank[j as usize] > pos as u32 => labels.reserve,
                             _ => 0,
                         };
-                        frame::repeat(&mut b, tail, bias, suffix, imports.count() - 1, offer, wait, depth, |b| {
+                        // A loop of additions closes in place. Only one longer
+                        // than the credit is worth a call.
+                        let within = closed.map_or(0, |c| { counted::begin(&mut b, c, laps, bias + suffix); 2 });
+                        frame::repeat(&mut b, tail, bias, suffix, imports.count() - 1, offer, wait, depth + within, |b, nested| {
+                            let nested = nested + within;
                             predicate(b, cc);
                             b.0.extend([0x45, 0x04, 0x40]);
                             // A final branch can spend the original forward
                             // reservation. Re-enter with the actual credit.
                             if labels.reserve != 0 && let Target::Inside(j) = o.fallthrough {
-                                labels.restart(b, j, end, depth + 4, 4);
+                                labels.restart(b, j, end, depth + 4 + nested, 4 + nested);
                             } else {
-                                labels.edge(b, pos, o.fallthrough, end, 4);
+                                labels.edge(b, pos, o.fallthrough, end, 4 + nested);
                             }
                             b.op(0x0b);
                         });
+                        if closed.is_some() { b.0.extend([0x0b, 0x0b]); }
                     }
                     labels.edge(&mut b, pos, o.taken, end, 1);
                     b.op(0x0b);
@@ -681,7 +692,7 @@ impl Plan {
                         Target::Inside(j) if labels.rank[j as usize] > pos as u32 => labels.reserve,
                         _ => 0,
                     };
-                    frame::repeat(&mut b, tail, bias, suffix, imports.count() - 1, offer, wait, depth, |_| {});
+                    frame::repeat(&mut b, tail, bias, suffix, imports.count() - 1, offer, wait, depth, |_, _| {});
                     b.op(0x0b);
                     labels.edge(&mut b, pos, o.taken, end, 0);
                 } else {

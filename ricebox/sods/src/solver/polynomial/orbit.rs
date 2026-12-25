@@ -159,17 +159,21 @@ impl Orbit {
         if lap == 0 { x.to_vec() } else { self.powers.borrow_mut().apply(&self.step, x, lap).to_vec() }
     }
 
-    pub(super) fn advance(&self, state: &[u64; 16], x: &[u64], rank: u64) -> [u64; 16] {
+    /// The registers after `rank` laps, and the words the guards were read
+    /// in, before a narrow one was reduced. A form of a later lap holds on
+    /// those: -1 and 2^32 - 1 are one doubleword but not one summand.
+    pub(super) fn advance(&self, state: &[u64; 16], x: &[u64], rank: u64) -> ([u64; 16], [u64; 16]) {
         if rank == 0 {
-            return *state;
+            return (*state, *state);
         }
         let mut powers = self.powers.borrow_mut();
         let values = powers.apply(&self.step, x, rank);
-        let mut result = *state;
+        let (mut result, mut words) = (*state, *state);
         for (&(i, mask), &word) in self.writes.iter().zip(values) {
             result[i] = word & mask;
+            words[i] = word;
         }
-        result
+        (result, words)
     }
 }
 

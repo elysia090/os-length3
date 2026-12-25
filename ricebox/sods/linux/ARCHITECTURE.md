@@ -231,34 +231,37 @@ once made the first compiler look about 20% slower to boot.
 
 Median microseconds per operation, interleaved in one process on the
 same host (Node 22, tinyconfig 6.12 kernel, 64 MiB RAM), with the
-fastest run in parentheses:
+fastest run of a fork and an exec in parentheses:
 
 | Operation | Instructions | Before | After |
 |---|---:|---:|---:|
-| getppid | 201 | 0.43 (0.34) | 0.29 (0.11) |
-| 64-byte read | 375 | 1.16 (0.92) | 0.67 (0.63) |
-| 64-byte write | 332 | 0.88 (0.76) | 0.61 (0.54) |
-| pipe write and read | 1,689 | 8.7 (8.5) | 5.6 (4.9) |
-| pipe round trip | 6,163 | 50 (42) | 46 (28) |
-| fork, exit, wait | 137,851 | 1,705 (1,681) | 792 (728) |
-| fork, exec, wait | 611,618 | 11,327 (9,921) | 5,022 (4,731) |
-| open and close | 5,370 | 38.7 (30.9) | 15.8 (14.2) |
-| stat | 2,474 | 11.5 (7.8) | 9.8 (7.3) |
-| first touch | 2,906 | 10.0 (7.9) | 11.6 (7.6) |
-| mmap and munmap | 8,021 | 71.9 (68.7) | 27.8 (27.4) |
-| mix | 16 | 0.005 | 0.005 |
-| calls | 19 | 0.008 | 0.009 |
+| getppid | 201 | 0.36, 0.29 | 0.27, 0.35 |
+| 64-byte read | 375 | 0.38, 0.45 | 0.39, 0.38 |
+| 64-byte write | 332 | 0.40, 0.55 | 0.39, 0.41 |
+| pipe write and read | 1,689 | 4.2, 3.9 | 3.9, 4.4 |
+| pipe round trip | 6,164 | 20, 20 | 24, 21 |
+| fork, exit, wait | 137,851 | 597 (465), 713 (471) | 589 (504), 693 (491) |
+| fork, exec, wait | 611,618 | 5,260 (4,225), 6,549 (4,982) | 4,325 (3,603), 5,751 (3,069) |
+| open and close | 5,370 | 8.8, 8.8 | 9.3, 9.2 |
+| stat | 2,474 | 5.0, 6.0 | 5.2, 5.5 |
+| first touch | 2,906 | 6.8, 13.1 | 8.3, 13.3 |
+| mmap and munmap | 8,021 | 18.8, 37.5 | 21.4, 38.4 |
+| mix | 16 | 0.008, 0.008 | 0.008, 0.010 |
+| calls | 19 | 0.007, 0.011 | 0.007, 0.011 |
 
-Five runs, with `--experimental-wasm-branch-hinting`. "Before" is the
-tree just before linked regions were packed into one module with a
-shared link function, branch hints and page grants kept per privilege.
-Without the flag a fork takes longer: 1,062–1,167 µs against
-733–913 µs (best of 16 batches, three runs each, a busier host).
-Median boot in fresh processes was 580 ms before and 643 ms after.
-Medians spread by up to 30% between runs on a shared host; `cpu` in the
-output, the process CPU time, also counts V8's compiler threads. Why
-the change helps is described with the
-[coverage runner](../test/coverage/README.md).
+Five runs, with `--experimental-wasm-branch-hinting`, once with each
+compiler first; the two numbers are the two orders. "Before" is the tree
+before laps with nests, calls and vectors were proved. Median boot in
+fresh processes was 627 ms before and 646 ms after (eight pairs). The
+host was shared: one compiler's medians differ by up to a factor of two
+between the orders, so only fork, exec and boot say anything here.
+
+The kernel gains nothing from those proofs, since its loops are short,
+and they must not cost it anything. A first version did: it examined a
+loop again on every entry of its region. Boot went from about 570 to
+775 ms, a first touch from 8 to 50–75 µs, a fork from 530 to 795 µs
+and an exec from 4.0 to 5.0 ms. The rules that
+[bound the offers](../test/coverage/README.md#open) removed that.
 
 The counts and shares in the rest of this section were measured on
 earlier trees.

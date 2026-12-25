@@ -22,7 +22,8 @@ random loops, with nests, arms, cells, buffers, vectors, calls and moving
 pointers, runs them with and without compiled regions, and compares
 every register, flag and buffer with native Linux. It prints the first
 program that differs. It found registers left stale after a loop, and a
-stack pointer that generated code did not hand to a lap with calls.
+stack pointer that generated code did not hand to a lap with calls, and a
+doubleword below zero that added a carry to a whole word.
 
     SODS_WASM=compiler.wasm node test/coverage/random.ts [seed] [seconds]
 
@@ -37,7 +38,7 @@ stack pointer that generated code did not hand to a lap with calls.
 | Memory operators | none | `test/unit/exec/stream.rs`: folds, compare, search and rotated scan against the interpreter at every budget | fill, byte copy, LZ77 copy, strlen, memcmp, byte sum and Horner hash run as page transfers at 1.8–2.9 ns/byte |
 | Restoration and hybrid | | orbit restoration and budget tests | restored state exact at every size; warp, step, warp is solved between its arms |
 | Cells, slices, arms and calls | `cells_run`, `cells_frame`, `slice_run`, `composed_run`, `held_run`, `claimed_run`, `low_bits_add`, `top_byte_add`, `top_byte_tests` | `test/unit/exec/stream.rs`: stack cells, a framed callee, a call through a slot, a byte cell, a division, a conditional move, a ring of cells, two cells and a jump table against the interpreter at every budget | a stack counter, a locked one, int locals compared with `jl`, a RIP global, a pointer read from a slot, a byte cell, a ring of four cells, a pointer between two cells, a callee with a frame, a call through a slot, a nonlinear, byte or divided invariant, three arms, a conditional move and a saturating add solved: 0.03–0.12 ns a lap at 2^26 |
-| Jump tables, vectors, nests and buffers | `rewritten_run`, `kept_part`, `symbolic_run`, `affine_run`, `claimed_run` | `test/unit/exec/stream.rs`: nests, vector lanes, their shifts and products, a buffer filled, summed, copied or scanned every lap, a table walked from outside a region, and a dead counter the exit still reads | tables of period three and five, vector sums, xorshift and dword products, nests of two and three loops, a triangular nest, five loops over a small buffer and a system call that only answers solved: 0.01–0.6 ns a lap at 2^24 or 2^28 |
+| Jump tables, vectors, nests and buffers | `rewritten_run`, `kept_part`, `symbolic_run`, `affine_run`, `counted_run`, `triangle_add`, `claimed_run` | `test/unit/exec/stream.rs`: nests, inner counts that move with the outer lap, vector lanes, their shifts and products, a buffer filled, summed, copied or scanned every lap, a table walked from outside a region, and a dead counter the exit still reads | tables of period three and five, vector sums, xorshift and dword products, nests of two and three loops, a triangular nest, a sum of the inner index, doublewords from the outer index, five loops over a small buffer and a system call that only answers solved: 0.01–0.6 ns a lap at 2^24 or 2^28 |
 | Complexity | `total_little_o_linear`, `liftWork_le_three` | `test/unit/exec/stream.rs`: a chase into a cycle and a null-terminated list walk | 2^28 laps in under a millisecond; a pointer chase over a ring costs its ring, not its laps |
 
 ## Open
@@ -47,19 +48,22 @@ The case of area `open` runs lap by lap; it is exact. Measured at
 
 | Case | Per lap | What it needs |
 |---|---|---|
-| inner count from a multiply | 94 ns | the inner count is the high bits of a linear congruential generator, so it changes every lap and no polynomial or period gives their sum |
+| inner count from a multiply | 168 ns | the inner count is the high bits of a linear congruential generator, so it changes every lap and no polynomial or period gives their sum |
 
-This runner declines hot compilation. Where it is on (`open` and `run`),
-the same loop took 40 ns a lap, slower than its own code: each inner
-loop is solved, but it has 33 laps on average and an offer costs about a
-microsecond. An offer that gains fewer than 2,048 instructions now
-makes its latch wait, doubling up to 4,096 arrivals, so a later long run
-loses a bounded number of laps. At 2^27 laps the loop fell from 4.1 s to
-0.7–1.0 s, 5–7 ns a lap.
+One step per outer lap remains. This runner declines hot compilation.
+Where it is on (`open` and `run`), generated code closes the inner laps in
+place, without an offer to the engine: 2^22 outer laps with 33 inner laps
+on average took 0.35 s, 2.5 ns an inner lap, against 0.72 s before.
 
-Every other register loop is solved. The triangular nest is solved for
-its inner laps only: its outer laps, the square root of the total, run
-one at a time because the inner count grows with them.
+Every other register loop is solved, the triangular nest with its outer
+laps: 2^28 inner laps take 2.5 ms.
+
+A proof is not free, and a program that starts runs most of its loops for
+a few laps. A loop none of whose paths closes is never offered. A loop
+around others is first proved at its 16th return. An offer that gains
+fewer than 2,048 instructions makes its latch wait, doubling up to 4,096
+arrivals, also across entries of the region, so a later long run loses a
+bounded number of laps.
 
 Every memory loop runs as a page transfer. It reads or writes each byte
 once, so it stays linear in its bytes: 1.0–2.5 ns per byte at 2^22

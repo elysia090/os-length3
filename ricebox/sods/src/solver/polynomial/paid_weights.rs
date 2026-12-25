@@ -133,14 +133,14 @@ impl Outputs {
         self.words[j].push((step.ordinal, word));
     }
 
-    fn before(&self, cpu: &mut Cpu, input: &[u64; 16], at: u32) {
+    fn before(&self, cpu: &mut Cpu, input: &[u64; 16], words: &[u64; 16], at: u32) {
         for (i, writes) in self.words.iter().enumerate() {
             let end = writes.partition_point(|&(pos, ..)| pos < at);
             // Calls advance monotonically. An unrecorded word retains its
             // input or the result of the unique carry writer just restored.
             if let Some((_, word)) = writes[..end].last() {
                 cpu.registers[i] = match word {
-                    Word::Polynomial(mask, form) => form.value(input) & mask,
+                    Word::Polynomial(mask, form) => form.value(words) & mask,
                     Word::Projected(sum) => sum.value(input[i]),
                     Word::Isolated(map) => map.apply(input[i], 1),
                     Word::Linear(g) => g.value(i, input),
@@ -157,8 +157,10 @@ impl Outputs {
 
     // Only the last writer of each flag and the selected operation
     // need actual x86 arithmetic. The final run can itself be split.
-    pub(super) fn finish(&self, steps: &[Step], cpu: &mut Cpu, end: u32) -> u64 {
-        let input = cpu.registers;
+    // `words` are the registers before their reduction to 32 bits, and
+    // after a complete lap those of the next.
+    pub(super) fn finish(&self, steps: &[Step], cpu: &mut Cpu, words: &mut [u64; 16], end: u32) -> u64 {
+        let (input, start) = (cpu.registers, *words);
         let last = steps.partition_point(|s| s.ordinal < end) - 1;
         let mut order = self.flags.each_ref().map(|v| {
             let n = v.partition_point(|&i| i < last);
@@ -170,15 +172,23 @@ impl Outputs {
             if prior == Some(i) { continue; }
             prior = Some(i);
             let s = &steps[i];
-            self.before(cpu, &input, s.ordinal);
+            self.before(cpu, &input, &start, s.ordinal);
             s.effect.apply_run(cpu, s.end(), s.count);
         }
         let step = &steps[last];
-        self.before(cpu, &input, step.ordinal);
+        self.before(cpu, &input, &start, step.ordinal);
         let n = end - step.ordinal;
         debug_assert!(n > 0 && n <= step.count);
         let next = step.pc + u64::from(n) * u64::from(step.length);
         cpu.pc = step.effect.apply_run(cpu, next, n).unwrap_or(next);
+        for (i, writes) in self.words.iter().enumerate() {
+            words[i] = match writes[..writes.partition_point(|w| w.0 < end)].last() {
+                Some((_, Word::Polynomial(_, form))) => form.value(&start),
+                Some(_) => cpu.registers[i],
+                None if cpu.registers[i] == input[i] => start[i],
+                None => cpu.registers[i],
+            };
+        }
         next - u64::from(step.length)
     }
 }

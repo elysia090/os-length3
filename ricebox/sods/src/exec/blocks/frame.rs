@@ -422,6 +422,10 @@ pub(super) unsafe extern "C" fn sods_region_effect(
             let tail = ordinal as usize;
             let plan = &version.plan;
             frame.scratch = 0;
+            if let Some(wait) = version.repeats.skip(tail) {
+                frame.scratch = wait.into();
+                return 0;
+            }
             let Some(lap) = version.repeats.get(plan, tail) else { return 0 };
             let (cpu, memory, index) = unsafe { (&mut *frame.cpu, &mut *frame.memory, &mut *frame.index) };
             cpu.flags = flags;
