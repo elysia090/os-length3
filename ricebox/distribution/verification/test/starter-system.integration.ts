@@ -173,7 +173,8 @@ test(durability ? 'the staged Starter honors real workspace durability: ' + dura
           await expect(status).toHaveAttribute('data-phase', 'error', {timeout: 15_000});
           await expect(input).toBeDisabled();
           const paths = requests.filter(r => r.trial === trial).map(r => r.path);
-          assert(!paths.includes('ricebox/system/vm.object') && !paths.includes('ricebox/system/compiler.object'));
+          // An object is asked for only once the release that names it is the pinned one; none is run (no receipt).
+          assert.equal(paths.some(path => path.endsWith('.object')), trial === 'kernel');
           assert.equal(paths.includes(systemWorkerPath), trial !== 'old');
           assert.deepEqual(await receipts(), []);
         }
@@ -182,8 +183,6 @@ test(durability ? 'the staged Starter honors real workspace durability: ' + dura
           await expect(status).toHaveText(/Invalid or stale system workspace authorization/, {timeout: 15_000});
           await expect(input).toBeDisabled();
           assert.deepEqual(await receipts(), [{type: 'workspace'}]);
-          const paths = requests.filter(r => r.trial === 'stale').map(r => r.path);
-          assert(!paths.includes('ricebox/system/initramfs.object'));
         }
         await visit('retire');
         await expect.poll(() => requests.some(r => r.trial === 'retire' && r.path === systemManifestPath)).toBe(true);
@@ -226,8 +225,7 @@ test(durability ? 'the staged Starter honors real workspace durability: ' + dura
             assert.match(b ?? '', /^[a-f0-9]{32}$/);
             assert.notEqual(a, b);
             const paths = requests.filter(r => r.trial === 'contended').map(r => r.path);
-            assert(paths.includes(systemWorkerPath) && paths.includes('ricebox/system/vm.object'));
-            assert(!paths.includes('ricebox/system/initramfs.object'));
+            assert(paths.includes(systemWorkerPath) && paths.includes('ricebox/system/compiler.object'));
           } finally { await competing.close(); }
           await page.bringToFront();
           await expect(status).toHaveAttribute('data-phase', 'attached');

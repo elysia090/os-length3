@@ -9,12 +9,17 @@ import {App} from './app.ts';
 
 // Operate the real Vite-built system profile through the real Runtime
 // page. No Forge/Remote stub or alternate terminal transport.
+import {systemManifestPath, systemWorkerPath} from '../../../ricebox/distribution/format/system-prompt-route.ts';
+
+/** The guest shell at an empty line, whatever directory it names before it. */
+const PROMPT=/(?:^| )\$$/;
+
 test('WHY Runtime opens one authenticated stock Linux tty, only after explicit admission',
   {timeout: 1_050_000}, async () => {
     const site = process.env.WHY_SYSTEM_CONSOLE_SITE, binary = process.env.RICEBOX_STARTER_CHROME;
     assert(site && binary, 'Supply the opt-in Vite build and Chromium executable');
     const dir = resolve(site);
-    const entry='/ricebox-js/distribution/runtime/published-worker.js', manifest='/ricebox/system/release.json';
+    const entry='/'+systemWorkerPath, manifest='/'+systemManifestPath;
     const requests: string[] = [], mime: Record<string, string> = {'.html':'text/html','.js':'text/javascript','.json':'application/json','.css':'text/css','.wasm':'application/wasm',
       '.svg':'image/svg+xml','.png':'image/png','.woff2':'font/woff2'};
     const forbidden=/(?:^|\/)(?:muk\.json|webroot|guest-worker\.js|root\.js|tslinux|translate\.worker\.js)(?:$|\/)/;
@@ -116,19 +121,19 @@ test('WHY Runtime opens one authenticated stock Linux tty, only after explicit a
       });
       const rows=async () => (await refs.card.locator('.vt-row').allTextContents()).map(row=>row.trim()).filter(Boolean);
       await expect(refs.card.locator('.vt-screen')).toHaveAttribute('aria-live','off');
-      await expect.poll(async () => (await rows()).at(-1),{timeout:60000}).toBe('$');
+      await expect.poll(async () => (await rows()).at(-1),{timeout:60000}).toMatch(PROMPT);
       const nonce=randomUUID().slice(0,8);
       // The child emits a distinct witness from its real SIGINT trap, then
       // exits 73. Merely echoing a key or abandoning the Worker cannot do so.
-      const command="dash -c 'trap \"echo; echo I$1; exit 73\" INT; echo B$1; read x' d "+nonce;
+      const command="sh -c 'trap \"echo; echo I$1; exit 73\" INT; echo B$1; read x' d "+nonce;
       await refs.input.focus();
       await page.keyboard.insertText(command);
       await refs.input.press('Enter');
       await expect.poll(async () => (await rows()).at(-1),{timeout:60000}).toBe('B'+nonce)
         .catch(async error => { throw new Error(JSON.stringify(await get()), {cause: error}); });
-      assert.deepEqual((await rows()).filter(line=>line==='$ '+command),['$ '+command]);
+      assert.equal((await rows()).filter(line=>line.endsWith('$ '+command)).length,1);
       await refs.input.press('Control+c');
-      await expect.poll(async () => (await rows()).slice(-2),{timeout:60000}).toEqual(['I'+nonce,'$'])
+      await expect.poll(async () => (await rows()).slice(-2),{timeout:60000}).toEqual(['I'+nonce,expect.stringMatching(PROMPT)])
         .catch(async error => { throw new Error(JSON.stringify(await get()), {cause: error}); });
       await expect(refs.input).toBeEnabled();
       assert.deepEqual((await get()).receipts,[{type:'boot-assets'},{type:'ready'}]);
@@ -138,13 +143,15 @@ test('WHY Runtime opens one authenticated stock Linux tty, only after explicit a
       await expect(refs.status).toHaveText('Linux guest exited with code 73.',{timeout:20000});
       await expect(refs.input).toBeDisabled();
       const now=await get();
-      assert.deepEqual(now.requests.flatMap(r=>r.bytes ?? []),[...Buffer.from(command+'\r\x03\x04')]);
+      // A shell that edits lines asks the terminal where its cursor is; the rest is what was typed, once.
+      const sent=Buffer.from(now.requests.flatMap(r=>r.bytes ?? [])).toString();
+      assert.equal(sent.replace(/\x1b\[\d+;\d+R/g,''),command+'\r\x03\x04');
       assert.equal(now.output.split(command).length-1,1);
       for (const marker of ['B'+nonce,'I'+nonce]) {
         assert.deepEqual(now.output.split(/\r?\n/).filter(line=>line===marker),[marker]);
       }
       assert.deepEqual(now.receipts,[{type:'boot-assets'},{type:'ready'},{type:'output-boundary'},
-        {type:'exit',status:18688},{type:'retiring'}]);
+        {type:'exit',status:18688},{type:'retired'}]);
       assert.deepEqual(now.requests[0],{type:'activate',keys:['cols','releaseSha256','rows','type']});
       assert(now.requests.every(r=>['activate','input','drained','retire'].includes(r.type)));
       assert.equal(requests.filter(url=>url===entry).length,1);

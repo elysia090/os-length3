@@ -61,16 +61,19 @@ export function live(e: EngineExports, cpu: Pick<Engine, 'run' | 'compilePending
         else if (code === STOP.halt) {
           const left = e.sods_idle!();
           if (left === -2n) return 'halted';
-          woken = false;
-          const wait = left < 0n ? Infinity : Number(left) / rate;
-          idle?.(wait);
-          if (!woken && wait > 0) await new Promise<void>(resolve => {
-            const timer = wait === Infinity ? undefined : setTimeout(resolve, wait);
-            arrived = () => { clearTimeout(timer); resolve(); };
-          });
-          arrived = () => {};
-          turn = performance.now();
-          continue;
+          // Nothing to wait for when `between` has just delivered something.
+          if (left !== 0n) {
+            woken = false;
+            const wait = left < 0n ? Infinity : Number(left) / rate;
+            idle?.(wait);
+            if (!woken) await new Promise<void>(resolve => {
+              const timer = wait === Infinity ? undefined : setTimeout(resolve, wait);
+              arrived = () => { clearTimeout(timer); resolve(); };
+            });
+            arrived = () => {};
+            turn = performance.now();
+            continue;
+          }
         } else if (code !== STOP.budget) throw new Error(`Linux stopped (${code}) at 0x${pc?.toString(16)}`);
         else {
           const spent = performance.now() - start;

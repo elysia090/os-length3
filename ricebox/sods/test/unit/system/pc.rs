@@ -2546,6 +2546,13 @@ fn a_live_machine_leaves_idle_time_to_its_host() {
     let before = e.work.units;
     e.elapse(500);
     assert_eq!(e.work.units, before + 500);
+    // A byte that comes once it has halted is work, not the end of it.
+    for (at, value) in [(0x20, 0x11), (0x21, 32), (0x21, 4), (0x21, 1), (0x21, 0xef), (0x3fc, 8), (0x3f9, 1)] {
+        e.board_mut().unwrap().ports.access(at, Width::Byte, Some(value), 0).unwrap();
+    }
+    assert_eq!(e.idle(), Some(u64::MAX));
+    assert!(e.receive(0, 42));
+    assert_eq!(e.idle(), Some(0));
     // Halted for good is not idle.
     let (mut e, _) = paged(&[0xf4]);
     e.follow_clock(0);

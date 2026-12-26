@@ -60,8 +60,19 @@ export function createAssetCache({base, usedKey, oldKeys = [], oldCaches = []}: 
   let checker: Worker | null | undefined;
   let asking = 0;
   const answers = new Map<number, (reply: AssetReply) => void>();
+  /** How long a checker with nothing to do stays: a root's assets are asked for together. */
+  const IDLE_MS = 500;
+  let idle: ReturnType<typeof setTimeout> | undefined;
+  function restIfIdle(w: Worker) {
+    clearTimeout(idle);
+    if (checker === w && !answers.size) idle = setTimeout(() => {
+      checker = undefined; // what is asked later starts another
+      w.terminate();
+    }, IDLE_MS);
+  }
   function stopChecker(w: Worker, error: string) {
     if (checker !== w) return;
+    clearTimeout(idle);
     checker = null;
     for (const answer of answers.values()) answer({error});
     answers.clear();
@@ -78,6 +89,7 @@ export function createAssetCache({base, usedKey, oldKeys = [], oldCaches = []}: 
         const answer = answers.get(reply.id);
         answers.delete(reply.id);
         answer?.(reply);
+        restIfIdle(w);
       });
       const lost = () => stopChecker(w, 'Asset checker response lost');
       w.addEventListener('error', lost);
@@ -88,6 +100,7 @@ export function createAssetCache({base, usedKey, oldKeys = [], oldCaches = []}: 
 
   /** Null means sending failed before the Worker took ownership. */
   function send(to: Worker, message: AssetRequest, transfer: ArrayBuffer[]): Promise<AssetReply | null> {
+    clearTimeout(idle);
     const id = ++asking;
     return new Promise(resolve => {
       answers.set(id, resolve);
@@ -95,6 +108,7 @@ export function createAssetCache({base, usedKey, oldKeys = [], oldCaches = []}: 
       catch {
         answers.delete(id);
         resolve(null);
+        restIfIdle(to);
       }
     });
   }

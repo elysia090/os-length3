@@ -335,12 +335,14 @@ impl Engine {
     }
 
     /// Of a live machine: units until something is due by itself, and
-    /// `u64::MAX` for never. `None` while it has work, or if it is dead.
+    /// `u64::MAX` for never; none while it has work. `None` if it is dead:
+    /// halted where no interrupt can wake it.
     pub fn idle(&mut self) -> Option<u64> {
         let now = self.work.units;
         let flags = self.cpu.flags;
         let b = self.guest()?;
-        if !b.live || !b.halted || !b.accepts_interrupts(flags) || b.ports.next(now).is_some() { return None; }
+        if !b.live || b.halted && !b.accepts_interrupts(flags) { return None; }
+        if !b.halted || b.ports.next(now).is_some() { return Some(0); }
         Some(b.ports.deadline().map_or(u64::MAX, |at| at.saturating_sub(now)))
     }
 

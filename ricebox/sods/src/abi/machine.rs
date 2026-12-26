@@ -261,8 +261,8 @@ pub extern "C" fn sods_live(epoch: u64) -> u64 {
     })
 }
 
-/// Units until a live machine wakes by itself, -1 for never, -2 if it is
-/// not idle.
+/// Units until a live machine has work by itself, -1 for never, -2 if it is
+/// dead.
 #[unsafe(no_mangle)]
 pub extern "C" fn sods_idle() -> i64 {
     CONTEXT.with_borrow_mut(|c| match c.engine.as_mut().and_then(Engine::idle) {

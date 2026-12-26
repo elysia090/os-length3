@@ -336,9 +336,13 @@ test('overlapping writes do not both claim the same space in the cache share', a
   assert.deepEqual(await storage.keptWebroot(), {bytes: 60, files: 1});
 });
 
-test('asset checks copy shared buffers instead of trying to transfer them', async t => {
+test('asset checks copy shared buffers, and a Worker with none left rests until the next', async t => {
   const base = '/layers/', f = fixture(t, base);
+  t.mock.timers.enable({apis: ['setTimeout']});
+  let made = 0, ended = 0;
   class CheckingWorker extends EventTarget {
+    constructor() { super(); made++; }
+    terminate() { ended++; }
     postMessage(data: {id: number; bytes: ArrayBuffer}, transfer: ArrayBuffer[]) {
       const received = structuredClone(data, {transfer});
       const bytes = new Uint8Array(received.bytes);
@@ -356,12 +360,21 @@ test('asset checks copy shared buffers instead of trying to transfer them', asyn
   assert.equal(answer.sha256, hash(source));
   assert.equal(source.byteLength, 4);
   assert.ok(answer.bytes.buffer instanceof ArrayBuffer);
+  t.mock.timers.tick(499);
+  await storage.checked(source, false, true);
+  t.mock.timers.tick(499);
+  assert.deepEqual([made, ended], [1, 0]);
+  t.mock.timers.tick(1);
+  assert.deepEqual([made, ended], [1, 1]);
+  assert.equal((await storage.checked(source, false, true)).sha256, hash(source));
+  assert.equal(made, 2);
 });
 
 test('asset operations fall back locally only when a Worker rejected the handoff', async t => {
   const base = '/layers/', f = fixture(t, base);
   class RejectingWorker extends EventTarget {
     postMessage() { throw new Error('handoff rejected'); }
+    terminate() {}
   }
   f.install('Worker', RejectingWorker);
   const storage = createAssetCache({base, usedKey: 'used'});
