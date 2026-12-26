@@ -4,7 +4,8 @@ const end='mov $37,%edi; mov $60,%eax; syscall; ud2';
 const entry='lea first(%rip),%r13; call *%r13; ud2\nfirst:';
 const write=name=>'mov $1,%eax; mov $1,%edi; lea '+name+'(%rip),%rsi; mov $5,%edx; syscall';
 export const budgetGuest=entry+write('armed')+'; jmp b0\n'+
-  Array.from({length:256},(_,i)=>'b'+i+': inc %r8; jmp b'+(i+1)).join('\n')+
+  // The bits of i choose its operations, so no two blocks share a shape.
+  Array.from({length:256},(_,i)=>'b'+i+': '+Array.from({length:8},(_,k)=>(i>>k&1?'add':'xor')+' %r9,%r8; ').join('')+'jmp b'+(i+1)).join('\n')+
   '\nb256: '+write('done')+'; '+end+'\n.data\narmed:.ascii "ARM!\\n"\ndone:.ascii "DONE\\n"';
 // Every cold block below has the same shape but a different destination.
 // A ready template must still yield to a Stop message before the final write.
