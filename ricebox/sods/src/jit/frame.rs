@@ -93,7 +93,7 @@ pub(super) fn string(
         b.local(FRAME);
         b.i32((u32::from(copy) | scale << 1) as i32);
         b.credit();
-        b.i32((bias + suffix) as i32);
+        b.i32(bias as i32);
         b.op(0x6b);
         for r in [FLAGS, REGS, REGS + 1, REGS + 6, REGS + 7] { b.local(r); }
         b.op(0x10);
@@ -102,25 +102,66 @@ pub(super) fn string(
         b.u(INDEX.into());
         b.likely(true);
         b.0.extend([0x04, 0x40]);
+        // INDEX counts paid units. A zero-count REP pays one unit but
+        // moves no elements. Only a partial REP leaves a nonzero RCX.
+        b.local(REGS + 1);
+        b.local(INDEX);
+        b.0.extend([0xad, 0x56, 0x04, 0x40]);
+        b.local(REGS + 1);
+        b.local(INDEX);
+        b.0.extend([0xad, 0x22]);
+        b.u(LOADED.into());
+        b.op(0x7d);
+        b.set(REGS + 1);
+        b.op(0x05);
+        b.local(REGS + 1);
+        b.set(LOADED);
+        b.i64(0);
+        b.set(REGS + 1);
+        b.op(0x0b);
+        b.local(FLAGS);
+        b.op(0xa7);
+        b.i32(crate::arch::x86::DF as i32);
+        b.0.extend([0x71, 0x04, 0x40]);
+        b.i64(0);
+        b.local(LOADED);
+        b.op(0x7d);
+        b.set(LOADED);
+        b.op(0x0b);
         for r in [6, 7] {
             if r == 6 && !copy { continue; }
             b.local(REGS + r);
-            b.local(REGS + 1);
+            b.local(LOADED);
             b.i64(scale.into());
             b.0.extend([0x86, 0x7c]);
             b.set(REGS + r);
         }
-        b.i64(0);
-        b.set(REGS + 1);
-        // Elements beyond the instruction's own unit.
+        // The same dispositions as sods_region_effect. Retain prepaid
+        // paths only if the complete suffix still fits in the grant.
+        b.local(REGS + 1);
+        b.0.extend([0x50, 0x04, 0x40]);
         b.local(INDEX);
         b.i32(1);
-        b.op(0x6b);
-        b.op(0xad);
+        b.0.extend([0x6b, 0xad]);
         b.set(LOADED);
         b.i32(1);
+        if suffix != 0 {
+            b.credit();
+            b.i32(bias as i32);
+            b.op(0x6b);
+            b.local(INDEX);
+            b.op(0x6b);
+            b.i32(suffix as i32);
+            b.0.extend([0x49, 0x6a]); // 2 if the suffix must be refunded
+        }
         b.set(INDEX);
         b.op(0x05);
+        b.local(INDEX);
+        b.op(0xad);
+        b.set(LOADED);
+        b.i32(3);
+        b.set(INDEX);
+        b.0.extend([0x0b, 0x05]);
     }
     let depth = depth + u32::from(shared.is_some());
     if matches!(kind, Store | Scan | Load) { store(b, CPU, 0, REGS); }
@@ -543,7 +584,7 @@ pub(super) const LINK: u64 = 2;
 /// in the instruction cache while the regions come and go.
 /// (frame, left, grant, flag, pc) -> units paid by the last binding
 pub(super) fn link(resolve: u64) -> Bytes {
-    use crate::exec::blocks::{Resolution as R, SLOT_MASK, frame_offset as f};
+    use crate::exec::blocks::{Resolution as R, SLOT_BITS, SLOT_MASK, frame_offset as f};
     const FLAG: u32 = 3;
     const PC: u32 = 4;
     const LEFT: u32 = 1;
@@ -552,12 +593,13 @@ pub(super) fn link(resolve: u64) -> Bytes {
     const EXPECTED: u32 = 6;
     const VERSION: u32 = 7;
     const CALLER: u32 = 8; // the return address and its ticket
-    const INDEX: u32 = 10;
-    const TOKEN: u32 = 11;
-    const FUNCTION: u32 = 12;
+    const BINDING: u32 = 10; // destination version and entry ID
+    const INDEX: u32 = 11;
+    const TOKEN: u32 = 12;
+    const CALLEE: u32 = 13;
     let mut out = Bytes::default();
     let b = &mut out;
-    b.0.extend([2, 5, 0x7e, 3, 0x7f]);
+    b.0.extend([2, 6, 0x7e, 3, 0x7f]);
     let load = |b: &mut Bytes, base, field, wide| {
         b.local(base);
         b.memarg(if wide { 0x29 } else { 0x28 }, if wide { 3 } else { 2 }, field as u32);
@@ -589,10 +631,10 @@ pub(super) fn link(resolve: u64) -> Bytes {
     b.i32(3);
     b.op(0x71);
     b.local(FLAG);
-    b.0.extend([0x6a, 0x45]);
+    b.0.extend([0x6a, 0xad]); // zero only for the expected return class
     load(b, FRAME, f::EXPECTED_PC as usize, true);
     b.local(PC);
-    b.0.extend([0x51, 0x71, 0x04, 0x40]);
+    b.0.extend([0x85, 0x84, 0x50, 0x04, 0x40]); // matching class and full PC
     b.local(FRAME);
     b.i32(RETURNED);
     b.memarg(0x3b, 1, f::CONTINUATION);
@@ -601,52 +643,61 @@ pub(super) fn link(resolve: u64) -> Bytes {
     b.memarg(0x36, 2, f::DST);
     b.0.extend([0x0c, 2, 0x0b, 0x0b]); // return this binding's charge
 
-    // One generated dispatcher. A positive link leaves the loop. On a
-    // negative link a prepared prefix can advance PC within this grant.
-    b.0.extend([0x02, 0x40, 0x03, 0x40, 0x02, 0x40]); // ready, retry, missing
-    // Same slot as Code::resolve. Always compare the entire 64-bit PC.
+    // Keep the common hit outside a retry loop. Only a missing target
+    // followed by a successful prepared step needs a second lookup.
+    b.0.extend([0x02, 0x40]); // ready
+    // Fold the stride into Code::link_slot. The two shifts can run
+    // independently and only the slow path needs the slot number.
+    const SHIFT: u32 = size_of::<R>().ilog2();
+    const {
+        assert!(size_of::<R>().is_power_of_two());
+        assert!(SHIFT <= SLOT_BITS && 2 * SLOT_BITS <= 32);
+    }
     load(b, FRAME, f::SLOTS as usize, false);
     b.local(PC);
     b.op(0xa7);
+    b.i32(SHIFT as i32);
+    b.op(0x74);
     b.local(PC);
     b.op(0xa7);
-    b.i32(crate::exec::blocks::SLOT_BITS as i32);
-    b.op(0x76);
-    b.op(0x73);
-    b.i32(SLOT_MASK as i32);
-    b.op(0x71);
-    b.op(0x22);
-    b.u(TOKEN.into());
-    b.i32(size_of::<R>() as i32);
-    b.op(0x6c);
-    b.op(0x6a);
+    b.i32((SLOT_BITS - SHIFT) as i32);
+    b.0.extend([0x76, 0x73]); // shr_u, xor
+    b.i32((SLOT_MASK << SHIFT) as i32);
+    b.0.extend([0x71, 0x6a]); // mask the byte offset, add the table base
     b.set(INDEX);
+    // Subtract from the loaded operands so V8 can use each load once.
+    // Wrapping differences are zero exactly on full 64-bit equality.
     load(b, INDEX, offset_of!(R, pc), true);
     b.local(PC);
-    b.op(0x52);
+    b.op(0x7d);
     load(b, INDEX, offset_of!(R, ticket), true);
     b.local(TICKET);
-    b.op(0x52);
-    b.op(0x72);
-    b.likely(false);
+    b.0.extend([0x7d, 0x84, 0x50]); // sub, or, i64.eqz
     b.0.extend([0x04, 0x40]);
-    b.local(FRAME);
-    b.local(TOKEN);
-    b.op(0x10);
-    b.u(resolve);
-    b.op(0x45);
-    b.0.extend([0x0d, 1, 0x05]); // try the same missing-link policy as a cached miss
+    // The low word alone determines validity. A miss can have a nonzero ID.
+    load(b, INDEX, offset_of!(R, version), true);
+    b.op(0x22);
+    b.u(BINDING.into());
+    b.0.extend([0xa7, 0x0d, 1]); // positive hit
     // A hit with no version is a known missing PC. The owner can
     // enter the precise instruction without a second binding search.
-    load(b, INDEX, offset_of!(R, version), false);
-    b.op(0x45);
-    b.likely(false);
-    b.0.extend([0x04, 0x40]);
     b.local(FRAME);
     b.i32(1);
     b.memarg(0x3a, 0, f::MISSING);
-    b.0.extend([0x0c, 2, 0x0b, 0x0b]);
-    b.0.extend([0x0c, 2, 0x0b]); // br ready, end missing
+    b.op(0x05);
+    // Recover the slot before the owner can change the active table.
+    b.local(FRAME);
+    b.local(INDEX);
+    load(b, FRAME, f::SLOTS as usize, false);
+    b.op(0x6b);
+    b.i32(SHIFT as i32);
+    b.op(0x76);
+    b.op(0x10);
+    b.u(resolve);
+    b.0.extend([0x04, 0x40]);
+    load(b, INDEX, offset_of!(R, version), true);
+    b.set(BINDING);
+    b.0.extend([0x0c, 2, 0x0b, 0x0b]); // newly resolved, else use the same missing policy
     b.local(FLAG);
     b.i32(1);
     b.op(0x6b);
@@ -661,18 +712,19 @@ pub(super) fn link(resolve: u64) -> Bytes {
     b.i32(crate::exec::blocks::NO_LINK as i32);
     b.op(0x10);
     b.u(resolve);
-    b.0.extend([0x45, 0x0d, 2]); // no checked step: exit grant
+    b.0.extend([0x45, 0x0d, 1]); // no checked step: exit grant
+    // Retry with the actual destination and remaining budget. Keep the
+    // original grant so the last binding pays for the entire prefix.
+    // The entry checks LEFT and the live ticket again without nesting.
+    b.local(FRAME);
     load(b, FRAME, f::DST as usize, false);
-    b.set(LEFT);
+    b.local(GRANT);
+    b.i32(TAIL);
     load(b, FRAME, f::CPU as usize, false);
     b.memarg(0x29, 3, PC_OFFSET);
-    b.set(PC);
-    b.i32(TAIL);
-    b.set(FLAG);
-    b.local(LEFT);
-    b.op(0x45);
-    load(b, FRAME, f::TICKET as usize, true);
-    b.0.extend([0x50, 0x72, 0x0d, 2, 0x0c, 0, 0x0b, 0x0b]);
+    b.op(0x12); // return_call
+    b.u(resolve + LINK);
+    b.op(0x0b); // ready
 
     // A call suspends its caller here, unless too many already wait.
     b.local(FLAG);
@@ -688,8 +740,6 @@ pub(super) fn link(resolve: u64) -> Bytes {
     b.0.extend([0x0d, 1]);
     load(b, FRAME, f::VERSION as usize, true); // adjacent version pointer and entry ID
     b.set(VERSION);
-    load(b, FRAME, f::FUNCTION as usize, false);
-    b.set(FUNCTION);
     b.op(0x0b);
     b.local(FRAME);
     load(b, FRAME, f::LAST_PC as usize, true);
@@ -701,11 +751,12 @@ pub(super) fn link(resolve: u64) -> Bytes {
     b.memarg(0x36, 2, f::PAID);
     const { assert!(offset_of!(R, id) == offset_of!(R, version) + 4 && f::ENTRY == f::VERSION + 4) };
     b.local(FRAME);
-    load(b, INDEX, offset_of!(R, version), true);
+    b.local(BINDING);
     b.memarg(0x37, 2, f::VERSION);
-    b.local(FRAME);
+    // A suspended caller resumes in place. Only the outgoing indirect
+    // call needs its callee's table slot.
     load(b, INDEX, offset_of!(R, function), false);
-    b.memarg(0x36, 2, f::FUNCTION);
+    b.set(CALLEE);
     b.local(FRAME);
     b.local(INDEX);
     b.memarg(0x35, 2, offset_of!(R, selector) as u32);
@@ -753,7 +804,7 @@ pub(super) fn link(resolve: u64) -> Bytes {
     b.memarg(0x37, 3, f::EXPECTED_PC);
     b.local(FRAME);
     b.local(LEFT);
-    load(b, INDEX, offset_of!(R, function), false);
+    b.local(CALLEE);
     b.0.extend([0x11, 0, 0]); // call_indirect
     b.set(INDEX);
     // A cut, a changed destination or a different execution identity
@@ -761,13 +812,13 @@ pub(super) fn link(resolve: u64) -> Bytes {
     b.local(FRAME);
     b.memarg(0x2f, 1, f::CONTINUATION);
     b.i32(RETURNED);
-    b.op(0x47);
+    b.0.extend([0x73, 0xad]); // widen the token mismatch
     b.local(FRAME);
     b.local(EXPECTED);
     b.memarg(0x37, 3, f::EXPECTED_PC);
     load(b, FRAME, f::TICKET as usize, true);
     b.local(CALLER + 1);
-    b.0.extend([0x52, 0x72]);
+    b.0.extend([0x85, 0x84, 0x50, 0x45]); // either token or ticket differs
     b.likely(false);
     b.0.extend([0x04, 0x40]);
     b.local(FRAME);
@@ -791,14 +842,11 @@ pub(super) fn link(resolve: u64) -> Bytes {
     b.local(FRAME);
     b.local(VERSION);
     b.memarg(0x37, 2, f::VERSION);
-    b.local(FRAME);
-    b.local(FUNCTION);
-    b.memarg(0x36, 2, f::FUNCTION);
     b.i32(RESUME);
     b.0.extend([0x0f, 0x0b]); // return, end if
     b.local(FRAME);
     b.local(LEFT);
-    load(b, INDEX, offset_of!(R, function), false);
+    b.local(CALLEE);
     b.0.extend([0x13, 0, 0, 0x0b]); // return_call_indirect (frame, left) -> i32
     paid(b);
     b.op(0x0b);

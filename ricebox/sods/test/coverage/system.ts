@@ -33,7 +33,7 @@ WebAssembly.Instance = function (m: WebAssembly.Module, imports?: WebAssembly.Im
 WebAssembly.Instance.prototype = Native.prototype;
 
 // `shift` divides both sizes by a power of two for laps that make many calls.
-type Case = {area: string; name: string; setup?: string; body: string; after?: string; shift?: number};
+type Case = {area: string; name: string; setup?: string; body: string; after?: string; shift?: number; grant?: number};
 const data = 0x70000;
 // Every loop counts down %r12 with %rdi at a data page and a valid stack.
 const loop = (c: Case, n: number) => `
@@ -149,8 +149,6 @@ const cases: Case[] = [
     'mov $8,%ecx\n rep movsq\n mov %r9,%rdi'},
   {area: 'strings', name: 'clear one page', body: 'mov %rdi,%r9\n mov $0x71000,%edi\n mov $512,%ecx\n' +
     'xor %eax,%eax\n rep stosq\n mov %r9,%rdi'},
-  // The loader compares symbol names with SSE2: aligned 16-byte loads,
-  // byte compares, a byte shift to realign, and a mask of the result.
   // Lengths and overlaps at the edges of the shared string function. The
   // data page starts with distinct bytes, so a wrong order would show.
   {area: 'strings', name: 'rep stosb of 0 to 63 bytes', setup: bytes, body: string('lea 101(%r9),%rdi\n mov %r12d,%ecx\n and $63,%ecx\n mov %r12d,%eax', 'stosb')},
@@ -161,10 +159,27 @@ const cases: Case[] = [
   {area: 'strings', name: 'rep movsb of 1000 down over itself', setup: bytes, body: string('lea 500(%r9),%rdi\n lea 503(%r9),%rsi\n mov $1000,%ecx', 'movsb')},
   {area: 'strings', name: 'rep movsb repeating a prefix', setup: bytes, body: string('lea 703(%r9),%rdi\n lea 700(%r9),%rsi\n mov $90,%ecx', 'movsb')},
   {area: 'strings', name: 'rep movsb backward', setup: bytes, body: string('std\n lea 900(%r9),%rdi\n lea 890(%r9),%rsi\n mov $40,%ecx', 'movsb') + '\n cld'},
+  {area: 'strings', name: 'rep movsq with a 3-byte gap', setup: bytes, body: string('mov %r12,700(%r9)\n lea 703(%r9),%rdi\n lea 700(%r9),%rsi\n mov $11,%ecx', 'movsq')},
+  {area: 'strings', name: 'rep stosb with short grants', grant: 47, body: string('lea 420(%r9),%rdi\n mov $64,%ecx\n mov %r12d,%eax', 'stosb')},
   {area: 'strings', name: 'rep movsb from across a page', setup: bytes, body: string('lea 100(%r9),%rdi\n lea 4090(%r9),%rsi\n mov $20,%ecx\n mov %r12,%rax', 'movsb') + '\n add 100(%rdi),%rbx'},
   {area: 'strings', name: 'rep stosq across a page', setup: bytes, body: string('lea 4072(%r9),%rdi\n mov $6,%ecx\n mov %r12,%rax', 'stosq') + '\n mov 4112(%rdi),%rbx'},
   {area: 'strings', name: 'rep movsb of a page', body: 'mov %rdi,%r9\n mov $0x71000,%edi\n mov $0x72000,%esi\n mov $4096,%ecx\n' +
     ' rep movsb\n mov %r9,%rdi'},
+  {area: 'strings', name: 'mark bytes in a lookup table', setup: bytes, body:
+    'lea 224(%rdi),%rsi\n lea 512(%rdi),%rdx\n 1: movzbl (%rsi),%ecx\n add $1,%rsi\n' +
+    ' movb $1,(%rdx,%rcx)\n test %cl,%cl\n jne 1b\n add %rsi,%rbx'},
+  {area: 'strings', name: 'SSE2 interleaved halves', setup: bytes, body:
+    'movlpd (%rdi),%xmm1\n movlpd 64(%rdi),%xmm2\n movhpd 8(%rdi),%xmm1\n movhpd 72(%rdi),%xmm2\n' +
+    ' pcmpeqb %xmm2,%xmm1\n pmovmskb %xmm1,%edx\n add %edx,%ebx'},
+  {area: 'strings', name: 'SSE2 clear 256 bytes', setup: bytes, body: 'pxor %xmm0,%xmm0\n' +
+    Array.from({length: 16}, (_, i) => `movaps %xmm0,${16 * i}(%rdi)`).join('\n')},
+  {area: 'strings', name: 'SSE2 half loads and stores', setup: bytes, body:
+    'mov %r12,3(%rdi)\n movlps 3(%rdi),%xmm2\n movhps 17(%rdi),%xmm2\n' +
+    ' movhps %xmm2,40(%rdi)\n movlps %xmm2,48(%rdi)'},
+  {area: 'strings', name: 'SSE2 split half loads and stores', setup: bytes, body:
+    'movq %r12,%xmm2\n movlps %xmm2,4093(%rdi)\n movhps 4093(%rdi),%xmm2\n movhps %xmm2,40(%rdi)'},
+  // The loader compares symbol names with SSE2: aligned 16-byte loads,
+  // byte compares, a byte shift to realign, and a mask of the result.
   {area: 'strings', name: 'SSE2 compare of 16 bytes', body:
     'movdqa (%rdi),%xmm2\n movdqa 16(%rdi),%xmm1\n pxor %xmm0,%xmm0\n movdqa %xmm2,%xmm4\n' +
     ' psrldq $11,%xmm3\n pslldq $5,%xmm2\n por %xmm3,%xmm2\n pcmpeqb %xmm1,%xmm0\n' +
@@ -183,7 +198,7 @@ async function run(c: Case, n: number, {compare = false, scalar = false} = {}) {
   try {
     const t = performance.now();
     for (;;) {
-      const stop = cpu.run(1 << 20);
+      const stop = cpu.run(c.grant ?? (1 << 20));
       // The scalar run leaves every offer unanswered.
       if (stop.code === STOP.compile) assert(scalar || await cpu.compilePending());
       else if (stop.code !== STOP.budget) {

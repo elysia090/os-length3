@@ -87,7 +87,8 @@ fn passes(op: &crate::jit::region::Operation, live: u64) -> bool {
         // the whole state where it stands.
         Call(_) | Return(_) | Indirect(false, _) => matches!(op.taken, Target::Inside(_)),
         Push(_, Operand::Register(_) | Operand::Immediate(_)) | Pop(Width::Qword, Operand::Register(_)) | Leave(_)
-        | Mov(..) | ExtendHigh(_) | Divide(..) | VectorLoad(..) | VectorStore(..) => true,
+        | Mov(..) | ExtendHigh(_) | Divide(..) | VectorLoad(..) | VectorStore(..)
+        | VectorHalf(..) | VectorBinary(..) | VectorShift(..) | VectorMask(..) => true,
         String { op, .. } => matches!(op, crate::arch::x86::decode::StringOp::Move | crate::arch::x86::decode::StringOp::Store),
         Shift(kind, _, Operand::Register(_), _) => {
             use crate::arch::x86::decode::Shift::*;

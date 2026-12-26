@@ -117,6 +117,10 @@ pub(super) fn unpack(b: &mut Bytes, op: VectorOp, dst: u8, src: u8) {
 
 pub(super) fn mask(b: &mut Bytes, dst: Register, src: u8) {
     load_vector(b, src);
+    write_mask(b, dst);
+}
+
+fn write_mask(b: &mut Bytes, dst: Register) {
     simd(b, 0x64); // i8x16.bitmask
     b.op(0xad); // i64.extend_i32_u
     b.write(dst, Width::Dword);
@@ -175,7 +179,7 @@ fn zero_vector(b: &mut Bytes) {
     b.0.extend([0; 16]);
 }
 
-fn store_vector(b: &mut Bytes, reg: u8) {
+pub(super) fn store_vector(b: &mut Bytes, reg: u8) {
     simd(b, 11); // v128.store
     b.u(0);
     b.u(offset(reg));
@@ -197,16 +201,67 @@ pub(super) fn shuffle(b: &mut Bytes, control: u8) {
     }
 }
 
+/// Register-only packed arithmetic cannot fault. Within a funded block
+/// keep intermediate destinations local, then publish each XMM once.
+/// No local survives the run, including across a second entry or a call.
+pub(super) fn packed_run(b: &mut Bytes, plan: &Plan, ops: &[usize], scratch: &mut u8) -> Option<usize> {
+    let ins = |i: usize| plan.operations[i].rule.instruction;
+    if !matches!(ins(*ops.first()?), Instruction::VectorBinary(..)) { return None; }
+    let n = ops.iter().take_while(|&&i| matches!(binary(ins(i)), Some(OperationKind::Packed { .. }))).count();
+    let mask = ops.get(n).and_then(|&i| match ins(i) {
+        Instruction::VectorMask(dst, src) => Some((dst, src)),
+        _ => None,
+    });
+    if n == 0 || n == 1 && mask.is_none() { return None; }
+    let first = LAST + 1 + b.1.extra.0;
+    let mut locals = [None; 16];
+    let mut count = 0;
+    let get = |b: &mut Bytes, r: u8, locals: &[Option<u32>; 16]| {
+        if let Some(local) = locals[r as usize] { b.local(local); }
+        else { load_vector(b, r); }
+    };
+    for &i in &ops[..n] {
+        let Some(OperationKind::Packed { dst, src, opcode, swap }) = binary(ins(i)) else { unreachable!() };
+        packed(b, dst, src, opcode, swap, |b, r| get(b, r, &locals));
+        let slot = locals[dst as usize].get_or_insert_with(|| {
+            count += 1;
+            first + u32::from(count - 1)
+        });
+        b.set(*slot);
+    }
+    if let Some((dst, src)) = mask {
+        get(b, src, &locals);
+        write_mask(b, dst);
+    }
+    for (r, local) in locals.into_iter().enumerate() {
+        if let Some(slot) = local {
+            b.local(CPU);
+            b.local(slot);
+            store_vector(b, r as u8);
+        }
+    }
+    *scratch = (*scratch).max(count);
+    Some(n + usize::from(mask.is_some()))
+}
+
+fn packed(b: &mut Bytes, dst: u8, src: u8, opcode: u8, swap: bool, get: impl Fn(&mut Bytes, u8)) {
+    if opcode == 0x51 && dst == src {
+        zero_vector(b);
+    } else {
+        let (a, z) = if swap { (src, dst) } else { (dst, src) };
+        get(b, a);
+        get(b, z);
+        simd(b, opcode);
+    }
+}
+
 impl OperationKind {
     /// An exact single-instruction cut, publishing only the destination.
     pub(super) fn emit(self, b: &mut Bytes) {
         b.local(CPU);
         match self {
             Self::Packed { dst, src, opcode, swap } => {
-                let (a, z) = if swap { (src, dst) } else { (dst, src) };
-                load_vector(b, a);
-                load_vector(b, z);
-                simd(b, opcode);
+                packed(b, dst, src, opcode, swap, load_vector);
                 store_vector(b, dst);
             }
             Self::ShuffleDwords { dst, src, control } => {

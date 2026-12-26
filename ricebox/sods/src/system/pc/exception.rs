@@ -2,7 +2,7 @@
 //! swaps the faulting PC for its handler. Only guest instructions can fix
 //! the cause and resume with IRETQ. A missing gate leaves the original stop.
 use crate::{
-    mem::{EXECUTE, WRITE},
+    mem::{EXECUTE, PAGE, WRITE},
     exec::{Engine, Environment, Stop},
 };
 
@@ -143,9 +143,18 @@ impl super::Board {
     ) -> Result<(u64, u64, u64), Stop> {
         if self.ram.0.borrow().user { return Err(Stop::GeneralProtection); }
         let mut words = [0u64; 5];
-        for (i, word) in words.iter_mut().enumerate() {
-            let at = sp.checked_add(i as u64 * 8).ok_or(Stop::GeneralProtection)?;
-            *word = memory.read(at, 8).map_err(Stop::Fault)?;
+        // One translation covers an ordinary interrupt frame. Across a
+        // page boundary preserve the exact fault and address-wrap order.
+        if sp as usize % PAGE <= PAGE - 40 {
+            let frame = memory.block::<40>(sp).map_err(Stop::Fault)?;
+            for (word, bytes) in words.iter_mut().zip(frame.as_chunks::<8>().0) {
+                *word = u64::from_le_bytes(*bytes);
+            }
+        } else {
+            for (i, word) in words.iter_mut().enumerate() {
+                let at = sp.checked_add(i as u64 * 8).ok_or(Stop::GeneralProtection)?;
+                *word = memory.read(at, 8).map_err(Stop::Fault)?;
+            }
         }
         let [pc, cs, flags, rsp, ss] = words;
         let ring = cs as u16 & 3;

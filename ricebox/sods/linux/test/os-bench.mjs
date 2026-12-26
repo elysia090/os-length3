@@ -1,5 +1,5 @@
 // Operating system costs on Sods: boot to PID 1's first request, then
-// each operation of bench.c as the difference between two counts.
+// each bench.c operation or shell loop as the difference between two counts.
 // node linux/test/os-bench.mjs COMPILER KERNEL MANIFEST [RUNS] [OPS] [BEFORE]
 // OPS is a comma-separated list or "all". With BEFORE, a second compiler
 // boots its own machine in this process and every count runs on both,
@@ -22,7 +22,7 @@ const ops = {
   getppid: [10000, 210000], read64: [10000, 210000], write64: [10000, 210000],
   pipe: [2000, 42000], pingpong: [100, 1100], fork: [20, 220], pages: [256, 4352], exec: [10, 60],
   open: [500, 5500], stat: [500, 5500], fault: [100, 2100], mmap: [200, 4200],
-  mix: [100000, 2100000], calls: [100000, 2100000],
+  mix: [100000, 2100000], calls: [100000, 2100000], shell: [1000, 10000],
 };
 const median = v => { const s = v.toSorted((a, b) => a - b); return (s[(s.length - 1) >> 1] + s[s.length >> 1]) / 2; };
 
@@ -32,13 +32,17 @@ async function machine(path) {
   const cpu = await startMachine(wasm, {image, rootfs, ramBytes: 64 << 20, bootUnits: 400_000_000n});
   const boot = {ms: +(performance.now() - start).toFixed(1), units: Number(cpu.work().units)};
   const once = async (op, n) => {
+    const argv = op === 'shell'
+      ? ['sh', '-c', `i=0; while [ $i -lt ${n} ]; do i=$((i+1)); done; echo "$i"; exit 37`]
+      : ['/usr/local/bin/sods-bench', op, String(n)];
     const units = cpu.work().units, t = performance.now(), c = process.cpuUsage();
-    const r = await cpu.runBatch(['/usr/local/bin/sods-bench', op, String(n)], new Uint8Array(0), 20_000_000_000n);
+    const r = await cpu.runBatch(argv, new Uint8Array(0), 20_000_000_000n);
     const ms = performance.now() - t;
     const used = process.cpuUsage(c);
     const cpuMs = (used.user + used.system) / 1000;
-    assert.deepEqual([r.exit, Buffer.from(r.stdout).toString().slice(0, 2), Buffer.from(r.stderr).toString()],
-      [0, 'ok', ''], `${op} ${n}`);
+    const stdout = Buffer.from(r.stdout).toString();
+    assert.deepEqual([r.exit, op === 'shell' ? stdout : stdout.slice(0, 2), Buffer.from(r.stderr).toString()],
+      op === 'shell' ? [37, n + '\n', ''] : [0, 'ok', ''], `${op} ${n}`);
     return {ms, cpuMs, units: Number(cpu.work().units - units)};
   };
   // Translations wait for requests 1, 2, 4, 8 and so on, so one request

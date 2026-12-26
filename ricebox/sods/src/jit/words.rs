@@ -309,19 +309,121 @@ impl Bytes {
             self.0.extend([0x7e, 0x7c]);
             self.write(reg, width);
         }
+        self.charge_laps(batch, span.cost as usize);
+        self.op(0x0b);
+        done
+    }
+
+    // INDEX extra traversals were prepaid at the layout stride.
+    fn charge_laps(&mut self, batch: Batch, cost: usize) {
         self.local(batch.turns);
         self.local(INDEX);
         self.op(0x6b);
         self.set(batch.turns);
-        if batch.stride != span.cost as usize {
+        if batch.stride != cost {
             self.local(LEFT);
             self.local(INDEX);
-            self.i32(batch.stride as i32 - span.cost as i32);
+            self.i32(batch.stride as i32 - cost as i32);
             self.0.extend([0x6c, 0x6a]);
             self.set(LEFT);
         }
+    }
+
+    /// A zero-terminated byte stream marks entries in a byte table. Run
+    /// only extra *nonzero* laps here. Leave a funded, readable byte for
+    /// the ordinary block, which produces the final index and flags.
+    pub(super) fn table_laps(&mut self, batch: Batch, plan: &Plan, block: &[usize]) {
+        use Instruction::*;
+        use Operand::{Immediate, Memory, Register as Reg};
+        let [load, step, mark, test, branch] = *block else { return };
+        let op = |i: usize| plan.operations[i].rule.instruction;
+        let Extend(Width::Dword | Width::Qword, Width::Byte, false, key, Memory(source)) = op(load) else { return };
+        let Alu(crate::arch::x86::decode::Alu::Add, Width::Qword, Reg(cursor), Immediate(1)) = op(step) else { return };
+        let Mov(Width::Byte, Memory(mut table), Immediate(value)) = op(mark) else { return };
+        let Alu(crate::arch::x86::decode::Alu::Test, Width::Byte, Reg(a), Reg(b)) = op(test) else { return };
+        if !matches!(op(branch), Branch(5, _)) || a != key || b != key || key.high
+            || cursor.index == key.index || source.base != Some(cursor.index) || source.index.is_some()
+            || source.rip || source.narrow || table.rip || table.narrow || table.scale != 0
+            || table.index != Some(key.index) || table.base == Some(cursor.index) || table.base == Some(key.index)
+        { return; }
+        table.index = None;
+
+        self.0.extend([0x02, 0x40]); // Any refusal runs the original block.
+        self.local(batch.turns);
+        self.i32(1);
+        self.op(0x6b);
+        self.set(INDEX);
+        self.address(source, &plan.operations[load], plan.entry);
+        self.set(LOADED);
+        let read = self.grant(READ);
+        self.i64(PAGE as u64 - 2);
+        self.op(0x56);
+        self.reject();
+        self.i32(PAGE as i32 - 1);
+        self.local(LOADED);
+        self.op(0xa7);
+        self.i32(PAGE as i32 - 1);
+        self.0.extend([0x71, 0x6b]);
+        self.cap_laps(PTR);
+        self.local(INDEX);
+        self.op(0x45);
+        self.reject();
+        self.local(LOADED);
+        self.op(0xa7);
+        self.local(GRANT);
+        self.memarg(0x28, 2, read + WORD_BIAS);
+        self.op(0x6a);
+        self.set(PTR);
+        self.address(table, &plan.operations[mark], plan.entry);
+        self.set(LOADED);
+        let write = self.grant(WRITE);
+        self.i64(PAGE as u64 - 256);
+        self.op(0x56);
+        self.reject();
+        self.local(LOADED);
+        self.op(0xa7);
+        self.local(GRANT);
+        self.memarg(0x28, 2, write + WORD_BIAS);
+        self.op(0x6a);
+        self.set(GRANT);
+
+        // Keep the original pointer below the loop. Read and write each
+        // byte in order, including when the table aliases the input.
+        self.local(PTR);
+        self.local(PTR);
+        self.local(INDEX);
+        self.op(0x6a);
+        self.set(INDEX);
+        self.0.extend([0x02, 0x40, 0x03, 0x40]);
+        self.local(PTR);
+        self.memarg(0x31, 0, 0); // i64.load8_u
+        self.op(0x22);
+        self.u(LOADED.into());
+        self.0.extend([0x50, 0x0d, 1]); // leave the terminator to the original lap
+        self.local(GRANT);
+        self.local(LOADED);
+        self.0.extend([0xa7, 0x6a]);
+        self.i32(value as u8 as i32);
+        self.memarg(0x3a, 0, 0);
+        self.local(PTR);
+        self.i32(1);
+        self.0.extend([0x6a, 0x22]);
+        self.u(PTR.into());
+        self.local(INDEX);
+        self.0.extend([0x47, 0x0d, 0, 0x0b, 0x0b]);
+
+        self.set(INDEX);
+        self.local(PTR);
+        self.local(INDEX);
+        self.op(0x6b);
+        self.set(INDEX);
+        let src = REGS + u32::from(cursor.index);
+        self.local(src);
+        self.local(INDEX);
+        self.0.extend([0xad, 0x7c]);
+        self.set(src);
+        self.charge_laps(batch, block.len());
         self.op(0x0b);
-        done
     }
 
     // A scalar and an invariant window use the same grant. Select its
@@ -547,7 +649,7 @@ impl Bytes {
         self.0.extend([0x0c, 1]);
     }
 
-    /// CLI, STI, POPF, SWAPGS, RDTSC and CR2 reads without the owner, when
+    /// CLI, STI, POPF, SWAPGS, RDTSC and control register accesses when
     /// nothing else can observe them. Returns whether the hit arm exists:
     /// it falls through committed, and leaves the innermost block otherwise.
     pub(super) fn control_hit(&mut self, ins: Instruction, lookup: Option<u64>, followed: bool, prefix: Prefix<'_>) -> bool {
@@ -652,6 +754,21 @@ impl Bytes {
                 self.load(offset_of!(Cpu, cr2) as u32);
                 self.set(REGS + u32::from(r));
             }
+            // reload_root preserves every proof for an identical CR3.
+            // Any change, including just its low bits, goes to the owner.
+            (Instruction::System(System::Control(write, 3, r)), Some(_)) => {
+                self.ring0();
+                self.local(0);
+                self.memarg(0x28, 2, WORDS);
+                self.memarg(0x29, 3, crate::system::pc::CR3_OFFSET);
+                if write {
+                    self.local(REGS + u32::from(r));
+                    self.op(0x52);
+                    self.reject();
+                } else {
+                    self.set(REGS + u32::from(r));
+                }
+            }
             _ => return false,
         }
         true
@@ -699,15 +816,96 @@ impl Bytes {
         }
     }
 
-    /// A whole vector moves through one page grant. An aligned form also
-    /// needs an aligned address; the owner raises #GP for the others.
+    /// Low halves followed by their high halves, possibly interleaved.
+    /// Keep complete loads on the Wasm stack until all ranges pass. The
+    /// replay arm can then expose any partial result in the original order.
+    pub(super) fn half_loads(&mut self, plan: &Plan, ops: &[usize], lookup: u64, shared: Option<&shared::Shared>) -> Option<usize> {
+        let half = |i: usize| match plan.operations[i].rule.instruction {
+            Instruction::VectorHalf(false, high, r, Operand::Memory(a)) if !a.rip && !a.narrow => Some((high, r, a)),
+            _ => None,
+        };
+        let (false, first, _) = half(*ops.first()?)? else { return None };
+        let (high, second, _) = half(*ops.get(1)?)?;
+        let pairs = if high { 1 } else if first != second { 2 } else { return None };
+        let run = ops.get(..2 * pairs)?;
+        for j in 0..pairs {
+            let (_, r, mut a) = half(run[j])?;
+            a.displacement = a.displacement.checked_add(8)?;
+            if half(run[j + pairs])? != (true, r, a) { return None; }
+        }
+        self.0.extend([0x02, 0x40, 0x02, 0x40]); // done, replay
+        for &i in &run[..pairs] {
+            let (_, _, a) = half(i).unwrap();
+            self.address(a, &plan.operations[i], plan.entry);
+            self.set(LOADED);
+            self.local(CPU);
+            self.pointer(lookup, 16, READ, Some(1));
+            xmm_loop::simd(self, 0); // v128.load
+            self.0.extend([0, 0]);
+        }
+        for &i in run[..pairs].iter().rev() {
+            xmm_loop::store_vector(self, half(i).unwrap().1);
+        }
+        if let Some(shared) = shared { shared.skip(self, run); }
+        self.0.extend([0x0c, 1, 0x0b]);
+        Some(run.len())
+    }
+
+    /// Consecutive full-width XMM moves in one funded block. All addresses
+    /// have the same alignment. On a miss no register or byte has changed,
+    /// so replay can fault or stop after any individual move.
+    pub(super) fn vector_run(&mut self, plan: &Plan, ops: &[usize], lookup: u64) -> Option<usize> {
+        let transfer = |i: usize| match plan.operations[i].rule.instruction {
+            Instruction::VectorLoad(r, Operand::Memory(a), aligned) => Some((a, false, aligned, r)),
+            Instruction::VectorStore(Operand::Memory(a), r, aligned) => Some((a, true, aligned, r)),
+            _ => None,
+        };
+        let (start, store, mut aligned, _) = transfer(*ops.first()?)?;
+        if start.rip || start.narrow { return None; }
+        let mut count = 1;
+        for &i in ops.iter().take(PAGE / 16).skip(1) {
+            let Some((a, write, strict, _)) = transfer(i) else { break };
+            if write != store || (Address { displacement: start.displacement, ..a }) != start
+                || a.displacement.checked_sub(start.displacement) != Some(16 * count as i32)
+            { break; }
+            aligned |= strict;
+            count += 1;
+        }
+        if count < 2 { return None; }
+        self.0.extend([0x02, 0x40, 0x02, 0x40]); // done, replay
+        self.address(start, &plan.operations[ops[0]], plan.entry);
+        self.set(LOADED);
+        self.vector_pointer(lookup, 16 * count as i32, aligned, store);
+        for (j, &i) in ops[..count].iter().enumerate() {
+            self.vector_move(xmm_loop::offset(transfer(i).unwrap().3), 16 * j as u64, store);
+        }
+        self.0.extend([0x0c, 1, 0x0b]);
+        Some(count)
+    }
+
+    /// Check exactly the vector or half being moved. The owner raises
+    /// #GP on a misaligned address for an aligned form.
     pub(super) fn vector_hit(&mut self, lookup: u64, ins: Instruction) {
-        let (reg, aligned, store) = match ins {
-            Instruction::VectorLoad(r, Operand::Memory(_), aligned) => (r, aligned, false),
-            Instruction::VectorStore(Operand::Memory(_), r, aligned) => (r, aligned, true),
+        let (at, bytes, aligned, store) = match ins {
+            Instruction::VectorLoad(r, Operand::Memory(_), aligned) => (xmm_loop::offset(r), 16, aligned, false),
+            Instruction::VectorStore(Operand::Memory(_), r, aligned) => (xmm_loop::offset(r), 16, aligned, true),
+            Instruction::VectorHalf(store, high, r, Operand::Memory(_)) =>
+                (xmm_loop::offset(r) + 8 * u64::from(high), 8, false, store),
             _ => unreachable!(),
         };
-        let at = super::xmm_loop::offset(reg);
+        self.vector_pointer(lookup, bytes, aligned, store);
+        if bytes == 8 {
+            // A half load leaves the other lane untouched (unlike MOVQ).
+            self.local(if store { PTR } else { CPU });
+            self.local(if store { CPU } else { PTR });
+            self.memarg(0x29, 0, if store { at as u32 } else { 0 });
+            self.memarg(0x37, 0, if store { 0 } else { at as u32 });
+        } else {
+            self.vector_move(at, 0, store);
+        }
+    }
+
+    fn vector_pointer(&mut self, lookup: u64, bytes: i32, aligned: bool, store: bool) {
         if aligned {
             self.local(LOADED);
             self.op(0xa7);
@@ -716,27 +914,20 @@ impl Bytes {
             self.likely(false);
             self.0.extend([0x0d, 0]);
         }
-        self.pointer(lookup, 16, if store { WRITE } else { READ }, Some(1));
+        self.pointer(lookup, bytes, if store { WRITE } else { READ }, Some(1));
         self.set(PTR);
-        if store {
-            self.local(PTR);
-            self.local(CPU);
-            super::xmm_loop::simd(self, 0); // v128.load
-            self.u(0);
-            self.u(at);
-            super::xmm_loop::simd(self, 11); // v128.store
-            self.u(0);
-            self.u(0);
-        } else {
-            self.local(CPU);
-            self.local(PTR);
-            super::xmm_loop::simd(self, 0);
-            self.u(0);
-            self.u(0);
-            super::xmm_loop::simd(self, 11);
-            self.u(0);
-            self.u(at);
-        }
+    }
+
+    fn vector_move(&mut self, at: u64, offset: u64, store: bool) {
+        let (dst, src) = if store { (PTR, CPU) } else { (CPU, PTR) };
+        self.local(dst);
+        self.local(src);
+        xmm_loop::simd(self, 0); // v128.load
+        self.u(0);
+        self.u(if store { at } else { offset });
+        xmm_loop::simd(self, 11); // v128.store
+        self.u(0);
+        self.u(if store { offset } else { at });
     }
 
     // A paged write grant is a present, writable leaf: x86 has no
@@ -806,7 +997,7 @@ impl Bytes {
 // (frame, address, width, access, grant slot) -> pointer or zero.
 // Publish only whole-page permissions after the complete check.
 // The layout assertions live beside the fields in memory/pages.rs.
-pub(super) fn lookup() -> Bytes {
+pub(super) fn lookup(lookup: u64) -> Bytes {
     const FRAME: u32 = 0;
     const VA: u32 = 1;
     const WIDTH: u32 = 2;
@@ -819,25 +1010,79 @@ pub(super) fn lookup() -> Bytes {
     const DATA: u32 = 9;
     const TABLE: u32 = 10;
     const PHYSICAL: u32 = 11;
+    const FIRST: u32 = 12;
     let mut b = Bytes::default();
-    b.0.extend([1, 7, 0x7f, 0x02, 0x40]); // seven i32 locals, miss block
+    b.0.extend([1, 8, 0x7f, 0x02, 0x40]); // eight i32 locals, miss block
+    b.local(VA);
+    b.op(0xa7);
+    b.i32(PAGE as i32 - 1);
+    b.op(0x71);
+    b.set(OFFSET);
+    b.i32(PAGE as i32);
+    b.local(OFFSET);
+    b.0.extend([0x6b, 0x22]);
+    b.u(FIRST.into());
+    b.local(WIDTH);
+    b.0.extend([0x49, 0x04, 0x40]);
+    // Split only once. Each fragment fits a page, so a call on a
+    // missing grant takes the ordinary single-page path below.
+    b.local(WIDTH);
+    b.i32(PAGE as i32);
+    b.0.extend([0x4b, 0x0d, 1]);
+    let fragment = |b: &mut Bytes, len: u32, ptr: u32| {
+        b.local(VA);
+        b.i64(!(PAGE as u64 - 1));
+        b.op(0x83);
+        b.local(KEY);
+        b.memarg(0x29, 3, WORD_PAGES);
+        b.0.extend([0x51, 0x04, 0x7f]);
+        b.local(VA);
+        b.op(0xa7);
+        b.local(KEY);
+        b.memarg(0x28, 2, WORD_BIAS);
+        b.0.extend([0x6a, 0x05]);
+        for local in [FRAME, VA, len, ACCESS, KEY] { b.local(local); }
+        b.op(0x10);
+        b.u(lookup);
+        b.0.extend([0x0b, 0x22]);
+        b.u(ptr.into());
+        b.0.extend([0x45, 0x0d, 1]);
+    };
+    fragment(&mut b, FIRST, DATA);
+    b.local(VA);
+    b.local(FIRST);
+    b.0.extend([0xad, 0x7c, 0x22]);
+    b.u(VA.into());
+    b.0.extend([0x50, 0x0d, 1]); // wrap
+    b.local(WIDTH);
+    b.local(FIRST);
+    b.op(0x6b);
+    b.set(WIDTH);
+    // The next residue wraps within the same read or write bank.
+    b.local(KEY);
+    b.i32(STRIDE as i32);
+    b.op(0x6a);
+    b.local(VA);
+    b.op(0xa7);
+    b.i32((STREAMS * PAGE - 1) as i32);
+    b.0.extend([0x71, 0x45]);
+    b.i32((STREAMS as u32 * STRIDE) as i32);
+    b.0.extend([0x6c, 0x6b]);
+    b.set(KEY);
+    fragment(&mut b, WIDTH, SLOT);
+    b.local(DATA);
+    b.local(FIRST);
+    b.op(0x6a);
+    b.local(SLOT);
+    b.0.extend([0x47, 0x0d, 1]); // noncontiguous backing
+    b.local(DATA);
+    b.0.extend([0x0f, 0x0b]);
+
     b.local(FRAME);
     b.memarg(0x28, 2, WORDS);
     b.op(0x22);
     b.u(CACHE.into());
     b.op(0x45);
-    b.reject();
-
-    b.local(VA);
-    b.op(0xa7);
-    b.i32(PAGE as i32 - 1);
-    b.op(0x71);
-    b.op(0x22);
-    b.u(OFFSET.into());
-    b.local(WIDTH);
-    b.op(0x6a);
-    b.i32(PAGE as i32);
-    b.op(0x4b); // offset + width > PAGE
     b.reject();
 
     // Read a committed 4 KiB or 2 MiB translation. Both yield the
@@ -1065,8 +1310,8 @@ pub(super) fn repeats(ins: Instruction) -> Option<(bool, Width)> {
 }
 
 // (frame, kind, limit, flags, rax, rcx, rsi, rdi) -> units paid or zero.
-// A forward REP that fits the grant and one page per operand completes
-// here; zero leaves every case, and every fault, to the owner. Kind is
+// Run the funded prefix when each operand fits a contiguous span of
+// plain RAM. Zero leaves all effects and faults to the owner. Kind is
 // one bit for a move and the log2 of the element above it.
 pub(super) fn strings(lookup: u64) -> Bytes {
     use crate::exec::blocks::frame_offset::{TICKET, UNRETIRED};
@@ -1082,14 +1327,14 @@ pub(super) fn strings(lookup: u64) -> Bytes {
     const DST: u32 = 9;
     const SRC: u32 = 10;
     const SLOT: u32 = 11;
+    const BACK: u32 = 12;
+    const WIDTH: u32 = 13;
+    const GAP: u32 = 14;
+    const PARTIAL: u32 = 15;
     // Below this many bytes a loop of vectors beats the bulk operation.
     const BULK: i32 = 256;
     let mut b = Bytes::default();
-    b.0.extend([1, 4, 0x7f, 0x02, 0x40]); // four i32 locals, owner block
-    b.local(DIRECTION);
-    b.i64(crate::arch::x86::DF);
-    b.0.extend([0x83, 0x50, 0x45]);
-    b.reject();
+    b.0.extend([1, 8, 0x7f, 0x02, 0x40]); // eight i32 locals, owner block
     b.local(FRAME);
     b.memarg(0x29, 3, TICKET);
     b.op(0x50);
@@ -1098,24 +1343,49 @@ pub(super) fn strings(lookup: u64) -> Bytes {
     b.0.extend([0x50, 0x04, 0x40]); // nothing to do, one unit
     b.i32(1);
     b.0.extend([0x0f, 0x0b]);
+    // The caller supplies the actual credit, including the REP's slot.
+    b.local(RCX);
+    b.local(LIMIT);
+    b.0.extend([0xad, 0x56, 0x22]); // count > unsigned credit
+    b.u(PARTIAL.into());
+    b.0.extend([0x04, 0x40]);
+    b.local(LIMIT);
+    b.0.extend([0x45, 0x0d, 1]);
+    b.local(LIMIT);
+    b.op(0xad);
+    b.set(RCX);
+    b.op(0x0b);
     b.local(RCX);
     b.i64(PAGE as u64);
     b.op(0x56);
     b.reject();
-    b.local(RCX);
-    b.op(0xa7);
-    b.local(LIMIT);
-    b.op(0x4a); // signed: a short grant has no room at all
-    b.reject();
-    b.local(RCX);
-    b.op(0xa7);
+    b.i32(1);
     b.local(KIND);
     b.i32(1);
-    b.0.extend([0x76, 0x74, 0x22]); // << (kind >> 1), tee
+    b.0.extend([0x76, 0x74, 0x22]); // 1 << (kind >> 1)
+    b.u(WIDTH.into());
+    b.local(RCX);
+    b.0.extend([0xa7, 0x6c, 0x22]); // width * count
     b.u(LEN.into());
     b.i32(PAGE as i32);
     b.op(0x4b);
     b.reject();
+    // Check the entire interval from its lowest address in either direction.
+    // Only the local copies of the indices move before both checks succeed.
+    b.local(DIRECTION);
+    b.op(0xa7);
+    b.i32(crate::arch::x86::DF as i32);
+    b.0.extend([0x71, 0x22]);
+    b.u(BACK.into());
+    b.0.extend([0x04, 0x40]);
+    for index in [RSI, RDI] {
+        b.local(index);
+        b.local(LEN);
+        b.local(WIDTH);
+        b.0.extend([0x6b, 0xad, 0x7d]);
+        b.set(index);
+    }
+    b.op(0x0b);
     // The same test as a word access, for a length known only here.
     let grant = |b: &mut Bytes, va: u32, access: u8, out: u32, owner: u8| {
         let bank = if access == WRITE { STREAMS as u32 * STRIDE } else { 0 };
@@ -1171,14 +1441,14 @@ pub(super) fn strings(lookup: u64) -> Bytes {
         b.set(local);
     };
     let paid = |b: &mut Bytes| {
-        // All elements but the last are units without an instruction.
+        // Only the final element of a completed REP retires the instruction.
         b.local(FRAME);
         b.local(FRAME);
         b.memarg(0x28, 2, UNRETIRED);
         b.local(RCX);
         b.op(0xa7);
-        b.i32(1);
-        b.0.extend([0x6b, 0x6a]);
+        b.local(PARTIAL);
+        b.0.extend([0x45, 0x6b, 0x6a]);
         b.memarg(0x36, 2, UNRETIRED);
         b.local(RCX);
         b.0.extend([0xa7, 0x0f]);
@@ -1199,17 +1469,104 @@ pub(super) fn strings(lookup: u64) -> Bytes {
     b.i32(1);
     b.0.extend([0x71, 0x04, 0x40]);
     grant(&mut b, RSI, READ, SRC, 1);
-    // A destination inside the source repeats earlier elements. Compare
-    // the backing, which also covers two addresses of one page.
+    // Compare backing pointers, including virtual aliases. As in
+    // mem::repeated::expand, a store into the unread part of the source
+    // repeats a seed only if the gap covers a whole element.
+    b.local(SRC);
+    b.local(DST);
+    b.op(0x6b);
     b.local(DST);
     b.local(SRC);
     b.op(0x6b);
+    b.local(BACK);
+    b.0.extend([0x1b, 0x22]); // select the distance in execution order
+    b.u(GAP.into());
     b.local(LEN);
-    b.op(0x49);
-    b.0.extend([0x0d, 1]);
+    b.0.extend([0x49, 0x04, 0x40]);
+    b.local(GAP);
+    b.local(WIDTH);
+    b.0.extend([0x49, 0x04, 0x40]);
+    // With a smaller gap, each load must see the preceding store but
+    // none of its own store. Walk whole elements in guest order.
+    b.local(GAP);
+    b.0.extend([0x04, 0x40]); // identical backing needs no copy
+    b.local(BACK);
+    b.0.extend([0x04, 0x40]);
+    for ptr in [SRC, DST] {
+        b.local(ptr);
+        b.local(LEN);
+        b.local(WIDTH);
+        b.0.extend([0x6b, 0x6a]);
+        b.set(ptr);
+    }
+    b.i32(0);
+    b.local(WIDTH);
+    b.op(0x6b);
+    b.set(WIDTH);
+    b.op(0x0b);
+    for (scale, load, store) in [(1, 0x2f, 0x3b), (2, 0x28, 0x36), (3, 0x29, 0x37)] {
+        b.local(KIND);
+        b.i32(1 | (scale << 1));
+        b.0.extend([0x46, 0x04, 0x40, 0x03, 0x40]);
+        b.local(DST);
+        b.local(SRC);
+        b.memarg(load, 0, 0);
+        b.memarg(store, 0, 0);
+        for ptr in [SRC, DST] {
+            b.local(ptr);
+            b.local(WIDTH);
+            b.op(0x6a);
+            b.set(ptr);
+        }
+        bump(&mut b, LEN, -(1 << scale));
+        b.local(LEN);
+        b.0.extend([0x0d, 0, 0x0b, 0x0b]);
+    }
+    b.op(0x0b);
+    paid(&mut b);
+    b.op(0x0b);
+    // Copy only bytes already available, doubling that span each time.
+    // Forward keeps the source start fixed, backward keeps its end fixed.
+    b.0.extend([0x03, 0x40]);
+    for ptr in [DST, SRC] {
+        b.local(ptr);
+        b.local(LEN);
+        b.local(GAP);
+        b.op(0x6b);
+        b.i32(0);
+        b.local(BACK);
+        b.0.extend([0x1b, 0x6a]);
+    }
+    b.local(GAP);
+    b.0.extend([0xfc, 10, 0, 0]); // memory.copy
+    b.local(BACK);
+    b.0.extend([0x04, 0x40]);
+    b.local(SRC);
+    b.local(GAP);
+    b.op(0x6a);
+    b.set(SRC);
+    b.op(0x05);
+    b.local(DST);
+    b.local(GAP);
+    b.op(0x6a);
+    b.set(DST);
+    b.op(0x0b);
+    b.local(LEN);
+    b.local(GAP);
+    b.op(0x6b);
+    b.set(LEN);
+    b.local(GAP);
+    b.i32(1);
+    b.0.extend([0x74, 0x22]);
+    b.u(GAP.into());
+    b.local(LEN);
+    b.0.extend([0x49, 0x0d, 0, 0x0b, 0x0b]);
+    // Forward vector stores could overwrite a backward move's source.
     b.local(LEN);
     b.i32(BULK);
-    b.0.extend([0x4f, 0x04, 0x40]);
+    b.op(0x4f);
+    b.local(BACK);
+    b.0.extend([0x72, 0x04, 0x40]);
     for local in [DST, SRC, LEN] { b.local(local); }
     b.0.extend([0xfc, 10, 0, 0, 0x05]); // memory.copy
     vectors(&mut b, &|b| {

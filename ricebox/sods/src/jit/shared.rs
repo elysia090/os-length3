@@ -44,6 +44,7 @@ fn access(ins: Instruction) -> Option<(Address, Width, bool)> {
         Instruction::Push(_, Operand::Memory(_)) | Instruction::Pop(_, Operand::Memory(_)) => None,
         Instruction::Call(_) | Instruction::Indirect(true, Operand::Register(_)) => Some((stack_address(-8), Width::Qword, true)),
         Instruction::Return(_) => Some((stack_address(0), Width::Qword, false)),
+        Instruction::VectorHalf(store, _, _, Operand::Memory(a)) => Some((a, Width::Qword, store)),
         _ => match owner_effect(ins) {
             Some(Effect::Store(w, a, _)) if single_word(ins) => Some((a, w, true)),
             None => memory_operand(ins).map(|(a, w)| (a, w, false)),
@@ -56,7 +57,7 @@ fn access(ins: Instruction) -> Option<(Address, Width, bool)> {
 /// pointer of a stack instruction. Unlisted ones may change any.
 fn defines(ins: Instruction) -> u16 {
     use Instruction::*;
-    use crate::arch::x86::decode::{System as S, VectorOp};
+    use crate::arch::x86::decode::System as S;
     let register = |v: Operand| if let Operand::Register(r) = v { 1u16 << r.index } else { 0 };
     match ins {
         Alu(op, _, dst, _) => if crate::ir::writes_destination(op) { register(dst) } else { 0 },
@@ -72,7 +73,8 @@ fn defines(ins: Instruction) -> u16 {
         Leave(_) => 1 << 5,
         String { .. } => 1 | 1 << 1 | 1 << 6 | 1 << 7,
         Nop | Jump(_) | Branch(..) | Carry(_) | Push(..) | PushFlags(_) | Call(_) | Return(_) | Indirect(..)
-            | VectorLoad(..) | VectorStore(..) | VectorBinary(VectorOp::Xor, ..) | System(S::Interrupt(_) | S::SwapGs) => 0,
+            | VectorLoad(..) | VectorStore(..) | VectorHalf(..) | VectorBinary(..) | VectorShift(..)
+            | System(S::Interrupt(_) | S::SwapGs) => 0,
         _ => u16::MAX,
     }
 }

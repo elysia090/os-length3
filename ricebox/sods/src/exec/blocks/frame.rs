@@ -52,11 +52,8 @@ pub(super) struct Chain<'a> {
     // The saved labels and enclosing tokens live on the Wasm stack.
     pub(super) continuation: u16,
     pub(super) expected_pc: u64,
-    // What the caller of a pending call re-enters with: the return
-    // address, its own base, the selector there and its ticket.
-    pub(super) caller: [u64; 4],
-    // The table slot of the running region.
-    pub(super) function: u32,
+    // Expected return address and, for a privilege change, the old ticket.
+    pub(super) caller: [u64; 2],
     pub(super) epochs: (u64, u64),
     pub(super) graph: &'a mut crate::jit::region::Graph,
     pub(super) hot: *mut crate::exec::profile::HotLoops,
@@ -317,8 +314,7 @@ pub(crate) mod frame_offset {
     pub(crate) const CONTINUATION: u32 = 130;
     pub(crate) const EXPECTED_PC: u32 = 136;
     pub(crate) const CALLER: u32 = 144;
-    pub(crate) const FUNCTION: u32 = 176;
-    pub(crate) const UNRETIRED: u32 = 252;
+    pub(crate) const UNRETIRED: u32 = 228;
     pub(crate) const INTERRUPTS_CHECKED: u32 = 129;
     pub(crate) const END: u32 = 112;
 
@@ -348,7 +344,6 @@ pub(crate) mod frame_offset {
         assert!(offset_of!(CallFrame, chain.continuation) == CONTINUATION as usize);
         assert!(offset_of!(CallFrame, chain.expected_pc) == EXPECTED_PC as usize);
         assert!(offset_of!(CallFrame, chain.caller) == CALLER as usize);
-        assert!(offset_of!(CallFrame, chain.function) == FUNCTION as usize);
         assert!(offset_of!(CallFrame, unretired) == UNRETIRED as usize);
     };
 }

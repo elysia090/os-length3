@@ -116,3 +116,55 @@ test('a saved machine is refused when damaged or from another compiler', async (
   other[at] = other[at] === 48 ? 49 : 48;
   await assert.rejects(resumeMachine(module, {state: other, code}), /another compiler/);
 });
+
+test('later batches keep earlier compiled slots and a snapshot includes both', async () => {
+  // Two groups of distinct loops. The long loop after each group lets
+  // the new bindings settle before the next group starts.
+  const image = longMode(`
+    mov $0x90000,%esp
+    .rept 2
+      .rept 40
+        mov $5000,%ecx
+      1:
+        add %rcx,%rax
+        mov %rax,0x80000
+        dec %ecx
+        jnz 1b
+      .endr
+      mov $1200000,%ecx
+    1:
+      add %rcx,%rax
+      mov %rax,0x80008
+      dec %ecx
+      jnz 1b
+    .endr
+    hlt
+  `);
+  const cpu = await startMachine(module, {image, ramBytes});
+  const writes = new Map<number, number>();
+  const set = WebAssembly.Table.prototype.set;
+  try {
+    try {
+      WebAssembly.Table.prototype.set = function(slot, value) {
+        if (value == null) writes.delete(slot);
+        else writes.set(slot, (writes.get(slot) ?? 0) + 1);
+        set.call(this, slot, value);
+      };
+      assert.equal(await advance(cpu, 5_500_000n), false);
+      const packed = () => [...writes.values()].filter(n => n === 2).length;
+      const first = packed();
+      assert(first >= 32);
+      assert.equal(await advance(cpu, 11_100_000n), false);
+      // One binding, then one placement in a batch, per live slot.
+      assert.equal(Math.max(...writes.values()), 2);
+      assert(packed() >= first + 32);
+    } finally { WebAssembly.Table.prototype.set = set; }
+    const copy = await resumeMachine(module, cpu.save());
+    try {
+      assert.equal(await advance(cpu, 13_000_000n), true);
+      assert.equal(await advance(copy, 13_000_000n), true);
+      assert.deepEqual(observe(copy), observe(cpu));
+      assert.equal(copy.resources().compilations, 0);
+    } finally { copy.discard(); }
+  } finally { cpu.discard(); }
+});

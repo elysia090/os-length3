@@ -309,8 +309,12 @@ mmap with munmap. `pages` forks 64 times over N touched pages, so each
 page's table entry is copied and removed 64 times. Two user-mode operations separate compiled bodies
 from transfers: `mix` is a data-dependent step the solver cannot close,
 and `calls` runs the same step through a call and a return.
+The `shell` case runs the Debian root's `sh` directly. It times the
+difference between 1,000 and 10,000 iterations of a test and an
+arithmetic increment, checking the final count, empty stderr and exit 37.
+
 [os-bench.mjs](test/os-bench.mjs) reports boot to the first request,
-then warms each operation until a request compiles nothing new and
+then warms each operation with 130 small and three large requests and
 takes the difference between two counts, so process start and exit are
 excluded. Given a second compiler, it boots both machines in one
 process and alternates them on every count, so host noise affects both
@@ -359,6 +363,32 @@ compilations: larger bodies wait longer for the optimizing tier. The
 request over many pages warms up about 6% faster and ends no faster,
 although it makes far fewer transfers between regions. So transfers were
 not what limits a warm lap over the page tables.
+
+### Short strings in a shell loop
+
+The shell's string routines move eight bytes at a time into one half of
+an XMM register. Generated code checks those eight bytes and leaves the
+other half intact. A word, vector or string that crosses a page boundary
+can use both grants if the second backing address immediately follows
+the first fragment. Both checks precede every store.
+
+REP MOVS and STOS can spend the available credit in either direction
+for up to 4 KiB per operand. If the count exceeds that credit, RCX keeps
+the remaining count and the same REP resumes on the next grant. Only
+the last element retires the instruction. For MOVS, the distance between
+backing pointers detects when stores feed later loads, even through a
+virtual alias. A gap of at least one element lets each copy reuse the
+seed and all bytes produced so far. A smaller gap requires one load
+followed by one store per element, in guest order.
+
+To compare two builds, use the same kernel and Debian base layer.
+The second command compares generated code with scalar execution
+and counts calls to the owner separately from timing.
+
+```sh
+node linux/test/os-bench.mjs compiler.wasm "$kernel" "$build/images/core" 9 shell "$before"
+SODS_WASM=compiler.wasm node test/coverage/system.ts strings
+```
 
 ### The kernel's own configuration
 

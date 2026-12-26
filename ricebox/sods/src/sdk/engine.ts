@@ -139,10 +139,9 @@ const nativeClock=(() => {
   }
 })();
 
-// Packing costs one validation of all live bodies and restarts the host's
-// tiering, so it waits for this many regions and for this many guest
-// instructions without a new one. A rollback does not undo that work.
-const PACK_MINIMUM = 32, PACK_LIMIT = 16_000, PACK_SETTLED = 1n << 22n;
+// A full batch can be packed even while more regions are being bound.
+// Let a smaller batch settle first. A rollback does not undo that work.
+const PACK_MINIMUM = 32, PACK_BATCH = 256, PACK_SETTLED = 1n << 22n;
 
 export function instantiate(module: WebAssembly.Module, write: OutputSink, { realtimeMilliseconds = Date.now }: EngineOptions = {}, learning?: PreparationCache, onCompiled?: () => void, boot?: (owner: EngineExports) => void, observeFirst=false) {
   const e = residentExports(module, write);
@@ -192,10 +191,9 @@ export function attach(e: EngineExports, {realtimeMilliseconds = Date.now, priva
   e.sods_clock(clockSlot);
   const ownedSlots = new Set<number>(), freeSlots: number[] = [];
   let compilations = 0;
-  // Live linked regions by table slot: those in the shared module, and
-  // those still in a module of their own.
-  // The packed modules, each larger than all after it when it was made.
-  const packed: Map<number, LinkedBody>[] = [], loose = new Map<number, LinkedBody>();
+  // Live linked regions by table slot. Each body moves from loose to
+  // packed at most once, and a released slot can be reused in either set.
+  const packed = new Map<number, LinkedBody>(), loose = new Map<number, LinkedBody>();
   // The slots of a saved machine's code that still hold it.
   const inherited = new Set<number>(saved?.slots);
   let boundAt = 0n;
@@ -213,7 +211,7 @@ export function attach(e: EngineExports, {realtimeMilliseconds = Date.now, priva
   function release(slot: number) {
     e.__indirect_function_table.set(slot, null);
     ownedSlots.delete(slot);
-    for (const module of packed) module.delete(slot);
+    packed.delete(slot);
     loose.delete(slot);
     inherited.delete(slot);
     freeSlots.push(slot);
@@ -354,23 +352,19 @@ export function attach(e: EngineExports, {realtimeMilliseconds = Date.now, priva
     const receipt=learning?exported(1):undefined;
     return submitPendingModule(receipt).then(ready);
   }
-  // An engine places every module's code apart from the others, so a guest
-  // path across hundreds of regions spends its time on instruction fetch.
-  // Once the set of regions has settled, put the new bodies in one module.
-  // A slot keeps its meaning: the same body runs behind the same index.
-  // A new module starts in the engine's baseline tier, so a body moves only
-  // with at least as many others that are newer: a few times in its life.
+  // Group new bodies to improve instruction locality. Moving a hot body
+  // into another module would restart host compilation at the baseline tier.
+  // Leave earlier batches in their original table slots and native tier.
   function pack() {
     if (loose.size < PACK_MINIMUM) return;
-    const settled = BigInt.asUintN(64, e.sods_work(52) - boundAt) >= PACK_SETTLED;
-    if (!settled && loose.size < Math.max(256, packed[0]?.size ?? 0)) return;
-    const all = [...loose];
-    while (packed.length && packed.at(-1)!.size <= all.length) all.push(...packed.pop()!);
-    all.length = Math.min(all.length, PACK_LIMIT);
-    const functions = packLinked(all.map(([, body]) => body), regionImports);
-    all.forEach(([slot], i) => e.__indirect_function_table.set(slot, functions[i]!));
-    for (const [slot] of all) loose.delete(slot);
-    packed.push(new Map(all));
+    if (loose.size < PACK_BATCH && BigInt.asUintN(64, e.sods_work(52) - boundAt) < PACK_SETTLED) return;
+    const batch = [...loose].slice(0, PACK_BATCH);
+    const functions = packLinked(batch.map(([, body]) => body), regionImports);
+    batch.forEach(([slot, body], i) => {
+      e.__indirect_function_table.set(slot, functions[i]!);
+      packed.set(slot, body);
+      loose.delete(slot);
+    });
   }
   /** All live translated code, for an engine that starts from a copy of this memory. */
   function saveCode(): {table: SavedTable; code: Bytes} {
@@ -379,7 +373,7 @@ export function attach(e: EngineExports, {realtimeMilliseconds = Date.now, priva
     if (inherited.size && !saved!.code) throw new TypeError('this machine was resumed from a compiled module, not from bytes');
     const bodies = inherited.size ? unpackLinked(saved!.code!) : [];
     const live = [...saved?.slots.flatMap((slot, i) => inherited.has(slot) ? [[slot, bodies[i]!] as const] : []) ?? [],
-      ...packed.flatMap(module => [...module]), ...loose];
+      ...packed, ...loose];
     if (live.length !== ownedSlots.size) throw new Error('this engine holds code it cannot save');
     return {
       table: {length: e.__indirect_function_table.length, slots: live.map(([slot]) => slot), free: [...freeSlots]},

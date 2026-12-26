@@ -1051,7 +1051,7 @@ impl Code {
                 id, paid: 0, last: 0, checks: 0, missing: false, resolutions: 0,
                 interrupts_checked: cpu.flags & 512 != 0, epochs: v.epochs.get(),
                 graph, hot, assisted: 0,
-                continuation: 0, expected_pc: 0, caller: [0; 4], function: *v.function,
+                continuation: 0, expected_pc: 0, caller: [0; 2],
             },
         };
         // The embedding only installs the exact requested module's export.

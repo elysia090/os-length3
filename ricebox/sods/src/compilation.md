@@ -66,6 +66,25 @@ the matching return comes back under the same ticket, the caller goes on
 where the call stands. If no compiled target exists, nothing was
 suspended and the region leaves by the ordinary exit. At most 32
 callers wait at once.
+
+The link computes the byte offset directly. For a 64-byte record and
+14 slot bits, `((pc << 6) ^ (pc >> 8)) & 0xfffc0` selects the same
+record as `Code::link_slot(pc) * 64`. Only a miss needs the slot number
+for the owner. The link takes two full-width wrapping differences
+(cached PC minus PC and cached ticket minus ticket) and tests their
+bitwise OR for zero. A match loads the version and entry ID together.
+Only the low word identifies a live version. The high word can also
+be nonzero for a known miss. A successful owner lookup reloads the
+pair from the original slot, even when the active table has changed.
+
+The callee's table slot stays in a local until dispatch. A matching return resumes
+the suspended caller in place, so the frame needs only the predicted
+return address and the ticket from before a privilege change.
+On a missing edge the owner may execute a prepared prefix. Only a
+successful step retries the link by tail call, with the original grant,
+the remaining credit and the actual next PC. This checks the live
+ticket again without adding a suspended caller.
+
 Every linked region has the same types and imports, carries the same
 link, page lookup and string functions, and never names its own index.
 The host can therefore copy bodies out of their modules and
@@ -73,12 +92,13 @@ The host can therefore copy bodies out of their modules and
 each shared function. A table slot keeps its meaning: the same body runs
 behind the same index, so no binding, ticket or cursor changes.
 
-[engine.ts](sdk/engine.ts) packs at the end of a drive, when no guest
-code runs. It waits for at least 32 regions outside the shared module.
-After 4M guest instructions without a new one, an eighth of the packed
-count is enough; before that it takes 256 or the packed count,
-whichever is larger. A slot is released only with a publication, which
-also changes the ticket checked before a caller goes on.
+[engine.ts](sdk/engine.ts) packs up to 256 new regions at the end of a
+drive, when no guest code runs. A batch of 32 to 255 regions waits for
+4M guest instructions without a new binding. Each body is packed once.
+Later batches leave earlier modules in place so the host can keep their
+optimized code. Releasing a slot removes its body from either set. A
+saved machine combines all live bodies into a single module in table
+manifest order.
 
 ## Dynamic compilation work
 
@@ -287,8 +307,10 @@ When the owner offers [committed word translations](ownership.md#committed-word-
 both the general graph and the acyclic schedule use the same operand guard.
 The module defines one lookup after `run`. Each function receives a
 pointer to the current owner's grants. The candidate indexed by the low
-eight virtual page bits and access class must cover the entire word. On a miss
-the lookup checks the 4 KiB and 2 MiB translations. Both must use
+eight virtual page bits and access class must cover the entire word.
+For a split operand of up to 4 KiB the lookup checks each fragment
+independently. Only contiguous backing permits one operation over both.
+On a miss the lookup checks the 4 KiB and 2 MiB translations. Both must use
 the current mapping and access class. Either may establish a reusable
 4 KiB grant or authorize only that word. A refusal delegates to the ordinary
 owner before the effect. Only the owner can change the underlying
@@ -299,7 +321,34 @@ consumes its verified address immediately. A guarded CALL or RET keeps
 the actual target and updated stack pointer in locals. The owner supplies
 the same pair on a miss. Both arms check the predicted destination.
 
+Half-vector transfers can share a checked range with other accesses at
+constant offsets. XMM operations that preserve arithmetic flags also
+preserve a pending flag calculation. A run of consecutive full XMM loads
+or stores in a funded block can use one range check. A strict alignment
+requirement anywhere in the run applies to the common fast path. If either
+check fails, the original instructions run in order, preserving the
+completed prefix and the exact faulting PC.
+
+One or two low-half loads followed by the matching high halves can use
+full vector loads. The generated code keeps both results on the Wasm
+stack until all ranges pass. A run of register-only packed operations
+can keep intermediate XMM results in local vectors. It writes each
+destination back before control can leave the funded block.
+
+A byte-table loop can read a byte, advance its pointer, mark the indexed
+entry and repeat while the byte is nonzero. The generated loop consumes
+extra prepaid iterations only when the input stays on a readable page
+and the write grant covers all 256 entries. It reads and marks each
+byte in order, even when the two ranges overlap. It leaves one funded,
+readable byte for the original instructions to set the final index and
+flags. A failed check runs the original block from the current byte.
+
+A ring-zero CR3 read uses the live machine register in the word view.
+Writing the identical value preserves every translation in this machine.
+A changed value goes through the owner even when only the low bits differ.
+
 An observed REP can continue to the next operation in the same region.
+Generated MOVS and STOS check the entire funded prefix before storing.
 The [ordinary transfer](exec/interp.rs) receives all remaining
 credit, including the slot reserved for REP. It checks both operands
 at every page cut and can accept a one-element fragment. Only completion

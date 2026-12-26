@@ -606,6 +606,97 @@ test('cld and std in generated code reach pushf and a backward string copy', asy
   assert.equal(result.context.gpr[3], 16000n * (1n + 0x0807060504030201n) & 0xffffffffffffffffn);
 });
 
+test('REP moves repeat finished elements through a physical alias in either direction', async () => {
+  // Map the first 2 MiB again at 4 MiB. A five-byte gap repeats a seed
+  // across dword boundaries. At three bytes each load overlaps its own
+  // store, so treating the gap as a repeating seed would be wrong.
+  const addresses = Array.from({length: 32}, (_, i) => 0x70000 + 8 * i);
+  const result = await runWords(`
+    movq $0x83,0x3010
+    mov $8200,%r12d
+    movabs $0x0807060504030201,%rax
+  again:
+    add %r12,%rax
+    mov %rax,0x70000
+    mov $0x70000,%esi
+    mov $0x470005,%edi
+    mov $11,%ecx
+    rep movsl
+    std
+    mov %rax,0x70078
+    mov $0x47007c,%esi
+    mov $0x70077,%edi
+    mov $11,%ecx
+    rep movsl
+    mov %rax,0x700b8
+    mov $0x700bc,%esi
+    mov $0x4700b9,%edi
+    mov $11,%ecx
+    rep movsl
+    mov $0x700f8,%edi
+    mov $7,%ecx
+    rep stosq
+    cld
+    dec %r12d
+    jnz again
+  `, addresses, 19, 107);
+  assert.equal(result.context.gpr[7], 0x700c0n);
+  assert.equal(result.words[25], result.context.gpr[0]);
+});
+
+test('split REP operands keep element order and exact credit across short grants', async () => {
+  const result = await runWords(`
+    mov $8200,%r12d
+    movabs $0x0807060504030201,%rax
+  again:
+    add %r12,%rax
+    mov $0x70feb,%edi
+    mov $9,%ecx
+    rep stosq
+    mov $0x70feb,%esi
+    mov $0x70fee,%edi
+    mov $8,%ecx
+    rep movsq
+    std
+    mov $0x71026,%esi
+    mov $0x7201c,%edi
+    mov $8,%ecx
+    rep movsq
+    cld
+    dec %r12d
+    jnz again
+  `, Array.from({length: 8}, (_, i) => 0x71fe4 + 8 * i), 17, 31, 53);
+  assert.equal(result.words[0], result.context.gpr[0]);
+  assert.equal(result.context.gpr[6], 0x70fe6n);
+  assert.equal(result.context.gpr[7], 0x71fdcn);
+});
+
+test('split grants wrap within each bank and check the second physical page', async () => {
+  // Both pairs straddle grant slots 255 and 0. Only the source pair
+  // has contiguous backing. Bytes in the hole must stay unchanged.
+  const result = await runWords(`
+    movq $0x4003,0x3010
+    movq $0x70003,0x47f8
+    movq $0x71003,0x4800
+    movq $0x72003,0x4ff8
+    movq $0x5003,0x3018
+    movq $0x74003,0x5000
+    movq $1234,0x73000
+    movabs $0x0807060504030201,%rax
+  again:
+    add %rcx,%rax
+    mov %rax,0x4ffffc
+    movhps 0x4ffffc,%xmm0
+    movhps %xmm0,0x5ffffc
+    mov 0x5ffffc,%rbx
+    dec %ecx
+    jnz again
+  `, [0x72ffc, 0x73000, 0x74000], 17);
+  assert.equal(result.context.gpr[3], result.context.gpr[0]);
+  assert.equal(result.words[1], 1234n);
+  assert.equal(result.words[2], result.context.gpr[0]! >> 32n);
+});
+
 test('a funded diamond charges only the selected arm before a clock read', async () => {
   // Adding the skipped arm to a full u32 grant can wrap the biased local.
   const result = await runWords(`
@@ -712,15 +803,16 @@ test('a store to an observed instruction cuts before the next operation', async 
   assert.equal(result.context.gpr[3],42n);
 });
 
-const pageFaultGate = `
+const faultGate = (vector: number) => `
     mov $fault,%eax
-    mov %ax,0x60e0
-    movw $16,0x60e2
-    movw $0x8e00,0x60e4
+    mov %ax,${0x6000 + 16 * vector}
+    movw $16,${0x6002 + 16 * vector}
+    movw $0x8e00,${0x6004 + 16 * vector}
     shr $16,%eax
-    mov %ax,0x60e6
+    mov %ax,${0x6006 + 16 * vector}
     lidt idtr(%rip)
 `;
+const pageFaultGate = faultGate(14);
 
 test('a split store into a read-only page faults without writing the first fragment', async () => {
   const result = await runWords(`
@@ -749,6 +841,34 @@ test('a split store into a read-only page faults without writing the first fragm
   assert.equal(result.context.gpr[13], result.context.gpr[12]); // saved RIP is the failing store
   assert.equal(result.context.gpr[3], 3n); // supervisor write to a present page
   assert.deepEqual(result.words, [0n,0xffffffffffffffffn]);
+});
+
+test('a split REP store faults after exactly the last complete element', async () => {
+  const result = await runWords(`
+    ${pageFaultGate}
+    movq $0x200085,0x3008
+    mov 0x200000,%r10
+    mov $0x1ffff5,%esi
+    mov $-1,%rax
+    mov $8200,%r12d
+  again:
+    mov $0x70ff5,%edi
+    cmp $1,%r12d
+    cmove %rsi,%rdi
+    mov $3,%ecx
+  fill:
+    rep stosq
+    dec %r12d
+    jnz again
+    hlt
+  fault:
+    mov (%rsp),%rbx
+    mov 8(%rsp),%r13
+    lea fill(%rip),%r14
+  `, [0x1ffff5, 0x1ffffd], 13, 43);
+  const r = result.context.gpr;
+  assert.deepEqual([r[1], r[7], r[3], r[13]], [2n, 0x1ffffdn, 3n, r[14]]);
+  assert.deepEqual(result.words, [0xffffffffffffffffn, 0n]);
 });
 
 test('a failed read inside a diamond leaves the result and the paid prefix intact', async () => {
@@ -810,9 +930,9 @@ test('a hot page fault reads CR2 in generated code like the owner', async () => 
   assert.deepEqual([r[3], r[9]], [sum, 0x1234n]);
 });
 
-test('a user CR2 read faults in generated code and leaves the register', async () => {
-  // Ring 3 may not read CR2. Each lap takes #GP and resumes after the
-  // three-byte read; the last one halts in the handler.
+test('user CR2 and CR3 accesses fault even for a reload of the active root', async () => {
+  // The handler skips each three-byte instruction, then stops at the
+  // final CR2 read. The CR3 write would be a no-op in ring 0.
   const result = await runWords(`
     mov $fault,%eax
     mov %ax,0x60d0
@@ -830,7 +950,8 @@ test('a user CR2 read faults in generated code and leaves the register', async (
     mov $0x200000,%edi
     mov $(end_user-user),%ecx
     rep movsb
-    mov $16000,%ecx
+    mov $12000,%ecx
+    mov $0x1000,%esi
     xor %eax,%eax
     xor %edx,%edx
     xor %ebx,%ebx
@@ -842,6 +963,8 @@ test('a user CR2 read faults in generated code and leaves the register', async (
     iretq
   user:
     mov %cr2,%rax
+    mov %cr3,%rdx
+    mov %rsi,%cr3
     dec %ecx
     jnz user
     mov %cr2,%rdx
@@ -857,7 +980,7 @@ test('a user CR2 read faults in generated code and leaves the register', async (
     mov %cr2,%r9
   `, []);
   const r = result.context.gpr;
-  assert.deepEqual([r[0], r[2], r[3], r[9]], [0n, 0n, 16001n, 0x5555n]);
+  assert.deepEqual([r[0], r[2], r[3], r[9]], [0n, 0n, 36001n, 0x5555n]);
 });
 
 test('nested calls and ret imm commit the actual stack destination at a changed return', async () => {
@@ -1166,6 +1289,221 @@ test('a generated region reads live selectors and restores flags after checked s
   assert.equal(result.context.gpr[4], 0x90000n);
 });
 
+test('half-vector moves preserve the other lane and touch only eight bytes', async () => {
+  const result = await runWords(`
+    movabs $0x1122334455667788,%rax
+    mov %rax,0x70ff8
+    mov %rax,0x70100
+    mov %rax,0x70110
+  again:
+    mov %rcx,0x70001
+    movhps 0x70ff8,%xmm10
+    movlpd 0x70001,%xmm10
+    movhpd %xmm10,0x70101
+    movlps %xmm10,0x70109
+    dec %ecx
+    jnz again
+  `, [0x70100, 0x70101, 0x70109, 0x70110], 17);
+  assert.deepEqual(result.words, [0x2233445566778888n, 0x1122334455667788n, 1n, 0x1122334455667700n]);
+});
+
+test('a byte table scan observes stores into unread input and preserves each cut', async () => {
+  // Key 2 changes the third byte from zero to 1. The other input
+  // crosses a page before the terminator. The terminator also writes table[0].
+  const result = await runWords(`
+    mov $0x70000,%edx
+    mov $0x70ffe,%edi
+    movl $0x00000302,(%rdi)
+    mov $6000,%r12d
+    xor %ebx,%ebx
+  again:
+    movl $0x00000302,(%rdx)
+    mov %rdx,%rsi
+    test $1,%r12d
+    cmovne %rdi,%rsi
+  mark:
+    movzbl (%rsi),%ecx
+    add $1,%rsi
+    movb $1,(%rdx,%rcx)
+    test %cl,%cl
+    jne mark
+    add %rsi,%rbx
+    dec %r12
+    jnz again
+  `, [0x70000, 0x70ffe], 61, 4093);
+  assert.equal(result.context.gpr[3], 3000n * (0x70005n + 0x71001n));
+  assert.deepEqual(result.words, [0x01010301n, 0x302n]);
+});
+
+test('a byte table scan stops at the first unreadable byte with the final nonzero key', async () => {
+  const result = await runWords(`
+    ${pageFaultGate}
+    mov $0x72000,%edx
+    mov $0x70000,%edi
+    mov $0x3ffff8,%r8d
+    movq $-1,(%rdi)
+    movq $-1,(%r8)
+    lea mark(%rip),%r12
+    mov $6000,%ebx
+  again:
+    mov %rdi,%rsi
+    cmp $1,%ebx
+    cmove %r8,%rsi
+  mark:
+    movzbl (%rsi),%ecx
+    add $1,%rsi
+    movb $7,(%rdx,%rcx)
+    test %cl,%cl
+    jne mark
+    dec %ebx
+    jnz again
+    hlt
+  fault:
+    mov 8(%rsp),%r13
+    mov %cr2,%r14
+  `, [0x72000, 0x720ff], 73);
+  const r = result.context.gpr;
+  assert.deepEqual([r[1],r[6],r[13],r[14]], [255n, 0x400000n, r[12], 0x400000n]);
+  assert.deepEqual(result.words, [7n, 7n]);
+});
+
+test('packed arithmetic forwards updated lanes, masks and reversed operands at every cut', async () => {
+  const result = await runWords(`
+    xor %ebx,%ebx
+  again:
+    mov %rcx,0x70000
+    movdqu 0x70000,%xmm8
+    cmp $5,%ecx
+    pxor %xmm3,%xmm3
+    pcmpeqb %xmm3,%xmm3
+    pxor %xmm15,%xmm15
+    por %xmm3,%xmm15
+    pandn %xmm15,%xmm8
+    pxor %xmm8,%xmm15
+    pmovmskb %xmm8,%r8d
+    adc $0,%ebx
+    movdqu %xmm8,0x71000
+    movdqu %xmm15,0x71010
+    dec %ecx
+    jnz again
+  `, [0x71000, 0x71008, 0x71010, 0x71018], 17, 251);
+  assert.equal(result.context.gpr[3], 4n);
+  assert.equal(result.context.gpr[8], 65535n);
+  assert.deepEqual(result.words, [0xfffffffffffffffen, 0xffffffffffffffffn, 1n, 0n]);
+});
+
+test('an interleaved vector fault commits the preceding halves in order', async () => {
+  const result = await runWords(`
+    ${pageFaultGate}
+    mov $0x70000,%edi
+    mov $0x71000,%esi
+    mov $0x3ffff8,%r8d
+    movq $19,(%r8)
+    movq $37,(%rsi)
+    lea third(%rip),%r12
+  again:
+    movq %rcx,8(%rdi)
+    movq %rcx,8(%rsi)
+    cmp $1,%ecx
+    cmove %r8,%rdi
+    movlpd (%rdi),%xmm1
+    movlpd (%rsi),%xmm2
+  third:
+    movhpd 8(%rdi),%xmm1
+    movhpd 8(%rsi),%xmm2
+    dec %ecx
+    jnz again
+    hlt
+  fault:
+    mov 8(%rsp),%r13
+    mov %cr2,%r14
+    movdqu %xmm1,0x72000
+    movdqu %xmm2,0x72010
+  `, [0x72000, 0x72008, 0x72010, 0x72018], 23);
+  const r = result.context.gpr;
+  assert.deepEqual([r[13], r[14]], [r[12], 0x400000n]);
+  assert.deepEqual(result.words, [19n, 2n, 37n, 2n]);
+});
+
+test('interleaved half loads share addresses and keep flags through a vector comparison', async () => {
+  const result = await runWords(`
+    mov $0x70ff8,%edi
+    mov $0x72000,%esi
+    movq $1,8(%rdi)
+    xor %ebx,%ebx
+  again:
+    mov %rcx,(%rdi)
+    mov %rcx,(%rsi)
+    cmp $5,%ecx
+    movlpd (%rdi),%xmm1
+    movlpd (%rsi),%xmm2
+    movhpd 8(%rdi),%xmm1
+    movhpd 8(%rsi),%xmm2
+    pcmpeqb %xmm2,%xmm1
+    pmovmskb %xmm1,%edx
+    adc %edx,%ebx
+    dec %ecx
+    jnz again
+  `, [0x70ff8, 0x71000], 19);
+  assert.equal(result.context.gpr[3], 16000n * 0xfeffn + 4n);
+  assert.deepEqual(result.words, [1n, 1n]);
+});
+
+test('contiguous XMM moves replay through the precise faulting load or store', async () => {
+  for (const load of [false, true]) {
+    const result = await runWords(`
+      ${pageFaultGate}
+      mov $0x70ff0,%edi
+      mov $0x3ffff0,%esi
+      movq $37,(%rsi)
+      movq $11,16(%rdi)
+      lea last(%rip),%r12
+    again:
+      movq %rcx,%xmm1
+      movq %rcx,%xmm2
+      cmp $1,%ecx
+      cmove %rsi,%rdi
+      ${load ? 'movdqu (%rdi),%xmm1' : 'movdqu %xmm1,(%rdi)'}
+    last:
+      ${load ? 'movdqa 16(%rdi),%xmm2' : 'movdqa %xmm2,16(%rdi)'}
+      dec %ecx
+      jnz again
+      hlt
+    fault:
+      mov 8(%rsp),%r13
+      mov %cr2,%r14
+      movdqu %xmm1,0x72000
+      movdqu %xmm2,0x72010
+    `, [0x3ffff0, 0x72000, 0x72010, 0x71000], 23);
+    const r = result.context.gpr;
+    assert.deepEqual([r[13], r[14]], [r[12], 0x400000n]);
+    assert.deepEqual(result.words, load ? [37n, 37n, 1n, 11n] : [1n, 1n, 1n, 2n]);
+  }
+});
+
+test('a later aligned vector move faults after an unaligned move commits', async () => {
+  const result = await runWords(`
+    ${faultGate(13)}
+    mov $0x70000,%edi
+    mov $0x72001,%esi
+    lea last(%rip),%r12
+  again:
+    movq %rcx,%xmm0
+    cmp $1,%ecx
+    cmove %rsi,%rdi
+    movups %xmm0,(%rdi)
+  last:
+    movaps %xmm0,16(%rdi)
+    dec %ecx
+    jnz again
+    hlt
+  fault:
+    mov 8(%rsp),%r13
+  `, [0x72001, 0x72011], 17);
+  assert.equal(result.context.gpr[13], result.context.gpr[12]);
+  assert.deepEqual(result.words, [1n, 0n]);
+});
+
 test('a generated vector scan uses live addresses and commits split accesses exactly once', async () => {
   const result = await runWords(`
     mov $0x70ffc,%edi
@@ -1329,6 +1667,83 @@ test('a missing target in a different PC window rebases before its first fetch',
   assert(result.context.pc > 0xffffffffn);
 });
 
+test('indirect calls distinguish targets with identical low 32 bits across grant cuts', async () => {
+  // Map the next 4 GiB window to a different physical page. Both
+  // destinations hash to one slot and return to the same instruction.
+  const result = await runWords(`
+    movq $0x4007,0x2020
+    movq $0x200087,0x4000
+    lea low(%rip),%rsi
+    mov $0x180000,%edi
+    mov $(high-low),%ecx
+    rep movsb
+    lea high(%rip),%rsi
+    mov $0x380000,%edi
+    mov $(finished-high),%ecx
+    rep movsb
+    mov $0x180000,%r8d
+    movabs $0x100000000,%r9
+    mov $16000,%ecx
+    xor %ebx,%ebx
+  again:
+    call *%r8
+    mov %ebx,0x70000(,%rcx,4)
+    xor %r9,%r8
+    dec %ecx
+    jnz again
+    jmp finished
+  low:
+    add $1,%ebx
+    ret
+  high:
+    add $101,%ebx
+    ret
+  finished:
+  `, [0x70000], 17, 257);
+  assert.equal(result.context.gpr[3], 8000n * 102n);
+  assert.equal(result.context.gpr[4], 0x90000n);
+});
+
+test('indirect calls replace colliding links and reach both ends of the slot table', async () => {
+  // The low 14 bits XOR the next 14 give 0, 0x3fff and 0.
+  // Two distinct targets therefore compete for the first slot.
+  const result = await runWords(`
+    lea functions(%rip),%rsi
+    mov $0x180060,%edi
+    mov $4,%ecx
+    rep movsb
+    mov $0x183f9f,%edi
+    mov $4,%ecx
+    rep movsb
+    mov $0x184061,%edi
+    mov $4,%ecx
+    rep movsb
+    lea targets(%rip),%rsi
+    mov $16000,%ecx
+    xor %ebx,%ebx
+  again:
+    mov %ecx,%eax
+    and $3,%eax
+    call *(%rsi,%rax,8)
+    mov %ebx,0x70000(,%rcx,4)
+    dec %ecx
+    jnz again
+    jmp finished
+  targets:
+    .quad 0x180060,0x183f9f,0x184061,0x183f9f
+  functions:
+    add $1,%ebx
+    ret
+    add $5,%ebx
+    ret
+    add $9,%ebx
+    ret
+  finished:
+  `, [0x70000], 17, 257);
+  assert.equal(result.context.gpr[3], 80000n);
+  assert.equal(result.context.gpr[4], 0x90000n);
+});
+
 test('interior laps retain the first read, last store and every partial observation', async () => {
   for (const word of ['movzbl (%rdi),%esi', 'mov %rax,(%rdi)', 'movzbl (%rdi,%rsi),%esi']) {
     const result = await runWords(`
@@ -1391,6 +1806,22 @@ test('timed and privileged operands keep their ordinal across partial blocks', a
   assert.equal(result.context.gpr[4], 0x90000n);
   assert.equal(result.context.gpr[8], 37n * 16000n);
   assert.equal(result.context.gpr[0], result.units - 4n);
+});
+
+test('CR3 reads observe owner writes even when only the low bits change', async () => {
+  const result = await runWords(`
+    xor %ebx,%ebx
+  again:
+    mov %cr3,%rax
+    xor $8,%eax
+    mov %rax,%cr3
+    mov %cr3,%rdx
+    mov %rdx,%cr3
+    add %rdx,%rbx
+    dec %ecx
+    jnz again
+  `, [], 13, 53);
+  assert.equal(result.context.gpr[3], (0x1000n + 0x1008n) * 8000n);
 });
 
 test('a completed register lap or diamond hands its remaining grant to an earlier binding', async () => {
@@ -1765,6 +2196,31 @@ test('interrupt return checks the live frame and preserves the STI shadow at cut
   assert.equal(result.context.gpr[4], 0x90000n);
   assert.equal(result.context.gpr[6], 16000n);
   assert.equal(result.context.rflags & 512n, 0n);
+});
+
+test('IRETQ reads a changing frame on either side of a page cut', async () => {
+  const result = await runWords(`
+    mov %rsp,%rbx
+    lea resumed(%rip),%rdi
+    xor %esi,%esi
+  again:
+    mov %ecx,%eax
+    and $1,%eax
+    lea (%rbx,%rax,8),%rsp
+    pushq $24
+    push %rbx
+    bt $1,%ecx
+    pushfq
+    pushq $16
+    push %rdi
+    iretq
+  resumed:
+    adc $0,%esi
+    dec %ecx
+    jnz again
+  `, [0x8fff8, 0x90000], 83);
+  assert.equal(result.context.gpr[4], 0x90000n);
+  assert.equal(result.context.gpr[6], 8000n);
 });
 
 test('scalar vector transfers, lane shuffles and the signed high word agree at cuts', async () => {

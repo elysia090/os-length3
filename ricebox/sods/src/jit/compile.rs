@@ -12,6 +12,11 @@ pub(crate) fn owner_local_instruction(instruction: Instruction) -> bool {
     xmm_loop::decode(instruction).is_some() || fp_tape::Step::decode_scalar(instruction).is_some()
 }
 
+enum RegionPass {
+    Complete(Vec<u8>),
+    NeedsMasks(u32, u32),
+}
+
 impl Plan {
     // Estimate the work saved by an open grant. A memory operation
     // includes an address and a checked access. Never bill this estimate
@@ -64,17 +69,21 @@ impl Plan {
         &self, direct_loops: bool, allow_cursor: bool, paged: bool, heads: Option<&mut Vec<Head>>,
     ) -> Option<Vec<u8>> {
         let mut heads = heads;
-        let (bytes, used) = self.compile_pass(direct_loops, allow_cursor, paged, heads.as_deref_mut(), None)?;
-        if !used.suspends { return Some(bytes); }
-        // What a call has to save and load is known only behind the last
-        // operation. Emit once more with that set.
-        let heads = heads.map(|h| { h.clear(); h });
-        Some(self.compile_pass(direct_loops, allow_cursor, paged, heads, Some((used.read, used.written)))?.0)
+        let mut masks = None;
+        loop {
+            match self.compile_pass(direct_loops, allow_cursor, paged, heads.as_deref_mut(), masks)? {
+                RegionPass::Complete(bytes) => return Some(bytes),
+                RegionPass::NeedsMasks(read, written) => {
+                    if let Some(h) = &mut heads { h.clear(); }
+                    masks = Some((read, written));
+                }
+            }
+        }
     }
 
     fn compile_pass(
         &self, direct_loops: bool, allow_cursor: bool, paged: bool, heads: Option<&mut Vec<Head>>, masks: Option<(u32, u32)>,
-    ) -> Option<(Vec<u8>, module::Locals)> {
+    ) -> Option<RegionPass> {
         let n = self.operations.len();
         if n == 0 {
             return None;
@@ -106,7 +115,8 @@ impl Plan {
             strings |= words::repeats(ins).is_some();
             words |= granted && (read.is_some() || single_word(ins) || imports.stack || strings
                 || matches!(ins, Instruction::System(crate::arch::x86::decode::System::Interrupt(_) | crate::arch::x86::decode::System::SwapGs
-                    | crate::arch::x86::decode::System::Control(false, 2, _))));
+                    | crate::arch::x86::decode::System::Control(false, 2, _)
+                    | crate::arch::x86::decode::System::Control(_, 3, _))));
         }
         // A standalone module has no owner to settle element charges.
         if repeats && heads.is_none() { return None; }
@@ -261,6 +271,8 @@ impl Plan {
         let mut b = Bytes::from(Vec::with_capacity(256));
         b.1.projected = projection.is_some();
         b.1.masks = masks;
+        let mut needs_masks = false;
+        let mut vector_scratch = 0;
         b.1.absolute = imports.tail && bound && Plan::absolute(self.entry)
             && self.operations.iter().all(|op| (op.pc.wrapping_sub(self.entry) as i64).unsigned_abs() < 1 << 27);
         b.1.extra = header.1.extra;
@@ -386,18 +398,23 @@ impl Plan {
                     offer = None;
                     Some(last)
                 } else { None };
+                if let Some(batch) = b.1.batch && guard.lookup().is_some()
+                    && matches!(self.operations[tail].taken, Target::Inside(j) if j as usize == block[0])
+                {
+                    b.table_laps(batch, self, block);
+                }
                 let pending = if deferred.is_some() { None } else { BranchFlags::select(self, block, &labels, &inputs) };
                 let offset = if labels.reserve == 0 { 0 } else { range[0] };
                 let prefix = |len| Prefix { plan: self, done: &block[..len], offset };
                 let mut grouped = 0;
                 let mut replay = false;
-                // The end of a coalesced stack run; its miss arm replays it.
-                let mut stacked = 0;
+                // A failed stack or vector range check replays the original operations.
+                let mut run_end = 0;
                 for (k, &i) in block.iter().enumerate() {
                     if k < grouped { continue; }
-                    if stacked != 0 && k == stacked {
+                    if run_end != 0 && k == run_end {
                         b.op(0x0b);
-                        stacked = 0;
+                        run_end = 0;
                     }
                     let o = &self.operations[i];
                     if let Some(last) = copied {
@@ -413,7 +430,7 @@ impl Plan {
                         let end = if bound { block.len() } else { k + 1 };
                         prefix(k).fund(&mut b, o.pc, i, end, depth);
                     }
-                    if bound && copied.is_none() && stacked == 0 && let Some(f) = guard.lookup()
+                    if bound && copied.is_none() && run_end == 0 && let Some(f) = guard.lookup()
                         && let Some(count) = stack_run(self, &block[k..block.len() - 1])
                     {
                         let run = &block[k..k + count];
@@ -422,9 +439,21 @@ impl Plan {
                         b.1.shared = shared.as_ref().map_or(0, |s| run.iter().fold(0, |live, &i| live | s.live[i]));
                         if b.1.site.is_none() && let Some(shared) = &shared { shared.skip(&mut b, run); }
                         b.stack_run(self, run, f);
-                        stacked = k + count;
+                        run_end = k + count;
                     }
-                    let depth = depth + u32::from(stacked != 0);
+                    if bound && copied.is_none() && run_end == 0 && let Some(f) = guard.lookup() {
+                        let rest = &block[k..block.len() - 1];
+                        if let Some(count) = xmm_loop::packed_run(&mut b, self, rest, &mut vector_scratch) {
+                            grouped = k + count;
+                            continue;
+                        }
+                        if let Some(count) = b.vector_run(self, rest, f)
+                            .or_else(|| b.half_loads(self, rest, f, shared.as_ref()))
+                        {
+                            run_end = k + count;
+                        }
+                    }
+                    let depth = depth + u32::from(run_end != 0);
                     let check = |b: &mut Bytes, nested| prefix(k).require(b, o.pc, depth + nested);
                     let instruction = o.rule.instruction;
                     if bound && !replay && let Some(f) = guard.lookup()
@@ -452,6 +481,7 @@ impl Plan {
                     let checked = effect.is_some_and(Effect::checked) || matches!(instruction,
                         Instruction::Push(_, Operand::Memory(_)) | Instruction::Pop(_, Operand::Memory(_)));
                     let call = bound_labels.then(|| labels.caller(o, self)).flatten();
+                    needs_masks |= labels.reserve != 0 && imports.tail && call.is_some_and(|site| site.near());
                     if call.is_some_and(|c| !c.near()) {
                         // A privilege transition changes the ticket during the effect.
                         b.local(0);
@@ -720,9 +750,20 @@ impl Plan {
             }
             if let Some(d) = deferred { d.finish(&mut b); }
         }
+        // Only an in-place resume after a near call needs the final
+        // register set. Skip the frame and shared helpers on its dry run.
+        if needs_masks && masks.is_none() {
+            return Some(RegionPass::NeedsMasks(b.1.read, b.1.written));
+        }
+        // Append scratch after the scalar frame locals. It is always
+        // defined before use, so a resumed call need not clear it.
+        let entry = if vector_scratch != 0 {
+            header.0[0] += 1;
+            header.0.splice(entry..entry, [vector_scratch, 0x7b]);
+            entry + 2
+        } else { entry };
         frame::emit(&mut header, &mut b, entry);
-        let used = b.1;
-        Some((Self::module_bytes(header, b, imports, guard, cursor), used))
+        Some(RegionPass::Complete(Self::module_bytes(header, b, imports, guard, cursor)))
     }
 
     pub(super) fn module_bytes(header: Bytes, b: Bytes, imports: Imports, guard: ReadGuard, cursor: bool) -> Vec<u8> {
@@ -843,20 +884,31 @@ impl Plan {
         code.u((header.0.len() + b.0.len()) as u64);
         code.0.extend(header.0);
         code.0.extend(b.0);
+        // Linked regions have fixed function indices. These bodies contain
+        // no guest state or addresses, so encode them once per compiler.
+        use std::sync::OnceLock;
+        static LINK: OnceLock<Vec<u8>> = OnceLock::new();
+        static LOOKUP: OnceLock<Vec<u8>> = OnceLock::new();
+        static STRINGS: OnceLock<Vec<u8>> = OnceLock::new();
+        let mut helper = |cache: &OnceLock<Vec<u8>>, build: fn(u64) -> Bytes, index: u64| {
+            let fresh;
+            let body = if tail {
+                cache.get_or_init(|| build(index).0)
+            } else {
+                fresh = build(index).0;
+                &fresh
+            };
+            code.u(body.len() as u64);
+            code.0.extend_from_slice(body);
+        };
         if tail {
-            let body = frame::link(helpers);
-            code.u(body.0.len() as u64);
-            code.0.extend(body.0);
+            debug_assert_eq!(helpers, 3);
+            helper(&LINK, frame::link, helpers);
         }
-        if lookup {
-            let body = words::lookup();
-            code.u(body.0.len() as u64);
-            code.0.extend(body.0);
-        }
-        if strings {
-            let body = words::strings(guard.lookup().unwrap());
-            code.u(body.0.len() as u64);
-            code.0.extend(body.0);
+        if let Some(index) = guard.lookup() {
+            debug_assert!(!tail || index == 6);
+            helper(&LOOKUP, words::lookup, index);
+            if strings { helper(&STRINGS, words::strings, index); }
         }
         module.section(10, code);
         module.0

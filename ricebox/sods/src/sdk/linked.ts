@@ -2,8 +2,9 @@
  *
  * Rust gives every linked region the same types and imports, puts the same
  * link, page lookup and string functions behind it, and marks the module with an
- * empty `sods.linked.v1` section. No body names its own index, so bodies
- * from different modules can stand side by side unchanged. */
+ * empty `sods.linked.v1` section. Only the regions move, and they never
+ * name their own indices. The link can tail-call itself at its fixed
+ * index even when regions from different modules share the helpers. */
 type Bytes = Uint8Array<ArrayBuffer>;
 export interface LinkedBody { readonly hints?: Bytes; readonly code: Bytes; readonly link: Bytes; readonly lookup?: Bytes; readonly strings?: Bytes }
 export interface LinkedImports {

@@ -304,7 +304,8 @@ pub(super) fn pushes_return_address(i: Instruction) -> bool {
 pub(super) fn single_word(i: Instruction) -> bool {
     pushes_return_address(i) || matches!(i, Instruction::Return(_) | Instruction::Indirect(..))
         || word_store(i).is_some()
-        || matches!(i, Instruction::VectorLoad(_, Operand::Memory(_), _) | Instruction::VectorStore(Operand::Memory(_), _, _))
+        || matches!(i, Instruction::VectorLoad(_, Operand::Memory(_), _) | Instruction::VectorStore(Operand::Memory(_), _, _)
+            | Instruction::VectorHalf(_, _, _, Operand::Memory(_)))
 }
 
 /// The registers a store changes once it has committed. `write` moves the

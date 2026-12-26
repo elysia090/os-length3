@@ -463,7 +463,10 @@ page zero, except slot zero which uses page one. Neither empty tag
 can hit at its own slot, including near the 64-bit wrap boundary.
 
 The unsigned difference between the full effective address and the
-base must be at most `PAGE - width`. All reads load live bytes.
+base must be at most `PAGE - width` for a single grant. A split request
+of up to one page may instead use two independent checks. The second
+slot wraps within the same bank. A wrapped virtual address or a gap in
+the backing makes the combined request fail. All reads load live bytes.
 A range and a scalar share this test. A watched destination permits
 only the exact scalar after checking both endpoint masks. Such a
 permission cannot replace a reusable page. A disabled view supplies
@@ -481,7 +484,7 @@ offsets from an unchanged register. Select the most frequently used
 eligible base for reads and for plain stores independently. A partial
 definition of a base excludes it. Include each access width in the
 exclusive end. The first actual use must authorize the whole range
-inside one backed page. A store additionally requires a reusable write
+in contiguous backing. A store additionally requires a reusable write
 bias. A page with live watches never supplies one, even if both ends of
 the range are unwatched. An unsuccessful probe delegates only the actual
 word at the original address. Read-modify-write operations retain both

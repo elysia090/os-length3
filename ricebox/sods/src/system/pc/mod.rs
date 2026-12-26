@@ -18,6 +18,11 @@ use crate::{
     exec::{Engine, Environment},
 };
 use memory::Ram;
+
+// The machine word view points at this live Space for the entire grant.
+// Reading through it also sees changes made by a previous owner call.
+pub(crate) const CR3_OFFSET: u32 = core::mem::offset_of!(memory::Space, control.cr) as u32 + 3 * 8;
+
 pub use boot::MemoryImage;
 pub use virtio::Device;
 
