@@ -17,6 +17,8 @@ export interface LinuxBoot {
   /** Fresh 32-byte bootloader entropy for Linux SETUP_RNG_SEED. */
   rngSeed?: Bytes;
   commandLine?: string;
+  /** The machine will be saved and copied: translate sooner what repeats. */
+  copies?: boolean;
   ramBytes?: number;
 }
 
@@ -35,6 +37,8 @@ export async function startMachine(compiler: CompilerInput, options: LinuxBoot) 
   if (!Number.isSafeInteger(ramBytes) || ramBytes < 2097152 ||
       ramBytes > 1073741824 || ramBytes % 4096) throw new RangeError('physical RAM size');
   if (typeof commandLine !== 'string' || commandLine.includes('\0')) throw new RangeError('invalid command line');
+  const copies = options.copies === true;
+  if (copies && !batch) throw new TypeError('batch boot required');
   const kernel = ownedBytes(image);
   const disk = initrd === undefined ? new Uint8Array() : ownedBytes(initrd);
   const cmd = new TextEncoder().encode(commandLine);
@@ -70,6 +74,10 @@ export async function startMachine(compiler: CompilerInput, options: LinuxBoot) 
   if (loaded !== 1) throw new RangeError('invalid Linux boot layout');
   if (batch && (!e.sods_batch || !e.sods_batch_ready || !e.sods_batch_output || !e.sods_abandon_batch))
     throw new TypeError('batch ABI unavailable');
+  if (copies) {
+    if (!e.sods_batch_copies) throw new TypeError('batch ABI unavailable');
+    e.sods_batch_copies();
+  }
   const cpu = control(e, attach(e, {}), buildOf(module), {batch: type === 'batch', ramBytes, extraSize});
   // The rootfs API pays for Linux startup only once. The low-level boot
   // contract remains unfunded, including explicit E820 images.

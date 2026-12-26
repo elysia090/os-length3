@@ -122,6 +122,13 @@ pub extern "C" fn sods_batch_ready() -> u32 {
     CONTEXT.with_borrow(|c| u32::from(c.engine.as_ref().is_some_and(Engine::batch_ready)))
 }
 
+/// The machine is the original of copies: translate sooner what repeats.
+#[unsafe(no_mangle)]
+pub extern "C" fn sods_batch_copies() {
+    if super::program::active() || super::acknowledged_locked() { return; }
+    CONTEXT.with_borrow_mut(|c| if let Some(engine) = &mut c.engine { engine.expect_copies(); });
+}
+
 /// Get ready to be copied. The last request's memory is rolled back now
 /// instead of by the next one, and the evidence for translations that are
 /// not worth it so far is dropped.

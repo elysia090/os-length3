@@ -26,19 +26,25 @@ pub(crate) struct Replays {
     start: u64,
     longest: u64,
     past: u64,
+    /// Is this the original of copies?
+    copies: bool,
 }
 
 /// A start visited this often by repeated requests repays its translation.
 /// Less than the visits of one request that does, as those may be its last.
-/// `Execution.copy_quiet` in the proof says what a saved copy gains.
 pub(crate) const EARNED: u16 = COLD_WORK as u16 / 8;
+/// Copies of the machine will repeat its requests for long, so far fewer
+/// visits repay a translation. Of 2, 8 and 32, 8 made the fastest copies of
+/// Python. It slows the first requests of a machine that is not copied.
+/// `Execution.copy_quiet` in the proof says what a saved copy gains.
+const EARNED_FOR_COPIES: u16 = 8;
 /// So many translations in one request without a review are new work.
 const CHANGED: u64 = 32;
 
 impl Replays {
     /// `units` is the work counter at the checkpoint.
     pub(crate) fn checkpoint(&mut self, units: u64) {
-        *self = Self { number: 1, since: 0, start: units, longest: 0, past: self.past };
+        *self = Self { number: 1, since: 0, start: units, longest: 0, past: self.past, copies: self.copies };
     }
 
     /// The counter returns from `units` to the checkpoint, after a request
@@ -61,6 +67,11 @@ impl Replays {
     pub(crate) fn reviews(&self, units: u64) -> bool {
         self.turn() & self.turn().wrapping_sub(1) == 0 || (units - self.start) / 2 > self.longest
     }
+
+    pub(crate) fn expect_copies(&mut self) { self.copies = true; }
+
+    /// The visits that repay a translation at a review in the running request.
+    pub(crate) fn earned(&self) -> u16 { if self.copies { EARNED_FOR_COPIES } else { EARNED } }
 
     /// All work done, including what was rolled back.
     pub(crate) fn total(&self, units: u64) -> u64 { self.past + units }
@@ -85,8 +96,14 @@ mod tests {
         assert!(!r.reviews(121) && r.reviews(122));
         r.checkpoint(110);
         assert!(r.reviews(110) && r.number() == 1);
+        assert_eq!(r.earned(), EARNED);
         for _ in 1..=128 { r.restart(120, 0); }
         assert_eq!((r.number(), r.reviews(110)), (129, false));
+        assert_eq!(r.earned(), EARNED);
+        r.expect_copies();
+        r.checkpoint(110);
+        assert_eq!(r.earned(), EARNED_FOR_COPIES);
+        for _ in 1..=128 { r.restart(120, 0); }
         // New work starts its own count. Neither what a review translates
         // nor a few late starts do.
         r.restart(120, CHANGED - 1);

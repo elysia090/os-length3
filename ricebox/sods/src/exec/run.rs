@@ -5,8 +5,9 @@ use super::*;
 impl Engine {
     pub(crate) fn resume_batch(&mut self) {
         if self.replays.number() > 1 && self.replays.reviews(self.work.units) {
-            self.window.graph.redeem();
-            for window in &mut self.recent { window.graph.redeem(); }
+            let earned = self.replays.earned();
+            self.window.graph.redeem(earned);
+            for window in &mut self.recent { window.graph.redeem(earned); }
         }
         self.terminal = None;
         self.repeat_flags = None;
@@ -16,6 +17,8 @@ impl Engine {
         self.hot.leave();
         self.window.graph.leave();
     }
+
+    pub(crate) fn expect_copies(&mut self) { self.replays.expect_copies(); }
 
     /// Start counting anew what no review has translated. Every copy of a
     /// saved machine would otherwise reach a threshold that only the

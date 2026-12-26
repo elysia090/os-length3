@@ -24,7 +24,7 @@ const run = (vm, {argv, stdin = ''}) => {
 };
 const text = ({exit, stdout, stderr}) => JSON.stringify([exit, Buffer.from(stdout).toString('latin1'), Buffer.from(stderr).toString('latin1')]);
 
-const vm = await startMachine(compiler, {image: await readFile(kernel), rootfs, ramBytes: ramMiB << 20, bootUnits: 2_000_000_000n});
+const vm = await startMachine(compiler, {image: await readFile(kernel), rootfs, copies: true, ramBytes: ramMiB << 20, bootUnits: 2_000_000_000n});
 if (prepare) await vm.prepare(prepare, limit);
 // Translation reviews what it has seen at requests 1, 2, 4, 8 and so on.
 // End on a review, so that nothing seen before it is lost.

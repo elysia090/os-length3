@@ -14,9 +14,11 @@ mounts Linux performed the first time. The instance owns the snapshot;
   native [example](../examples/linux.rs) declines further compile
   requests.
 - Linux 6.12.117 handles system calls, the VFS, processes, COW and
-  interrupts. It runs with 1 CPU, 100 Hz, NO_HZ_IDLE and local UNIX
-  sockets. PCI, ACPI, initrd, the block layer, MTD, DAX, UART, TTY and
-  external networking are not used.
+  interrupts. It runs with 1 CPU, 100 Hz and NO_HZ_IDLE. UNIX sockets
+  and IPv4 over the loopback device connect the programs of a request;
+  any other address is unreachable. PCI, ACPI, initrd, the block layer,
+  MTD, DAX, UART, TTY and network devices are not used. IPv4 adds
+  0.3 MB to the gzipped kernel of 1.8 MB and 15 ms to a boot of 638 ms.
 - [muk's small PID 1](../../muk/src/vm-init.c) mounts filesystems,
   receives arguments, sets the child's credentials, and starts and reaps
   it. It shares PATH lookup and exit-status translation with muk itself.
@@ -248,19 +250,29 @@ checks that neither the arguments nor the input of the last request are in
 the saved bytes.
 
 [pack.mjs](pack.mjs) runs a list of requests, saves, checks the copy
-against the original's results and writes the files to distribute. How
-often each request should run before, one request, 20 requests on a copy
-in a fresh process, median of three:
+against the original's results and writes the files to distribute. It
+starts with `copies: true`, so that 8 visits over all requests repay a
+translation instead of 512. A machine that is not copied would lose by
+that: its second shell request took 920 instead of 250 ms. How often each
+request should run before, one request, 20 requests on a copy in a fresh
+process, median of five for the shell and three for Python. gzip counts
+all files, the compiler with 1.5 MB:
 
-| Runs before saving | Shell, 20 requests, ms | Later translations | gzip, MB | Python, 20 requests, s | Later translations | gzip, MB |
-|---:|---:|---:|---:|---:|---:|---:|
-| 1 | 1531 | 435 | 7.3 | 22.6 | 1625 | 32.7 |
-| 4 | 1193 | 243 | 8.3 | 20.3 | 997 | 35.4 |
-| 16 | 988 | 57 | 9.4 | 18.4 | 498 | 38.5 |
-| 32 | 762 | 5 | 10.0 | 18.2 | 181 | 41.0 |
-| 64 | 879 | 2 | 10.6 | 17.9 | 76 | 42.3 |
+| Runs before saving | Shell, ms per request | First, ms | Later translations | gzip, MB | Python, ms per request | First, ms | Later translations | gzip, MB |
+|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| 1 | 134 | 203 | 1474 | 9.1 | 1344 | 1857 | 2751 | 34.3 |
+| 4 | 71 | 245 | 402 | 12.7 | 1004 | 1985 | 1670 | 39.2 |
+| 16 | 56 | 261 | 61 | 13.3 | 989 | 2135 | 498 | 42.2 |
+| 32 | 52 | 270 | 1 | 13.4 | 849 | 1993 | 305 | 44.1 |
+| 64 | 49 | 281 | 0 | 13.5 | 916 | 2423 | 337 | 46.2 |
 
-The first request differs little between the rows. The default is 32.
+The default is 32. Without `copies` the same Python copy took 938 ms per
+request, and 850 instead of 693 ms at the end of the 20.
+
+Most of a Python request is the start of the interpreter. One prepared as
+in [the README](../README.md) takes 47 to 86 ms for a script it has not
+seen, median of 10 and 20 scripts in three processes, after 0.4 to 0.7 s
+for the first.
 
 In Chromium, from a server on the same machine, a copy that knows three
 shell commands was fetched and compiled in 0.23 s and resumed in 49 ms, and

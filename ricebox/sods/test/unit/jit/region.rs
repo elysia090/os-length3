@@ -907,7 +907,7 @@ fn a_start_repeated_by_requests_waits_for_a_review() {
     due(&mut graph);
     assert!(!graph.hold(node, 6, false));
     graph.nodes[node as usize].entry_work = 1;
-    graph.redeem();
+    graph.redeem(crate::exec::replay::EARNED);
     assert!(graph.bridge_due(node) && graph.sustained(0) && !graph.hold(node, 8, true));
     // A copy pays only for what it sees itself.
     due(&mut graph);
@@ -915,7 +915,7 @@ fn a_start_repeated_by_requests_waits_for_a_review() {
     graph.forget_evidence();
     assert_eq!(graph.lookup(0), None);
     let node = graph.admit(0, Rule::new(Instruction::Nop, 1), dependency(&mut index, 0, 1)).unwrap();
-    graph.redeem();
+    graph.redeem(crate::exec::replay::EARNED);
     assert!(!graph.bridge_due(node));
 }
 
@@ -925,9 +925,9 @@ fn a_review_takes_a_start_for_the_visits_of_all_requests() {
     let mut graph = Graph::new(0, 16);
     let node = graph.admit(0, Rule::new(Instruction::Nop, 1), dependency(&mut index, 0, 1)).unwrap();
     graph.nodes[node as usize].entry_work = crate::exec::replay::EARNED - 1;
-    graph.redeem();
+    graph.redeem(crate::exec::replay::EARNED);
     assert!(!graph.bridge_due(node));
     graph.nodes[node as usize].entry_work = crate::exec::replay::EARNED;
-    graph.redeem();
+    graph.redeem(crate::exec::replay::EARNED);
     assert!(graph.bridge_due(node) && !graph.sustained(0));
 }

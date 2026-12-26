@@ -1000,15 +1000,15 @@ impl Graph {
     }
 
     /// At a review, make due what was held and what repeated requests
-    /// visited `EARNED` times. Only the first pays for a module of its own,
+    /// visited `earned` times. Only the first pays for a module of its own,
     /// however short.
-    pub(crate) fn redeem(&mut self) {
+    pub(crate) fn redeem(&mut self, earned: u16) {
         for n in &mut self.nodes {
             if n.request == Request::Offered { continue; }
             if std::mem::take(&mut n.held) != 0 {
                 n.entry_work = 2 * n.entry_cost();
                 n.exits = u8::MAX;
-            } else if n.request == Request::Open && n.entry_work >= crate::exec::replay::EARNED {
+            } else if n.request == Request::Open && n.entry_work >= earned {
                 n.entry_work = n.entry_work.max(n.entry_threshold());
             }
         }
