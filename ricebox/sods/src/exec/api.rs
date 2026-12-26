@@ -71,6 +71,7 @@ impl Engine {
             entry_proof: EntryProofState::Off,
             linked: None,
             static_process: false,
+            start_hint: 0,
             cold_entry: None,
             resident_once: None,
             learning_rejected: 0,

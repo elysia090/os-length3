@@ -14,7 +14,7 @@ pub(super) enum Flow {
     Primary,
     Branch { cc: Option<u8>, target: u64 },
     Indirect,
-    Boundary,
+    Boundary { continues: bool },
 }
 
 pub(super) struct Endpoint {
@@ -30,7 +30,7 @@ impl Engine {
     #[inline(always)]
     pub(super) fn execute_prefix(
         &mut self, initial: &Rule, at: NodeId, end: NodeId, active: Stamp,
-        io: &mut impl Io,
+        io: &mut impl Io, left: &mut u32, floor: u32, remaining: u32,
     ) -> Endpoint {
         let start = at;
         let (column, mut entries) = self.window.graph.execution();
@@ -82,9 +82,18 @@ impl Engine {
                     };
                     if let Step::Decoded(Family::Boundary, instruction) = *op {
                         debug_assert_eq!(at, end);
+                        // A boundary cannot be joined to a preceding row. Settle
+                        // its exact time before I/O, using the row we already have.
+                        debug_assert_eq!(at, start);
+                        let rule = Rule { instruction, length: row.length, flags };
+                        if at != NodeId::MAX {
+                            self.settle_to(left, floor + remaining - 1);
+                        }
                         self.cpu.pc = pc;
                         let step = self.step_boundary(instruction, next, io);
-                        return Endpoint { flow: Flow::Boundary, at, pc, next, flags, step };
+                        let continues = matches!(step, Ok(None)) && at != NodeId::MAX
+                            && self.outlives(rule, remaining - 1);
+                        return Endpoint { flow: Flow::Boundary { continues }, at, pc, next, flags, step };
                     }
                     let result = match *op {
                         Step::Load(op) => core.load(op, next).map(|()| next),

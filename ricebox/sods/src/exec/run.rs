@@ -330,11 +330,8 @@ impl Engine {
             } else {
                 start
             };
-            // Time is exact when a system instruction runs.
-            let system = self.window.graph.system(start);
-            if system.is_some() { self.settle_to(left, floor + remaining - 1); }
             let Endpoint { flow, at, pc, next, flags, step } =
-                self.execute_prefix(&rule, start, end, active, io);
+                self.execute_prefix(&rule, start, end, active, io, left, floor, remaining);
             let completed = at - start;
             remaining -= completed + 1;
             let stop = match step {
@@ -373,7 +370,7 @@ impl Engine {
             }
             if at == NodeId::MAX { break 'slice None; }
             let dest = self.cpu.pc;
-            let edge = if matches!(flow, Flow::Boundary) {
+            let edge = if matches!(flow, Flow::Boundary { .. }) {
                 self.window.graph.reach(at, dest, &mut self.stream)
             } else {
                 let second = matches!(flow, Flow::Branch { target, .. } if target != dest);
@@ -402,7 +399,7 @@ impl Engine {
                 _ => {}
             }
             let pc = self.cpu.pc;
-            ended = system.is_some_and(|rule| !self.outlives(rule, remaining));
+            ended = matches!(flow, Flow::Boundary { continues: false });
             if ended || remaining == 0 || self.cold_entry.is_some()
                 || self.entry_code.as_ref().is_some_and(|entry| entry.claims(pc))
                 || self.code.has_preparations() && self.restorable(pc)
@@ -478,7 +475,7 @@ impl Engine {
 
     /// May a grant with `left` units go on after this system instruction?
     /// Interrupts that STI enables must have nothing to deliver in it.
-    fn outlives(&mut self, rule: crate::exec::rules::Rule, left: u32) -> bool {
+    pub(super) fn outlives(&mut self, rule: crate::exec::rules::Rule, left: u32) -> bool {
         use crate::arch::x86::decode::System::Interrupt;
         let now = self.work.units;
         rule.can_continue() && match &mut self.environment {

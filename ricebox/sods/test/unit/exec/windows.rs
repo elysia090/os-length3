@@ -65,3 +65,29 @@ fn a_link_into_another_window_names_no_entry_of_this_one() {
     }
     assert!(e.code.ready(0, &e.index, &e.memory));
 }
+
+#[test]
+fn start_hints_wait_for_demand_and_never_admit_code() {
+    let mut e = Engine::new(0, 4096);
+    let frame = e.memory.new_frame(&[0x90; 4096]);
+    e.memory.map(0, frame, crate::mem::EXECUTE, &mut e.index).unwrap();
+    e.hint_starts(u32::MAX);
+    assert_eq!(e.start_hint, 0);
+    e.static_process();
+    e.hint_starts(u32::MAX);
+    assert_eq!(e.start_hint, 32768);
+    assert_eq!(e.index.live(), 0);
+    assert_eq!(e.work.fetched, 0);
+    for pc in 0..4095 {
+        e.resolve(pc).unwrap();
+    }
+    assert_eq!(e.start_hint, 32768);
+    e.resolve(4095).unwrap();
+    assert_eq!(e.start_hint, 0);
+    assert_eq!(e.work.unique_starts, 4096);
+    assert_eq!(e.index.live(), 4096);
+    assert_eq!(e.region_work().admitted, 0);
+    e.work.units = 1;
+    e.hint_starts(5000);
+    assert_eq!(e.start_hint, 0);
+}

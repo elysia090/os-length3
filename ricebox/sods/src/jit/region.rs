@@ -364,6 +364,12 @@ impl Graph {
             work: Work::default(),
         }
     }
+    pub(crate) fn reserve_starts(&mut self, count: usize) {
+        let extra = count.saturating_sub(self.nodes.len());
+        let _ = self.nodes.try_reserve_exact(extra);
+        let _ = self.rows.try_reserve_exact(extra);
+    }
+
     /// Observed edges and past promotion attempts describe this address
     /// range. Only the pending transition belongs to a continuous run.
     /// No execution or compilation rights are stored in this history.
@@ -839,13 +845,6 @@ impl Graph {
     pub(crate) fn expired(&self, edge: Reached, now: Stamp) -> Option<SpanHandle> {
         let target = &self.nodes[edge.target? as usize];
         (target.stamp.epoch != now.epoch && target.reachable).then_some(target.dependency)
-    }
-
-    /// The system instruction at `id`, which ends every joined run.
-    #[inline]
-    pub(crate) fn system(&self, id: NodeId) -> Option<Rule> {
-        let node = self.nodes.get(id as usize)?;
-        (!node.chainable).then(|| self.rows[id as usize].rule())
     }
 
     /// Branches choose an observed start inside the current grant. Only a

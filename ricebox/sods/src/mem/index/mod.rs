@@ -682,10 +682,31 @@ impl SpanIndex {
         Some((id, NonZeroU32::new(generation).unwrap()))
     }
 
+    pub(crate) fn reserve_starts(&mut self, count: usize) {
+        let count = count.min(self.capacity);
+        if !self.watch_writes || count <= self.slots.capacity() { return; }
+        // A write must remain allocation-free even if a later reservation
+        // fails. Cover every new slot before expanding the slot array.
+        if self.scratch.try_reserve_exact(count - self.scratch.len()).is_err()
+            || self.slots.try_reserve_exact(count - self.slots.len()).is_err()
+        {
+            return;
+        }
+        // Also cover any excess capacity returned by the allocator.
+        self.reserve_scratch();
+        // A contiguous instruction usually has one mapping and one interval.
+        self.members.reserve_total(count * 2);
+        self.physical.reserve_intervals(count);
+    }
+
     #[cold]
     #[inline(never)]
     fn grow_placement_buffers(&mut self) {
         self.slots.reserve(1);
+        self.reserve_scratch();
+    }
+
+    fn reserve_scratch(&mut self) {
         let limit = self.slots.capacity().min(self.capacity);
         // A write can collect every created slot once. Provision that
         // worklist before publishing any newly admitted placements.

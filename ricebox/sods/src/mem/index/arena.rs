@@ -24,6 +24,10 @@ impl<T> Default for Arena<T> {
 }
 
 impl<T> Arena<T> {
+    pub(super) fn reserve_total(&mut self, count: usize) {
+        let _ = self.items.try_reserve_exact(count.saturating_sub(self.items.len()));
+    }
+
     pub fn add(&mut self, value: T) -> Id {
         if self.free == NONE {
             // All arenas are bounded by 17 links per live placement.

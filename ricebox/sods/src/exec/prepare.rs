@@ -3,6 +3,24 @@
 use super::*;
 
 impl Engine {
+    // A prior launch can suggest a capacity, never an address or a rule.
+    // Wait for demand from this owner before committing any extra storage.
+    pub(crate) fn hint_starts(&mut self, starts: u32) {
+        if self.static_process && self.work.units == 0 && starts > 256 {
+            // Leave room for small path changes without doubling all arrays.
+            // Four size classes per doubling, bounded to half the graph.
+            let n = starts.min((crate::support::limits::START_LIMIT / 2) as u32);
+            self.start_hint = n.next_multiple_of(n.next_power_of_two() / 8) as u16;
+        }
+    }
+
+    #[cold]
+    fn reserve_starts(&mut self) {
+        let count = usize::from(std::mem::take(&mut self.start_hint));
+        self.window.graph.reserve_starts(count);
+        self.index.reserve_starts(count);
+    }
+
     pub(super) fn resolve(&mut self, pc: u64) -> Result<(crate::exec::rules::Rule, SpanHandle), Stop> {
         let offset = self.relative_pc(pc).ok_or(Stop::Unsupported)?;
         self.resolve_at(pc, offset, self.memory.fetch_epoch(pc), None)
@@ -69,6 +87,10 @@ impl Engine {
         }
         if placement.is_none() {
             self.work.unique_starts += 1;
+            // A different path through the same input may stop early.
+            if self.start_hint != 0 && self.work.unique_starts == u64::from(self.start_hint / 8).max(256) {
+                self.reserve_starts();
+            }
         }
         // Observe-only owners still export discoveries; "consumes" is not
         // an observation permission. Disabled owners need no record copy.

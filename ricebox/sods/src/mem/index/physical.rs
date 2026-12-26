@@ -185,6 +185,10 @@ pub(super) struct PhysicalIndex {
     classes: Arena<Class>,
 }
 impl PhysicalIndex {
+    pub(super) fn reserve_intervals(&mut self, count: usize) {
+        self.classes.reserve_total(count);
+    }
+
     pub fn interval(&self, id: Id) -> Interval {
         self.classes[id].interval
     }

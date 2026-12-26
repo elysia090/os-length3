@@ -123,6 +123,11 @@ review in 32 full visits. A start with no prior entry, an owned start
 or a pending offer earns no bonus. Separately funded streams contribute
 no credit to the scalar chain.
 
+System instructions, syscalls and strings occupy a boundary row. A joined
+prefix cannot enter that row. When the cursor reaches a boundary it settles
+the pending work before any side effects and checks whether the remaining
+grant can continue. Ordinary prefixes use their execution rows directly.
+
 A reached instruction uses the rule id returned by the checked placement.
 A replaced handle must resolve again. The graph connects direct branches
 using the absolute target stored on the execution row. Indirect transfers
@@ -569,6 +574,15 @@ Every launch instantiates the module with its own memory and table. The
 current request must still pass the owner's dependency checks before
 binding. Separate runners have separate directories, even when given
 the same compiler. Shared Images keep their reader protocol.
+
+A Direct runner also remembers a count of distinct starts per ELF input
+object through weak keys. The optional `sods_hint_starts` export uses the
+count to size the fresh graph and placement buffers. It rounds up to one
+of four capacities per doubling and caps the estimate at 32,768 starts.
+Reservation waits for at least 256 actual starts and one eighth of the
+estimate in the new launch. Stale estimates can affect allocation size.
+All admission limits, input reads and permission checks remain independent
+of the estimate. A refused reservation falls back to normal growth.
 
 An owned Image keeps a private, bounded content cache. Its first process records
 canonical decoded rules and source bytes as new rules are learned; exporting a

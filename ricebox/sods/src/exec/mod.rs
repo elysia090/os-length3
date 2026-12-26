@@ -219,6 +219,7 @@ pub struct Engine {
 
 
     pub(crate) static_process: bool,
+    start_hint: u16,
     cold_entry: Option<u64>,
     resident_once: Option<u64>,
     learning_rejected: u64,

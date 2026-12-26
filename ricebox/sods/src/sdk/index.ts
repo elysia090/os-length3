@@ -23,6 +23,9 @@ export type ImageCompiler = (elf: Uint8Array, options?: SourceOptions) => Progra
 export async function createElfRunner(compilerBytes: CompilerInput): Promise<ElfRunner> {
   const module = await compileResident(compilerBytes);
   const makeDirectory = directoryFactory(module);
+  // Remember only the last observed size. The ELF can change between
+  // launches, so this never selects code or affects an admission limit.
+  const sizes = new WeakMap<Uint8Array, {starts: number}>();
   const recipes = directRecipes(makeDirectory);
 
   return async function runElf(elf, write, options = {}) {
@@ -36,6 +39,13 @@ export async function createElfRunner(compilerBytes: CompilerInput): Promise<Elf
     if (owner.sods_prepare_direct_v1(parsed.bias, parsed.explicit) !== 1)
       throw new RangeError('unsupported program input');
 
+    // Keep the counter reachable until exit without retaining the ELF.
+    const hint = sizes.get(elf) ?? {starts: 0};
+    if (owner.sods_hint_starts) {
+      sizes.set(elf, hint);
+      if (hint.starts > 256) owner.sods_hint_starts(hint.starts);
+    }
+
     // ELF and seed are owned now. Read argv and env elements after yielding.
     await undefined;
     const profile = preparationProfile(owner.sods_program_contract?.());
@@ -43,7 +53,12 @@ export async function createElfRunner(compilerBytes: CompilerInput): Promise<Elf
     const process = attach(owner, {
       realtimeMilliseconds, privateCatalog: profile === 'S20JQ002', directSnapshot: true,
     }, learning);
-    return runProcess(process, inputs, output, {kind: 'elf'});
+    const done = runProcess(process, inputs, output, {kind: 'elf'});
+    if (!owner.sods_hint_starts) return done;
+    return done.then(status => {
+      hint.starts = Math.min(Number(owner.sods_work(27)), 0xffff_ffff); // uniqueStarts
+      return status;
+    });
   };
 }
 

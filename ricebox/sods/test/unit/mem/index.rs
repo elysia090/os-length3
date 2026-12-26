@@ -387,3 +387,26 @@ fn image_observation_is_page_local_and_never_renews_a_grant() {
     ix.invalidate(head);
     assert!(ix.page_source(next, 0x4106).is_none());
 }
+
+#[test]
+fn reserving_storage_preserves_live_handles_and_does_not_raise_the_limit() {
+    let mut index = SpanIndex::new(777);
+    let byte = ByteSource { frame: 3, mapping: 5, offset: 12 };
+    let first = index.insert(0, 17, &[byte]).unwrap();
+    let revision = index.revision();
+    index.reserve_starts(usize::MAX);
+    assert_eq!(index.get(first), Some(17));
+    assert_eq!(index.revision(), revision);
+    assert_eq!(index.live(), 1);
+    let scratch = index.scratch.capacity();
+    assert!(scratch >= 777);
+    for i in 1..=777 {
+        index.insert(i, 17, &[byte]).unwrap();
+    }
+    assert_eq!(index.live(), 777);
+    assert_eq!(index.work().evictions, 1);
+    assert_eq!(index.get(first), None);
+    index.write(3, 12, 1);
+    assert_eq!(index.live(), 0);
+    assert_eq!(index.scratch.capacity(), scratch);
+}

@@ -247,6 +247,18 @@ pub extern "C" fn sods_prepare_direct_v1(bias: u64, explicit: u32) -> u32 {
     }
     translate_input(bias, explicit, Prepare::Direct)
 }
+
+/// Optional capacity hint for a newly prepared Direct owner.
+#[unsafe(no_mangle)]
+pub extern "C" fn sods_hint_starts(starts: u32) {
+    if active() || super::acknowledged_locked() { return; }
+    CONTEXT.with_borrow_mut(|c| {
+        if let Some(engine) = &mut c.engine {
+            engine.hint_starts(starts);
+        }
+    });
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Prepare {
     Raw,

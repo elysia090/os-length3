@@ -109,3 +109,36 @@ test('repeated Direct launches instantiate the same compiled code with fresh mem
   assert.notEqual(a.memory,b.memory);
   assert.notEqual(a.table,b.table);
 });
+
+test('a Direct size hint follows the input object but never selects its bytes', async t => {
+  const source = letter => 'jmp start\nfn:inc %r12;ret\nstart:.rept 360\ncall fn\n.endr\n' + body + ';' + end.replace('"A"', '"'+letter+'"');
+  const [a,b] = await Promise.all([assemble(source('A')), assemble(source('B'))]);
+  const run = await openDirect(cc), other = await openDirect(cc);
+  const Original = WebAssembly.Instance;
+  const hints = [];
+  t.mock.method(WebAssembly, 'Instance', function(...args) {
+    const instance = new Original(...args), e = instance.exports;
+    if (!e.sods_prepare_direct_v1) return instance;
+    return {exports: {...e, sods_hint_starts(count) {
+      hints.push(count);
+      e.sods_hint_starts(count);
+    }}};
+  });
+  const input = new Uint8Array(a.bytes);
+  async function check(runner, bytes, expected) {
+    const out = [];
+    assert.equal(await runner(bytes, (_fd,chunk) => {
+      out.push(Buffer.from(chunk));
+      return chunk.length;
+    }, args), 37);
+    assert.deepEqual(Buffer.concat(out), expected.native.stdout);
+  }
+  await check(run, input, a);
+  await check(run, new Uint8Array(input), a);
+  await check(other, input, a);
+  assert.deepEqual(hints, []);
+  input.set(b.bytes);
+  await check(run, input, b);
+  assert.equal(hints.length, 1);
+  assert.ok(hints[0] >= 360);
+});

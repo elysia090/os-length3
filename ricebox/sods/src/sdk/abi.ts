@@ -15,6 +15,7 @@ interface ResidentBindings {
   sods_input_pointer(): number;
   sods_output_length(): number;
   sods_output_pointer(): number;
+  sods_hint_starts?(starts: number): void;
   sods_prepare_direct_v1?(bias: bigint, explicit: number): number;
   sods_prepare_input(bias: bigint, explicit: number): number;
   sods_program_contract?(): number;
