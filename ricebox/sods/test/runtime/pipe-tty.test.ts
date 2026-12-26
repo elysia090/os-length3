@@ -68,11 +68,20 @@ test("commands whose effect is not provided still stop",async()=>{
   }
 });
 
-test("a socket is refused as by a kernel without protocol families; bad arguments match Linux",async()=>{
+test("a socket is refused as by a kernel without protocol families; bad arguments match Linux",async t=>{
   const socket=(family: number,type: number,want: number)=>checked([[41,"$"+family,"$"+type,"xor %edx,%edx",none,want]]);
-  const wrong=[socket(1,0x100001,-22),socket(1,11,-22),socket(46,1,-97),socket(-1,1,-97),socket(99,15,-97)].join("\n");
+  const wrong=(familyError: number)=>[socket(1,0x100001,-22),socket(1,11,-22),
+    socket(46,1,familyError),socket(-1,1,familyError),socket(99,15,familyError)].join("\n");
   const f=(body: string)=>assemble(guest(`${body}\n${good}; bad: mov $99,%edi; ${halt}`));
-  const same=f(wrong);assert.equal(native(same).status,37);assert.equal(await run(translate(same.elf),()=>assert.fail()),37);
+  const same=f(wrong(-97));
+  const status=native(same).status;
+  if(status===99) {
+    // A host filter can reject unknown families with EPERM before the
+    // kernel checks the type. Both AF_UNIX errors must still be EINVAL.
+    assert.equal(native(f(wrong(-1))).status,37);
+    t.diagnostic("host denies unknown socket families with EPERM");
+  } else assert.equal(status,37);
+  assert.equal(await run(translate(same.elf),()=>assert.fail()),37);
   const absent=f([1,2,10,16].map(family=>socket(family,0x80801,-97)).join("\n"));
   assert.equal(await run(translate(absent.elf),()=>assert.fail()),37);
 });

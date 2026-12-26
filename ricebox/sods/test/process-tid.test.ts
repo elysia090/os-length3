@@ -54,6 +54,33 @@ const exit37="mov $37,%edi; "+halt;
 const words=(b: Buffer): bigint[]=>Array.from({length:b.length/8},(_,i)=>b.readBigUInt64LE(8*i));
 const poison=0xdead800000000123n, fault=BigInt.asUintN(64,-14n);
 
+// Linux builds without CONFIG_CHECKPOINT_RESTORE return EINVAL even for
+// a plain PR_GET_TID_ADDRESS with a writable destination. Probe that form
+// independently of the high argument bits and fault cases tested below.
+const nativeTidAddress=(()=>{
+  const probe=assemble(guest(`mov $40,%edi; lea slot(%rip),%rsi; mov $157,%eax; syscall
+    neg %eax; mov %eax,%edi; ${halt}`, ".data\nslot: .quad 0"));
+  const n=spawnSync(probe.file,[],{timeout:1000});
+  assert.ifError(n.error);
+  if(n.status===22) return false;
+  assert.equal(n.status,0);
+  return true;
+})();
+
+// Always check the exact guest bytes, including on a host without GET.
+async function tidOutput(f: Fixture) {
+  if(nativeTidAddress) {
+    const a=await compare(f);
+    assert.equal(a.status,37);
+    return Buffer.concat(a.output[0]);
+  }
+  const out: Buffer[]=[];
+  assert.equal(await run(translate(f.elf).bytes,(fd,b)=>{
+    assert.equal(fd,1); out.push(Buffer.from(b)); return b.length;
+  }),37);
+  return Buffer.concat(out);
+}
+
 test("sole task has a positive identity; registration replaces the whole pointer without dereferencing it",async()=>{
   const f=assemble(guest(`mov $39,%eax; syscall; mov %rax,%r12; test %rax,%rax; jle bad
     mov $186,%eax; syscall; sub %r12,%rax; mov %rax,out(%rip)
@@ -66,8 +93,7 @@ test("sole task has a positive identity; registration replaces the whole pointer
     lea out+64(%rip),%rsi; ${get}
     ${put("out",72)}; ${put("cell",8)}; ${exit37}; bad: mov $99,%edi; ${halt}`,
     ".data\nout: .fill 9,8,0x33333333\ncell: .quad 0x123456789abcdef0"));
-  const a=await compare(f); assert.equal(a.status,37);
-  assert.deepEqual(words(Buffer.concat(a.output[0])),[0n,0n,0n,0n,poison,0n,0n,0n,0n,0x123456789abcdef0n]);
+  assert.deepEqual(words(await tidOutput(f)),[0n,0n,0n,0n,poison,0n,0n,0n,0n,0x123456789abcdef0n]);
   // Namespace-local numbers need not agree across Linux and the module.
   const raw=assemble(guest(`mov $186,%eax; syscall; mov %rax,out(%rip); ${put("out",8)}; ${exit37}`,
     ".data\nout: .quad 0"));
@@ -89,8 +115,9 @@ test("PR_GET_TID_ADDRESS needs eight writable bytes; a failed GET preserves the 
       lea out+16(%rip),%rsi; ${get}; mov %rax,out+24(%rip)
       ${put("out",32)}; ${put("edge",len)}; ${exit37}`,
       `.data\nout: .zero 32\n.section .edge,"aw",@progbits\nedge: .fill ${len},1,0x52`),layout);
-    const a=await compare(f); assert.equal(a.status,37);
-    const b=Buffer.concat(a.output[0]); assert.deepEqual(words(b.subarray(0,32)),[ok?0n:fault,fault,poison,0n]);
+    const b=await tidOutput(f);
+    assert.equal(b.length,32+len);
+    assert.deepEqual(words(b.subarray(0,32)),[ok?0n:fault,fault,poison,0n]);
     if(ok) assert.equal(b.readBigUInt64LE(32),poison);
     else assert.deepEqual(b.subarray(32),Buffer.alloc(len,0x52));
   }
@@ -120,7 +147,12 @@ test("the registered pointer belongs only to its own instance, even across reent
   const b=launch("B",()=>{}),a=launch("A",()=>assert.equal(b.start(),37)); assert.equal(a.start(),37);
   for(const [name,process] of [["A",a],["B",b]] as const) {
     const n=spawnSync(f.file,[],{argv0:name,timeout:1000}); assert.ifError(n.error); assert.equal(n.status,37);
-    assert.deepEqual(Buffer.concat(process.seen),n.stdout); assert.equal(n.stdout.readBigUInt64LE(1),BigInt(name.charCodeAt(0)));
+    const expected=Buffer.alloc(9);
+    expected[0]=42;
+    expected[1]=name.charCodeAt(0);
+    assert.deepEqual(Buffer.concat(process.seen),expected);
+    if(!nativeTidAddress) expected[1]=0; // The native destination remains untouched.
+    assert.deepEqual(n.stdout,expected);
   }
 });
 
