@@ -369,8 +369,9 @@ static void programs(char *self) {
   FACT(WEXITSTATUS(status_of(pid)));
   pid = vfork();
   if (!pid) { shared = 2; execl(self, "again", "v", (char *)0); _exit(1); }
-  FACT(shared);
+  int left = shared;
   FACT(WEXITSTATUS(status_of(pid)));
+  FACT(left);
   char *argv[] = {"again", "spawned", 0}, *env[] = {"A=1", 0};
   posix_spawn_file_actions_t actions;
   posix_spawn_file_actions_init(&actions);

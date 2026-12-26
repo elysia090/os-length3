@@ -26,13 +26,21 @@ test('fork, pipes, signals, wait and exec do what Linux does', async () => {
     writeFileSync(join(root, 'etc', name), content);
     chmodSync(join(root, 'etc', name), mode);
   }
-  // Linux runs it as an ordinary process under the same names.
-  const script = `import os,sys
-os.unshare(os.CLONE_NEWNS); os.mkdir(sys.argv[1]+'/dev')
-import subprocess
+  // Linux runs it as an ordinary process under the same names. In a new user
+  // namespace any caller may mount and chroot, until the program starts.
+  const script = `import ctypes,os,sys
+root=sys.argv[1]; uid,gid=os.getuid(),os.getgid(); libc=ctypes.CDLL(None,use_errno=True)
+def must(result):
+    if result: raise OSError(ctypes.get_errno(),os.strerror(ctypes.get_errno()))
+def put(name,text):
+    with open(name,'w') as file: file.write(text)
+must(libc.unshare(0x10000000|0x20000))  # CLONE_NEWUSER | CLONE_NEWNS
+put('/proc/self/setgroups','deny')
+put('/proc/self/uid_map',f'65534 {uid} 1'); put('/proc/self/gid_map',f'65534 {gid} 1')
+os.mkdir(root+'/dev')
 for device in ('/dev/null','/dev/zero'):
-    open(sys.argv[1]+device,'w').close(); subprocess.run(['mount','--bind',device,sys.argv[1]+device],check=True)
-os.chroot(sys.argv[1]); os.chdir('/'); os.setgid(65534); os.setuid(65534); os.execve('/program',['program','/program'],{})`;
+    put(root+device,''); must(libc.mount(device.encode(),(root+device).encode(),None,4096,None))  # MS_BIND
+os.chroot(root); os.chdir('/'); os.execve('/program',['program','/program'],{})`;
   const native = spawnSync('python3', ['-c', script, root], {timeout: 20000});
   assert.ifError(native.error);
   assert.equal(native.signal, 'SIGTERM', native.stderr.toString());

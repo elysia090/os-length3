@@ -12,7 +12,10 @@ def main(root, argv):
     # A fresh mount + PID namespace belongs only to this child. Mapping the
     # caller to 65534 makes guest identity reproducible without host root.
     uid, gid = os.getuid(), os.getgid()
-    os.unshare(os.CLONE_NEWUSER | os.CLONE_NEWNS | os.CLONE_NEWPID)
+    # os.unshare needs Python 3.12. The flags are user, mount and PID namespace.
+    if ctypes.CDLL(None, use_errno=True).unshare(0x10000000 | 0x20000 | 0x20000000):
+        err = ctypes.get_errno()
+        raise OSError(err, os.strerror(err))
     Path("/proc/self/setgroups").write_text("deny")
     Path("/proc/self/uid_map").write_text(f"65534 {uid} 1")
     Path("/proc/self/gid_map").write_text(f"65534 {gid} 1")
