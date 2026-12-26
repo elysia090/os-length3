@@ -141,8 +141,6 @@ impl Profile {
 
 /// One operation of a source plan, under the calls that lead to it.
 type Place<'a> = (&'a Plan, usize, usize);
-/// The most calls a tree follows into each other.
-const DEEP: usize = 4;
 
 /// Walk the source plans once from `start`, an entry of `root`, and follow
 /// the edges seen at least `least` times out of them, hottest first, while
@@ -160,8 +158,8 @@ fn fuse<'a>((root, start): (&'a Plan, usize), profile: &Profile, least: u32, use
     use Target::{Inside, Outside};
     let mut queue: Vec<Place<'a>> = vec![(root, start, 0)];
     let mut seen = std::collections::HashMap::from([((root.entry, start, 0usize), 0u32)]);
-    // Calls on the way to a place: where the return goes, and the depth.
-    let mut calls: Vec<(Option<Place<'a>>, usize)> = vec![(None, 0)];
+    // Calls on the way to a place: the call and where it returns to.
+    let mut calls: Vec<Option<(Place<'a>, Place<'a>)>> = vec![None];
     let mut known = std::collections::HashMap::new();
     let mut out = Plan {
         entry: root.operations.get(start)?.pc, operations: vec![], dependencies: vec![], handoffs: 0, fanout: Vec::new(), tree: true,
@@ -182,17 +180,21 @@ fn fuse<'a>((root, start): (&'a Plan, usize), profile: &Profile, least: u32, use
             let mut op = *source.operations.get(ordinal)?;
             let next = op.pc.wrapping_add(u64::from(op.rule.length));
             let calling = matches!(op.rule.instruction, Instruction::Call(_) | Instruction::Indirect(true, _));
-            let inner = if calling && calls[call].1 < DEEP {
+            // A call that is already on the way starts a recursion. Its
+            // levels share one body, whose returns leave the known calls.
+            let nested = std::iter::successors(calls[call], |&((.., outer), _)| calls[outer])
+                .any(|((p, i, _), _)| (p.entry, i) == (source.entry, ordinal));
+            let inner = if calling && !nested {
                 let behind = match op.fallthrough {
                     Inside(i) if source.operations[i as usize].pc == next => Some((source, i as usize)),
                     _ => find(next),
                 };
                 behind.map(|(p, i)| *known.entry((source.entry, ordinal, call)).or_insert_with(|| {
-                    calls.push((Some((p, i, call)), calls[call].1 + 1));
+                    calls.push(Some(((source, ordinal, call), (p, i, call))));
                     calls.len() - 1
                 })).unwrap_or(0)
             } else { 0 };
-            let returns = matches!(op.rule.instruction, Instruction::Return(_)).then(|| calls[call].0).flatten();
+            let returns = matches!(op.rule.instruction, Instruction::Return(_)).then(|| calls[call]).flatten().map(|(_, back)| back);
             let mut label = |place: Place<'a>| {
                 *seen.entry((place.0.entry, place.1, place.2)).or_insert_with(|| {
                     queue.push(place);
@@ -301,7 +303,7 @@ impl Code {
         parked: &[Box<crate::exec::Window>], replay: u32, review: bool) -> Option<Plan> {
         self.returns.replay = replay;
         if !self.returns.due() || self.returns.edges.get_mut().len() < WINDOW { return None; }
-        self.returns.remaining = if memory.has_word_pages() { PERIOD / 4 } else { PERIOD };
+        self.returns.remaining = PERIOD;
         let alone = (!review).then_some(replay);
         while self.returns.affords() && memory.has_word_pages() && let Some(entry) = self.returns.profile.get_mut().take(alone) {
             if let Some(tree) = self.tree(entry, parked) {
@@ -556,6 +558,42 @@ mod tests {
         assert_eq!(profile.take(Some(3)), None);
         profile.observe(1, 2, 20, 3);
         assert_eq!(profile.take(Some(3)), Some(1));
+    }
+
+    #[test]
+    fn a_function_that_calls_itself_inside_its_region_still_gets_a_tree() {
+        let mut index = SpanIndex::new(64);
+        let cold = |pc| Outside(Exit { pc, kind: ExitKind::Cold });
+        let mut plan = |ops: Vec<(u64, Instruction, Target, Target)>| {
+            let operations: Vec<_> = ops.into_iter().map(|(pc, ins, taken, fallthrough)|
+                Operation { pc, rule: Rule::new(ins, 1), taken, fallthrough }).collect();
+            let dependencies = operations.iter().map(|op| {
+                index.insert(op.pc, 0, &[ByteSource { frame: 0, offset: op.pc as u16, mapping: 0 }]).unwrap()
+            }).collect();
+            Plan { entry: operations[0].pc, operations, dependencies, handoffs: 0, fanout: Vec::new(), tree: false }
+        };
+        // Two calls of itself, as in a walk over a binary tree.
+        let walk = plan(vec![
+            (1, Instruction::Branch(4, 9), cold(10), Inside(1)),
+            (2, Instruction::Call(-2), Inside(0), Inside(2)),
+            (3, Instruction::Call(-3), Inside(0), Inside(3)),
+            (4, Instruction::Return(0), cold(3), cold(4)),
+        ]);
+        let leaf = plan(vec![(10, Instruction::Nop, Inside(1), cold(11)), (11, Instruction::Return(0), cold(3), cold(4))]);
+        let mut profile = Profile::default();
+        for _ in 0..64 { profile.observe(1, 1, 10, 1); }
+        let find = |pc| [&walk, &leaf].into_iter().find(|p| p.entry == pc).map(|p| (p, 0));
+        let mut used = Vec::new();
+        let tree = fuse((&walk, 0), &profile, 32, &mut used, find).unwrap();
+        let ops = &tree.operations;
+        let at = |edge| if let Inside(i) = edge { i as usize } else { panic!() };
+        // The first level of either call returns behind that call, and a
+        // call that is already on the way enters the outermost level again.
+        let first = at(ops[0].fallthrough);
+        let body = at(ops[first].taken);
+        assert_eq!(at(ops[at(ops[at(ops[body].taken)].taken)].taken), at(ops[first].fallthrough));
+        assert_eq!(at(ops[at(ops[body].fallthrough)].taken), 0);
+        assert_eq!(ops.iter().filter(|op| op.pc == 1).count(), 5);
     }
 
     #[test]
