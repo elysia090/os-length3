@@ -225,7 +225,7 @@ impl LinuxProcessState {
         match number {
             7 => self.sys_poll(cpu, memory, index, io),
             22 | 293 => self.sys_pipe(number, cpu, memory, index),
-            15 | 24 | 56..=59 | 61 | 62 | 109 | 112 | 121 | 124 | 200 | 234 | 318 => SyscallOutcome::Processes,
+            15 | 24 | 56..=59 | 61 | 62 | 109 | 112 | 121 | 124 | 200 | 234 | 247 | 318 => SyscallOutcome::Processes,
             // Linux before clone3 answers like this, and libraries then use clone.
             435 => SyscallOutcome::Value(-38),
             34 | 37 | 130 => self.sys_await(number, cpu, memory, io),

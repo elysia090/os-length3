@@ -41,6 +41,15 @@ struct Process {
     memory: Option<Memory>,
 }
 
+const WNOHANG: u32 = 1;
+const WNOWAIT: u32 = 0x0100_0000;
+enum Children { Any, Pid(i32), Group(i32) }
+
+fn child_cause(pid: i32, status: u32) -> Cause {
+    let (code, value) = if status & 0x7f == 0 { (1, status >> 8) } else { (2, status & 0x7f) };
+    Cause::from(code, pid, value as i32)
+}
+
 struct Ended { pid: i32, parent: i32, group: i32, status: u32 }
 
 #[derive(Default)]
@@ -175,7 +184,7 @@ impl Engine {
             match self.process.action(signal) {
                 Action::Handle => {
                     let number = self.cpu.registers[0] as u32;
-                    let restarts = matches!(number, 0 | 1 | 19 | 20 | 40 | 61) && self.process.restarts(signal);
+                    let restarts = matches!(number, 0 | 1 | 19 | 20 | 40 | 61 | 247) && self.process.restarts(signal);
                     let part = self.process.interrupt(&self.cpu, &mut self.memory, &mut self.index, io);
                     if part != 0 { self.complete(next, part); }
                     else if !restarts { self.complete(next, -4); }
@@ -261,8 +270,7 @@ impl Engine {
         let mut keep = true;
         if let Some(p) = all.others.iter_mut().find(|p| p.state.pid == parent) {
             keep = signal != signals::CHILD || p.state.reaps();
-            let (code, value) = if status & 0x7f == 0 { (1, status >> 8) } else { (2, status & 0x7f) };
-            if signal != 0 { p.state.send(signal, Cause::from(code, pid, value as i32)); }
+            if signal != 0 { p.state.send(signal, child_cause(pid, status)); }
         }
         if keep { all.ended.push(Ended { pid, parent, group: self.process.group, status }); }
         let next = match all.others.iter().position(|p| p.memory.is_none() && p.state.borrower == pid) {
@@ -278,7 +286,7 @@ impl Engine {
     }
 
     fn call(&mut self, next: u64) -> Result<SyscallOutcome, Stop> {
-        use SyscallOutcome::{Again, Unsupported, Value};
+        use SyscallOutcome::{Unsupported, Value};
         let r = self.cpu.registers;
         let [a, b, c, d, e] = [r[7], r[6], r[2], r[10], r[8]];
         const VFORK: u64 = 0x4100;
@@ -319,23 +327,22 @@ impl Engine {
             59 => self.execute(a, b, c)?,
             61 => {
                 if c as u32 & !(0xe000_0000 | 3 | 8) != 0 { return Ok(Value(-22)); }
-                let (want, group, me) = (a as i32, self.process.group, self.process.pid);
-                let mine = |pid: i32, parent: i32, of: i32| parent == me && match want {
-                    -1 => true,
-                    0 => of == group,
-                    n if n < 0 => of == n.wrapping_neg(),
-                    n => pid == n,
+                let children = match a as i32 {
+                    -1 => Children::Any,
+                    0 => Children::Group(self.process.group),
+                    n if n < 0 => Children::Group(n.wrapping_neg()),
+                    n => Children::Pid(n),
                 };
-                let all = &mut self.processes;
-                if let Some(at) = all.ended.iter().position(|p| mine(p.pid, p.parent, p.group)) {
-                    let Ended { pid, status, .. } = all.ended.remove(at);
-                    let copied = (b == 0 || self.memory.copy_to_user(b, &status.to_le_bytes(), &mut self.index).is_ok())
-                        && (d == 0 || self.memory.copy_to_user(d, &[0; 144], &mut self.index).is_ok());
-                    Value(if copied { i64::from(pid) } else { -14 })
-                } else if !all.others.iter().any(|p| mine(p.state.pid, p.state.parent, p.state.group)) {
-                    Value(-10)
-                } else if c & 1 != 0 { Value(0) } else { Again }
+                let (pid, status) = match self.child_exit(children, c as u32) {
+                    Ok(Some(result)) => result,
+                    Ok(None) => return Ok(Value(0)),
+                    Err(outcome) => return Ok(outcome),
+                };
+                let copied = (b == 0 || self.memory.copy_to_user(b, &status.to_le_bytes(), &mut self.index).is_ok())
+                    && (d == 0 || self.memory.copy_to_user(d, &[0; 144], &mut self.index).is_ok());
+                Value(if copied { i64::from(pid) } else { -14 })
             }
+            247 => self.waitid(a as u32, b as i32, c, d as u32, e),
             62 => Value(self.kill(a as i32, b as u32)),
             200 => Value(if a as i32 <= 0 { -22 } else { self.kill(a as i32, b as u32) }),
             234 => Value(if a as i32 <= 0 || b as i32 <= 0 { -22 } else if a as u32 != b as u32 { -3 } else { self.kill(b as i32, c as u32) }),
@@ -362,6 +369,67 @@ impl Engine {
             }
             _ => Unsupported,
         })
+    }
+
+    /// Both wait calls observe the same children. WNOWAIT leaves the
+    /// status for a later call. Only WNOHANG can return an empty result.
+    fn child_exit(&mut self, children: Children, options: u32) -> Result<Option<(i32, u32)>, SyscallOutcome> {
+        let mine = |pid, parent, group| parent == self.process.pid && match children {
+            Children::Any => true,
+            Children::Pid(id) => pid == id,
+            Children::Group(id) => group == id,
+        };
+        let all = &mut self.processes;
+        if let Some(at) = all.ended.iter().position(|p| mine(p.pid, p.parent, p.group)) {
+            let Ended { pid, status, .. } = all.ended[at];
+            if options & WNOWAIT == 0 { all.ended.remove(at); }
+            Ok(Some((pid, status)))
+        } else if !all.others.iter().any(|p| mine(p.state.pid, p.state.parent, p.state.group)) {
+            Err(SyscallOutcome::Value(-10))
+        } else if options & WNOHANG != 0 {
+            Ok(None)
+        } else {
+            Err(SyscallOutcome::Again)
+        }
+    }
+
+    fn waitid(&mut self, kind: u32, id: i32, info: u64, options: u32, usage: u64) -> SyscallOutcome {
+        use SyscallOutcome::{Unsupported, Value};
+        const WEXITED: u32 = 4;
+        if options & !(WNOHANG | WEXITED | WNOWAIT | 2 | 8 | 0xe000_0000) != 0
+            || options & (WEXITED | 2 | 8) == 0 { return Value(-22); }
+        // Job control and pidfds are outside the process profile.
+        if options & !(WNOHANG | WEXITED | WNOWAIT) != 0 { return Unsupported; }
+        let children = match kind {
+            0 => Children::Any,
+            1 if id > 0 => Children::Pid(id),
+            2 if id >= 0 => Children::Group(if id == 0 { self.process.group } else { id }),
+            3 if id >= 0 => return Unsupported,
+            _ => return Value(-22),
+        };
+        let (signal, cause) = match self.child_exit(children, options) {
+            Err(outcome) => return outcome,
+            Ok(None) => (0, Cause::default()),
+            Ok(Some((pid, status))) => {
+                if usage != 0 && self.memory.copy_to_user(usage, &[0; 144], &mut self.index).is_err() {
+                    return Value(-14);
+                }
+                (signals::CHILD, child_cause(pid, status))
+            }
+        };
+        // Linux permits a null siginfo pointer (glibc uses it after a
+        // failed spawn). Otherwise only six fields of siginfo_t are set.
+        if info != 0 {
+            let [identity, status] = cause.body;
+            for (off, word) in [(0, signal), (4, 0), (8, cause.code as u32),
+                (16, identity as u32), (20, (identity >> 32) as u32), (24, status as u32)]
+            {
+                if self.memory.write(info.wrapping_add(off), 4, u64::from(word), &mut self.index).is_err() {
+                    return Value(-14);
+                }
+            }
+        }
+        Value(0)
     }
 
     fn states(&self) -> impl Iterator<Item = &LinuxProcessState> {

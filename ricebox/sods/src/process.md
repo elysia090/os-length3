@@ -389,7 +389,10 @@ number, as in a shell. When every process waits for time, `run` returns to the h
   A fault, a division error and an invalid instruction are signals too; without a
   handler in the first process they stop the run and name the fault. Job control
   stops are outside this profile.
-- `wait4` selects by pid or group. An orphan belongs to the first process.
+- `wait4` and `waitid` select children by pid, process group or all children.
+  `waitid` supports `WEXITED`, optionally with `WNOHANG` and `WNOWAIT`.
+  A null information pointer still permits reaping a child. An orphan
+  belongs to the first process.
 - The launch's 16 bytes are `AT_RANDOM` of the first image and the key of one ChaCha20
   stream, from which `getrandom` and the images of `exec` take theirs. The key is
   replaced before output leaves. A program that reveals its own `AT_RANDOM` reveals the

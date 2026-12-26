@@ -72,6 +72,29 @@ static void waits(void) {
   int status;
   FACT(waitpid(-1, 0, 0));
   FACT(waitpid(-1, 0, 0x10));
+  /* waitid and waitpid see the same exit until one reaps it. */
+  siginfo_t info;
+  int gate[2];
+  pipe(gate);
+  pid_t child = fork();
+  if (!child) { close(gate[1]); read(gate[0], buffer, 1); _exit(37); }
+  close(gate[0]);
+  memset(&info, 0x55, sizeof info);
+  FACT(waitid(P_PID, child, &info, WEXITED | WNOHANG));
+  FACT(info.si_pid == 0 && info.si_signo == 0);
+  close(gate[1]);
+  FACT(waitid(P_ALL, 0, &info, WEXITED | WNOWAIT));
+  FACT(info.si_pid == child && info.si_uid == getuid() && info.si_signo == SIGCHLD);
+  FACT(info.si_code == CLD_EXITED && info.si_status == 37);
+  FACT(WEXITSTATUS(status_of(child)));
+  FACT(waitid(P_PID, child, &info, WEXITED));
+  FACT(waitid(P_PID, 0, &info, WEXITED));
+  child = fork();
+  if (!child) { raise(SIGTERM); _exit(1); }
+  FACT(waitid(P_PGID, getpgrp(), &info, WEXITED | WNOWAIT));
+  FACT(info.si_pid == child && info.si_code == CLD_KILLED && info.si_status == SIGTERM);
+  FACT(syscall(SYS_waitid, P_PID, child, NULL, WEXITED, NULL));
+  FACT(waitpid(child, 0, 0));
   pid_t quick = fork();
   if (!quick) exit(3);
   pid_t slow = fork();
