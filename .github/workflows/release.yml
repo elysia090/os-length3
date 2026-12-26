@@ -80,7 +80,7 @@ jobs:
         if: env.SKIP != '1'
         uses: ./.github/actions/root-packages
       - if: env.SKIP != '1'
-        uses: ./.github/actions/machine-kernel
+        uses: ./.github/actions/machine
       - name: Build release files
         if: env.SKIP != '1'
         env:

@@ -4,9 +4,12 @@
 // sources is not made again.
 //
 //   node ricebox/distribution/build/machine.ts WEB
+//   node ricebox/distribution/build/machine.ts --parts DIRECTORY
 //
+// The second writes the parts as files named compiler, decoder, kernel, init and muk. RICEBOX_MACHINE names such a
+// directory: a part it holds is used as it is, and only the others are made.
 // By build/distribution.ts for a root made here, and by a product's build for a root released without a machine
-// (why/app/vite.config.ts). RICEBOX_KERNEL names a kernel built elsewhere by ricebox/sods/linux/build-session.sh.
+// (why/app/vite.config.ts).
 import {spawnSync} from 'node:child_process';
 import {createHash} from 'node:crypto';
 import {existsSync, mkdirSync, readdirSync, readFileSync, renameSync, statSync, writeFileSync} from 'node:fs';
@@ -53,13 +56,11 @@ function buildDecoder() {
     '--target', 'wasm32-unknown-unknown', '--target-dir', target(), '--manifest-path', at('ricebox/distribution/decoder/Cargo.toml')], at('ricebox/sods'));
 }
 function buildCompiler() {
-  const build = process.env.SODS_BUILD ? resolve(OS, process.env.SODS_BUILD) : join(target(), 'sods');
+  const build = join(target(), 'sods');
   return make(join(build, 'sods.wasm'), ['ricebox/sods/src', 'ricebox/sods/Cargo.toml', 'ricebox/sods/Makefile'], 'the compiler',
     'make', ['-C', at('ricebox/sods'), `BUILD=${build}`, 'compiler']);
 }
 function buildKernel() {
-  const given = process.env.RICEBOX_KERNEL;
-  if (given) return resolve(OS, given);
   // Its configuration names it, so a tree with another one makes another kernel.
   const recipe = createHash('sha256');
   for (const name of ['session.sh', 'build-session.sh']) recipe.update(readFileSync(at(`ricebox/sods/linux/${name}`)));
@@ -67,10 +68,13 @@ function buildKernel() {
   return make(out, [], 'the kernel (it needs a C compiler, make, flex, bison, bc, xz and libelf\'s headers)', 'sh', [at('ricebox/sods/linux/build-session.sh'), out]);
 }
 
-/** The machine, each part made from this tree unless its file is given. */
+/** The machine, each part made from this tree unless its file is given, here or in RICEBOX_MACHINE. */
 export function buildMachine(given: Partial<Record<(typeof PARTS)[number], string>> = {}): MachineBytes {
   const made = {compiler: buildCompiler, decoder: buildDecoder, kernel: buildKernel, init: buildInit, muk: buildMuk};
-  return Object.fromEntries(PARTS.map(name => [name, readFileSync(given[name] ?? made[name]())])) as unknown as MachineBytes;
+  const kept = process.env.RICEBOX_MACHINE && resolve(OS, process.env.RICEBOX_MACHINE);
+  if (kept && !existsSync(kept)) throw new Error(`ricebox: RICEBOX_MACHINE is not a directory: ${kept}`);
+  const held = (name: string) => kept && existsSync(join(kept, name)) ? join(kept, name) : undefined;
+  return Object.fromEntries(PARTS.map(name => [name, readFileSync(given[name] ?? held(name) ?? made[name]())])) as unknown as MachineBytes;
 }
 
 /** Bytes as a blob of the web root `web`: compressed without a name or time, so the same bytes give the same blob. */
@@ -100,7 +104,11 @@ export function completeRoot(web: string) {
 }
 
 if (process.argv[1] === fileURLToPath(import.meta.url)) {
-  const web = process.argv[2];
-  if (!web) throw new Error('Usage: machine.ts WEB_ROOT');
-  for (const [name, {path, size}] of Object.entries(putMachine(resolve(web)))) console.log(`${name}: ${path} (${size} bytes)`);
+  const [first, directory] = process.argv.slice(2), web = first === '--parts' ? directory : first;
+  if (!web) throw new Error('Usage: machine.ts WEB_ROOT, or machine.ts --parts DIRECTORY');
+  if (first === '--parts') {
+    const machine = buildMachine();
+    mkdirSync(web, {recursive: true});
+    for (const name of PARTS) writeFileSync(join(web, name), machine[name]);
+  } else for (const [name, {path, size}] of Object.entries(putMachine(resolve(web)))) console.log(`${name}: ${path} (${size} bytes)`);
 }

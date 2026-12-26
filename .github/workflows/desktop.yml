@@ -1,0 +1,171 @@
+name: Desktop
+
+# Why's desktop app: built and bundled where it is not released from (Linux x86-64 is release.yml's), and its .deb's
+# AppArmor profile. A target already built from the same sources is not built again, so a newer push waits for the run
+# before it instead of cancelling it.
+on:
+  pull_request:
+    paths: ['Cargo.toml', 'Cargo.lock', '.cargo/**', 'package.json', 'package-lock.json', 'tsconfig.json', 'why/**', '!why/docs/**', '!why/test/**', 'ricebox/**', '!ricebox/**/docs/**', '!ricebox/**/test/**', '!ricebox/**/*.md', '!ricebox/distribution/verification/**', '!ricebox/distribution/packages/**', '!ricebox/sods/linux/**', '!ricebox/sods/proof/**', '.github/workflows/desktop.yml']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: '0'
+
+jobs:
+  # Which targets have not been built from these sources: a build that passed leaves a mark kept under them.
+  plan:
+    name: Desktop (plan)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      key: ${{ steps.key.outputs.key }}
+      builds: ${{ steps.builds.outputs.builds }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - id: key
+        run: echo "key=desktop-passed-${{ hashFiles('Cargo.toml', 'Cargo.lock', '.cargo/**', 'package.json', 'package-lock.json', 'tsconfig.json', 'why/**', '!why/docs/**', '!why/test/**', 'ricebox/**', '!ricebox/**/docs/**', '!ricebox/**/test/**', '!ricebox/**/*.md', '!ricebox/distribution/verification/**', '!ricebox/distribution/packages/**', '!ricebox/sods/linux/**', '!ricebox/sods/proof/**', '.github/workflows/desktop.yml') }}" >> "$GITHUB_OUTPUT"
+      - id: mac-arm
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: desktop-passed
+          key: ${{ steps.key.outputs.key }}-aarch64-apple-darwin
+          lookup-only: true
+          enableCrossOsArchive: true
+      - id: mac-intel
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: desktop-passed
+          key: ${{ steps.key.outputs.key }}-x86_64-apple-darwin
+          lookup-only: true
+          enableCrossOsArchive: true
+      - id: windows
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: desktop-passed
+          key: ${{ steps.key.outputs.key }}-x86_64-pc-windows-msvc
+          lookup-only: true
+          enableCrossOsArchive: true
+      - id: linux-arm
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: desktop-passed
+          key: ${{ steps.key.outputs.key }}-aarch64-unknown-linux-gnu
+          lookup-only: true
+          enableCrossOsArchive: true
+      - id: builds
+        env:
+          PASSED: 'aarch64-apple-darwin=${{ steps.mac-arm.outputs.cache-hit }} x86_64-apple-darwin=${{ steps.mac-intel.outputs.cache-hit }} x86_64-pc-windows-msvc=${{ steps.windows.outputs.cache-hit }} aarch64-unknown-linux-gnu=${{ steps.linux-arm.outputs.cache-hit }}'
+          BUILDS: >-
+            [{"os": "macos-15", "target": "aarch64-apple-darwin", "bundles": "app"},
+             {"os": "macos-15-intel", "target": "x86_64-apple-darwin", "bundles": "app"},
+             {"os": "windows-2025", "target": "x86_64-pc-windows-msvc", "bundles": "nsis"},
+             {"os": "ubuntu-24.04-arm", "target": "aarch64-unknown-linux-gnu", "bundles": "deb"}]
+        run: |
+          node -e 'const passed = process.env.PASSED.split(" ");
+            console.log(JSON.stringify(JSON.parse(process.env.BUILDS).filter(({target}) => !passed.includes(target + "=true"))))' > builds.json
+          cat builds.json
+          echo "builds=$(cat builds.json)" >> "$GITHUB_OUTPUT"
+
+  # The desktop app built and bundled on macOS, Windows and Linux on Arm, why beside it (as why/build/desktop.sh
+  # does on Linux x86-64). Prompts there run in the machine.
+  desktop:
+    name: Desktop (${{ matrix.target }})
+    needs: plan
+    if: needs.plan.outputs.builds != '[]'
+    strategy:
+      fail-fast: false
+      matrix:
+        include: ${{ fromJSON(needs.plan.outputs.builds) }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    # These bundles are checked, not shipped: whole-program optimization is left to why/build/desktop.sh.
+    env:
+      CARGO_PROFILE_RELEASE_LTO: 'false'
+      CARGO_PROFILE_RELEASE_CODEGEN_UNITS: '16'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: package-lock.json
+      - name: Install webview
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y pkg-config libwebkit2gtk-4.1-dev libgtk-3-dev librsvg2-dev libayatana-appindicator3-dev patchelf
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: . -> target
+          key: ${{ matrix.target }}-${{ hashFiles('Cargo.toml') }}
+          cache-on-failure: true
+      - name: Build and bundle
+        shell: bash
+        env:
+          TARGET: ${{ matrix.target }}
+          BUNDLES: ${{ matrix.bundles }}
+        run: |
+          npm ci
+          # why is built for the app's minimum macOS (bundle.macOS.minimumSystemVersion, 10.13 by default), so what
+          # both build (ring's C) is built once.
+          if [ "$RUNNER_OS" = macOS ]; then
+            export MACOSX_DEPLOYMENT_TARGET=$(node -p "require('./why/desktop/tauri.conf.json').bundle?.macOS?.minimumSystemVersion ?? '10.13'")
+          fi
+          cargo build --locked --release -p why
+          ext=; [ "$RUNNER_OS" = Windows ] && ext=.exe
+          mkdir -p why/desktop/binaries
+          cp "target/release/why$ext" "why/desktop/binaries/why-$TARGET$ext"
+          "target/release/why$ext" root check
+          npx tauri build --bundles "$BUNDLES" --config '{"build": {"beforeBuildCommand": "npx vite build --config why/app/vite.config.ts"}, "bundle": {"externalBin": ["binaries/why"]}}'
+      - name: Check Linux native Prompt input ownership
+        if: runner.os == 'Linux'
+        run: cargo test --locked --release -p why-desktop --test prompt-owner
+      - run: echo passed > desktop-passed
+      - uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: desktop-passed
+          key: ${{ needs.plan.outputs.key }}-${{ matrix.target }}
+          enableCrossOsArchive: true
+
+  # The .deb's AppArmor profile (why/desktop/deb) on stock Ubuntu 24.04: /usr/bin/muk, beside /usr/bin/why, can make
+  # user namespaces after postinst installs it, and cannot after postrm removes it.
+  apparmor:
+    name: AppArmor
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: . -> target
+          shared-key: rust-${{ hashFiles('Cargo.toml') }}
+      - name: Check the profile
+        run: |
+          [ "$(cat /proc/sys/kernel/apparmor_restrict_unprivileged_userns)" = 1 ]
+          cargo build -q --locked -p why
+          sudo install -m 0755 target/debug/why /usr/bin/why
+          sh ricebox/toolchain/build.sh ricebox/muk/src/muk.c "$RUNNER_TEMP/muk"
+          sudo install -m 0755 "$RUNNER_TEMP/muk" /usr/bin/muk
+          native() { /usr/bin/why root check --json | node -e 'process.stdout.write(String(JSON.parse(require("fs").readFileSync(0, "utf8")).native))'; }
+          [ "$(native)" = false ] || { echo "user namespaces were not kept from /usr/bin/muk to begin with" >&2; exit 1; }
+          /usr/bin/why root check
+          sudo install -D -m 0644 why/desktop/deb/why.apparmor /usr/share/why/apparmor/why
+          sudo sh why/desktop/deb/postinst configure
+          [ "$(native)" = true ] || { /usr/bin/why root check; exit 1; }
+          sudo sh why/desktop/deb/postrm remove
+          [ ! -e /etc/apparmor.d/why ]
+          [ "$(native)" = false ] || { echo "the profile stayed after postrm" >&2; exit 1; }

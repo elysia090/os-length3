@@ -8,14 +8,6 @@ on:
       - 'ricebox/sods/test/proof.lean'
       - 'ricebox/sods/PROOF.md'
       - '.github/workflows/sods-proof.yml'
-  push:
-    branches: ['sods/reviewer-cleanup']
-    paths:
-      - 'ricebox/sods/Makefile'
-      - 'ricebox/sods/proof/**'
-      - 'ricebox/sods/test/proof.lean'
-      - 'ricebox/sods/PROOF.md'
-      - '.github/workflows/sods-proof.yml'
 
 permissions:
   contents: read

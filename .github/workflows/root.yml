@@ -1,0 +1,137 @@
+name: Root
+
+# The root a release ships, built from its pins (ricebox/distribution/build/packages.sh) with this tree's why, and used
+# as a Prompt uses it. A pull request checks it; a push to main also leaves the built packages for the next release.
+on:
+  pull_request:
+    paths: ['Cargo.toml', 'Cargo.lock', '.cargo/**', 'why/**', '!why/app/**', '!why/desktop/**', '!why/docs/**', '!why/test/**', '!why/shipto/remote/**', 'ricebox/distribution/**', '!ricebox/distribution/docs/**', '!ricebox/distribution/integrations/**', '!ricebox/distribution/starter/**', '!ricebox/distribution/test/**', '!ricebox/distribution/verification/**', 'ricebox/you/**', 'ricebox/otter/**', 'ricebox/muk/src/**', 'ricebox/toolchain/**', 'ricebox/sods/linux/*session.sh', 'ricebox/sods/Makefile', 'ricebox/sods/Cargo.*', 'ricebox/sods/src/**', 'package-lock.json', '.github/actions/root-packages/**', '.github/actions/machine/**', '.github/workflows/root.yml']
+  push:
+    branches: [main]
+    paths: ['Cargo.toml', 'Cargo.lock', '.cargo/**', 'why/**', '!why/app/**', '!why/desktop/**', '!why/docs/**', '!why/test/**', '!why/shipto/remote/**', 'ricebox/distribution/**', '!ricebox/distribution/docs/**', '!ricebox/distribution/integrations/**', '!ricebox/distribution/starter/**', '!ricebox/distribution/test/**', '!ricebox/distribution/verification/**', 'ricebox/you/**', 'ricebox/otter/**', 'ricebox/muk/src/**', 'ricebox/toolchain/**', 'ricebox/sods/linux/*session.sh', 'ricebox/sods/Makefile', 'ricebox/sods/Cargo.*', 'ricebox/sods/src/**', 'package-lock.json', '.github/actions/root-packages/**', '.github/actions/machine/**', '.github/workflows/root.yml']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: '0'
+
+jobs:
+  # Assembled as a release assembles it, then used inside as a Prompt uses it, natively and in the machine. A root that
+  # passed is not built again from the same inputs.
+  root:
+    name: Root
+    runs-on: ubuntu-24.04
+    # A cold build (GCC above all) takes most of an hour; later runs rebuild only what a raised pin touches.
+    timeout-minutes: 150
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Source download fallback and digest checks
+        run: sh ricebox/distribution/build/test/fetch-sources.test.sh
+      - id: key
+        run: echo "key=root-${{ hashFiles('Cargo.toml', 'Cargo.lock', '.cargo/**', 'why/**', '!why/app/**', '!why/desktop/**', '!why/docs/**', '!why/test/**', '!why/shipto/remote/**', 'ricebox/distribution/**', '!ricebox/distribution/docs/**', '!ricebox/distribution/integrations/**', '!ricebox/distribution/starter/**', '!ricebox/distribution/test/**', '!ricebox/distribution/verification/**', 'ricebox/you/**', 'ricebox/otter/**', 'ricebox/muk/src/**', 'ricebox/toolchain/**', 'ricebox/sods/linux/*session.sh', 'ricebox/sods/Makefile', 'ricebox/sods/Cargo.*', 'ricebox/sods/src/**', 'package-lock.json', '.github/actions/root-packages/**', '.github/actions/machine/**', '.github/workflows/root.yml') }}" >> "$GITHUB_OUTPUT"
+      - id: kept
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: target/root-made/manifest
+          key: ${{ steps.key.outputs.key }}
+          lookup-only: true
+      - if: steps.kept.outputs.cache-hit != 'true'
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 22
+      - if: steps.kept.outputs.cache-hit != 'true'
+        run: npm ci
+      - name: Install toolchains
+        if: steps.kept.outputs.cache-hit != 'true'
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends musl-tools bubblewrap
+          rustup target add x86_64-unknown-linux-musl wasm32-unknown-unknown
+      - if: steps.kept.outputs.cache-hit != 'true'
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: . -> target
+          shared-key: root-${{ hashFiles('Cargo.toml') }}
+          cache-on-failure: true
+      # After rust-cache: restoring a cache from another lockfile cleans all of target/, packages included.
+      - name: Build packages
+        if: steps.kept.outputs.cache-hit != 'true'
+        uses: ./.github/actions/root-packages
+      - if: steps.kept.outputs.cache-hit != 'true'
+        uses: ./.github/actions/machine
+      - name: Assemble and check
+        if: steps.kept.outputs.cache-hit != 'true'
+        run: |
+          sh why/build/guest-root.sh target/root-packages target/root-made 0.0.0
+          mkdir -p target/root-open
+          # Owned by root, as in a Prompt: apk will not audit a database another user owns.
+          sudo tar --zstd -xf target/root-made/os-length3-linux-0.0.0-x86_64-*.tar.zst -C target/root-open
+          r=$PWD/target/root-open/root
+          . ricebox/distribution/pins/sources.env
+          # Inside the root as a Prompt runs it: read-only, work in its /tmp.
+          w=$RUNNER_TEMP/w
+          mkdir -p "$w"
+          inside() { sudo bwrap --ro-bind "$r" / --dev /dev --proc /proc --bind "$w" /tmp --chdir /tmp /bin/sh -c "$1"; }
+          # says CMD WANT: fails, printing both, unless CMD prints WANT.
+          says() { got=$(eval "$1" 2>&1 < /dev/null) || true; [ "$got" = "$2" ] || { printf 'asked: %s\nsaid:  %s\nnot:   %s\n' "$1" "$got" "$2" >&2; return 1; }; }
+          # gcc parses floating literals correctly, built through make.
+          printf '%s\n' '#include <stdio.h>' 'int main(void) { double f[] = {6.5, 7.3}; printf("%.17g %.17g %d\n", f[0], f[1], (int)(7.3 * 12)); return 0; }' > "$w/literals.c"
+          printf 'literals: literals.c\n\tcc -O1 -o $@ literals.c\n' > "$w/Makefile"
+          said=$(inside 'make -s literals && ./literals')
+          [ "$said" = '6.5 7.2999999999999998 87' ] || { echo "the root's gcc compiles literals wrong: $said" >&2; exit 1; }
+          # apk lists every package assembled, and every file audits clean.
+          inside 'apk info' | sort > "$w/apk-info"
+          { cut -d' ' -f1 target/root-packages/record; echo why; } | sort | diff - "$w/apk-info"
+          audit=$(inside 'apk audit --system 2>&1' || true)
+          [ -z "$audit" ] || { echo "apk audit says:" >&2; echo "$audit" >&2; exit 1; }
+          inside 'openssl version' | grep -F "OpenSSL $OPENSSL_VERSION "
+          # Check the new source-built distribution, not the older pinned release.
+          inside 'unset OPENSSL_CONF; d=$(mktemp -d); openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes -subj /CN=localhost -keyout $d/key.pem -out $d/cert.pem -days 1 && openssl x509 -in $d/cert.pem -noout -subject; rc=$?; rm -rf $d; exit $rc' | grep -E '^subject=CN *= *localhost$'
+          inside 'curl --version' | grep -F "curl $CURL_VERSION "
+          inside 'ssh -V 2>&1' | grep -F "OpenSSH_$OPENSSH_VERSION"
+          inside 'git --version' | grep -F "git version $GIT_VERSION"
+          # Non-ASCII names, and git init on main.
+          says "inside 'touch 日本語.txt && ls 日本語.txt'" 日本語.txt
+          says "inside 'git init -q r && git -C r symbolic-ref HEAD'" refs/heads/main
+          # rg and fd honour .gitignore; fzf filters; yq reads YAML; tldr speaks Japanese; git pages through delta.
+          mkdir -p "$w/p/.git" "$w/p/src" "$w/p/build" "$w/home"
+          echo build > "$w/p/.gitignore"; echo needle > "$w/p/src/a.ts"; echo needle > "$w/p/build/b.ts"
+          says "inside 'cd p && rg -l needle'" src/a.ts
+          says "inside 'cd p && fd -e ts'" src/a.ts
+          says "inside 'printf \"lib/x.c\\nweb/src/main.ts\\n\" | fzf --filter main'" web/src/main.ts
+          says "inside 'echo \"a: {b: 1}\" | yq .a.b'" 1
+          says "inside 'LANG=C.UTF-8 LANGUAGE=ja TEALDEER_CONFIG_DIR=/etc/tealdeer tldr --raw tar' | grep -q 'アーカイブ' && echo in Japanese" 'in Japanese'
+          says "inside 'git config --system core.pager'" delta
+          # sleep is a program, not a builtin a shell's exit would cut short.
+          says "inside 'type sleep'" 'sleep is /usr/bin/sleep'
+          # The Prompt's shell: z jumps by part of a name; an allowed .envrc sets the environment.
+          echo 'export MADE=here' > "$w/p/src/.envrc"
+          prompt() { inside "HOME=/tmp/home XDG_DATA_HOME=/tmp/home/share XDG_STATE_HOME=/tmp/home/state TERM=dumb ENV=/etc/length3/shrc sh -ic '$1' 2>/dev/null"; }
+          # (z learns from cd; z DIR enters it; z - goes back.)
+          says "prompt 'cd /tmp/p/src && cd / && z src && pwd'" /tmp/p/src
+          says "prompt 'cd /tmp/p && z src && z - && pwd'" /tmp/p
+          says "prompt 'cd /tmp/p/src && direnv allow . && echo \$MADE'" here
+          # clear sends the clear sequence even on a dumb terminal (ncurses' clear prints nothing there).
+          says "prompt clear | od -An -c | tr -d ' \\n'" '033[H033[2J'
+          # The same programs in the machine, which reads the root as whoever starts it.
+          sudo chown -R "$(id -u)" target/root-open
+          machine() { node ricebox/distribution/deployment/run.ts --root "$r" "$@"; }
+          machine /usr/bin/git --version | grep -F "git version $GIT_VERSION"
+          machine /usr/bin/openssl version | grep -F "OpenSSL $OPENSSL_VERSION "
+          machine /usr/bin/busybox sh -c 'echo $((6 * 7))' | grep -x 42
+          machine /usr/bin/rg --version | grep -F "ripgrep $RIPGREP_VERSION"
+          printf 'lib/x.c\nweb/src/main.ts\n' | machine /usr/bin/fzf --filter main | grep -x web/src/main.ts
+          sudo rm -rf target/root-open
+      - if: steps.kept.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: target/root-made/manifest
+          key: ${{ steps.key.outputs.key }}

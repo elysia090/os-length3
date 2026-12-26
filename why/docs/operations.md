@@ -556,33 +556,34 @@ node why/build/styles/check.ts  # the stylesheet against HEAD's: the same rules 
 
 ### CI
 
-`.github/workflows/ci.yml` tests a change once, in its pull request (on the merge it would make), and a newer push
-cancels the older run. Jobs run in parallel; queue time and a full package rebuild can extend a run.
+A change is tested once, in its pull request (on the merge it would make). There is a workflow for each thing this
+tree ships ([what is shipped](../../docs/STRUCTURE.md#what-is-shipped)), run only when what it is made of changed:
 
-| Job | What it does |
-| --- | --- |
-| Core (wasm) | the core for the browser (`why/api/web`, `wasm32-wasip1`), cached by its sources |
-| Web root | `why/app/public/webroot` from the pinned root, with its machine, checked against that root; cached by the root and what the machine is made of |
-| Kernel | the Linux a root's programs run on, built from its pinned source; cached by its configuration |
-| Commands | compares the documented command set in the machine and natively |
-| Typecheck | `tsc --noEmit` |
-| Unit (n/4) | `npm test`, each shard every fourth file (`NODE_OPTIONS=--test-shard=1/4 npm test` locally) |
-| Selftest (n/4) | Playwright in Chromium, one Remote and one build of the app per shard, `@slow` Prompt tests included |
-| Lint | clippy `-D warnings` on the core, why/api/web and why, natively and for `wasm32-wasip1` |
-| Rust | `cargo test` for the core and why, then `npm run selftest:cli` |
-| Machine (programs, muk, prompt) | programs and shell lines in the machine against native; muk's own corpus; terminals, why and the system Prompt there |
-| Desktop (target) | the app built and bundled on macOS, Windows and Linux on Arm |
-| AppArmor | the .deb's profile on stock Ubuntu 24.04 |
-| Root | the root built, assembled and used as a Prompt uses it; only when its inputs change |
-| Audit | `npm audit`, `cargo audit` of both lockfiles, osv-scanner on the root's Rust and Go programs |
+| Workflow | Job | What it does |
+| --- | --- | --- |
+| `ci.yml` | Typecheck, Unit, Lint | `tsc --noEmit`; `npm test`; clippy `-D warnings` on the core, why/api/web and why, natively and for `wasm32-wasip1` |
+| | Rust | `cargo test` for the core and why, then `npm run selftest:cli` |
+| | Audit | `npm audit`, `cargo audit` of every tracked lockfile, osv-scanner on the root's Rust and Go programs |
+| | Machine (parts) | the machine a page runs a root in, made once for the jobs below |
+| | Machine (programs, muk, prompt) | programs and shell lines in the machine against native; muk's own corpus; terminals, why and the system Prompt there |
+| | muk | muk's corpus on this Linux, beside runc |
+| | Web root | `why/app/public/webroot` from the pinned root, checked against that root |
+| | Commands, cowboy | the documented commands in the machine and natively; a program of the root reaching a host by name |
+| | Core (wasm) | the core for the browser (`why/api/web`, `wasm32-wasip1`) |
+| | Selftest (n/4) | Playwright in Chromium, one Remote and one build of the app per shard, `@slow` Prompt tests included |
+| `sods.yml` | Sods | the Sods package built, checked against native Linux, packed, and run from its tarball |
+| `sods-proof.yml` | Check the Sods proof | the Lean proof |
+| `root.yml` | Root | the root's packages and the root, used as a Prompt uses it; on main, also kept for the release |
+| `desktop.yml` | Desktop (target), AppArmor | the app bundled on macOS, Windows and Linux on Arm; the .deb's profile on stock Ubuntu 24.04 |
 
-Other workflows: `release.yml` (a release from main), `prune-releases.yml` (releases main no longer pins),
-`root-packages.yml` (the root's packages, cached for CI and the release) and `upstream.yml` (newest upstream
-releases and advisories, weekly).
+Others: `release.yml` (a release from main), `prune-releases.yml` (releases main no longer pins) and `upstream.yml`
+(newest upstream releases and advisories, weekly).
 
-What several jobs need (the core as wasm, the web root) is built once by its own job, only when its inputs change;
-Chromium and cargo's dependencies are cached between runs. A test file's in-process Remote is closed when the file
-ends (an open PGlite keeps its process up for seconds).
+Nothing is made or checked twice from the same inputs. The machine, the core and the web root are kept by a digest of
+their sources. Root and each Desktop target leave a mark when they pass, and a push that changes none of their inputs
+finds it. A newer push cancels the older run, except in `desktop.yml`, where it waits: a build cut short would leave
+neither a mark nor all of its cache. A test file's in-process Remote is closed when the file ends (an open PGlite
+keeps its process up for seconds).
 
 ### Selftest
 

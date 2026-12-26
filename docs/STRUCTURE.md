@@ -73,6 +73,31 @@ manifests for `ricebox`, `ricebox/prepare`, `ricebox/vite` and the four
 `sods/*` entries. They are private, installable build outputs, not claims of
 registry publication or support for every JavaScript host.
 
+## What is shipped
+
+Each distributable has one producer and one workflow that checks it. "Released"
+means a file of a GitHub release (`why/build/release.sh`, `release.yml`).
+
+| Distributable | What it is | Made by | Checked by | Released |
+| --- | --- | --- | --- | --- |
+| Sods package, `sods-*.tgz` | The compiler and its SDK, for a project that runs x86-64 programs itself. No kernel and no root. | `make -C ricebox/sods package` | `sods.yml` | No |
+| Ricebox package, `ricebox-*.tgz` | The page's half of a machine, the build tools and the Everyday presenter, with or without a guest. | `ricebox/distribution/build/npm.ts` | `ci.yml`: Unit, Machine | No |
+| Root, `os-length3-linux-*-x86_64-*.tar.zst` | The Linux tree a native Prompt runs, with the why command in it. | `why/build/guest-root.sh` | `root.yml` | Yes |
+| Web root, `*-webroot.tar` | The same root as packs a browser reads, with the machine that runs it. | `why/build/webroot.sh` | `ci.yml`: Web root, Commands, cowboy | Yes |
+| Web app, `*-web.zip` | Why's page with a web root inside. Its hosted form is the same build. | `why/build/web-release.sh`, `npm run build:cloudflare` | `ci.yml`: Selftest | Yes |
+| Desktop app, `.deb` and `.AppImage` | Why's window with the why command, muk and the terminal helper beside it. It installs the root and carries no web root. | `why/build/desktop.sh` | `desktop.yml`, `release.yml` | Linux x86-64 only |
+
+Two parts are inside several of these and are not shipped alone:
+
+- **The machine** is five files: compiler, decoder, kernel, first program and
+  muk. `ricebox/distribution/build/machine.ts` makes them; `--parts` writes
+  them to a directory, and `RICEBOX_MACHINE` names one to use instead.
+- **Muk** is one C program. The root, the machine and the desktop app each
+  carry a build of the same source.
+
+The macOS, Windows and Linux on Arm bundles are built to check that they build.
+No release contains them.
+
 ## Checks
 
 [`scripts/units.ts`](../scripts/units.ts) checks TypeScript ownership, Worker module URLs and

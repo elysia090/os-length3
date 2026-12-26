@@ -1,10 +1,11 @@
 name: CI
 
-# The app, the why command and its core, the translator and the root. A change is tested once, in its pull request
-# (on the merge it would make); a branch without one runs by hand.
+# The machine, the web root, and Why's web app and command. What else this tree ships has a workflow of its own: the
+# Sods package (sods.yml), the root (root.yml), the desktop app (desktop.yml) and a release of them (release.yml).
+# A change is tested once, in its pull request (on the merge it would make); a branch without one runs by hand.
 on:
   pull_request:
-    paths: ['why/**', 'ricebox/**', 'scripts/**', 'package.json', 'package-lock.json', 'Cargo.toml', 'Cargo.lock', '.cargo/**', 'tsconfig.json', 'wrangler.toml', '.github/workflows/ci.yml', '.github/actions/pinned-native-root/**', '.github/actions/machine-kernel/**']
+    paths: ['why/**', 'ricebox/**', 'scripts/**', 'package.json', 'package-lock.json', 'Cargo.toml', 'Cargo.lock', '.cargo/**', 'tsconfig.json', 'wrangler.toml', '.github/workflows/ci.yml', '.github/actions/pinned-native-root/**', '.github/actions/machine/**']
   workflow_dispatch:
     inputs:
       everyday_chrome:
@@ -31,221 +32,7 @@ env:
 # the producer's artifact from this run. Use its ID so failed-job reruns can use the successful producer's output.
 # If an artifact has expired, rerun its producer as well.
 jobs:
-  core-wasm:
-    name: Core (wasm)
-    runs-on: ubuntu-24.04
-    timeout-minutes: 15
-    outputs:
-      artifact-id: ${{ steps.artifact.outputs.artifact-id }}
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - id: key
-        env:
-          INPUT_HASH: >-
-            ${{ hashFiles('Cargo.toml', 'Cargo.lock', '.cargo/config.toml',
-            'why/**/*.rs', 'why/Cargo.toml', 'why/api/web/Cargo.toml',
-            'why/repo/templates.json', 'why/build/core-wasm.ts',
-            'ricebox/distribution/src/**', 'ricebox/distribution/Cargo.toml',
-            'ricebox/distribution/build.rs') }}
-        run: echo "key=core-wasm-$INPUT_HASH" >> "$GITHUB_OUTPUT"
-      - id: kept
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: target/wasm32-wasip1/web/why_core_web.wasm
-          key: ${{ steps.key.outputs.key }}
-      - if: steps.kept.outputs.cache-hit != 'true'
-        run: rustup target add wasm32-wasip1
-      - if: steps.kept.outputs.cache-hit != 'true'
-        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-        with:
-          workspaces: . -> target
-          shared-key: core-wasm-${{ hashFiles('Cargo.toml') }}
-          cache-on-failure: true
-      - name: Build
-        if: steps.kept.outputs.cache-hit != 'true'
-        run: cargo build --locked --profile web -p why-core-web --target wasm32-wasip1
-      - name: Upload core (wasm)
-        id: artifact
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: ci-core-wasm-${{ github.run_attempt }}
-          path: target/wasm32-wasip1/web/why_core_web.wasm
-          if-no-files-found: error
-          retention-days: 14
-      - if: steps.kept.outputs.cache-hit != 'true'
-        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: target/wasm32-wasip1/web/why_core_web.wasm
-          key: ${{ steps.key.outputs.key }}
-
-  # The Linux a root's programs run on, kept until its configuration changes: the jobs that need it take the kept one.
-  kernel:
-    name: Kernel
-    runs-on: ubuntu-24.04
-    timeout-minutes: 20
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - uses: ./.github/actions/machine-kernel
-
-  # The pinned root as the browser reads it, with the machine this tree makes for it, checked against the root.
-  webroot:
-    name: Web root
-    needs: kernel
-    runs-on: ubuntu-24.04
-    timeout-minutes: 15
-    outputs:
-      artifact-id: ${{ steps.artifact.outputs.artifact-id }}
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - id: key
-        env:
-          INPUT_HASH: >-
-            ${{ hashFiles('.cargo/config.toml',
-            'why/prompt/roots/pins.rs', 'why/shipto/release-pins.ts',
-            'why/shipto/desktop-releases.json', 'why/build/fetch-root.ts',
-            'why/build/webroot.sh', 'why/LEGACY_RELEASE',
-            'ricebox/distribution/build/**', 'ricebox/distribution/format/**',
-            'ricebox/distribution/host/node/**', 'ricebox/distribution/deployment/**', 'ricebox/distribution/decoder/**',
-            'ricebox/distribution/verification/distribution.ts',
-            'ricebox/distribution/verification/inventory.ts',
-            'ricebox/sods/Makefile', 'ricebox/sods/Cargo.*', 'ricebox/sods/src/**', 'ricebox/sods/linux/*session.sh', 'ricebox/muk/src/**',
-            'ricebox/toolchain/build.sh', 'ricebox/toolchain/*.h') }}
-        run: echo "key=webroot-$INPUT_HASH" >> "$GITHUB_OUTPUT"
-      - id: kept
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: why/app/public/webroot
-          key: ${{ steps.key.outputs.key }}
-      - if: steps.kept.outputs.cache-hit != 'true'
-        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
-        with:
-          node-version: 22
-          cache: npm
-          cache-dependency-path: package-lock.json
-      - if: steps.kept.outputs.cache-hit != 'true'
-        run: rustup target add wasm32-unknown-unknown
-      - id: native-root
-        if: steps.kept.outputs.cache-hit != 'true'
-        uses: ./.github/actions/pinned-native-root
-      - if: steps.kept.outputs.cache-hit != 'true'
-        uses: ./.github/actions/machine-kernel
-      - name: Build and check
-        if: steps.kept.outputs.cache-hit != 'true'
-        env:
-          GITHUB_TOKEN: ${{ github.token }}
-          PINNED_NATIVE_ROOT: ${{ steps.native-root.outputs.archive }}
-        run: |
-          npm ci
-          root=${PINNED_NATIVE_ROOT:?Pinned native root was not acquired}
-          sh why/build/webroot.sh "$root" why/app/public/webroot
-          node ricebox/distribution/verification/distribution.ts "$root" why/app/public/webroot
-      # Tar keeps the tree and its metadata intact; the artifact need not compress the zstd stream again.
-      - name: Pack web root
-        run: tar --zstd -cf "$RUNNER_TEMP/ci-webroot.tar.zst" -C why/app/public webroot
-      - name: Upload web root
-        id: artifact
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: ci-webroot-${{ github.run_attempt }}
-          path: ${{ runner.temp }}/ci-webroot.tar.zst
-          if-no-files-found: error
-          compression-level: 0
-          retention-days: 14
-      - if: steps.kept.outputs.cache-hit != 'true'
-        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: why/app/public/webroot
-          key: ${{ steps.key.outputs.key }}
-
-  # Every command of issue #80 run in the machine and natively in the pinned root; the table `help` reads
-  # (ricebox/distribution/etc/length3/commands) checked against the results.
-  commands:
-    name: Commands
-    needs: webroot
-    runs-on: ubuntu-24.04
-    timeout-minutes: 20
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
-        with:
-          node-version: 22
-          cache: npm
-          cache-dependency-path: package-lock.json
-      - name: Download web root
-        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          artifact-ids: ${{ needs.webroot.outputs.artifact-id || 'missing-webroot-artifact-id' }}
-          path: ${{ runner.temp }}
-      - name: Unpack web root
-        run: tar --zstd -xf "$RUNNER_TEMP/ci-webroot.tar.zst" -C why/app/public
-      - name: Verify native Prompt ownership with two real PTYs
-        run: node --test ricebox/distribution/verification/test/prompt-owner.integration.ts
-      - name: Run the release's shell in its machine
-        env:
-          RICEBOX_RELEASE_DIR: why/app/public/webroot
-        run: node --test ricebox/distribution/verification/test/release-shell.integration.ts
-      # Each line's box is made by muk on both sides (ricebox/distribution/verification/programs.ts), natively in a user namespace
-      # of the runner's own, which Ubuntu's AppArmor restricts by default.
-      - name: Allow user namespaces
-        run: if [ -e /proc/sys/kernel/apparmor_restrict_unprivileged_userns ]; then sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0; fi
-      - id: native-root
-        uses: ./.github/actions/pinned-native-root
-      - name: Unpack the pinned root
-        env:
-          PINNED_NATIVE_ROOT: ${{ steps.native-root.outputs.archive }}
-        run: |
-          mkdir -p target/root-open
-          tar --zstd -xf "${PINNED_NATIVE_ROOT:?Pinned native root was not acquired}" -C target/root-open
-      - name: Check the installed Ricebox root with one native pathname socket
-        run: cargo run --locked -p ricebox --example native-socket-proof -- target/root-open/root/usr/bin/busybox
-      - name: Check the command table
-        env:
-          GITHUB_TOKEN: ${{ github.token }}
-        run: |
-          npm ci
-          node ricebox/distribution/verification/commands.ts why/app/public/webroot target/root-open/root --jobs 4 --check
-
-  # cowboy: its Rust by itself (names answered on the device, the way to an address, a relay's one line), then as
-  # wasm with a real program: the pinned root's curl in the machine in node, asking a name and reaching a server by it.
-  cowboy:
-    name: cowboy
-    needs: webroot
-    runs-on: ubuntu-24.04
-    timeout-minutes: 15
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
-        with:
-          node-version: 22
-          cache: npm
-          cache-dependency-path: package-lock.json
-      - name: Download web root
-        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          artifact-ids: ${{ needs.webroot.outputs.artifact-id || 'missing-webroot-artifact-id' }}
-          path: ${{ runner.temp }}
-      - name: Unpack web root
-        run: tar --zstd -xf "$RUNNER_TEMP/ci-webroot.tar.zst" -C why/app/public
-      - name: Its Rust, by itself
-        run: |
-          rustup target add wasm32-unknown-unknown
-          cargo test --locked --manifest-path ricebox/cowboy/Cargo.toml
-          cargo clippy --locked --manifest-path ricebox/cowboy/Cargo.toml --all-targets -- -D warnings
-          cargo build --locked --release --manifest-path ricebox/cowboy/Cargo.toml --target wasm32-unknown-unknown
-      - name: A program of the root reaches a host by its name
-        run: |
-          npm ci
-          node --test ricebox/cowboy/test/*.test.ts
+  # --- What every product shares: the code as it is written, and what it depends on
 
   typecheck:
     name: Typecheck
@@ -263,16 +50,11 @@ jobs:
       - run: npm ci
       - run: npx tsc --noEmit
 
-  # npm test in four shards: node gives each every fourth test file.
   unit:
-    name: Unit (${{ matrix.shard }}/4)
+    name: Unit
     needs: core-wasm
     runs-on: ubuntu-24.04
     timeout-minutes: 15
-    strategy:
-      fail-fast: false
-      matrix:
-        shard: [1, 2, 3, 4]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -290,10 +72,7 @@ jobs:
       # Newer than the checkout, so why/build/core-wasm.ts (which goes by mtime) does not rebuild it.
       - run: test -s target/wasm32-wasip1/web/why_core_web.wasm && touch target/wasm32-wasip1/web/why_core_web.wasm
       - run: npm ci
-      - name: Test
-        env:
-          NODE_OPTIONS: --test-shard=${{ matrix.shard }}/4
-        run: npm test
+      - run: npm test
 
   lint:
     name: Lint
@@ -345,85 +124,85 @@ jobs:
           npm ci
           npm run selftest:cli
 
-  # Standalone Sods Rust/Wasm compiler and current-source package.
-  sods:
-    name: Sods (Linux x86-64 / Wasm)
-    # This image permits the native private-namespace witnesses without turning off a host policy.
-    runs-on: ubuntu-22.04
-    timeout-minutes: 10
-    env:
-      SDK: wasi-sdk-34.0-x86_64-linux
-      SDK_SHA256: b761e3a0721dbae9c09a0059e5fdb2bf917d1b4a8a7b430fb3b5aafb0984b2c4
+  # No known high or critical advisory in what ships: npm (dev dependencies left out), RustSec for every tracked Cargo.lock
+  # (unmaintained or unsound crates in the desktop's GTK tree are reported, not failed on), and the root's Rust
+  # and Go programs.
+  audit:
+    name: Audit
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
-          node-version: 26
-          package-manager-cache: false
-      - name: Install locked Sods SDK build tools
-        id: sods_sdk_tools
-        run: npm ci --prefix ricebox/sods/src/build/tools --ignore-scripts --include=optional --no-audit --no-fund
-      # Cache only the upstream archive. Verify hits too, and always compile this checkout.
-      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+          node-version: 22
+          cache: npm
+          cache-dependency-path: package-lock.json
+      - name: npm audit
+        run: |
+          npm ci --ignore-scripts
+          npm audit --omit=dev --audit-level=high
+      # cargo-audit takes five minutes to build: cached.
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        id: audit
         with:
-          path: ${{ runner.temp }}/${{ env.SDK }}.tar.gz
-          key: ${{ env.SDK }}-${{ env.SDK_SHA256 }}
-      - name: Verify and unpack WASI SDK 34
-        id: sods_pinned_wasi
-        run: |
-          archive="$RUNNER_TEMP/$SDK.tar.gz"
-          if [ ! -f "$archive" ]; then
-            curl --fail --silent --show-error --location --retry 3 \
-              "https://github.com/WebAssembly/wasi-sdk/releases/download/wasi-sdk-34/$SDK.tar.gz" -o "$archive"
-          fi
-          printf '%s  %s\n' "$SDK_SHA256" "$archive" | sha256sum --check --strict
-          tar -xzf "$archive" -C "$RUNNER_TEMP"
-          echo "WASM_CC=$RUNNER_TEMP/$SDK/bin/clang" >> "$GITHUB_ENV"
-      - name: Build and check against native Linux
-        run: |
-          uname -srmo
-          ld --version
-          unshare --user --map-root-user --pid --fork -- sh -c 'test "$$" -eq 1'
-          unshare --user --map-user=65534 --map-group=65534 -- sh -c 'test "$(id -u):$(id -g)" = 65534:65534'
-          make -C ricebox/sods check package-check
-          node ricebox/sods/test/package/lock-consumer.ts "$GITHUB_WORKSPACE/target/sods" "$RUNNER_TEMP/sods-consumer"
-      - name: Run the offline installed package in a fresh Chrome Worker
-        env:
-          SODS_WASM: ${{ github.workspace }}/target/sods/sods.wasm
-          CHROMIUM: google-chrome
-        # An unrelated fresh consumer supplies the code and compiler. Only
-        # loopback exists in the browser namespace; no host profiles are reused.
-        run: |
-          export SODS_INSTALLED_CONSUMER="$RUNNER_TEMP/sods-consumer"
-          npm ci --prefix "$SODS_INSTALLED_CONSUMER" --offline --ignore-scripts --no-audit --no-fund
-          unshare --user --map-current-user --net --keep-caps sh -ec '
-            ip link set lo up
-            exec timeout --kill-after=2s 60s node --test ricebox/sods/test/browser-worker.test.mjs'
-      - name: Record current-source translator identity
-        working-directory: target/sods
-        run: |
-          git rev-parse HEAD > source-revision.txt
-          sha256sum sods.wasm sods-*.tgz > SHA256SUMS
-      - name: Upload current-source translator
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+          path: ~/.cargo/bin/cargo-audit
+          key: cargo-audit-0.22.2-${{ runner.os }}
+      - if: ${{ !cancelled() && steps.audit.outputs.cache-hit != 'true' }}
+        run: cargo install --locked cargo-audit@0.22.2
+      - if: ${{ !cancelled() && steps.audit.outputs.cache-hit != 'true' }}
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
-          name: sods-translator-current-source
-          path: |
-            target/sods/sods.wasm
-            target/sods/sods-*.tgz
-            target/sods/source-revision.txt
-            target/sods/SHA256SUMS
-          if-no-files-found: error
-          retention-days: 7
-          compression-level: 0
+          path: ~/.cargo/bin/cargo-audit
+          key: cargo-audit-0.22.2-${{ runner.os }}
+      - name: cargo audit
+        if: ${{ !cancelled() }}
+        shell: bash
+        run: |
+          git ls-files -z --error-unmatch -- ':(glob)**/Cargo.lock' |
+            xargs -0 -r -n 1 cargo audit --file
+      # osv-scanner from its pinned release (modules checked against Go's checksum database), cached.
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        id: osv
+        with:
+          path: ~/go/bin/osv-scanner
+          key: osv-scanner-2.7.0-${{ runner.os }}
+      - if: ${{ !cancelled() && steps.osv.outputs.cache-hit != 'true' }}
+        run: GOTOOLCHAIN=auto go install github.com/google/osv-scanner/v2/cmd/osv-scanner@v2.7.0
+      - if: ${{ !cancelled() && steps.osv.outputs.cache-hit != 'true' }}
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/go/bin/osv-scanner
+          key: osv-scanner-2.7.0-${{ runner.os }}
+      - name: Scan the root's programs
+        if: ${{ !cancelled() }}
+        run: sh ricebox/distribution/maintenance/advisories.sh ~/go/bin/osv-scanner
+
+  # --- The machine, and Muk on this Linux and in it
+
+  # The machine a page runs a root in, made once and kept until its sources change: the jobs that need it take the kept one.
+  machine-parts:
+    name: Machine (parts)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: package-lock.json
+      - uses: ./.github/actions/machine
 
   # The Linux machine a page runs a root in, beside this Linux: programs that use one part of it each and lines of a
   # shell, muk's own corpus, and the terminals a person has there, from Node and in Chrome.
   machine:
     name: Machine (${{ matrix.part }})
-    needs: kernel
+    needs: machine-parts
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     strategy:
@@ -447,7 +226,7 @@ jobs:
           workspaces: . -> target
           shared-key: machine-${{ matrix.part }}-${{ hashFiles('Cargo.toml') }}
           cache-on-failure: true
-      - uses: ./.github/actions/machine-kernel
+      - uses: ./.github/actions/machine
       - run: npm ci
 
       - name: Programs and lines of a shell, as on this Linux
@@ -567,91 +346,6 @@ jobs:
           node "$work/package/ricebox/distribution/starter/stage.js" "$work/system-prompt.json" "$work/site"
           RICEBOX_SYSTEM_STARTER_SITE="$work/site" node --test ricebox/distribution/verification/test/starter-system.integration.ts
 
-  # The desktop app built and bundled on macOS, Windows and Linux on Arm, why beside it (as why/build/desktop.sh
-  # does on Linux x86-64). Prompts there run translated.
-  desktop:
-    name: Desktop (${{ matrix.target }})
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - {os: macos-15, target: aarch64-apple-darwin, bundles: app}
-          - {os: macos-15-intel, target: x86_64-apple-darwin, bundles: app}
-          - {os: windows-2025, target: x86_64-pc-windows-msvc, bundles: nsis}
-          - {os: ubuntu-24.04-arm, target: aarch64-unknown-linux-gnu, bundles: deb}
-    runs-on: ${{ matrix.os }}
-    timeout-minutes: 45
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
-        with:
-          node-version: 22
-          cache: npm
-          cache-dependency-path: package-lock.json
-      - name: Install webview
-        if: runner.os == 'Linux'
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y pkg-config libwebkit2gtk-4.1-dev libgtk-3-dev librsvg2-dev libayatana-appindicator3-dev patchelf
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-        with:
-          workspaces: . -> target
-          key: ${{ matrix.target }}-${{ hashFiles('Cargo.toml') }}
-      - name: Build and bundle
-        shell: bash
-        env:
-          TARGET: ${{ matrix.target }}
-          BUNDLES: ${{ matrix.bundles }}
-        run: |
-          npm ci
-          # why is built for the app's minimum macOS (bundle.macOS.minimumSystemVersion, 10.13 by default), so what
-          # both build (ring's C) is built once.
-          if [ "$RUNNER_OS" = macOS ]; then
-            export MACOSX_DEPLOYMENT_TARGET=$(node -p "require('./why/desktop/tauri.conf.json').bundle?.macOS?.minimumSystemVersion ?? '10.13'")
-          fi
-          cargo build --locked --release -p why
-          ext=; [ "$RUNNER_OS" = Windows ] && ext=.exe
-          mkdir -p why/desktop/binaries
-          cp "target/release/why$ext" "why/desktop/binaries/why-$TARGET$ext"
-          "target/release/why$ext" root check
-          npx tauri build --bundles "$BUNDLES" --config '{"build": {"beforeBuildCommand": "npx vite build --config why/app/vite.config.ts"}, "bundle": {"externalBin": ["binaries/why"]}}'
-      - name: Check Linux native Prompt input ownership
-        if: runner.os == 'Linux'
-        run: cargo test --locked --release -p why-desktop --test prompt-owner
-
-  # The .deb's AppArmor profile (why/desktop/deb) on stock Ubuntu 24.04: /usr/bin/muk, beside /usr/bin/why, can make
-  # user namespaces after postinst installs it, and cannot after postrm removes it.
-  apparmor:
-    name: AppArmor
-    runs-on: ubuntu-24.04
-    timeout-minutes: 15
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-        with:
-          workspaces: . -> target
-          shared-key: rust-${{ hashFiles('Cargo.toml') }}
-      - name: Check the profile
-        run: |
-          [ "$(cat /proc/sys/kernel/apparmor_restrict_unprivileged_userns)" = 1 ]
-          cargo build -q --locked -p why
-          sudo install -m 0755 target/debug/why /usr/bin/why
-          sh ricebox/toolchain/build.sh ricebox/muk/src/muk.c "$RUNNER_TEMP/muk"
-          sudo install -m 0755 "$RUNNER_TEMP/muk" /usr/bin/muk
-          native() { /usr/bin/why root check --json | node -e 'process.stdout.write(String(JSON.parse(require("fs").readFileSync(0, "utf8")).native))'; }
-          [ "$(native)" = false ] || { echo "user namespaces were not kept from /usr/bin/muk to begin with" >&2; exit 1; }
-          /usr/bin/why root check
-          sudo install -D -m 0644 why/desktop/deb/why.apparmor /usr/share/why/apparmor/why
-          sudo sh why/desktop/deb/postinst configure
-          [ "$(native)" = true ] || { /usr/bin/why root check; exit 1; }
-          sudo sh why/desktop/deb/postrm remove
-          [ ! -e /etc/apparmor.d/why ]
-          [ "$(native)" = false ] || { echo "the profile stayed after postrm" >&2; exit 1; }
-
   # muk beside runc: the same bundles run by both, as root (where one who is not may make no user namespace), and what
   # each box says of itself the same (ricebox/muk/test/muk.sh); then a config.json written against muk, every
   # way it has of asking for what is the host's (ricebox/muk/test/hostile.sh).
@@ -674,126 +368,133 @@ jobs:
       - name: prompt, at a terminal
         run: sh ricebox/distribution/terminal/test/prompt.sh
 
-  # The root as a release builds it (ricebox/distribution/build/packages.sh, ricebox/distribution/build/assemble.sh), then used inside as a Prompt uses it and
-  # under muk. Runs only when what the root is made of changed (what makes its layers, beside those in make/, is not).
-  root:
-    name: Root
-    needs: kernel
+  # --- The web root: the pinned root as a browser reads it, and its programs there
+
+  # The pinned root as the browser reads it, with the machine this tree makes for it, checked against the root.
+  webroot:
+    name: Web root
+    needs: machine-parts
     runs-on: ubuntu-24.04
-    # A cold build (GCC above all) takes most of an hour; later runs rebuild only what a raised pin touches.
-    timeout-minutes: 150
+    timeout-minutes: 15
+    outputs:
+      artifact-id: ${{ steps.artifact.outputs.artifact-id }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - name: Source download fallback and digest checks
-        run: sh ricebox/distribution/build/test/fetch-sources.test.sh
       - id: key
-        run: echo "key=root-${{ hashFiles('why/**', 'Cargo.toml', 'Cargo.lock', '.cargo/**', '.github/workflows/ci.yml', 'ricebox/**', '.github/actions/root-packages/**', '.github/actions/machine-kernel/**') }}" >> "$GITHUB_OUTPUT"
+        env:
+          INPUT_HASH: >-
+            ${{ hashFiles('.cargo/config.toml',
+            'why/prompt/roots/pins.rs', 'why/shipto/release-pins.ts',
+            'why/shipto/desktop-releases.json', 'why/build/fetch-root.ts',
+            'why/build/webroot.sh', 'why/LEGACY_RELEASE',
+            'ricebox/distribution/build/**', 'ricebox/distribution/format/**',
+            'ricebox/distribution/host/node/**', 'ricebox/distribution/deployment/**', 'ricebox/distribution/decoder/**',
+            'ricebox/distribution/verification/distribution.ts',
+            'ricebox/distribution/verification/inventory.ts',
+            'ricebox/sods/Makefile', 'ricebox/sods/Cargo.*', 'ricebox/sods/src/**', 'ricebox/sods/linux/*session.sh', 'ricebox/muk/src/**',
+            'ricebox/toolchain/build.sh', 'ricebox/toolchain/*.h') }}
+        run: echo "key=webroot-$INPUT_HASH" >> "$GITHUB_OUTPUT"
       - id: kept
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
-          path: target/root-made/manifest
+          path: why/app/public/webroot
           key: ${{ steps.key.outputs.key }}
-          lookup-only: true
       - if: steps.kept.outputs.cache-hit != 'true'
         uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: 22
-      - if: steps.kept.outputs.cache-hit != 'true'
-        run: npm ci
-      - name: Install toolchains
+          cache: npm
+          cache-dependency-path: package-lock.json
+      - id: native-root
         if: steps.kept.outputs.cache-hit != 'true'
-        run: |
-          sudo apt-get update -qq
-          sudo apt-get install -y --no-install-recommends musl-tools bubblewrap
-          rustup target add x86_64-unknown-linux-musl wasm32-unknown-unknown
+        uses: ./.github/actions/pinned-native-root
       - if: steps.kept.outputs.cache-hit != 'true'
-        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        uses: ./.github/actions/machine
+      - name: Build and check
+        if: steps.kept.outputs.cache-hit != 'true'
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          PINNED_NATIVE_ROOT: ${{ steps.native-root.outputs.archive }}
+        run: |
+          npm ci
+          root=${PINNED_NATIVE_ROOT:?Pinned native root was not acquired}
+          sh why/build/webroot.sh "$root" why/app/public/webroot
+          node ricebox/distribution/verification/distribution.ts "$root" why/app/public/webroot
+      # Tar keeps the tree and its metadata intact; the artifact need not compress the zstd stream again.
+      - name: Pack web root
+        run: tar --zstd -cf "$RUNNER_TEMP/ci-webroot.tar.zst" -C why/app/public webroot
+      - name: Upload web root
+        id: artifact
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          workspaces: . -> target
-          shared-key: root-${{ hashFiles('Cargo.toml') }}
-          cache-on-failure: true
-      # After rust-cache: restoring a cache from another lockfile cleans all of target/, packages included.
-      - name: Build packages
-        if: steps.kept.outputs.cache-hit != 'true'
-        uses: ./.github/actions/root-packages
-      - if: steps.kept.outputs.cache-hit != 'true'
-        uses: ./.github/actions/machine-kernel
-      - name: Assemble and check
-        if: steps.kept.outputs.cache-hit != 'true'
-        run: |
-          sh why/build/guest-root.sh target/root-packages target/root-made 0.0.0
-          mkdir -p target/root-open
-          # Owned by root, as in a Prompt: apk will not audit a database another user owns.
-          sudo tar --zstd -xf target/root-made/os-length3-linux-0.0.0-x86_64-*.tar.zst -C target/root-open
-          r=$PWD/target/root-open/root
-          . ricebox/distribution/pins/sources.env
-          # Inside the root as a Prompt runs it: read-only, work in its /tmp.
-          w=$RUNNER_TEMP/w
-          mkdir -p "$w"
-          inside() { sudo bwrap --ro-bind "$r" / --dev /dev --proc /proc --bind "$w" /tmp --chdir /tmp /bin/sh -c "$1"; }
-          # says CMD WANT: fails, printing both, unless CMD prints WANT.
-          says() { got=$(eval "$1" 2>&1 < /dev/null) || true; [ "$got" = "$2" ] || { printf 'asked: %s\nsaid:  %s\nnot:   %s\n' "$1" "$got" "$2" >&2; return 1; }; }
-          # gcc parses floating literals correctly, built through make.
-          printf '%s\n' '#include <stdio.h>' 'int main(void) { double f[] = {6.5, 7.3}; printf("%.17g %.17g %d\n", f[0], f[1], (int)(7.3 * 12)); return 0; }' > "$w/literals.c"
-          printf 'literals: literals.c\n\tcc -O1 -o $@ literals.c\n' > "$w/Makefile"
-          said=$(inside 'make -s literals && ./literals')
-          [ "$said" = '6.5 7.2999999999999998 87' ] || { echo "the root's gcc compiles literals wrong: $said" >&2; exit 1; }
-          # apk lists every package assembled, and every file audits clean.
-          inside 'apk info' | sort > "$w/apk-info"
-          { cut -d' ' -f1 target/root-packages/record; echo why; } | sort | diff - "$w/apk-info"
-          audit=$(inside 'apk audit --system 2>&1' || true)
-          [ -z "$audit" ] || { echo "apk audit says:" >&2; echo "$audit" >&2; exit 1; }
-          inside 'openssl version' | grep -F "OpenSSL $OPENSSL_VERSION "
-          # Check the new source-built distribution, not the older pinned release.
-          inside 'unset OPENSSL_CONF; d=$(mktemp -d); openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes -subj /CN=localhost -keyout $d/key.pem -out $d/cert.pem -days 1 && openssl x509 -in $d/cert.pem -noout -subject; rc=$?; rm -rf $d; exit $rc' | grep -E '^subject=CN *= *localhost$'
-          inside 'curl --version' | grep -F "curl $CURL_VERSION "
-          inside 'ssh -V 2>&1' | grep -F "OpenSSH_$OPENSSH_VERSION"
-          inside 'git --version' | grep -F "git version $GIT_VERSION"
-          # Non-ASCII names, and git init on main.
-          says "inside 'touch 日本語.txt && ls 日本語.txt'" 日本語.txt
-          says "inside 'git init -q r && git -C r symbolic-ref HEAD'" refs/heads/main
-          # rg and fd honour .gitignore; fzf filters; yq reads YAML; tldr speaks Japanese; git pages through delta.
-          mkdir -p "$w/p/.git" "$w/p/src" "$w/p/build" "$w/home"
-          echo build > "$w/p/.gitignore"; echo needle > "$w/p/src/a.ts"; echo needle > "$w/p/build/b.ts"
-          says "inside 'cd p && rg -l needle'" src/a.ts
-          says "inside 'cd p && fd -e ts'" src/a.ts
-          says "inside 'printf \"lib/x.c\\nweb/src/main.ts\\n\" | fzf --filter main'" web/src/main.ts
-          says "inside 'echo \"a: {b: 1}\" | yq .a.b'" 1
-          says "inside 'LANG=C.UTF-8 LANGUAGE=ja TEALDEER_CONFIG_DIR=/etc/tealdeer tldr --raw tar' | grep -q 'アーカイブ' && echo in Japanese" 'in Japanese'
-          says "inside 'git config --system core.pager'" delta
-          # sleep is a program, not a builtin a shell's exit would cut short.
-          says "inside 'type sleep'" 'sleep is /usr/bin/sleep'
-          # The Prompt's shell: z jumps by part of a name; an allowed .envrc sets the environment.
-          echo 'export MADE=here' > "$w/p/src/.envrc"
-          prompt() { inside "HOME=/tmp/home XDG_DATA_HOME=/tmp/home/share XDG_STATE_HOME=/tmp/home/state TERM=dumb ENV=/etc/length3/shrc sh -ic '$1' 2>/dev/null"; }
-          # (z learns from cd; z DIR enters it; z - goes back.)
-          says "prompt 'cd /tmp/p/src && cd / && z src && pwd'" /tmp/p/src
-          says "prompt 'cd /tmp/p && z src && z - && pwd'" /tmp/p
-          says "prompt 'cd /tmp/p/src && direnv allow . && echo \$MADE'" here
-          # clear sends the clear sequence even on a dumb terminal (ncurses' clear prints nothing there).
-          says "prompt clear | od -An -c | tr -d ' \\n'" '033[H033[2J'
-          # The same programs in the machine, which reads the root as whoever starts it.
-          sudo chown -R "$(id -u)" target/root-open
-          machine() { node ricebox/distribution/deployment/run.ts --root "$r" "$@"; }
-          machine /usr/bin/git --version | grep -F "git version $GIT_VERSION"
-          machine /usr/bin/openssl version | grep -F "OpenSSL $OPENSSL_VERSION "
-          machine /usr/bin/busybox sh -c 'echo $((6 * 7))' | grep -x 42
-          machine /usr/bin/rg --version | grep -F "ripgrep $RIPGREP_VERSION"
-          printf 'lib/x.c\nweb/src/main.ts\n' | machine /usr/bin/fzf --filter main | grep -x web/src/main.ts
-          sudo rm -rf target/root-open
+          name: ci-webroot-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/ci-webroot.tar.zst
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 14
       - if: steps.kept.outputs.cache-hit != 'true'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
-          path: target/root-made/manifest
+          path: why/app/public/webroot
           key: ${{ steps.key.outputs.key }}
 
-  # No known high or critical advisory in what ships: npm (dev dependencies left out), RustSec for every tracked Cargo.lock
-  # (unmaintained or unsound crates in the desktop's GTK tree are reported, not failed on), and the root's Rust
-  # and Go programs.
-  audit:
-    name: Audit
+  # Every command of issue #80 run in the machine and natively in the pinned root; the table `help` reads
+  # (ricebox/distribution/etc/length3/commands) checked against the results.
+  commands:
+    name: Commands
+    needs: webroot
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: package-lock.json
+      - name: Download web root
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          artifact-ids: ${{ needs.webroot.outputs.artifact-id || 'missing-webroot-artifact-id' }}
+          path: ${{ runner.temp }}
+      - name: Unpack web root
+        run: tar --zstd -xf "$RUNNER_TEMP/ci-webroot.tar.zst" -C why/app/public
+      - name: Verify native Prompt ownership with two real PTYs
+        run: node --test ricebox/distribution/verification/test/prompt-owner.integration.ts
+      - name: Run the release's shell in its machine
+        env:
+          RICEBOX_RELEASE_DIR: why/app/public/webroot
+        run: node --test ricebox/distribution/verification/test/release-shell.integration.ts
+      # Each line's box is made by muk on both sides (ricebox/distribution/verification/programs.ts), natively in a user namespace
+      # of the runner's own, which Ubuntu's AppArmor restricts by default.
+      - name: Allow user namespaces
+        run: if [ -e /proc/sys/kernel/apparmor_restrict_unprivileged_userns ]; then sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0; fi
+      - id: native-root
+        uses: ./.github/actions/pinned-native-root
+      - name: Unpack the pinned root
+        env:
+          PINNED_NATIVE_ROOT: ${{ steps.native-root.outputs.archive }}
+        run: |
+          mkdir -p target/root-open
+          tar --zstd -xf "${PINNED_NATIVE_ROOT:?Pinned native root was not acquired}" -C target/root-open
+      - name: Check the installed Ricebox root with one native pathname socket
+        run: cargo run --locked -p ricebox --example native-socket-proof -- target/root-open/root/usr/bin/busybox
+      - name: Check the command table
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          npm ci
+          node ricebox/distribution/verification/commands.ts why/app/public/webroot target/root-open/root --jobs 4 --check
+
+  # cowboy: its Rust by itself (names answered on the device, the way to an address, a relay's one line), then as
+  # wasm with a real program: the pinned root's curl in the machine in node, asking a name and reaching a server by it.
+  cowboy:
+    name: cowboy
+    needs: webroot
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     steps:
@@ -805,45 +506,74 @@ jobs:
           node-version: 22
           cache: npm
           cache-dependency-path: package-lock.json
-      - name: npm audit
-        run: |
-          npm ci --ignore-scripts
-          npm audit --omit=dev --audit-level=high
-      # cargo-audit takes five minutes to build: cached.
-      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        id: audit
+      - name: Download web root
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          path: ~/.cargo/bin/cargo-audit
-          key: cargo-audit-0.22.2-${{ runner.os }}
-      - if: ${{ !cancelled() && steps.audit.outputs.cache-hit != 'true' }}
-        run: cargo install --locked cargo-audit@0.22.2
-      - if: ${{ !cancelled() && steps.audit.outputs.cache-hit != 'true' }}
+          artifact-ids: ${{ needs.webroot.outputs.artifact-id || 'missing-webroot-artifact-id' }}
+          path: ${{ runner.temp }}
+      - name: Unpack web root
+        run: tar --zstd -xf "$RUNNER_TEMP/ci-webroot.tar.zst" -C why/app/public
+      - name: Its Rust, by itself
+        run: |
+          rustup target add wasm32-unknown-unknown
+          cargo test --locked --manifest-path ricebox/cowboy/Cargo.toml
+          cargo clippy --locked --manifest-path ricebox/cowboy/Cargo.toml --all-targets -- -D warnings
+          cargo build --locked --release --manifest-path ricebox/cowboy/Cargo.toml --target wasm32-unknown-unknown
+      - name: A program of the root reaches a host by its name
+        run: |
+          npm ci
+          node --test ricebox/cowboy/test/*.test.ts
+
+  # --- Why's web app
+
+  core-wasm:
+    name: Core (wasm)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    outputs:
+      artifact-id: ${{ steps.artifact.outputs.artifact-id }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - id: key
+        env:
+          INPUT_HASH: >-
+            ${{ hashFiles('Cargo.toml', 'Cargo.lock', '.cargo/config.toml',
+            'why/**/*.rs', 'why/Cargo.toml', 'why/api/web/Cargo.toml',
+            'why/repo/templates.json', 'why/build/core-wasm.ts',
+            'ricebox/distribution/src/**', 'ricebox/distribution/Cargo.toml',
+            'ricebox/distribution/build.rs') }}
+        run: echo "key=core-wasm-$INPUT_HASH" >> "$GITHUB_OUTPUT"
+      - id: kept
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: target/wasm32-wasip1/web/why_core_web.wasm
+          key: ${{ steps.key.outputs.key }}
+      - if: steps.kept.outputs.cache-hit != 'true'
+        run: rustup target add wasm32-wasip1
+      - if: steps.kept.outputs.cache-hit != 'true'
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: . -> target
+          shared-key: core-wasm-${{ hashFiles('Cargo.toml') }}
+          cache-on-failure: true
+      - name: Build
+        if: steps.kept.outputs.cache-hit != 'true'
+        run: cargo build --locked --profile web -p why-core-web --target wasm32-wasip1
+      - name: Upload core (wasm)
+        id: artifact
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ci-core-wasm-${{ github.run_attempt }}
+          path: target/wasm32-wasip1/web/why_core_web.wasm
+          if-no-files-found: error
+          retention-days: 14
+      - if: steps.kept.outputs.cache-hit != 'true'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
-          path: ~/.cargo/bin/cargo-audit
-          key: cargo-audit-0.22.2-${{ runner.os }}
-      - name: cargo audit
-        if: ${{ !cancelled() }}
-        shell: bash
-        run: |
-          git ls-files -z --error-unmatch -- ':(glob)**/Cargo.lock' |
-            xargs -0 -r -n 1 cargo audit --file
-      # osv-scanner from its pinned release (modules checked against Go's checksum database), cached.
-      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        id: osv
-        with:
-          path: ~/go/bin/osv-scanner
-          key: osv-scanner-2.7.0-${{ runner.os }}
-      - if: ${{ !cancelled() && steps.osv.outputs.cache-hit != 'true' }}
-        run: GOTOOLCHAIN=auto go install github.com/google/osv-scanner/v2/cmd/osv-scanner@v2.7.0
-      - if: ${{ !cancelled() && steps.osv.outputs.cache-hit != 'true' }}
-        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: ~/go/bin/osv-scanner
-          key: osv-scanner-2.7.0-${{ runner.os }}
-      - name: Scan the root's programs
-        if: ${{ !cancelled() }}
-        run: sh ricebox/distribution/maintenance/advisories.sh ~/go/bin/osv-scanner
+          path: target/wasm32-wasip1/web/why_core_web.wasm
+          key: ${{ steps.key.outputs.key }}
 
   # The app end to end in Chromium, in four shards, each with its own Remote and its own build of the app.
   selftest:

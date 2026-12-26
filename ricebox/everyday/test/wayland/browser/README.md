@@ -11,7 +11,7 @@ loopback only, without production data. The test always requests Chromium's
 sandbox.
 
 With the build and locked Node dependencies already present, run from the
-repository root (`RICEBOX_KERNEL` names a kernel that is already built):
+repository root (`RICEBOX_MACHINE` names a directory of parts already built):
 
     sh ricebox/everyday/test/wayland/browser/run.sh target/everyday-fixture/wayland-presenter
 

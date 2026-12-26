@@ -33,7 +33,7 @@ run with those trees in SOURCE_ROOT and the existing Linux x86-64 GNU tools:
     node guest.integration.ts OUT/wayland-presenter
 
 The last builds [the machine](../../../distribution/README.md#the-machine), or
-takes the parts that `RICEBOX_KERNEL` and `SODS_BUILD` name.
+takes the parts already made in the directory `RICEBOX_MACHINE` names.
 
 The scanner uses host Expat; its outputs are checksum-checked before building
 guest code. The guest uses musl-gcc by default (CC can name another musl

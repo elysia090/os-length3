@@ -79,8 +79,7 @@ for what each part does.
 
 The kernel is Linux built from its pinned source by
 [`build-session.sh`](../sods/linux/build-session.sh), which needs a C compiler,
-make, flex, bison, bc, xz and libelf's headers. Set `RICEBOX_KERNEL` to use one
-that is already built. The compiler needs Rust with the Wasm target, and the
+make, flex, bison, bc, xz and libelf's headers. The compiler needs Rust with the Wasm target, and the
 two guest programs need a C compiler for x86-64 Linux.
 
 Run a program of this computer, or of an unpacked root, in the machine:
@@ -133,7 +132,7 @@ assembly, packaging, deployment and the Vite integration. They do not need a
 downloaded root or a built machine.
 
 The execution tests build the machine, or take the parts of it that
-`SODS_BUILD` and `RICEBOX_KERNEL` name:
+are already in the directory `RICEBOX_MACHINE` names:
 
 ```sh
 node ricebox/distribution/verification/guest/programs.ts

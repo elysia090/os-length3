@@ -9,7 +9,7 @@
 # already built from it is kept. Requires Node 22, zip, and Rust with the
 # wasm32-wasip1 target. Rebuilding the root also needs wasm32-unknown-unknown,
 # a C compiler for Muk, and what its kernel is built with
-# (ricebox/sods/linux/build-session.sh; RICEBOX_KERNEL names one already built).
+# (ricebox/sods/linux/build-session.sh; RICEBOX_MACHINE names parts already built).
 set -eu
 here=$(cd "$(dirname "$0")/../.." && pwd)
 
