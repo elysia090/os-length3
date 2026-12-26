@@ -139,9 +139,6 @@ enum Start {
 
 struct Entry {
     revoked: bool,
-    /// Exits of this version that went back to the dispatcher, because its
-    /// body cannot follow a link.
-    detours: u32,
     binding: Option<template::Binding>,
     generation: u64,
     version: Option<BoundSpan>,
@@ -203,8 +200,6 @@ pub struct Executed {
     pub stack_transfer: bool,
     pub outside_direct: bool,
     pub missing: bool,
-    /// The body left without asking for a link.
-    pub detour: bool,
     pub closing_handoff: Option<(u32, u64)>,
     pub(crate) review: Option<(Option<u8>, crate::exec::profile::LoopReturn)>,
 }
@@ -482,20 +477,6 @@ impl Code {
         self.work.expire(upper);
         e.revoked = true;
         self.live_entries -= 1;
-    }
-    /// A short body translated on the first arrival returns to the
-    /// dispatcher at every exit. Once it keeps coming back, give the start
-    /// up: ordinary observation then builds a region that follows links.
-    pub(crate) fn outgrown(&mut self, pc: u64) -> bool {
-        const DETOURS: u32 = 256;
-        let Some(id) = self.root(pc) else { return false };
-        let e = &mut self.entries[id as usize];
-        if e.trace.is_some() || e.version.as_ref().is_none_or(|v| v.kernel.is_some() || v.plan.has_backedge()) { return false; }
-        e.detours += 1;
-        if e.detours < DETOURS { return false; }
-        e.binding = None;
-        self.revoke(id);
-        true
     }
     pub(crate) fn take_revocation(&mut self, pc: u64) -> bool {
         let Some(id) = self.root(pc) else { return false; };
@@ -791,7 +772,6 @@ impl Code {
             }
             self.entries.push(Box::new(Entry {
                 revoked: false,
-                detours: 0,
                 generation: 0,
                 binding: None,
                 version: None,
@@ -828,7 +808,6 @@ impl Code {
             }
             entry.generation = generation;
             entry.revoked = false;
-            entry.detours = 0;
             entry.binding = template::Binding::capture(&p, index);
         }
         let kernel = p.plan.span_kernel(self.direct_loops);
@@ -1152,7 +1131,6 @@ impl Code {
             })).then(|| (id, self.entries[id as usize].generation)),
             review: frame.chain.review,
             missing: frame.chain.missing,
-            detour: direct_paid == tail && paid < budget && !frame.chain.missing && frame.chain.resolutions == 0,
             assisted: frame.chain.assisted,
             stack_transfer: frame.stack_transfer,
             outside_direct,

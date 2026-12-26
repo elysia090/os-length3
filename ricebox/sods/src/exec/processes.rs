@@ -121,13 +121,6 @@ impl Engine {
         self.relink();
     }
 
-    /// The processor stands somewhere no instruction led to.
-    fn relink(&mut self) {
-        let follows = self.follows();
-        let pc = self.cpu.pc;
-        if let Some(linked) = &mut self.linked { linked.at = follows.then_some(pc); }
-    }
-
     fn switched(&mut self) {
         self.stream = None;
         self.recur = Default::default();
@@ -584,7 +577,6 @@ impl Engine {
             self.end(9)?;
             return Ok(Resumed);
         }
-        self.followed = self.work.units + FOLLOWED;
         self.switched();
         Ok(Resumed)
     }

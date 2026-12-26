@@ -133,34 +133,13 @@ pub trait Io {
         None
     }
 }
-/// A process translates each start it reaches while this many units are
-/// young. Later code has to return before it is worth a region, and the
-/// regions then run on without coming back to the dispatcher.
-pub(crate) const FOLLOWED: u64 = 1 << 18;
 
 #[derive(Default)]
 pub(crate) struct Linked {
     at: Option<u64>,
-    // This is a hint for nested normal return *origins*, not a shadow
-    // guest stack: a changed return still goes wherever the guest requested.
-    returns: Vec<u64>,
     // requests, actual builds, actual cold decodes, emitted instructions, binds.
     meter: Option<[u64; 5]>,
     prepared_decodes: u64,
-}
-impl Linked {
-    pub(crate) fn advance(&mut self, op: Instruction, next: u64, target: u64) -> bool {
-        if matches!(op, Instruction::Return(_)) && self.returns.pop() != Some(target) {
-            self.returns.clear();
-            self.at = None;
-            return false;
-        }
-        if matches!(op, Instruction::Call(_) | Instruction::Indirect(true, _)) {
-            self.returns.push(next);
-        }
-        self.at = Some(target);
-        true
-    }
 }
 
 /// Only the first register-only prefix of a hosted static process is
@@ -255,8 +234,6 @@ pub struct Engine {
     phdr: u64,
     phnum: u16,
     pub(crate) repeat_flags: Option<(u64, u64)>,
-    /// Its last unit as a young process. See `FOLLOWED`.
-    followed: u64,
     pub(crate) process: crate::system::linux::syscalls::LinuxProcessState,
     processes: processes::Processes,
     pub(crate) environment: Environment,
@@ -344,7 +321,7 @@ mod paid_accounting_tests {
             let mut left = grant;
             let reported = crate::exec::blocks::Executed {
                 paid: retired, retired, assisted: 0, last_pc: 0x1000, fault: Some(Stop::Fault(fault)),
-                stack_transfer: false, outside_direct: false, detour: false, missing: false,
+                stack_transfer: false, outside_direct: false, missing: false,
                 closing_handoff: None, review: None,
             };
             assert_eq!(engine.account_compiled(&reported, &mut left, false), Err(Stop::Fault(fault)));

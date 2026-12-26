@@ -154,9 +154,6 @@ impl Engine {
                             self.window.graph.compiled_exit(execution.last_pc, self.cpu.pc);
                         }
                         restore = self.account_compiled(&execution, left, linked)?;
-                        if group && self.static_process && execution.detour && self.code.outgrown(pc) {
-                            self.forget_plan(pc);
-                        }
                         if let Some((cc, lap)) = execution.review {
                             if let Some(stop) = self.review_return(execution.last_pc, self.cpu.pc, cc, lap) {
                                 return Err(stop);
@@ -298,7 +295,7 @@ impl Engine {
                                 let attempt = PaidAttempt::elements(n, left, &mut self.work);
                                 if self.cpu.pc != pc {
                                     if linked {
-                                        self.after_scalar_linked(rule.instruction, next);
+                                        self.relink();
                                     }
                                     attempt.retire(&mut self.work);
                                     self.window.graph.retired(node, self.cpu.pc);
@@ -369,7 +366,7 @@ impl Engine {
             }
             // A link always ends the initial step.
             if linked {
-                self.after_scalar_linked(rule.instruction, next);
+                self.relink();
             }
             if flags & crate::arch::x86::decode::RULE_STRING != 0 && self.cpu.pc == pc && stop.is_none() {
                 break 'slice None;

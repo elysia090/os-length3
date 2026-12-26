@@ -485,10 +485,8 @@ and explicit low-level budgets retain their own contracts.
 
 ## When a process is translated
 
-For its first 262,144 units a process translates each start on arrival, since
-start-up code rarely comes back. After that a start has to return before it is
-grouped into a region, and regions link to each other without the dispatcher in
-between, as in the full system. A region whose links keep missing their target
+A start has to return before it is grouped into a region, and regions link to
+each other without the dispatcher in between, as in the full system. A region whose links keep missing their target
 is planned again from its newer observations.
 
 ## Cooperative asynchronous execution

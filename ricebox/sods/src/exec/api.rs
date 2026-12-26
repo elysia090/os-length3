@@ -85,7 +85,6 @@ impl Engine {
             repeat_flags: None,
             process: crate::system::linux::syscalls::LinuxProcessState::new(base + length as u64),
             processes: Default::default(),
-            followed: FOLLOWED,
             environment: Environment::Local,
             call_pending: false,
             call_sequence: 0,
@@ -257,23 +256,9 @@ impl Engine {
             .copied()
             .unwrap_or(0)
     }
-    /// Is this process still in the part that mostly runs once?
-    pub(super) fn follows(&self) -> bool { self.work.units < self.followed }
-    pub(super) fn after_scalar_linked(&mut self, op: Instruction, next: u64) {
-        let target = self.cpu.pc;
-        if !self.follows() {
-            if let Some(h) = self.linked.as_mut() { h.at = None; }
-            return;
-        }
-        if let Some(h) = self.linked.as_mut() {
-            h.advance(op, next, target);
-            if matches!(
-                op,
-                Instruction::Jump(_) | Instruction::Branch(_, _) | Instruction::Call(_)
-            ) {
-                self.cold_entry = Some(target);
-            }
-        }
+    /// The processor stands somewhere no region led to.
+    pub(super) fn relink(&mut self) {
+        if let Some(linked) = &mut self.linked { linked.at = None; }
     }
     pub(crate) fn compile_program_entries(&mut self) -> bool {
         if !self.compile_entries() {

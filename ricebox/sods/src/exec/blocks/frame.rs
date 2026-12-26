@@ -282,7 +282,6 @@ impl CallFrame<'_> {
             done += 1;
             if matches!(ins, Instruction::Call(..) | Instruction::Return(..) | Instruction::Indirect(..)) {
                 self.stack_transfer = true;
-                if self.link.as_mut().is_some_and(|h| !h.advance(ins, next, dest)) { break; }
             }
             if stamp != Stamp::current(core.memory, core.index, op.pc) { break; }
             let edge = if other { op.fallthrough } else { op.taken };
@@ -556,10 +555,7 @@ pub(super) unsafe extern "C" fn sods_region_effect(
             frame.next = target;
             frame.stack_transfer = true;
             // Only a clean target mismatch may stay inside this plan.
-            let committed = frame.committed(index, memory);
-            if frame.link.as_mut().is_some_and(|h| !h.advance(ins, next, target))
-                || committed != 1
-            { return 3; }
+            if frame.committed(index, memory) != 1 { return 3; }
             if !matches!(op.taken, crate::jit::region::Target::Inside(i)
                     if version.plan.operations[i as usize].pc == target)
             {
