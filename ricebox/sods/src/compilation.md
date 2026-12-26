@@ -557,12 +557,18 @@ point arithmetic and memory operands retain their existing rules.
 
 ## Preparation lifetime across process owners
 
-A direct ELF launch has one process and no peer reader, even when the same
-runner starts another launch. With owner-local preparation retention, it
-still observes and exports rules and deduplicates generated modules, but
-does not import its own directory after a write or compilation. The current
-ticket retains the exact recipe; publishing a binding still requires the
-owner's dependency checks. Shared Images keep their reader protocol.
+Each direct ELF launch has a private set of recipes and artifact numbers.
+With private recipe retention, every launch earns and emits its own code.
+The runner keeps a bounded directory of native compilation jobs, keyed
+by the entire emitted Wasm byte sequence. Concurrent requests for equal
+bytes can await the same job. Failed jobs leave the directory. The FIFO
+holds at most 512 completed or pending entries within the 16 MiB retained
+byte limit. An evicted module remains usable by a recipe that holds it.
+
+Every launch instantiates the module with its own memory and table. The
+current request must still pass the owner's dependency checks before
+binding. Separate runners have separate directories, even when given
+the same compiler. Shared Images keep their reader protocol.
 
 An owned Image keeps a private, bounded content cache. Its first process records
 canonical decoded rules and source bytes as new rules are learned; exporting a

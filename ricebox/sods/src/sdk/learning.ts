@@ -141,11 +141,11 @@ export function directoryFactory(module: WebAssembly.Module, optional=false) {
 /** The native VM owns Module handles; exact byte equality and bounded
  * reservations are private to this Image's Rust directory. A Module is not
  * an owner binding. No byte view from an owner survives a synchronous call. */
-function nativeModules(directory: CatalogIndex, privateOwner=false) {
+function nativeModules(directory: CatalogIndex, recycle=false) {
   const jobs = new Map<number, Promise<WebAssembly.Module>>();
-  // Shared ids must stay valid for all their receipts. Private ids never
-  // leave this index, so one bounded FIFO can recycle them in O(1).
-  const recent = privateOwner ? new Int32Array(512) : undefined;
+  // An Image keeps stable ids. A private recipe holds the actual Module
+  // independently, so its exact-byte lookup can expire in FIFO order.
+  const recent = recycle ? new Int32Array(512) : undefined;
   let cursor = 0;
   function stage(bytes: Bytes) {
     const d=directory();
@@ -197,13 +197,32 @@ export function localModules(module: WebAssembly.Module) {
     cache.compile(cache.reserve(bytes, true), bytes, produce);
 }
 
-export function learningCache(makeDirectory?: DirectoryFactory,planHeader: PreparationProfile='SDLEARN1'){
+// One Direct runner can reuse native jobs for byte-identical emissions.
+// Every launch still owns a separate recipe map, including its artifact
+// numbers and retention limits. A launch without a request opens neither.
+export function directRecipes(makeDirectory: DirectoryFactory): () => PreparationCache {
+  let directory: DirectoryExports | undefined;
+  let jobs: ReturnType<typeof nativeModules> | undefined;
+  return () => {
+    let cache: PreparationCache | undefined;
+    const get = () => cache ??= learningCache(makeDirectory, 'S20JQ002',
+      jobs ??= nativeModules(() => directory ??= makeDirectory(), true));
+    return {
+      compile(...args) { return get().compile(...args); },
+      module(id) { return get().module(id); },
+      refused() { get().refused(); }
+    };
+  };
+}
+
+export function learningCache(makeDirectory?: DirectoryFactory,planHeader: PreparationProfile='SDLEARN1',
+  jobs?: ReturnType<typeof nativeModules>){
  const profile=encoder.encode(planHeader);
  const chunks=new Map<number, Bytes>(),byRule=new Map<string, {rule: number; chunk: number}>(),byRecipe=new Map<string, Plan>(),byId=new Map<number, Plan>();
  let nextChunk=1,nextRule=1,nextPlan=1,retained=0,shared: DirectoryExports | undefined;
  const imageTag=nextImage=nextTag(nextImage);let nextReader=0n;
  const index=()=>shared??=makeDirectory?.();
- const native=nativeModules(index);
+ const native=jobs??nativeModules(index);
  const stats={rules:0,chunks:0,plans:0,bytes:0,rejectedRules:0,rejectedPlans:0,importRefusals:0};
  function publishRules(rows: Rule[]){
   if(rows.length===0)return;

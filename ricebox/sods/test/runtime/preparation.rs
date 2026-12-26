@@ -313,7 +313,7 @@ fn external_syscall_retires_once_and_resume_consumes_its_owner() {
 }
 
 #[test]
-fn cold_prefix_stops_planning_at_the_unmapped_following_page() {
+fn cold_jump_executes_the_last_byte_before_faulting_on_the_next_page() {
     let mut engine = Engine::new(0, 8192);
     let mut bytes = [0u8; 4096];
     bytes[..12].copy_from_slice(&[0x48, 0xb8, 0xff, 0x0f, 0, 0, 0, 0, 0, 0, 0xff, 0xe0]);
@@ -329,14 +329,24 @@ fn cold_prefix_stops_planning_at_the_unmapped_following_page() {
     }
     assert_eq!(engine.run(2, &mut NoIo), Stop::Budget);
     assert_eq!((engine.cpu.pc, engine.work.retired), (4095, 2));
-    assert!(matches!(
-        engine.run(1, &mut NoIo),
-        Stop::PreparationRequested { header: 4095, .. }
-    ));
-    assert_eq!((engine.cpu.pc, engine.work.retired), (4095, 2));
-    assert_eq!(engine.work.fetched, 13);
-    assert_eq!(engine.code_work().emitted, 1);
-    assert!(!engine.pending_bytes().is_empty());
+    // First arrival executes the NOP without requesting a translation or
+    // fetching the byte beyond this grant.
+    assert_eq!(engine.run(1, &mut NoIo), Stop::Budget);
+    assert_eq!(
+        (engine.cpu.pc, engine.work.retired, engine.work.fetched),
+        (4096, 3, 13)
+    );
+    assert_eq!(engine.code_work().emitted, 0);
+    assert!(engine.pending_bytes().is_empty());
+
+    let Stop::Fault(f) = engine.run(1, &mut NoIo) else {
+        panic!("expected a fetch fault")
+    };
+    assert_eq!((f.address, f.access, f.present), (4096, EXECUTE, false));
+    assert_eq!(
+        (engine.cpu.pc, engine.work.retired, engine.work.fetched),
+        (4096, 3, 13)
+    );
 }
 
 #[test]

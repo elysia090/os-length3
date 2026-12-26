@@ -88,3 +88,24 @@ test('a root without owner-local retention can still bind after a catalog reques
   assert.ok(trace.includes('catalog_scope') && trace.includes('catalog_commit'),trace.join(','));
   assert.ok(trace.includes('compile') && trace.some(s=>s==='bind'||s==='bind_cursor'),trace.join(','));
 });
+
+test('repeated Direct launches instantiate the same compiled code with fresh memory and table', async t => {
+  const fixtures=await Promise.all(['A','B'].map(letter=>assemble(indirect.replace('"A"','"'+letter+'"'))));
+  const run=await openDirect(cc), regions=[];
+  const Original=WebAssembly.Instance;
+  t.mock.method(WebAssembly,'Instance',function(module,imports){
+    const instance=new Original(module,imports);
+    if(imports?.engine?.target)regions.push({module,...imports.engine});
+    return instance;
+  });
+  for(const f of fixtures) {
+    const out=[];
+    assert.equal(await run(f.bytes,(_fd,b)=>{out.push(Buffer.from(b));return b.length;},args),37);
+    assert.deepEqual(Buffer.concat(out),f.native.stdout);
+  }
+  assert.equal(regions.length,2);
+  const [a,b]=regions;
+  assert.equal(a.module,b.module);
+  assert.notEqual(a.memory,b.memory);
+  assert.notEqual(a.table,b.table);
+});

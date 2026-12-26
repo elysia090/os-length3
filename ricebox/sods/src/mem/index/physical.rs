@@ -17,16 +17,42 @@ struct Class {
     interval: Interval,
     /// Head of the owner-local placement membership list.
     subscribers: Id,
-    coverage: Id,
+    // A byte bucket points straight at its first class. Only distinct
+    // overlapping intervals need links, indexed by byte within this class.
+    links: Option<Box<[Links]>>,
     seen: u64,
 }
-/// Each interval appears exactly once in each byte bucket it covers.
 #[derive(Clone, Copy)]
-struct Cover {
-    class: Id,
+struct Links {
     previous: Id,
     next: Id,
-    next_in_class: Id,
+}
+impl Links {
+    const EMPTY: Self = Self {
+        previous: NONE,
+        next: NONE,
+    };
+}
+impl Class {
+    fn at(&self, byte: u16) -> Links {
+        self.links
+            .as_ref()
+            .map_or(Links::EMPTY, |links| links[usize::from(byte - self.interval.start)])
+    }
+
+    // Only admission can allocate. Removal follows existing reverse links.
+    fn overlap(&mut self, byte: u16) -> &mut Links {
+        let Interval { start, end, .. } = self.interval;
+        let links = self.links.get_or_insert_with(|| {
+            vec![Links::EMPTY; usize::from(end - start)].into_boxed_slice()
+        });
+        &mut links[usize::from(byte - start)]
+    }
+
+    fn linked(&mut self, byte: u16) -> &mut Links {
+        let links = self.links.as_mut().expect("overlapping interval");
+        &mut links[usize::from(byte - self.interval.start)]
+    }
 }
 struct Line {
     bytes: u64,
@@ -58,13 +84,13 @@ impl Frame {
             .as_ref()
             .map_or(NONE, |l| l.heads[usize::from(byte % 64)])
     }
-    fn attach(&mut self, byte: u16, head: Id) {
+    fn attach(&mut self, byte: u16, head: Id) -> Id {
         let li = usize::from(byte / 64);
         let bi = usize::from(byte % 64);
         let line = self.lines[li].get_or_insert_with(|| Box::new(Line::new()));
         self.occupied |= 1u64 << li;
         line.bytes |= 1u64 << bi;
-        line.heads[bi] = head;
+        std::mem::replace(&mut line.heads[bi], head)
     }
     fn replace_head(&mut self, byte: u16, head: Id) {
         let li = usize::from(byte / 64);
@@ -157,7 +183,6 @@ impl WatchedFrames {
 pub(super) struct PhysicalIndex {
     frames: WatchedFrames,
     classes: Arena<Class>,
-    covers: Arena<Cover>,
 }
 impl PhysicalIndex {
     pub fn interval(&self, id: Id) -> Interval {
@@ -178,37 +203,27 @@ impl PhysicalIndex {
     /// can cover the first byte, independent of the number of subscribers.
     pub fn intern(&mut self, interval: Interval) -> Id {
         let frame = self.frames.intern(interval.frame);
-        let mut link = frame.head(interval.start);
-        while link != NONE {
-            let c = self.covers[link];
-            if self.classes[c.class].interval == interval {
-                return c.class;
+        let mut id = frame.head(interval.start);
+        while id != NONE {
+            let class = &self.classes[id];
+            if class.interval == interval {
+                return id;
             }
-            link = c.next;
+            id = class.at(interval.start).next;
         }
         let id = self.classes.add(Class {
             interval,
             subscribers: NONE,
-            coverage: NONE,
+            links: None,
             seen: 0,
         });
-        let mut first = NONE;
-        // Prepend in reverse order so release walks the bytes in ascending order.
-        for b in (interval.start..interval.end).rev() {
-            let old = frame.head(b);
-            let new = self.covers.add(Cover {
-                class: id,
-                previous: NONE,
-                next: old,
-                next_in_class: first,
-            });
+        for byte in interval.start..interval.end {
+            let old = frame.attach(byte, id);
             if old != NONE {
-                self.covers[old].previous = new;
+                self.classes[old].overlap(byte).previous = id;
+                self.classes[id].overlap(byte).next = old;
             }
-            frame.attach(b, new);
-            first = new;
         }
-        self.classes[id].coverage = first;
         id
     }
     pub(super) fn code_head(&self, key: u32) -> Id {
@@ -244,20 +259,17 @@ impl PhysicalIndex {
         let class = self.classes.take(id);
         let key = class.interval.frame;
         let frame = self.frames.get_mut(key).expect("live frame");
-        let mut link = class.coverage;
         for byte in class.interval.start..class.interval.end {
-            let c = self.covers.take(link);
-            if c.previous == NONE {
-                frame.replace_head(byte, c.next);
+            let Links { previous, next } = class.at(byte);
+            if previous == NONE {
+                frame.replace_head(byte, next);
             } else {
-                self.covers[c.previous].next = c.next;
+                self.classes[previous].linked(byte).next = next;
             }
-            if c.next != NONE {
-                self.covers[c.next].previous = c.previous;
+            if next != NONE {
+                self.classes[next].linked(byte).previous = previous;
             }
-            link = c.next_in_class;
         }
-        debug_assert_eq!(link, NONE);
         if frame.occupied == 0 && frame.code_head == NONE {
             self.frames.remove(key);
         }
@@ -298,10 +310,9 @@ impl PhysicalIndex {
                 let bi = bytes.trailing_zeros();
                 bytes &= bytes - 1;
                 work.watched_bytes += 1;
-                let mut edge = line.heads[bi as usize];
-                while edge != NONE {
-                    let c = self.covers[edge];
-                    let class = &mut self.classes[c.class];
+                let mut id = line.heads[bi as usize];
+                while id != NONE {
+                    let class = &mut self.classes[id];
                     #[cfg(test)]
                     {
                         work.coverage_edges += 1;
@@ -316,7 +327,7 @@ impl PhysicalIndex {
                         }
                         visit(class.subscribers);
                     }
-                    edge = c.next;
+                    id = class.at((base + bi) as u16).next;
                 }
             }
         }
@@ -326,6 +337,15 @@ impl PhysicalIndex {
 impl PhysicalIndex {
     pub fn shape(&self) -> (usize, u32, usize, usize) {
         let (frames, lines) = self.frames.shape();
-        (frames, lines, self.classes.live(), self.covers.live())
+        let bytes = self
+            .classes
+            .iter()
+            .map(|c| usize::from(c.interval.end - c.interval.start))
+            .sum();
+        (frames, lines, self.classes.live(), bytes)
+    }
+
+    pub fn overlaps(&self) -> usize {
+        self.classes.iter().filter(|c| c.links.is_some()).count()
     }
 }

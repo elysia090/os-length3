@@ -1,4 +1,4 @@
-import {localModules} from "../../src/sdk/learning.ts";
+import {directRecipes, directoryFactory, localModules} from "../../src/sdk/learning.ts";
 import type {Engine} from '../../src/sdk/engine.ts';
 import {imageLearning, learningStats} from './image-observations.ts';
 import {mockInstance} from './startup-observation.ts';
@@ -335,4 +335,39 @@ test('a private directory evicts in insertion order and retries failed compilati
   await assert.rejects(cache(bytes(513), async () => { throw new Error('producer failed'); }), /producer failed/);
   assert.ok(await cache(bytes(513), compile));
   assert.equal(calls, 515);
+});
+
+test('one Direct runner shares only exact code and preserves private artifacts across eviction', async () => {
+  const directory = directoryFactory(module);
+  const launch = directRecipes(directory);
+  const a = launch(), b = launch();
+  const receipt = Uint8Array.of(...new TextEncoder().encode('S20JQ002'), 1);
+  const bytes = (n: number) => Uint8Array.of(0,97,115,109,1,0,0,0, 0,3,0,n & 255,n >> 8);
+  let calls = 0;
+  const compile = async (source: Uint8Array<ArrayBuffer>) => {
+    calls++;
+    return new WebAssembly.Module(source);
+  };
+  const [first, second] = await Promise.all([
+    a.compile(receipt, bytes(0), compile), b.compile(receipt, bytes(0), compile),
+  ]);
+  assert.equal(calls, 1);
+  assert.ok(first.id && second.id);
+  assert.equal(a.module(first.id), b.module(second.id));
+  // An identical receipt with different emitted bytes is a different job.
+  const changed = await launch().compile(receipt, bytes(1), compile);
+  assert.notEqual(changed.module, first.module);
+  const other = directRecipes(directory);
+  assert.notEqual((await other().compile(receipt, bytes(0), compile)).module, first.module);
+  assert.equal(calls, 3);
+  for (let i = 2; i <= 512; i++) await launch().compile(receipt, bytes(i), compile);
+  assert.notEqual((await launch().compile(receipt, bytes(0), compile)).module, first.module);
+  assert.equal(a.module(first.id), first.module);
+  assert.equal(b.module(second.id), second.module);
+
+  const bad = async () => { throw new Error('compilation failed'); };
+  const retry = launch();
+  await Promise.all([retry, launch()].map(owner =>
+    assert.rejects(owner.compile(receipt, bytes(513), bad), /compilation failed/)));
+  assert.ok((await retry.compile(receipt, bytes(513), compile)).id);
 });

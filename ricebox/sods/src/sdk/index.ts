@@ -5,7 +5,7 @@ import {attach, instantiate, residentExports} from './engine.ts';
 import {recordCompilation} from './work.ts';
 import {observeOutput, runProcess} from './launch.ts';
 import {programImage, imageState, type EntryWork, type ProgramImage, type ProgramOrigin} from './image.ts';
-import {directoryFactory, learningCache, preparationProfile} from './learning.ts';
+import {directoryFactory, learningCache, preparationProfile, directRecipes} from './learning.ts';
 import {compileResident, ownedBytes, transfer} from './bytes.ts';
 import {captureInputs, namespaceInput} from './input.ts';
 
@@ -23,6 +23,7 @@ export type ImageCompiler = (elf: Uint8Array, options?: SourceOptions) => Progra
 export async function createElfRunner(compilerBytes: CompilerInput): Promise<ElfRunner> {
   const module = await compileResident(compilerBytes);
   const makeDirectory = directoryFactory(module);
+  const recipes = directRecipes(makeDirectory);
 
   return async function runElf(elf, write, options = {}) {
     const {realtimeMilliseconds, inputs} = runOptions(write, options);
@@ -38,7 +39,7 @@ export async function createElfRunner(compilerBytes: CompilerInput): Promise<Elf
     // ELF and seed are owned now. Read argv and env elements after yielding.
     await undefined;
     const profile = preparationProfile(owner.sods_program_contract?.());
-    const learning = directLearning(owner, makeDirectory, profile);
+    const learning = directLearning(owner, makeDirectory, profile, recipes);
     const process = attach(owner, {
       realtimeMilliseconds, privateCatalog: profile === 'S20JQ002', directSnapshot: true,
     }, learning);
@@ -251,17 +252,11 @@ function installEntry(owner: EngineExports, table: WebAssembly.Table, base: numb
 }
 
 // Private recipe retention never consumes catalog updates.
-// Keep Rust negotiation at start, and allocate the JS maps on first use.
-function directLearning(e: EngineExports, makeDirectory: DirectoryFactory, profile: PreparationProfile | undefined): PreparationCache | undefined {
+function directLearning(e: EngineExports, makeDirectory: DirectoryFactory, profile: PreparationProfile | undefined,
+  recipes: () => PreparationCache): PreparationCache | undefined {
   if (profile === undefined) return;
   if (profile !== 'S20JQ002' || typeof e.sods_retain_preparation !== 'function'
       || typeof e.sods_private_recipe_retention !== 'function')
     return learningCache(makeDirectory, profile);
-  let cache: PreparationCache | undefined;
-  const get = () => cache ??= learningCache(makeDirectory, profile);
-  return {
-    compile(...args) { return get().compile(...args); },
-    module(id) { return get().module(id); },
-    refused() { get().refused(); }
-  };
+  return recipes();
 }

@@ -61,7 +61,11 @@ Replaying a decoder prefix performs no additional fetch.
 The owner determines the unit of invalidation.
 
 * Local mappings use reverse links for precise byte writes and remaps.
-  Only watched mapping IDs occupy the table.
+  Only watched mapping IDs occupy the table. Each watched byte points
+  directly to an interval. Identical intervals share a subscriber list.
+  When distinct intervals overlap, each gets predecessor and successor
+  links for its bytes, at most 15 pairs. Removing an interval follows
+  those links without allocating or scanning other intervals.
 * On uniform RAM, a contiguous decode within one fetched page looks up
   the triple of virtual page, physical frame and source generation.
   All such starts share the same slot and committed epoch. Adding a start

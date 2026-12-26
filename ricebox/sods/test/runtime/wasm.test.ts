@@ -11,6 +11,7 @@ import './hot-loops.test.mjs';
 import './grouped-entry.test.ts';
 import './register-loop/newton.test.ts';
 import './resident-start.test.ts';
+import './direct-empty-catalog.test.mjs';
 
 import './public.test.ts';
 import './userspace.test.ts';

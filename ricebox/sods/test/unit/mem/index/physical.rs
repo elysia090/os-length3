@@ -21,6 +21,7 @@ fn many_aliases_on_one_line_do_not_multiply_physical_search_work() {
                 .collect();
             let tail = place(&mut index, (m * PAGE + 48) as u64, m as u32, 5, 48, 4);
             assert_eq!(index.physical.shape(), (1, 1, 2, 12));
+            assert_eq!(index.physical.overlaps(), 0);
             assert_eq!(index.subscriptions(), 9 * m + 5);
             index.write(5, start, len);
             let many = start < 8;
@@ -336,5 +337,29 @@ fn distinct_class_hits_retire_one_placement_once() {
     assert_eq!((w.classes, w.visits, w.invalidated), (2, 3, 1));
     assert!(s.get(h).is_none());
     assert_eq!(s.subscriptions(), 0);
+    assert_eq!(s.physical.shape(), (0, 0, 0, 0));
+}
+
+#[test]
+fn only_overlapping_intervals_need_links_and_each_byte_unlinks_independently() {
+    let mut s = SpanIndex::new(6);
+    let left = place(&mut s, 0x1000, 1, 7, 57, 7);
+    let right = place(&mut s, 0x2000, 2, 7, 64, 7);
+    assert_eq!(s.physical.overlaps(), 0);
+    let cross = place(&mut s, 0x3000, 3, 7, 60, 8);
+    let middle = place(&mut s, 0x4000, 4, 7, 63, 2);
+    assert_eq!(s.physical.overlaps(), 4);
+    // A middle link at 63 and 64 is the head on the other six bytes.
+    s.remap(3);
+    assert_eq!(s.get(cross), None);
+    assert_eq!(s.physical.overlaps(), 3);
+    s.write(7, 64, 1);
+    assert_eq!(s.get(middle), None);
+    assert_eq!(s.get(right), None);
+    assert_eq!(s.get(left), Some(123));
+    let replacement = place(&mut s, 0x5000, 5, 7, 60, 8);
+    s.write(7, 62, 1);
+    assert_eq!(s.get(left), None);
+    assert_eq!(s.get(replacement), None);
     assert_eq!(s.physical.shape(), (0, 0, 0, 0));
 }

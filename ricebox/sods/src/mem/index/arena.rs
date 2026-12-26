@@ -77,10 +77,13 @@ impl<T> IndexMut<Id> for Arena<T> {
 }
 #[cfg(test)]
 impl<T> Arena<T> {
+    pub fn iter(&self) -> impl Iterator<Item = &T> {
+        self.items.iter().filter_map(|s| match s {
+            Item::Live(v) => Some(v),
+            Item::Free(_) => None,
+        })
+    }
     pub fn live(&self) -> usize {
-        self.items
-            .iter()
-            .filter(|s| matches!(s, Item::Live(_)))
-            .count()
+        self.iter().count()
     }
 }
