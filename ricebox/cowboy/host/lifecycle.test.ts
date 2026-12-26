@@ -21,7 +21,7 @@ function guest() {
 }
 test('synchronous open drains safely and half-close still permits final close', async()=>{
   const far=guest(); far.gone=true; let heard!:Heard; let closes=0, fins=0; const sent:number[]=[];
-  const net=await outside(route,(_,h)=>{heard=h;h.opened();return {send(b){sent.push(...b);},finish(){fins++;},close(){closes++;}};},()=>{});
+  const net=await outside(route,(_,h)=>{heard=h;h.opened();return {send(b){sent.push(...b);},finish(){fins++;},close(){closes++;}};});
   net.connect(far,{ip:new Uint8Array([1,2,3,4]),port:80});
   assert.deepEqual(sent,[7]); assert.equal(fins,1);
   heard.bytes(new Uint8Array([8])); assert.deepEqual(far.received,[8]);
@@ -31,13 +31,13 @@ test('synchronous open drains safely and half-close still permits final close', 
 });
 test('synchronous failure releases the returned link and ignores late success',async()=>{
   const far=guest();let heard!:Heard;let closes=0;
-  const net=await outside(route,(_,h)=>{heard=h;h.failed(111);return {send(){},finish(){},close(){closes++;}};},()=>{});
+  const net=await outside(route,(_,h)=>{heard=h;h.failed(111);return {send(){},finish(){},close(){closes++;}};});
   net.connect(far,{ip:new Uint8Array([1,2,3,4]),port:80});heard.opened();
   assert.equal(far.refusedCode,111);assert.equal(closes,1);assert.equal(far.openedCount,0);
 });
 test('cancel before delayed open cannot revive the connection',async()=>{
   const far=guest();let heard!:Heard;let closes=0;
-  const net=await outside(route,(_,h)=>{heard=h;return {send(){},finish(){},close(){closes++;}};},()=>{});
+  const net=await outside(route,(_,h)=>{heard=h;return {send(){},finish(){},close(){closes++;}};});
   net.connect(far,{ip:new Uint8Array([1,2,3,4]),port:80});far.closed=true;far.onwrote!();heard.opened();heard.bytes(new Uint8Array([9]));heard.ended();
   assert.equal(closes,1);assert.equal(far.openedCount,0);assert.deepEqual(far.received,[]);assert.equal(far.ends,0);
 });
@@ -64,7 +64,7 @@ test('relay requires explicit FINs; transport loss is failure, not EOF',t=>{
 
 test('synchronous send failure stops draining the guest',async()=>{
   const far=guest();far.pending.push(new Uint8Array([9]));let closes=0;let sends=0;
-  const net=await outside(route,(_,h)=>{h.opened();return {send(){sends++;h.failed(104);},finish(){},close(){closes++;}};},()=>{});
+  const net=await outside(route,(_,h)=>{h.opened();return {send(){sends++;h.failed(104);},finish(){},close(){closes++;}};});
   net.connect(far,{ip:new Uint8Array([1,2,3,4]),port:80});
   assert.equal(sends,1);assert.equal(closes,1);assert.equal(far.pending.length,1);
 });

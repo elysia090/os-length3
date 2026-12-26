@@ -39,9 +39,8 @@ if [ -z "${GITHUB_SHA:-}" ] && [ -n "$(git -C "$here" status --porcelain)" ]; th
   echo "release: the tree has changes; a release is made from a commit as it is" >&2; exit 1
 fi
 cd "$here"
-# Do not publish under a new-line version via the legacy pipeline while the
-# Ricebox target matrix still has unverified or unimplemented entries.
-case "$version" in 0.[0-5].*) node ricebox/sods/runtime/targets.ts --owed ;; esac
+# Versions under 0.6 are Ricebox's own line, which has not been released: this pipeline makes Why's releases only.
+case "$version" in 0.[0-5].*) echo "release: $version is Ricebox's own line, which is not ready for release" >&2; exit 1 ;; esac
 
 # The root: its packages, made from this tree's pins, with this tree's why.
 sh why/build/guest-root.sh "${ROOT_PACKAGES:?the root's packages, as ricebox/distribution/build/packages.sh made them}" "$out" "$version"

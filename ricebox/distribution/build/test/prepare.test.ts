@@ -5,7 +5,7 @@ import {join} from 'node:path';
 import {tmpdir} from 'node:os';
 import {fileURLToPath} from 'node:url';
 import {spawnSync} from 'node:child_process';
-import {PARTS} from '../../format/machine.ts';
+import {PARTS, readMachine} from '../../format/machine.ts';
 import {defaultPackages, selectPackages, prepareDistribution} from '../prepare.ts';
 function fixture(t: TestContext, packages: readonly string[] = ['base', 'extra'], location = 'usr/bin') {
   const at = mkdtempSync(join(tmpdir(), 'ricebox-selection-'));
@@ -72,7 +72,7 @@ test('pinned prebuilt tools compose real layers without cargo or a C build', asy
   await prepareDistribution({packageCache:cache,tools,output});
   const {index}=visitDistributionAssets(output, {}, () => {});
   assert.deepEqual(Object.keys(index.machine!).sort(), [...PARTS].sort());
-  assert.equal(index.machine!.muk.bytes, tools.muk.size);
+  assert.equal(readMachine(index.machine).muk.bytes, tools.muk.size);
   assert.ok(index.packs.length);
   const selected = index.files.filter(file => file.path.startsWith('/usr/share/fixture/')).map(file => file.path);
   assert.deepEqual(selected.sort(), defaultPackages.map(name => `/usr/share/fixture/${name}`).sort());

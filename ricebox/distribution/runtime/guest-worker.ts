@@ -28,6 +28,8 @@ export interface Start {
   links?: {path: string; target: string}[];
   /** The directory kept in step with the page. */
   mirror?: string;
+  /** `false`: three pipes in place of a terminal. */
+  terminal?: boolean;
   cols?: number;
   rows?: number;
   /** The page draws what it sends as it sends it. */
@@ -73,7 +75,7 @@ function report(): void {
   if (changes) post({type: 'changes', ...changes}, changes.files.map(file => file.bytes.buffer as ArrayBuffer));
 }
 let epoch = 0;
-function show(bytes: Uint8Array): void {
+function show(bytes: Uint8Array, fd = 1): void {
   if (!bytes.length) return;
   // A page that shows a line has what was written before it.
   report();
@@ -81,19 +83,21 @@ function show(bytes: Uint8Array): void {
   if (bytes.byteLength !== bytes.buffer.byteLength) bytes = bytes.slice();
   onItsWay += bytes.length;
   sent += bytes.length;
-  post({type: 'output', fd: 1, bytes, epoch}, [bytes.buffer as ArrayBuffer]);
+  post({type: 'output', fd, bytes, epoch}, [bytes.buffer as ArrayBuffer]);
 }
 
 async function open({root: {index, url}, machine}: Ready, saved?: SavedGuest): Promise<Opened> {
   const root = packedTree(index, packReader(index, url, {range, digest: sha256, decode: await openDecoder(machine.decoder)}));
   const kept = new FileTree();
   root.tree.put(`${BOX}/muk`, machine.muk, 0o755);
+  const full = () => { if (onItsWay > MOST) return new Promise<void>(resolve => { room = resolve; }); };
   const guest = await openGuest(machine.compiler, saved ?? {image: machine.kernel as Uint8Array<ArrayBuffer>, init: machine.init, ramBytes: RAM}, {root: root.tree, kept}, {
     output(bytes, at) {
       epoch = at;
       show(echo ? echo.shown(bytes) : bytes);
-      if (onItsWay > MOST) return new Promise(resolve => { room = resolve; });
+      return full();
     },
+    errors(bytes) { show(bytes, 2); return full(); },
     modes(now) { modes = now; post({type: 'tty', ...now}); },
     idle() { if (echo) show(echo.rested()); report(); },
     waits(why) {
@@ -106,7 +110,7 @@ async function open({root: {index, url}, machine}: Ready, saved?: SavedGuest): P
   return {guest, root, kept};
 }
 
-async function start({guest, root: {tree}, kept}: Opened, {box, files = [], dirs = [], links = [], mirror: directory, cols, rows, drawsInput}: Start) {
+async function start({guest, root: {tree}, kept}: Opened, {box, files = [], dirs = [], links = [], mirror: directory, terminal, cols, rows, drawsInput}: Start) {
   if (drawsInput) echo = new OwnEcho();
   /** The tree a path belongs to, and its name there. */
   const place = (path: string): [FileTree, string] =>
@@ -117,7 +121,7 @@ async function start({guest, root: {tree}, kept}: Opened, {box, files = [], dirs
   for (const {path, target} of links) { const [to, name] = place(path); to.discard(name); to.symlink(name, target); }
   tree.put(`${BOX}/config.json`, new TextEncoder().encode(box.config));
   if (directory) mirror = new TreeMirror(kept);
-  const status = await guest.run({argv: [`${BOX}/muk`, ...box.words], directory, cols, rows});
+  const status = await guest.run({argv: [`${BOX}/muk`, ...box.words], directory, terminal, cols, rows});
   if (echo) show(echo.rested());
   report();
   post({type: 'output-boundary', sentBytes: sent});

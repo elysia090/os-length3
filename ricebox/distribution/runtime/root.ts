@@ -119,7 +119,7 @@ export function createRoot(config: RootConfig) {
   }));
 
   /** A Worker with the root's machine started in it. */
-  function worker({root, machine}: Webroot): Worker {
+  function worker({root, machine}: Omit<Webroot, 'about'>): Worker {
     const made = new Worker(new URL('./guest-worker.ts', import.meta.url), {type: 'module'});
     made.postMessage({type: 'ready', root, machine} satisfies Ready);
     return made;

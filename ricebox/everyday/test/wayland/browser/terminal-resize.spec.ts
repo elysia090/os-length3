@@ -70,7 +70,7 @@ test('the opt-in screen fits its viewport and the real foreground shell observes
   await expect(output).toContainText(/<read:still-reading>[\s\S]+everyday\$/);
   await expect(status).toHaveAttribute('data-phase', 'input');
   await type('exit');
-  await expect(status).toHaveText('Shell admission closed');
+  await expect(status).toHaveText('Shell closed');
   await expect(output.locator('.vt-measure')).toHaveCount(0);
   await page.setViewportSize({width: 880, height: 710});
   await expect(output).toHaveAttribute('data-grid', after);

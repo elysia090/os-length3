@@ -35,18 +35,19 @@ export interface GuestProgram {
 /** What a new machine starts from. */
 export interface GuestBoot extends Pick<LinuxBoot, 'image' | 'ramBytes'> { init: Uint8Array }
 /** A machine saved while no program ran, and what it had open. */
-export interface SavedGuest extends SavedMachine {  handles: [number, string][] }
-export interface GuestTrees { root: FileTree; kept: FileTree }
+export interface SavedGuest extends SavedMachine { handles: [number, string][] }
+/** What it is given: its root, the directory it keeps and, if it has a network, its card. */
+export interface GuestParts { root: FileTree; kept: FileTree; network?: Device }
 
 const encoder = new TextEncoder(), decoder = new TextDecoder();
 const COMMAND = 'console=ttyS0 quiet nokaslr mitigations=off pci=conf1 panic=-1';
 
-export async function openGuest(compiler: Compiler, start: GuestBoot | SavedGuest, trees: GuestTrees, events: GuestEvents) {
-  const root = virtioFiles({name: 'root', tree: trees.root, readOnly: true});
-  const kept = virtioFiles({name: 'work', tree: trees.kept});
+export async function openGuest(compiler: Compiler, start: GuestBoot | SavedGuest, parts: GuestParts, events: GuestEvents) {
+  const root = virtioFiles({name: 'root', tree: parts.root, readOnly: true});
+  const kept = virtioFiles({name: 'work', tree: parts.kept});
   let send!: (bytes: Uint8Array) => void;
   let ready = Promise.withResolvers<void>(), ended: PromiseWithResolvers<number> | null = null;
-  let epoch = 0, wanted = 0, running = false, stirred = true;
+  let epoch = 0, wanted = 0, started = false, terminal = false, stirred = true;
   let partial = new Uint8Array(0);
   function frame(kind: string, ...parts: Uint8Array[]) {
     const length = parts.reduce((n, part) => n + part.length, 0), bytes = new Uint8Array(5 + length);
@@ -57,6 +58,11 @@ export async function openGuest(compiler: Compiler, start: GuestBoot | SavedGues
     stirred = true;
     send(bytes);
   }
+  /** What is for the program goes after its start, which waits for the guest to be up. */
+  function tell(kind: string, ...parts: Uint8Array[]) {
+    if (started) frame(kind, ...parts);
+    else ready.promise.then(() => frame(kind, ...parts), () => {});
+  }
   function hear(kind: string, data: Uint8Array<ArrayBuffer>): void | Promise<void> {
     const word = (at: number) => new DataView(data.buffer, data.byteOffset).getUint32(at, true);
     if (kind !== 'A') stirred = true;
@@ -66,9 +72,9 @@ export async function openGuest(compiler: Compiler, start: GuestBoot | SavedGues
     else if (kind === 'F') epoch = word(0);
     else if (kind === 'A') {
       answered = machine.work().retired;
-      if (running) events.waits?.(word(0) === 1 ? {for: 'input'} : word(0) === 2 ? {for: 'time', milliseconds: word(4)} : {for: 'other'});
+      if (started) events.waits?.(word(0) === 1 ? {for: 'input'} : word(0) === 2 ? {for: 'time', milliseconds: word(4)} : {for: 'other'});
     } else if (kind === 'R') { if (epoch !== wanted) epoch = wanted; ready.resolve(); }
-    else if (kind === 'X') { const exit = ended; ended = null; ready = Promise.withResolvers(); exit?.resolve(word(0)); }
+    else if (kind === 'X') { const exit = ended; ended = null; started = false; ready = Promise.withResolvers(); exit?.resolve(word(0)); }
     else if (kind === '!') fail(new Error('the guest could not start: ' + decoder.decode(data)));
     else fail(new Error('a frame of the guest is not known'));
   }
@@ -84,7 +90,7 @@ export async function openGuest(compiler: Compiler, start: GuestBoot | SavedGues
     }
     partial = bytes.slice(at);
   }}]);
-  const devices: Device[] = [root, kept, channel];
+  const devices: Device[] = [root, kept, channel, ...(parts.network ? [parts.network] : [])];
   let machine: Awaited<ReturnType<typeof startMachine>>;
   if ('state' in start) {
     root.restore(start.handles);
@@ -108,8 +114,8 @@ export async function openGuest(compiler: Compiler, start: GuestBoot | SavedGues
   let answered = 0n;
   function rested(milliseconds: number) {
     drain();
-    if (running) events.idle?.();
-    if (!running || milliseconds < PAUSE || (!stirred && machine.work().retired - answered < MUCH)) return;
+    if (started) events.idle?.();
+    if (!started || !terminal || milliseconds < PAUSE || (!stirred && machine.work().retired - answered < MUCH)) return;
     frame('Q');
     stirred = false;
     answered = machine.work().retired;
@@ -142,30 +148,31 @@ export async function openGuest(compiler: Compiler, start: GuestBoot | SavedGues
     /** The guest is up and no program runs. */
     ready: () => ready.promise,
     /** Run one program at the terminal. Resolves with its wait status. */
-    run({argv, env = [], cwd = '', terminal = true, directory = '', cols = 80, rows = 24}: GuestProgram): Promise<number> {
+    run({argv, env = [], cwd = '', terminal: atTerminal = true, directory = '', cols = 80, rows = 24}: GuestProgram): Promise<number> {
       if (ended) throw new Error('a program is running');
       const exit = ended = Promise.withResolvers<number>();
-      exit.promise.catch(() => {}).finally(() => { running = false; });
+      exit.promise.catch(() => {});
       void ready.promise.then(() => {
         const head = new Uint8Array(44), view = new DataView(head.buffer);
-        if (terminal) { view.setUint16(0, cols, true); view.setUint16(2, rows, true); }
+        if (atTerminal) { view.setUint16(0, cols, true); view.setUint16(2, rows, true); }
         view.setBigUint64(4, BigInt(Date.now()), true);
         crypto.getRandomValues(head.subarray(12));
-        running = terminal;
+        started = true;
+        terminal = atTerminal;
         frame('S', head, encoder.encode([directory, cwd, ...env, ...argv].join('\0') + '\0'));
       }, exit.reject);
       return exit.promise;
     },
-    input(bytes: Uint8Array) { for (let at = 0; at < bytes.length; at += 4096) frame('I', bytes.subarray(at, at + 4096)); },
-    end() { frame('E'); },
-    resize(cols: number, rows: number) { frame('W', new Uint8Array(new Uint16Array([cols, rows]).buffer)); },
+    input(bytes: Uint8Array) { for (let at = 0; at < bytes.length; at += 4096) tell('I', bytes.slice(at, at + 4096)); },
+    end() { tell('E'); },
+    resize(cols: number, rows: number) { tell('W', new Uint8Array(new Uint16Array([cols, rows]).buffer)); },
     /** Send a signal to the foreground and forget unread input. With a new
      * epoch, output written before the signal is dropped as well. */
     signal(number: number, next?: number) {
       const data = new Uint8Array(6);
       data[0] = number;
       if (next !== undefined) { data[1] = 1; wanted = next; new DataView(data.buffer).setUint32(2, next, true); }
-      frame('K', data);
+      tell('K', data);
     },
     /** Copy the machine while no program runs. */
     async save(): Promise<SavedGuest> {

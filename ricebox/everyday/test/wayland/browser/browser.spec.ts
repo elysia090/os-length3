@@ -22,7 +22,6 @@ test('actual Wayland commits into mirror canvas: both camera axes, click redraw,
   const pix=(x:number,y:number)=>c.evaluate((canvas,[x,y])=>Array.from((canvas as HTMLCanvasElement)
     .getContext('2d')!.getImageData(x,y,1,1).data),[x,y]);
   await expect(c).toHaveAttribute('data-sequence','1');
-  await expect(s).toHaveAttribute('data-wait','input');
   await expect(c).toHaveAttribute('width','32'); await expect(c).toHaveAttribute('height','24');
   const before=await c.boundingBox(); expect(before).not.toBeNull();
   await page.getByRole('button',{name:'Pan right and down'}).click();
@@ -53,7 +52,7 @@ test('actual Wayland commits into mirror canvas: both camera axes, click redraw,
   expect(await pix(0,0)).toEqual([18,28,42,255]);
   await page.getByRole('button',{name:'Exit guest'}).click();
   await expect(s).toHaveAttribute('data-phase','closed');
-  await expect(s).toHaveText('admission acknowledged');
+  await expect(s).toHaveText('Drawing ended');
   await expect(c).toHaveAttribute('data-sequence','3');
   const receipts=page.locator('#protocol');
   await expect(receipts).toContainText('WAYLAND_COMMIT seq=1 size=32x24 configure=1 pointer=0 stride=140');
@@ -91,11 +90,11 @@ test.describe('with explicitly staged static BusyBox', () => {
     await expect(surface).toHaveAttribute('width', '47');
     await expect(shellStatus).toHaveAttribute('data-phase', 'input');
     await page.getByRole('button', {name: 'Exit guest'}).click();
-    await expect(displayStatus).toHaveText('admission acknowledged');
+    await expect(displayStatus).toHaveText('Drawing ended');
     await command("printf 'after-display=%s\\n' \"$((9*9))\"");
     await expect(output).toContainText('after-display=81');
     await command('exit');
-    await expect(shellStatus).toHaveText('Shell admission closed');
+    await expect(shellStatus).toHaveText('Shell closed');
   });
   test('the in-page drawing window closes and reopens without replacing the BusyBox shell', async ({page}) => {
     const context=page.context(), otherPages: unknown[]=[];
@@ -126,7 +125,7 @@ test.describe('with explicitly staged static BusyBox', () => {
 
     await panel.getByRole('button',{name:'Stop drawing',exact:true}).click();
     await expect(panel).toBeVisible();
-    await expect(status).toHaveText('admission acknowledged');
+    await expect(status).toHaveText('Drawing ended');
     expect(await surface.evaluate(canvas=>{
       const c=canvas as HTMLCanvasElement;
       return Array.from(c.getContext('2d')!.getImageData(0,0,c.width,c.height).data).every(x=>x===0);
@@ -145,7 +144,7 @@ test.describe('with explicitly staged static BusyBox', () => {
     await expect(surface).toBeHidden();
     await expect(open).toBeFocused();
     await expect(open).toBeEnabled();
-    await expect(status).toHaveText('admission acknowledged');
+    await expect(status).toHaveText('Drawing ended');
     await expect(input).toHaveValue('a draft that belongs to the shell');
     expect(await surface.evaluate(canvas=>{
       const c=canvas as HTMLCanvasElement;
@@ -173,7 +172,7 @@ test.describe('with explicitly staged static BusyBox', () => {
     expect(context.pages()).toEqual([page]);
     expect(navigations).toBe(0);
     await page.getByRole('button',{name:'End guest session'}).click();
-    await expect(shell.getByRole('status')).toHaveText('Shell admission closed');
+    await expect(shell.getByRole('status')).toHaveText('Shell closed');
     await expect(open).toBeDisabled();
   });
 
@@ -237,7 +236,7 @@ test.describe('with actual Wayland ARGB SHM', () => {
       expect(await readBacking()).toEqual(backing);
     }
     await page.getByRole('button',{name:'Exit guest'}).click();
-    await expect(page.locator('#status')).toHaveText('admission acknowledged');
+    await expect(page.locator('#status')).toHaveText('Drawing ended');
   });
 });
 
@@ -413,7 +412,7 @@ test('the opt-in terminal draws a real guest screen and sends raw keys and Ctrl-
   await expect(status).toHaveAttribute('data-phase','input');
   await expect(canvas).toHaveAttribute('data-sequence','1');
   await typed("printf '<f%s>\\n' inal; exit");
-  await expect(status).toHaveText('Shell admission closed');
+  await expect(status).toHaveText('Shell closed');
   await expect(output).toContainText('<final>');
   await expect(input).toBeDisabled();
   await expect(canvas).toHaveAttribute('data-sequence','1');

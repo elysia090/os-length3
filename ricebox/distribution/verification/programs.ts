@@ -343,11 +343,13 @@ gcc -O2 mm.c -o mm && ./mm`],
 ];
 
 /**
- * Programs whose output describes the machine they run on (its memory, its processes): the machine and the
+ * Programs whose output describes the machine they run on (its memory, its processor, its processes): the machine and the
  * sandbox here are different ones, so what they say is compared by its form, each line of the one as each line
  * of the other is made: the same header, the same labels, every process line a process line.
  */
 const SHAPES: Record<string, (out: string) => string[]> = {
+  // (what this processor has, last)
+  '/usr/bin/rg': (out) => out.split('\n').filter((l) => !l.startsWith('simd(runtime)')),
   '/usr/bin/free': (out) => out.split('\n').map((l) => l.trim().split(/\s+/)[0] ?? ''),
   '/usr/bin/ps': (out) => out.split('\n').filter(Boolean).map((l) => /^\s*PID\b/.test(l) ? l.trim() : /^\s*\d+ \S+\s+\d+ [RSDZTW]\s+\S/.test(l) ? 'a process' : l),
 };

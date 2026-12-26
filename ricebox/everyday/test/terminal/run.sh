@@ -1,7 +1,7 @@
 #!/bin/sh
 set -eu
-if [ "$#" -ne 3 ]; then
-  echo "usage: $0 TRANSLATOR_WASM MUK STATIC_BUSYBOX" >&2
+if [ "$#" -ne 1 ]; then
+  echo "usage: $0 STATIC_BUSYBOX" >&2
   exit 2
 fi
 
@@ -14,6 +14,5 @@ browser="$scratch/installed/consumer/browser"
 cp "ricebox/everyday/terminal/vt.ts" "$browser/vt.ts"
 cp "$tests/wayland/browser/terminal-stream.mts" "$browser/terminal-stream.mts"
 cp "$tests/terminal/pty.integration.ts" "$browser/terminal-pty.integration.ts"
-node "$browser/terminal-pty.integration.ts" "$@"
-cp "$tests/terminal/resize-lifecycle.integration.ts" "$browser/terminal-resize-lifecycle.integration.ts"
-node "$browser/terminal-resize-lifecycle.integration.ts" "$@"
+node "$tests/wayland/browser/stage.ts" "$scratch/assets" "$1"
+node "$browser/terminal-pty.integration.ts" "$scratch/assets/fixture" "$1"

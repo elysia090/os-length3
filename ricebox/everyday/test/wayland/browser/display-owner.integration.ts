@@ -63,7 +63,8 @@ if (innerWindow) for (const [selector, element] of Object.entries({
   '#view-session': session, '#view-end': end, '#view-status': windowStatus, '#shell': terminal,
 })) dom.set(selector, element);
 
-const assets = new Map(['sods.wasm', 'muk', 'wayland-presenter', 'busybox'].map((name, i) => [name, Uint8Array.of(i + 1)]));
+const MACHINE = ['compiler', 'decoder', 'kernel', 'init', 'muk'], PARTS = [...MACHINE, 'wayland-presenter', 'busybox'];
+const assets = new Map(PARTS.map((name, i) => [name, name === 'compiler' ? Uint8Array.of(0, 97, 115, 109, 1, 0, 0, 0) : Uint8Array.of(i + 1)]));
 const pin = (name: string) => {
   const bytes = assets.get(name);
   assert.ok(bytes);
@@ -74,21 +75,18 @@ class BrowserWorker extends EventTarget {
   terminated = 0;
   constructor(url: URL) {
     super();
-    assert.match(url.pathname, /\/node_modules\/ricebox\/ricebox\/distribution\/runtime\/worker\.js$/);
+    assert.match(url.pathname, /\/node_modules\/ricebox\/ricebox\/distribution\/runtime\/guest-worker\.js$/);
     workers.push(this);
   }
-  postMessage(value: {type: string}) {
-    this.sent.push(value);
-    if (value.type === 'retire') queueMicrotask(() => this.receive({type: 'retiring', failures: []}));
-  }
+  postMessage(value: {type: string}) { this.sent.push(value); }
   terminate() { this.terminated++; }
   receive(data: unknown) { this.dispatchEvent(new MessageEvent('message', {data})); }
 }
 Object.assign(globalThis, {
-  window, location: {search: ''}, document,
+  window, location: {search: '', href: 'http://fixture/'}, document,
   ImageData: class { constructor(data: Uint8ClampedArray, width: number, height: number) { Object.assign(this, {data, width, height}); } },
   fetch: async (url: string) => url.endsWith('pins.json')
-    ? Response.json({translator: pin('sods.wasm'), muk: pin('muk'), elf: pin('wayland-presenter'),
+    ? Response.json({...Object.fromEntries(MACHINE.map(name => [name, pin(name)])), elf: pin('wayland-presenter'),
       ...(innerWindow ? {shell: pin('busybox')} : {})})
     : new Response(assets.get(url.split('/').pop() ?? '')),
   Worker: BrowserWorker,
@@ -104,7 +102,7 @@ function frame(target: BrowserWorker, serial: number) {
 await import(pathToFileURL(join(browser, 'demo.mts')).href);
 for (let i = 0; i < 200 && !workers[0]?.sent.length; i++) await delay(5);
 const [first] = workers;
-assert.equal(first?.sent[0]?.type, 'start', status.textContent);
+assert.deepEqual(first?.sent.map(m => m.type), ['ready', 'start'], status.textContent);
 if (innerWindow) {
   assert.equal(session.hidden, false);
   frame(first, 1);
@@ -150,10 +148,10 @@ assert.deepEqual(draws.at(-1), [32, 128]);
 assert.equal(status.dataset.phase, 'frame');
 assert.ok(controls.every(control => !control.disabled));
 stop.click(false);
-assert.deepEqual(first.sent.map(m => m.type), ['start']);
+assert.deepEqual(first.sent.map(m => m.type), ['ready', 'start']);
 stop.click(true);
 assert.equal(start.disabled, true);
-start.click(true); // Prior Worker has yet to acknowledge retirement.
+start.click(true); // The page has yet to hear that the last one ended.
 assert.equal(workers.length, 1);
 await delay(0);
 assert.equal(first.terminated, 1);
@@ -162,9 +160,9 @@ if (failure) {
   assert.equal(start.disabled, true);
   assert.equal(status.dataset.phase, 'error');
   assert.equal(status.textContent, 'Drawing view cleanup was not confirmed');
-  assert.deepEqual(first.sent.map(m => m.type), ['start', 'retire']);
+  assert.deepEqual(first.sent.map(m => m.type), ['ready', 'start']);
   assert.equal(workers.length, 1);
-  console.log(JSON.stringify({clearFailed: true, workerRetired: true, newGenerationBlocked: true}));
+  console.log(JSON.stringify({clearFailed: true, workerEnded: true, newGenerationBlocked: true}));
   process.exit(0);
 }
 assert.equal(start.disabled, false);
@@ -186,7 +184,7 @@ assert.equal(cleared, 2);
 assert.equal(status.dataset.phase, 'error');
 assert.equal(status.textContent, 'Guest Worker message could not be decoded');
 assert.ok(controls.every(control => control.disabled));
-assert.deepEqual(reopened.sent.map(m => m.type), ['start', 'retire']);
+assert.deepEqual(reopened.sent.map(m => m.type), ['ready', 'start']);
 assert.equal(reopened.terminated, 1);
 assert.equal(removedPagehide, 2);
 assert.equal(start.disabled, true);
@@ -194,4 +192,4 @@ frame(reopened, 2);
 reopened.receive({type: 'output', fd: 1, bytes: Uint8Array.of(120)});
 assert.equal(draws.length, 33);
 assert.equal(protocol.textContent, '');
-console.log(JSON.stringify({deliveredDraws: 33, generations: 2, oldGenerationIgnored: true, retiredAfterMessageError: true}));
+console.log(JSON.stringify({deliveredDraws: 33, generations: 2, oldGenerationIgnored: true, endedAfterMessageError: true}));

@@ -21,7 +21,7 @@ function pack(type: number, ...fields: (string | [bits: number, value: number | 
   new DataView(bytes.buffer).setUint32(0, bytes.length, true);
   return bytes;
 }
-const u8 = (v: number): [number, number] => [8, v], u16 = (v: number): [number, number] => [16, v];
+const u16 = (v: number): [number, number] => [16, v];
 const u32 = (v: number): [number, number] => [32, v], u64 = (v: number): [number, number] => [64, v];
 
 function client(tree: FileTree, readOnly = false) {

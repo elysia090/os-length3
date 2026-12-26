@@ -189,53 +189,70 @@ static int is_terminal(int pid, u64 fd) {
   /* The box names its terminal by any of these. */
   return same(target, "/dev/pts/0") || same(target, "/dev/console") || same(target, "/dev/tty");
 }
-/* What the leader of the terminal's foreground group sleeps for. */
-static void front_waits(int host) {
+/* What a process sleeps for, if that is the terminal or some time. 0: it runs. */
+static int waits(int pid, u8 answer[8]) {
   enum { READ = 0, POLL = 7, SELECT = 23, NANOSLEEP = 35, CLOCK_NANOSLEEP = 230, PSELECT = 270, PPOLL = 271 };
-  u8 answer[8] = {0};
-  int pid = 0;
   char text[160];
-  i64 n = sys3(SYS_ioctl, host, TIOCGPGRP, (i64)&pid);
-  if (n >= 0 && pid > 0) n = read_process(pid, "syscall", text, sizeof text - 1, 0);
-  /* Anything but a number: it runs. */
-  if (n > 0 && text[0] >= '0' && text[0] <= '9') {
-    text[n] = 0;
-    u64 word[4] = {0};
-    const char *at = text;
-    for (int i = 0; i < 4 && *at; i++) {
-      u64 base = 10;
-      if (at[0] == '0' && at[1] == 'x') base = 16, at += 2;
-      for (; *at && *at != ' ' && *at != '\n'; at++)
-        word[i] = word[i] * base + (u64)(*at <= '9' ? *at - '0' : *at - 'a' + 10);
-      if (*at) at++;
+  i64 n = read_process(pid, "syscall", text, sizeof text - 1, 0);
+  if (n <= 0 || text[0] < '0' || text[0] > '9') return 0;
+  text[n] = 0;
+  u64 word[4] = {0};
+  const char *at = text;
+  for (int i = 0; i < 4 && *at; i++) {
+    u64 base = 10;
+    if (at[0] == '0' && at[1] == 'x') base = 16, at += 2;
+    for (; *at && *at != ' ' && *at != '\n'; at++)
+      word[i] = word[i] * base + (u64)(*at <= '9' ? *at - '0' : *at - 'a' + 10);
+    if (*at) at++;
+  }
+  switch (word[0]) {
+    case READ: answer[0] = (u8)is_terminal(pid, word[1]); break;
+    case SELECT: case PSELECT: {
+      u64 set = 0;
+      if (read_process(pid, "mem", &set, 8, word[2]) != 8) break;
+      for (u32 fd = 0; fd < 64 && fd < word[1]; fd++)
+        if (set >> fd & 1 && is_terminal(pid, fd)) answer[0] = 1;
+      break;
     }
-    switch (word[0]) {
-      case READ: answer[0] = (u8)is_terminal(pid, word[1]); break;
-      case SELECT: case PSELECT: {
-        u64 set = 0;
-        if (read_process(pid, "mem", &set, 8, word[2]) != 8) break;
-        for (u32 fd = 0; fd < 64 && fd < word[1]; fd++)
-          if (set >> fd & 1 && is_terminal(pid, fd)) answer[0] = 1;
-        break;
-      }
-      case POLL: case PPOLL: {
-        struct pollfd list[8];
-        i64 size = (i64)(word[2] < 8 ? word[2] : 8) * (i64)sizeof *list;
-        if (read_process(pid, "mem", list, (u64)size, word[1]) != size) break;
-        for (i64 i = 0; i < size / (i64)sizeof *list; i++)
-          if (list[i].fd >= 0 && list[i].events & POLLIN && is_terminal(pid, (u64)list[i].fd)) answer[0] = 1;
-        break;
-      }
-      case CLOCK_NANOSLEEP: if (word[2]) break; /* until a time: how long is not said here */
-      /* fall through */
-      case NANOSLEEP: {
-        i64 time[2];
-        if (read_process(pid, "mem", time, 16, word[word[0] == NANOSLEEP ? 1 : 3]) != 16 || time[0] < 0 || time[0] >= 2000000) break;
-        answer[0] = 2;
-        st32(answer + 4, (u32)(time[0] * 1000 + time[1] / 1000000));
-      }
+    case POLL: case PPOLL: {
+      struct pollfd list[8];
+      i64 size = (i64)(word[2] < 8 ? word[2] : 8) * (i64)sizeof *list;
+      if (read_process(pid, "mem", list, (u64)size, word[1]) != size) break;
+      for (i64 i = 0; i < size / (i64)sizeof *list; i++)
+        if (list[i].fd >= 0 && list[i].events & POLLIN && is_terminal(pid, (u64)list[i].fd)) answer[0] = 1;
+      break;
+    }
+    case CLOCK_NANOSLEEP: if (word[2]) break; /* until a time: how long is not said here */
+    /* fall through */
+    case NANOSLEEP: {
+      i64 time[2];
+      if (read_process(pid, "mem", time, 16, word[word[0] == NANOSLEEP ? 1 : 3]) != 16 || time[0] < 0 || time[0] >= 2000000) break;
+      answer[0] = 2;
+      st32(answer + 4, (u32)(time[0] * 1000 + time[1] / 1000000));
     }
   }
+  return 1;
+}
+/* The youngest child of a process, or 0. */
+static int child_of(int pid) {
+  char name[32] = "task/", text[4096];
+  char *at = decimal(name + 5, (u32)pid);
+  memcpy(at, "/children", 10);
+  i64 n = read_process(pid, name, text, sizeof text, 0);
+  int child = 0;
+  for (i64 i = 0, one = 0; i < n; i++) {
+    if (text[i] >= '0' && text[i] <= '9') one = one * 10 + text[i] - '0';
+    else if (one) child = (int)one, one = 0;
+  }
+  return child;
+}
+/* What the program in front waits for: the leader of the terminal's foreground group or, when that waits for one it
+ * started, the last of those. */
+static void front_waits(int host) {
+  u8 answer[8] = {0};
+  int pid = 0;
+  if (sys3(SYS_ioctl, host, TIOCGPGRP, (i64)&pid) < 0) pid = 0;
+  for (int depth = 0; pid > 0 && depth < 16 && waits(pid, answer) && !answer[0]; depth++) pid = child_of(pid);
   send('A', answer, 8);
 }
 

@@ -2,6 +2,7 @@
 import {lstatSync, readdirSync, readlinkSync} from 'node:fs';
 import {readFile} from 'node:fs/promises';
 import {join} from 'node:path';
+import type {Device} from '../../sods/src/sdk/index.ts';
 import {FileTree, TYPE, type TreeNode} from '../../sods/src/sdk/tree.ts';
 import {digest} from '../host/node/hash.ts';
 import type {MachineBytes} from '../format/machine.ts';
@@ -44,7 +45,7 @@ export function distributionTree(web: ReturnType<typeof openDistribution>): File
 
 /** A guest of `root` in this process. */
 export async function startGuest(machine: Pick<MachineBytes, 'compiler' | 'kernel' | 'init'>, root: FileTree, events: GuestEvents,
-                                 {kept = new FileTree(), ramBytes = 512 << 20} = {}) {
+                                 {kept = new FileTree(), ramBytes = 512 << 20, network}: {kept?: FileTree; ramBytes?: number; network?: Device} = {}) {
   const compiler = await WebAssembly.compile(machine.compiler as BufferSource);
-  return openGuest(compiler, {image: machine.kernel as Uint8Array<ArrayBuffer>, init: machine.init, ramBytes}, {root, kept}, events);
+  return openGuest(compiler, {image: machine.kernel as Uint8Array<ArrayBuffer>, init: machine.init, ramBytes}, {root, kept, network}, events);
 }

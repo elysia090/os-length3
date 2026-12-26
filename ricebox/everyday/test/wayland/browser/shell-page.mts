@@ -1,12 +1,10 @@
 // Reference: a line console by default or an explicitly opted-in VT view.
-import {retireRootWorker} from 'ricebox';
 import {shellStart} from './shell-fixture.ts';
 import type {mountTerminal} from './terminal-view.mts';
 import type {TerminalPost} from './terminal-input.mts';
 import type {ResizeRequest} from './terminal-resize.mts';
 
-export function offerShell(section: HTMLElement, load: (signal: AbortSignal) => Promise<Uint8Array>,
-  translator: Uint8Array, muk: Uint8Array, rootWorker: () => Worker,
+export function offerShell(section: HTMLElement, load: (signal: AbortSignal) => Promise<Uint8Array>, guestWorker: () => Worker,
   createTerminal?: typeof mountTerminal, fit = false, canAct: () => boolean = () => true): () => Promise<void> {
   const open = section.querySelector<HTMLButtonElement>('#shell-open')!;
   const status = section.querySelector<HTMLElement>('#shell-status')!;
@@ -21,10 +19,7 @@ export function offerShell(section: HTMLElement, load: (signal: AbortSignal) => 
     if (closing || !canAct()) return;
     try { worker?.postMessage(data); } catch { failed(); }
   }
-  const terminal = createTerminal?.(section, output, line, send, post, failed, fit ? {
-    post,
-    fail: () => { phase('error', 'Guest terminal resize could not be verified'); void retire(); },
-  } : undefined);
+  const terminal = createTerminal?.(section, output, line, send, post, failed, fit ? {post} : undefined);
 
   function phase(state: string, text: string) {
     status.dataset.phase = state;
@@ -46,14 +41,8 @@ export function offerShell(section: HTMLElement, load: (signal: AbortSignal) => 
     closingWorker?.removeEventListener('message', hear);
     closingWorker?.removeEventListener('error', failed);
     closingWorker?.removeEventListener('messageerror', failed);
-    if (closingWorker) {
-      const result = await retireRootWorker(closingWorker, 1000);
-      if (result.admission !== 'acknowledged' || result.failures.length) {
-        phase('error', 'Shell Worker retirement unconfirmed');
-        return;
-      }
-    }
-    if (status.dataset.phase !== 'error') phase('closed', 'Shell admission closed');
+    closingWorker?.terminate();
+    if (status.dataset.phase !== 'error') phase('closed', 'Shell closed');
   }
   function failed() { phase('error', 'Guest shell Worker failed'); void retire(); }
   function hear(event: MessageEvent) {
@@ -66,8 +55,6 @@ export function offerShell(section: HTMLElement, load: (signal: AbortSignal) => 
         post({type: 'drained', n: msg.bytes.length});
       } catch { failed(); return; }
     }
-    if (msg?.type === 'terminal-geometry') terminal?.resize?.marker(msg);
-    if (msg?.type === 'terminal-size') terminal?.resize?.reply(msg);
     if (msg?.type === 'output-boundary' && terminal) {
       try { terminal.seal(msg.sentBytes); }
       catch { phase('error', 'Guest terminal output was incomplete'); void retire(); return; }
@@ -102,13 +89,12 @@ export function offerShell(section: HTMLElement, load: (signal: AbortSignal) => 
     try {
       const busybox = await load(loading.signal);
       if (closing || !canAct()) return;
-      worker = rootWorker();
+      worker = guestWorker();
       worker.addEventListener('message', hear);
       worker.addEventListener('error', failed);
       worker.addEventListener('messageerror', failed);
-      const start = shellStart(translator, muk, busybox);
-      if (terminal) worker.postMessage({...start, cols: terminal.cols, rows: terminal.rows,
-        ...(terminal.resize && {terminalResize: true})});
+      const start = shellStart(busybox);
+      if (terminal) worker.postMessage({...start, cols: terminal.cols, rows: terminal.rows});
       else worker.postMessage(start);
     } catch { if (!closing) failed(); }
   };

@@ -5,13 +5,12 @@ case "$#:${2:-}" in
   *) echo "usage: $0 WAYLAND_TEST_ELF [--serve]" >&2; exit 2 ;;
 esac
 mode=${2:-test}
-: "${SODS_TRANSLATOR_WASM:?}" "${RICEBOX_MUK_FILE:?}"
 # Run from the repository root with its ordinary locked dependencies.
 test_dir=ricebox/everyday/test/wayland/browser
 temp=$(mktemp -d)
 trap 'rm -rf "$temp"' EXIT
 export EVERYDAY_CHROME_ASSETS="$temp/assets" EVERYDAY_CHROME_DIST="$temp/dist" EVERYDAY_CHROME_RESULTS="$temp/results"
-set -- "$EVERYDAY_CHROME_ASSETS" "$SODS_TRANSLATOR_WASM" "$RICEBOX_MUK_FILE" "$1"
+set -- "$EVERYDAY_CHROME_ASSETS" "$1"
 if [ -n "${EVERYDAY_SHELL_ELF:-}" ]; then set -- "$@" "$EVERYDAY_SHELL_ELF"; fi
 node "$test_dir/stage.ts" "$@"
 node "$test_dir/stage-consumer.ts" "$temp/installed"

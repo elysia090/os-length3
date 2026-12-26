@@ -66,8 +66,8 @@ if (!indexBytes || indexBytes.length !== descriptor.size || sha(indexBytes) !== 
 }
 const index = readReleaseIndex(indexBytes, about);
 // What a root of before was run with, translated programs and their translator, is not part of what is kept.
-if (!index.machine) for (const name of [...members.keys()]) if (name.startsWith('blobs/')) members.delete(name);
-const machine = index.machine && readMachine(index.machine);
+if (index.machine === undefined) for (const name of [...members.keys()]) if (name.startsWith('blobs/')) members.delete(name);
+const machine = index.machine === undefined ? null : readMachine(index.machine);
 const named = machine ? PARTS.map(name => blobAsset(machine[name])) : [];
 for (const {path, sha256, size} of named) {
   const bytes = members.get(path);

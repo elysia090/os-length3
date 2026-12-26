@@ -18,7 +18,7 @@ test('otter acquires pinned closure then ricebox composes it without acquisition
   }
   const tools = Object.fromEntries(PARTS.map(name => {
     const path=join(work,name);writeFileSync(path,name==='compiler'||name==='decoder'?Uint8Array.of(0,97,115,109,1,0,0,0):name);return [name,path];
-  }));
+  })) as Record<typeof PARTS[number], string>;
   const published=join(work,'published');
   const pin={...publishCatalog({packageCache:source,packages:{base:[],app:['base'],unused:[]},toolchains:{[`${process.platform}-${process.arch}`]:tools},output:published}),url:'https://example.test/catalog.json'};
   let calls=0;
