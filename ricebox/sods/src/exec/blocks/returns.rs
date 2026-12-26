@@ -13,9 +13,16 @@ const WINDOW: usize = 64;
 // Pay for a bounded collection of graph walks from completed work.
 const PERIOD: u32 = (crate::exec::profile::COLD_WORK as u32) * OBSERVED_LIMIT as u32;
 pub(super) const SAMPLE: u64 = 1;
+/// What one more operation of a tree costs, in instructions the guest could
+/// have run instead: its code is written and compiled again, and starts over
+/// in the engine's slowest tier.
+pub(super) const FUSED: u64 = 32768;
 
 pub(super) struct History {
     remaining: u32,
+    // Work the last tree still has to be paid with. Until then samples only
+    // add evidence: all trees but the last cost no more than the guest ran.
+    debt: u64,
     edges: RefCell<Vec<Edge>>,
     // The running request, while this window is the active one.
     pub(super) replay: u32,
@@ -26,7 +33,7 @@ pub(super) struct History {
 
 impl Default for History {
     fn default() -> Self {
-        Self { remaining: PERIOD, edges: RefCell::default(), replay: 0, prior: None, tried: Vec::new(), profile: Default::default() }
+        Self { remaining: PERIOD, debt: 0, edges: RefCell::default(), replay: 0, prior: None, tried: Vec::new(), profile: Default::default() }
     }
 }
 
@@ -40,7 +47,11 @@ impl History {
         // Include progress beyond the last transfer and short calls which
         // return to the owner. A single long body earns at most one review.
         self.remaining = self.remaining.saturating_sub(transferred + (paid - transferred).min(OBSERVED_LIMIT as u32));
+        self.debt = self.debt.saturating_sub(paid.into());
     }
+    /// Whether the guest has run for what the last tree cost.
+    pub(super) fn affords(&self) -> bool { self.debt == 0 }
+    pub(super) fn built(&mut self, operations: usize) { self.debt = operations as u64 * FUSED; }
     pub(super) fn push(&self, edge: Edge) -> bool {
         let mut edges = self.edges.borrow_mut();
         if edges.len() < WINDOW { edges.push(edge); }
@@ -292,9 +303,10 @@ impl Code {
         if !self.returns.due() || self.returns.edges.get_mut().len() < WINDOW { return None; }
         self.returns.remaining = if memory.has_word_pages() { PERIOD / 4 } else { PERIOD };
         let alone = (!review).then_some(replay);
-        while memory.has_word_pages() && let Some(entry) = self.returns.profile.get_mut().take(alone) {
+        while self.returns.affords() && memory.has_word_pages() && let Some(entry) = self.returns.profile.get_mut().take(alone) {
             if let Some(tree) = self.tree(entry, parked) {
                 self.returns.edges.get_mut().clear();
+                self.returns.built(tree.operations.len());
                 return Some(tree);
             }
         }

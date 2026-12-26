@@ -435,3 +435,23 @@ fn a_reused_selector_cannot_enter_a_different_block_after_rebinding() {
     assert!(code.ready(24, &index, &memory));
     assert_eq!(code.live_entries, 1);
 }
+
+#[test]
+fn all_trees_but_the_last_cost_no_more_than_the_guest_ran() {
+    use super::returns::{FUSED, History};
+    for (grant, sizes) in [(1, [1, 2, 3]), (5_000_000, [512, 7, 128]), (90_000, [40, 512, 1])] {
+        let (mut history, mut ran, mut spent, mut built) = (History::default(), 0, 0, 0);
+        assert!(history.affords()); // the first one is free
+        while built < 6 {
+            if history.affords() {
+                assert!(spent <= ran);
+                let size = sizes[built % 3];
+                history.built(size);
+                spent += size as u64 * FUSED;
+                built += 1;
+            }
+            history.charge(0, grant);
+            ran += u64::from(grant);
+        }
+    }
+}
