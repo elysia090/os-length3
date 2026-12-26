@@ -1,4 +1,4 @@
-// Run the guest Mirror and the Prompt's writeback adapter against the product's Rust/Wasm Worker and IndexedDB.
+// Run the guest's TreeMirror and the Prompt's writeback adapter against the product's Rust/Wasm Worker and IndexedDB.
 import {expect, test} from '@playwright/test';
 import {createServer, type ViteDevServer} from 'vite';
 import {fileURLToPath} from 'node:url';
@@ -63,21 +63,22 @@ for (const direction of ['file-to-dir', 'dir-to-file'] as const) for (const abor
       const load = (path: string) => import(path);
       const {store} = await load('/why/repo/repos.ts') as typeof import('../../repo/repos.ts');
       const {WriteBack} = await load('/why/app/pages/bench/repo-copy.ts') as typeof import('../../app/pages/bench/repo-copy.ts');
-      const {Vfs, Mirror} = await load('/ricebox/tslinux/index.ts') as typeof import('../../../ricebox/tslinux/index.ts');
-      const v = new Vfs(), path = 'nested/item', guest = '/repo/' + path, enc = new TextEncoder();
+      const {FileTree} = await load('/ricebox/sods/src/sdk/tree.ts') as typeof import('../../../ricebox/sods/src/sdk/tree.ts');
+      const {TreeMirror} = await load('/ricebox/distribution/runtime/guest-tree.ts') as typeof import('../../../ricebox/distribution/runtime/guest-tree.ts');
+      const repo = new FileTree(), path = 'nested/item', enc = new TextEncoder();
       const originalPath = direction === 'file-to-dir' ? path : path + '/sub/old';
       await store.create('fixture', 'empty');
       await store.put('fixture', originalPath, enc.encode('original'));
-      v.writeFile('/repo/' + originalPath, 'original');
+      repo.put(originalPath, enc.encode('original'));
       for (const name of ['edit', 'remove']) {
-        await store.put('fixture', name, enc.encode('before')); v.writeFile('/repo/' + name, 'before');
+        await store.put('fixture', name, enc.encode('before')); repo.put(name, enc.encode('before'));
       }
-      const mirror = new Mirror(v, '/repo');
-      v.dir('/repo/nested').entries.delete('item');
-      if (direction === 'file-to-dir') { v.mkdirp(guest + '/empty'); v.writeFile(guest + '/sub/new', new Uint8Array([128, 10, 255])); }
-      else { v.writeFile(guest, 'replacement'); }
-      v.writeFile('/repo/create', 'created'); v.writeFile('/repo/edit', 'edited');
-      v.dir('/repo').entries.delete('remove');
+      const mirror = new TreeMirror(repo);
+      repo.discard(path);
+      if (direction === 'file-to-dir') { repo.directory(path + '/empty'); repo.put(path + '/sub/new', new Uint8Array([128, 10, 255])); }
+      else repo.put(path, enc.encode('replacement'));
+      repo.put('create', enc.encode('created')); repo.put('edit', enc.encode('edited'));
+      repo.discard('remove');
       if (abort) {
         if (!workers.length) throw Error('core Worker was not captured');
         for (const worker of workers) {

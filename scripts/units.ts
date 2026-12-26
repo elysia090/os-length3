@@ -24,35 +24,33 @@ export interface Unit {
   entries?: string[];
 }
 
-/** Leaf interfaces of the compiler output consumed by the kernel-less mode.
- * Not exported by the Sods npm package and not an entry into the guest system. */
-export const SODS_USER_ABI = ['dynamic-load', 'kept', 'mapped', 'translator', 'x87']
-  .map(name => `ricebox/sods/runtime/translation/${name}.ts`);
+/** The page's end of a staged site: its one Worker is the built file of the site it is given, not a source module. */
+export const STAGED_WORKER_CLIENT = 'ricebox/distribution/runtime/system-prompt-client.ts';
 export const RICEBOX_PLATFORM_ENTRY = 'ricebox/host/platform.ts';
-export const HOST_IMAGE_READER = 'ricebox/host/read-once.ts';
-export const HOST_WASM_IMAGE = 'ricebox/host/wasm-image.ts';
 export const TSLINUX_FILES_ENTRY = 'ricebox/tslinux/files.ts';
 export const TSLINUX_FILE_COMMANDS_ENTRY = 'ricebox/tslinux/file-commands.ts';
-export const TSLINUX_ENTRY = 'ricebox/tslinux/index.ts';
+/** The machine and its devices, and the tree of files one of them serves. */
+export const SODS_MACHINE_ENTRY = 'ricebox/sods/src/sdk/index.ts';
+export const SODS_TREE_ENTRY = 'ricebox/sods/src/sdk/tree.ts';
 export const SODS_USERSPACE_SOURCE = 'ricebox/sods/src/sdk/userspace.ts';
 export const SODS_USERSPACE_TYPES = 'ricebox/sods/userspace.d.mts';
 export const SODS_USERSPACE_ENTRY = 'ricebox/sods/userspace.mjs';
-export const SODS_SYSTEM_ENTRY = 'ricebox/sods/system/index.mjs';
+export const SODS_ENTRIES = [SODS_MACHINE_ENTRY, SODS_TREE_ENTRY, SODS_USERSPACE_SOURCE, SODS_USERSPACE_TYPES, SODS_USERSPACE_ENTRY];
 
 export const UNITS: Unit[] = [
   {name: 'toolchain', says: 'Freestanding C headers and a static x86-64 Linux build command',
     holds: ['ricebox/toolchain'], takes: []},
   {name: 'platform', says: 'Provides host clocks, workers, storage and byte transport without guest execution',
-    holds: ['ricebox/host'], takes: [], entries: [RICEBOX_PLATFORM_ENTRY, HOST_IMAGE_READER, HOST_WASM_IMAGE]},
+    holds: ['ricebox/host'], takes: [], entries: [RICEBOX_PLATFORM_ENTRY]},
   {name: 'cozaic', says: 'Compiles limited C to Linux x86-64 ELF without a guest or runtime coupling',
     holds: ['ricebox/cozaic'], takes: [], entries: []},
   {name: 'muk', says: 'Starts and waits for a sandboxed OCI bundle on Linux',
     holds: ['ricebox/muk'], takes: ['toolchain'], entries: []},
-  {name: 'sods', says: 'Translates guest instructions and owns the execution and host machine boundaries',
+  {name: 'sods', says: 'Compiles x86-64 to WebAssembly and runs Linux programs and whole machines with it',
     holds: ['ricebox/sods'], takes: ['toolchain'],
-    entries: [...['translate', 'targets'].map(name => `ricebox/sods/runtime/${name}.ts`), ...SODS_USER_ABI, SODS_USERSPACE_SOURCE, SODS_USERSPACE_TYPES, SODS_USERSPACE_ENTRY, SODS_SYSTEM_ENTRY]},
-  {name: 'tslinux', says: 'Kernel-less Linux services for Sods-translated userspace, selected explicitly by the caller',
-    holds: ['ricebox/tslinux'], takes: ['platform', 'sods'], entries: [TSLINUX_ENTRY, TSLINUX_FILES_ENTRY, TSLINUX_FILE_COMMANDS_ENTRY]},
+    entries: SODS_ENTRIES},
+  {name: 'tslinux', says: 'File services for one static program that Sods runs without a kernel, chosen by its caller',
+    holds: ['ricebox/tslinux'], takes: ['platform', 'sods'], entries: [TSLINUX_FILES_ENTRY, TSLINUX_FILE_COMMANDS_ENTRY]},
   {name: 'baremetal', says: 'Starts a freestanding x86-64 platform through UEFI without a host kernel',
     holds: ['ricebox/baremetal'], takes: []},
   {name: 'wasmcpu', says: 'Checks and schedules WebAssembly regions for hardware execution',
@@ -71,7 +69,7 @@ export const UNITS: Unit[] = [
   {name: 'otter', says: 'Command help and acquisition of explicitly pinned package catalogs',
     holds: ['ricebox/otter'], takes: ['toolchain']},
   {name: 'cowboy', says: 'Guest networking and relay protocol, without Why account or service policy',
-    holds: ['ricebox/cowboy'], takes: ['tslinux']},
+    holds: ['ricebox/cowboy'], takes: ['sods']},
   {name: 'remote-contracts', says: 'SSH scope values, pinned review records and release pins shared by Why and its Remote',
     holds: ['why/api/ssh-scope.ts', 'why/api/review-lines.ts', 'why/shipto/release-pins.ts', 'why/shipto/desktop-releases.json'], takes: []},
   {name: 'remote', says: 'The hosted Why service: identity, synchronization, links and release delivery',
@@ -124,6 +122,7 @@ export function dependencyViolations(sources: Iterable<readonly [string, string]
     if (!from) continue;
     const seen = new Set<string>();
     for (const reference of references(source)) {
+      if (reference === '<computed worker source>' && file === STAGED_WORKER_CLIENT) continue;
       if (reference.startsWith('<')) {
         crossings.push([from.name, reference, file]);
         continue;

@@ -42,13 +42,8 @@ test('a local version does not bypass the public-release readiness gate', () => 
   const release = fileURLToPath(new URL('../why/build/release.sh', import.meta.url)), work = mkdtempSync(join(tmpdir(), 'release-gate-'));
   try {
     const version = read('ricebox/distribution/RELEASE').trim();
-    const result = spawnSync('sh', [release, version, work], {encoding: 'utf8', env: {...process.env, GITHUB_SHA: '0'.repeat(40)}});
+    const result = spawnSync('sh', [release, work], {encoding: 'utf8', env: {...process.env, VERSION: version, GITHUB_SHA: '0'.repeat(40)}});
     assert.equal(result.status, 1, result.stderr);
     assert.match(result.stderr, /not ready for release/);
   } finally { rmSync(work, {recursive: true, force: true}); }
-});
-  const outstanding = owed().length;
-  assert.equal(result.status, outstanding ? 1 : 0, result.stderr);
-  if (outstanding) assert.match(result.stderr, new RegExp(`${outstanding} owed`));
-  assert.match(read('why/build/release.sh'), /0\.\[0-5\]\.\*\) node ricebox\/sods\/runtime\/targets\.ts --owed/);
 });
