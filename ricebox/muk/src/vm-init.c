@@ -40,6 +40,14 @@ static int main_(int argc, char **argv, char **envp) {
   mount_fs("tmpfs", "/home", MS_NODEV, "mode=0700,uid=1000,gid=1000");
   mount_fs("tmpfs", "/workspace", MS_NODEV, "mode=0755,uid=1000,gid=1000");
 
+  /* The kernel gives the loopback device its address as it comes up. */
+  struct { char name[16]; short flags; char rest[22]; } lo = {"lo", 1 /* IFF_UP */, {0}};
+  i64 net = sys3(SYS_socket, 2 /* AF_INET */, 2 /* SOCK_DGRAM */, 0);
+  if (net >= 0) {
+    check(sys3(SYS_ioctl, net, 0x8914 /* SIOCSIFFLAGS */, (i64)&lo), "loopback");
+    sys1(SYS_close, net);
+  } else if (net != -EAFNOSUPPORT) check(net, "socket");
+
   /* The first read is the checkpoint boundary. */
   char packed[3840 + SLACK], *args[257];
   i64 n = sys3(SYS_read, 3, (i64)packed, 3840);

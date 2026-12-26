@@ -35,9 +35,25 @@ with open('/usr/bin/bash','rb') as f:
 time.sleep(.01)
 print('ok')
 `;
+  const network = `
+import http.server,socket,threading,urllib.request
+class Page(http.server.BaseHTTPRequestHandler):
+    def do_GET(self):
+        body=self.path.encode()*1000
+        self.send_response(200); self.send_header('Content-Length',str(len(body))); self.end_headers(); self.wfile.write(body)
+    def log_message(self,*a): pass
+server=http.server.HTTPServer(('127.0.0.1',0),Page)
+threading.Thread(target=server.serve_forever,daemon=True).start()
+print(len(urllib.request.urlopen('http://127.0.0.1:%d/ping'%server.server_port).read()))
+a,b=[socket.socket(socket.AF_INET,socket.SOCK_DGRAM) for _ in range(2)]
+a.bind(('127.0.0.1',0)); b.sendto(b'datagram',a.getsockname()); print(a.recv(99).decode())
+try: socket.create_connection(('192.0.2.1',80),1)
+except OSError as e: print(e.strerror)
+`;
   const workloads = {
     shell: [['bash', '-c', 'cat | tr a-z A-Z; echo err >&2; exit 7'], 'alpha', 'ALPHA', 7, 'err\n'],
     python: [['python3', '-c', python], '', '499999500000\nok\n', 0, ''],
+    network: [['python3', '-c', network], '', '5000\ndatagram\nNetwork is unreachable\n', 0, ''],
     exec: [['bash', '-c', 'for ((i=0;i<100;i++));do /usr/bin/true || exit;done;echo ok'], '', 'ok\n', 0, ''],
     awk: [['awk', '{print $1}'], 'hi there', 'hi\n', 0, ''],
     tools: [['sh', '-ec', 'id -u; uname -s; ls /etc/os-release; printf abc | sed s/a/z/ | grep z; sleep 0.01'], '', '1000\nLinux\n/etc/os-release\nzbc\n', 0, ''],
