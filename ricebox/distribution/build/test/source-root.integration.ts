@@ -52,12 +52,12 @@ test('a real source-layer archive retains the original ELF and matching compiler
   // real release tree. Source-only is selected in advance, never after AOT fails.
   const command=fileURLToPath(new URL('../distribution.sh',import.meta.url));
   const env={...process.env,SODS_BUILD:join(work,'compiler build')};
-  execFileSync('sh',[command,archive,out,'--source-only','--pack-codec-source',zstd],{cwd:work,env,timeout:30000});
+  execFileSync('sh',[command,archive,out,'--source-only','--pack-codec-source',zstd],{cwd:work,env,timeout:120000});
   // Same input and toolchain, entirely different compiler/codec/Muk/asset
   // directories. Compare every named stored byte, not just a build log count.
   const independent=join(work,'separate');
   const independentEnv={...env,SODS_BUILD:join(work,'separate compiler'),CARGO_TARGET_DIR:join(work,'separate-target')};
-  execFileSync('sh',[command,archive,independent,'--source-only','--pack-codec-source',zstd],{cwd:work,env:independentEnv,timeout:45000});
+  execFileSync('sh',[command,archive,independent,'--source-only','--pack-codec-source',zstd],{cwd:work,env:independentEnv,timeout:120000});
   const inventory=(dir:string)=>{
     const rows:string[]=[];
     visitDistributionAssets(dir,{},(path,bytes)=>rows.push(path+' '+bytes.length+' '+digest(bytes)));

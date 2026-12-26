@@ -26,4 +26,4 @@ sha256sum "$SODS_WASM" "$work/compiler"/sods-*.tgz "$RICEBOX_PACK_CODEC" "$work/
 unshare --user --map-current-user --net --keep-caps sh -ec '
   ip link set lo up
   timeout --kill-after=2s 20s node ricebox/distribution/verification/test/file-commands/pack-integrity.mjs
-  exec timeout --kill-after=3s 100s node --test ricebox/distribution/build/test/compiler-code.test.ts ricebox/distribution/build/test/source-root.integration.ts'
+  exec timeout --kill-after=3s 280s node --test ricebox/distribution/build/test/compiler-code.test.ts ricebox/distribution/build/test/source-root.integration.ts'

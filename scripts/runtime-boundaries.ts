@@ -6,9 +6,13 @@ import {references} from './imports.ts';
 import {HOST_IMAGE_READER, HOST_WASM_IMAGE, RICEBOX_PLATFORM_ENTRY, SODS_SYSTEM_ENTRY, SODS_USER_ABI, SODS_USERSPACE_ENTRY,
   SODS_USERSPACE_SOURCE, SODS_USERSPACE_TYPES, TSLINUX_FILES_ENTRY, TSLINUX_FILE_COMMANDS_ENTRY, TSLINUX_ENTRY} from './units.ts';
 
-export const ROOTS = ['ricebox/distribution/verification', 'ricebox/distribution/host/node', 'ricebox/distribution/build', 'ricebox/distribution/deployment', 'ricebox/distribution/integrations', 'ricebox/distribution/format', 'ricebox/distribution/runtime', 'ricebox/sods/runtime', 'ricebox/sods/system', 'ricebox/tslinux', 'ricebox/cowboy/host', 'ricebox/host'];
+export const ROOTS = ['ricebox/distribution/verification', 'ricebox/distribution/host/node', 'ricebox/distribution/build', 'ricebox/distribution/deployment', 'ricebox/distribution/integrations', 'ricebox/distribution/format', 'ricebox/distribution/runtime', 'ricebox/sods/src/sdk', 'ricebox/tslinux', 'ricebox/cowboy/host', 'ricebox/host'];
 const indexedDb = 'why/api/indexeddb.ts';
 const packedFile = 'ricebox/distribution/runtime/packed-file.ts';
+// The trees that hand TSLinux its files, without its kernel.
+const usesFiles = new Set([packedFile, 'ricebox/distribution/runtime/indexed-tree.ts', 'ricebox/distribution/runtime/prepared-tree.ts']);
+// The public types that the host API implements and re-exports.
+const sodsTypes = new Set([SODS_USERSPACE_TYPES, ...['acknowledged-output', 'mapped', 'write-ticket'].map(name => `ricebox/sods/src/${name}.d.mts`)]);
 const fileProcess = 'ricebox/tslinux/file-process.ts';
 const wasmImageConsumers = new Set(['ricebox/tslinux/kernel/process.ts',
   'ricebox/distribution/format/wasm-image.ts', 'ricebox/distribution/runtime/prepare-image.ts']);
@@ -57,12 +61,13 @@ export function allowed(from: string, specifier: string): boolean {
     return target === SODS_USERSPACE_TYPES ||
       ['contracts','image','index','mapped'].some(name => target === 'ricebox/sods/src/sdk/' + name + '.ts');
   if (target === SODS_USERSPACE_SOURCE) return from === TSLINUX_FILE_COMMANDS_ENTRY;
-  if (target === SODS_USERSPACE_TYPES) return from === fileProcess;
+  if (sodsTypes.has(target)) return from === fileProcess && target === SODS_USERSPACE_TYPES || inside(from, 'ricebox/sods/src/sdk');
   if (target === SODS_USERSPACE_ENTRY && (from === TSLINUX_FILE_COMMANDS_ENTRY || from === fileProcess)) return false;
   const owner = ROOTS.find(root => inside(from, root));
   if (!owner || target === 'ricebox/tslinux/run.ts' || target.includes('/test/') || /\.(test|spec)\./.test(target)) return false;
   if (target === packedFile && owner === 'ricebox/distribution/runtime') return false;
-  if (target === TSLINUX_FILES_ENTRY || target === TSLINUX_FILE_COMMANDS_ENTRY) return from === packedFile;
+  if (target === TSLINUX_FILES_ENTRY) return usesFiles.has(from);
+  if (target === TSLINUX_FILE_COMMANDS_ENTRY) return from === packedFile;
   if (target === HOST_WASM_IMAGE) return wasmImageConsumers.has(from);
   if (target === HOST_IMAGE_READER) return owner === 'ricebox/tslinux' || from === 'ricebox/distribution/runtime/deployed-code.ts';
   if (target === RICEBOX_PLATFORM_ENTRY) return usesPlatform.has(owner) || owner === 'ricebox/host';
