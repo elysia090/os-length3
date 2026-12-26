@@ -4,9 +4,19 @@
 use std::{cell::Cell, collections::BTreeMap, rc::Rc};
 pub(crate) const LIMIT: usize = 64;
 pub(crate) const UNAVAILABLE: i64 = i64::MIN;
+/// The call waits for another process. It is asked again later.
+pub(crate) const WAITING: i64 = i64::MIN + 1;
+const NONBLOCK: u32 = 0x800;
+const NULL: u64 = 0x103;
+const ZERO: u64 = 0x105;
+/// One read of `/dev/zero`.
+const MOST_ZEROS: usize = 32 << 20;
 /// The standalone grant bounds apply to complete canonical UTF-8 names, not
 /// component prefixes, internal terminators, or metadata-only file sizes.
-pub(crate) const MAX_INPUT_ENTRIES: usize = 13;
+pub(crate) const MAX_INPUT_ENTRIES: usize = 1024;
+const MAX_INPUT_NAMES: usize = 64 << 10;
+/// The content of all files, or of one.
+pub(crate) const MAX_INPUT_CONTENT: usize = 32 << 20;
 pub(crate) struct NamespaceSize {
     entries: usize,
     names: usize,
@@ -26,7 +36,7 @@ impl NamespaceSize {
         let entries = self.entries.checked_add(1).ok_or(-22)?;
         let names = self.names.checked_add(name).ok_or(-22)?;
         let bytes = self.content.checked_add(content).ok_or(-22)?;
-        if entries > MAX_INPUT_ENTRIES || names > 256 || bytes > 16384 {
+        if entries > MAX_INPUT_ENTRIES || names > MAX_INPUT_NAMES || bytes > MAX_INPUT_CONTENT {
             return Err(-22);
         }
         self.entries = entries;
@@ -79,11 +89,16 @@ impl Metadata {
 struct NamespaceNode {
     metadata: Metadata,
     bytes: Option<Vec<u8>>,
+    /// Every child of this directory is declared, or this file is another
+    /// name of the running program.
     complete: bool,
 }
 enum OpenTarget {
     Input { path: Vec<u8>, node: Rc<NamespaceNode> },
     Stream(u32),
+    Pipe(super::pipe::End),
+    /// `/dev/null` or `/dev/zero`.
+    Device(Rc<NamespaceNode>),
 }
 struct OpenFileDescription {
     target: OpenTarget,
@@ -109,12 +124,26 @@ impl WalkedName {
         }
     }
 }
+#[derive(Clone)]
 pub(crate) struct FileSystem {
-    nodes: BTreeMap<Vec<u8>, Rc<NamespaceNode>>,
+    nodes: Rc<BTreeMap<Vec<u8>, Rc<NamespaceNode>>>,
     descriptors: [Option<Descriptor>; LIMIT],
     free_descriptors: u64,
     cwd: Vec<u8>,
     next_inode: u64,
+}
+impl NamespaceNode {
+    fn executable(&self) -> bool {
+        self.metadata.mode & 0o170000 == 0o100000 && FileSystem::permission_bits(self.metadata) & 1 != 0
+    }
+}
+/// What `exec` finds at a path.
+pub(crate) enum ProgramFile<'a> {
+    /// The program that the process runs.
+    Running,
+    /// Another name of the program the run started with.
+    First,
+    Content { inode: u64, bytes: &'a [u8] },
 }
 impl Default for FileSystem {
     fn default() -> Self {
@@ -146,7 +175,7 @@ impl Default for FileSystem {
             })
         });
         Self {
-            nodes,
+            nodes: Rc::new(nodes),
             descriptors,
             free_descriptors: !7,
             cwd: b"/".to_vec(),
@@ -183,7 +212,7 @@ impl FileSystem {
     }
     pub fn from_entries(entries: Vec<InputEntry>) -> Result<Self, i64> {
         let mut fs = Self::default();
-        Rc::get_mut(fs.nodes.get_mut(b"/".as_slice()).unwrap())
+        Rc::get_mut(fs.nodes_mut().get_mut(b"/".as_slice()).unwrap())
             .unwrap()
             .complete = false;
         // Owned processes have no controlling terminal. Device metadata is
@@ -200,7 +229,7 @@ impl FileSystem {
         })?;
         let inode = fs.next_inode;
         fs.next_inode += 1;
-        fs.nodes.insert(
+        fs.nodes_mut().insert(
             b"/dev/tty".to_vec(),
             Rc::new(NamespaceNode {
                 metadata: Metadata {
@@ -219,9 +248,30 @@ impl FileSystem {
         let mut size = NamespaceSize::default();
         for entry in entries {
             size.include(entry.path.len(), entry.bytes.as_ref().map_or(0, Vec::len))?;
-            fs.declare(entry)?;
+            if entry.path != b"/" { fs.declare(entry)?; continue; }
+            // The root exists. Its entry can only describe it.
+            let root = Rc::get_mut(fs.nodes_mut().get_mut(b"/".as_slice()).unwrap()).ok_or(-22)?;
+            if entry.mode & !0o7777 != 0o40000 || entry.size != 0 || entry.bytes.is_some() || root.complete { return Err(-22); }
+            (root.metadata.mode, root.metadata.uid, root.metadata.gid) = (entry.mode, entry.uid, entry.gid);
+            root.complete = entry.complete;
+        }
+        for (path, device) in [("/dev/null", NULL), ("/dev/zero", ZERO)] {
+            let inode = fs.next_inode;
+            fs.nodes_mut().entry(path.into()).or_insert_with(|| {
+                Rc::new(NamespaceNode {
+                    metadata: Metadata { inode, mode: 0o20666, size: 0, uid: 65534, gid: 65534, links: 1, device },
+                    bytes: None,
+                    complete: false,
+                })
+            });
+            fs.next_inode += 1;
         }
         Ok(fs)
+    }
+    /// Processes share the namespace. Only its owner before the start of
+    /// the program can change it.
+    fn nodes_mut(&mut self) -> &mut BTreeMap<Vec<u8>, Rc<NamespaceNode>> {
+        Rc::get_mut(&mut self.nodes).expect("a namespace is declared before the first fork")
     }
     fn declare(&mut self, input: InputEntry) -> Result<(), i64> {
         let InputEntry {
@@ -247,14 +297,14 @@ impl FileSystem {
             || size > i64::MAX as u64
             || bytes
                 .as_ref()
-                .is_some_and(|b| b.len() > 16384 || b.len() as u64 != size)
+                .is_some_and(|b| b.len() > MAX_INPUT_CONTENT || b.len() as u64 != size)
             || mode & 0o170000 == 0o40000 && (size != 0 || bytes.is_some())
-            || mode & 0o170000 != 0o40000 && complete
+            || mode & 0o170000 != 0o40000 && complete && bytes.is_some()
         {
             return Err(-22);
         }
         let at = path.iter().rposition(|&b| b == b'/').unwrap();
-        let parent = self.nodes.get_mut(&path[..at.max(1)]).ok_or(-22)?;
+        let parent = self.nodes_mut().get_mut(&path[..at.max(1)]).ok_or(-22)?;
         if parent.metadata.mode & 0o170000 != 0o40000 {
             return Err(-22);
         }
@@ -264,7 +314,7 @@ impl FileSystem {
         }
         let inode = self.next_inode;
         self.next_inode = self.next_inode.checked_add(1).ok_or(-28)?;
-        self.nodes.insert(
+        self.nodes_mut().insert(
             path,
             Rc::new(NamespaceNode {
                 metadata: Metadata {
@@ -435,7 +485,11 @@ impl FileSystem {
             return Err(UNAVAILABLE);
         }
         const ALLOWED: u32 = 3 | 0x100 | 0x800 | 0x8000 | 0x10000 | 0x20000 | 0x80000;
-        if flags & !ALLOWED != 0 {
+        // O_CREAT, O_TRUNC and O_APPEND change nothing on a device.
+        const DEVICE: u32 = 0x40 | 0x200 | 0x400;
+        let (WalkedName::FromRoot(key) | WalkedName::FromDirectory(key)) = &selected;
+        let device = self.nodes.get(key).is_some_and(|n| n.metadata.mode & 0o170000 == 0o20000);
+        if flags & !(ALLOWED | if device { DEVICE } else { 0 }) != 0 {
             return Err(-22);
         }
         let path = selected.lookup_key(self)?;
@@ -447,6 +501,10 @@ impl FileSystem {
             // /dev/tty refers to this process's controlling terminal. The owned
             // userspace profile has none; this is an error, not device support.
             return Err(-6);
+        }
+        if node.metadata.mode & 0o170000 == 0o20000 && matches!(node.metadata.device, NULL | ZERO) {
+            let target = OpenTarget::Device(Rc::clone(node));
+            return self.publish(target, (flags & (3 | 0x400 | NONBLOCK)) | 0x8000, flags & 0x80000 != 0);
         }
         if !matches!(node.metadata.mode & 0o170000, 0o100000 | 0o40000) {
             return Err(UNAVAILABLE);
@@ -462,18 +520,92 @@ impl FileSystem {
             // Do not publish a descriptor that could suggest readable authority.
             return Err(UNAVAILABLE);
         }
-        let descriptor = Descriptor {
-            description: Rc::new(OpenFileDescription {
-                target: OpenTarget::Input {
-                    path,
-                    node: Rc::clone(node),
-                },
-                offset: Cell::new(0),
-                status: Cell::new((flags & (3 | 0x800)) | 0x8000),
-            }),
-            flags: u32::from(flags & 0x80000 != 0),
-        };
-        self.allocate(0, descriptor)
+        let target = OpenTarget::Input { path, node: Rc::clone(node) };
+        self.publish(target, (flags & (3 | NONBLOCK)) | 0x8000, flags & 0x80000 != 0)
+    }
+    fn publish(&mut self, target: OpenTarget, status: u32, cloexec: bool) -> Result<i64, i64> {
+        self.allocate(0, Descriptor {
+            description: Rc::new(OpenFileDescription { target, offset: Cell::new(0), status: Cell::new(status) }),
+            flags: u32::from(cloexec),
+        })
+    }
+    /// The read and the write descriptor of a new pipe.
+    pub fn pipe(&mut self, flags: u32) -> Result<[i64; 2], i64> {
+        if flags & !(0x80000 | NONBLOCK) != 0 { return Err(if flags & !(0x80000 | NONBLOCK | 0x4000) != 0 { -22 } else { UNAVAILABLE }); }
+        if self.free_descriptors.count_ones() < 2 { return Err(-24); }
+        // Its inode is new only to this process. Nobody can compare more.
+        self.next_inode += 1;
+        let [read, write] = super::pipe::End::pair(self.next_inode - 1);
+        let status = flags & NONBLOCK;
+        let cloexec = flags & 0x80000 != 0;
+        Ok([self.publish(OpenTarget::Pipe(read), status, cloexec)?, self.publish(OpenTarget::Pipe(write), status | 1, cloexec)?])
+    }
+    /// What exec closes.
+    pub fn close_on_exec(&mut self) {
+        for fd in 0..LIMIT as u64 {
+            if self.descriptor_flags(fd) == Ok(1) { self.close(fd); }
+        }
+    }
+    /// The file that `exec` starts, if the process may.
+    pub fn program(&self, path: &[u8]) -> Result<ProgramFile<'_>, i64> {
+        if path == b"/proc/self/exe" { return Ok(ProgramFile::Running); }
+        let node = self.node(&self.canonical(path)?)?;
+        if !node.executable() { return Err(-13); }
+        match &node.bytes {
+            _ if node.complete => Ok(ProgramFile::First),
+            Some(bytes) => Ok(ProgramFile::Content { inode: node.metadata.inode, bytes }),
+            None => Err(UNAVAILABLE),
+        }
+    }
+    /// The content of every ELF file that can be executed, by inode.
+    pub fn executables(&self) -> impl Iterator<Item = (u64, &[u8])> {
+        self.nodes.values().filter(|n| n.executable()).filter_map(|n| {
+            Some((n.metadata.inode, n.bytes.as_deref().filter(|b| b.starts_with(b"\x7fELF"))?))
+        })
+    }
+    /// The open pipe behind a descriptor that this end can use.
+    fn pipe_end(&self, fd: u64, writes: bool) -> Option<(&super::pipe::End, bool)> {
+        let description = &self.descriptor(fd).ok()?.description;
+        match &description.target {
+            OpenTarget::Pipe(end) if end.writes() == writes => Some((end, description.status.get() & NONBLOCK != 0)),
+            _ => None,
+        }
+    }
+    /// How many of `left` bytes a write may move now: all of a write that
+    /// must not be split, and part of a longer one. `None` is another file.
+    pub fn sink(&self, fd: u64, left: u64) -> Option<Result<usize, i64>> {
+        if let Ok(OpenTarget::Device(_)) = self.descriptor(fd).map(|d| &d.description.target) {
+            return Some(if self.flags(fd).unwrap_or(0) & 3 == 0 { Err(-9) } else { Ok(left as usize) });
+        }
+        let (end, nonblocking) = self.pipe_end(fd, true)?;
+        if left == 0 { return Some(Ok(0)); }
+        if !end.connected() { return Some(Err(-32)); }
+        let room = end.room();
+        let whole = left <= super::pipe::ATOMIC as u64;
+        Some(if room == 0 || whole && (room as u64) < left {
+            Err(if nonblocking { -11 } else { WAITING })
+        } else { Ok(room.min(usize::try_from(left).unwrap_or(usize::MAX))) })
+    }
+    pub fn discards(&self, fd: u64) -> bool {
+        matches!(self.descriptor(fd).map(|d| &d.description.target), Ok(OpenTarget::Device(_)))
+    }
+    /// Append what `sink` admitted.
+    pub fn fill(&self, fd: u64, bytes: &[u8]) {
+        if let Some((end, _)) = self.pipe_end(fd, true) { end.append(bytes); }
+    }
+    /// The events of `poll` that hold now.
+    pub fn events(&self, fd: u64, asked: u32) -> Result<u32, i64> {
+        const IN: u32 = 1 | 0x40;
+        const OUT: u32 = 4 | 0x100;
+        Ok(match &self.descriptor(fd)?.description.target {
+            OpenTarget::Stream(0) => return Err(UNAVAILABLE),
+            OpenTarget::Stream(_) => asked & OUT,
+            OpenTarget::Pipe(end) if end.writes() =>
+                if !end.connected() { 8 | asked & OUT } else if end.room() >= super::pipe::ATOMIC { asked & OUT } else { 0 },
+            OpenTarget::Pipe(end) =>
+                (if end.queued() != 0 { asked & IN } else { 0 }) | if end.connected() { 0 } else { 0x10 },
+            OpenTarget::Input { .. } | OpenTarget::Device(_) => asked & (IN | OUT),
+        })
     }
     pub fn close(&mut self, fd: u64) -> i64 {
         if self.descriptor(fd).is_err() {
@@ -507,6 +639,11 @@ impl FileSystem {
         Ok(new as i64)
     }
     pub fn read(&self, fd: u64, count: usize) -> Result<Vec<u8>, i64> {
+        if let Some((end, nonblocking)) = self.pipe_end(fd, false) {
+            if count == 0 || end.queued() != 0 || !end.connected() { return Ok(end.peek(count)); }
+            return Err(if nonblocking { -11 } else { WAITING });
+        }
+        if let OpenTarget::Pipe(_) = self.descriptor(fd)?.description.target { return Err(-9); }
         self.read_at(fd, count, self.descriptor(fd)?.description.offset.get())
     }
     pub fn read_at(&self, fd: u64, count: usize, offset: u64) -> Result<Vec<u8>, i64> {
@@ -516,6 +653,10 @@ impl FileSystem {
             // transport, so even an empty read must not manufacture EOF.
             OpenTarget::Stream(0) => Err(UNAVAILABLE),
             OpenTarget::Stream(_) => Err(-9),
+            OpenTarget::Pipe(_) => Err(-29),
+            OpenTarget::Device(_) if description.status.get() & 3 == 1 => Err(-9),
+            OpenTarget::Device(node) if node.metadata.device == ZERO => Ok(vec![0; count.min(MOST_ZEROS)]),
+            OpenTarget::Device(_) => Ok(Vec::new()),
             OpenTarget::Input { node, .. } => {
                 if node.metadata.mode & 0o170000 == 0o40000 {
                     return Err(-21);
@@ -578,6 +719,8 @@ impl FileSystem {
         let node = match &description.target {
             OpenTarget::Input { node, .. } if node.metadata.mode & 0o170000 == 0o100000 => node,
             OpenTarget::Stream(1 | 2) => return Err(-9),
+            OpenTarget::Pipe(end) => return Err(if end.writes() { -9 } else { -22 }),
+            OpenTarget::Device(_) => return Err(-22),
             _ => return Err(UNAVAILABLE),
         };
         let bytes = node.bytes.as_deref().ok_or(UNAVAILABLE)?;
@@ -589,13 +732,24 @@ impl FileSystem {
             return Err(-22);
         }
         let count = count.min(0x7ffff000);
-        let stream = self.output(output)?;
+        let sink = self.sink(output, count);
+        let stream = if sink.is_none() { self.output(output)? } else { 0 };
         let start = usize::try_from(position)
             .unwrap_or(usize::MAX)
             .min(bytes.len());
         let length = count.min((bytes.len() - start) as u64) as usize;
         if length == 0 {
             return Ok(0);
+        }
+        if sink.is_some() {
+            // A pipe takes what fits. Only a full one makes the call wait.
+            let n = match self.sink(output, if self.discards(output) { length as u64 } else { u64::MAX }).unwrap() {
+                Ok(room) => length.min(room),
+                Err(e) => return Err(e),
+            };
+            self.fill(output, &bytes[start..start + n]);
+            description.offset.set(position + n as u64);
+            return Ok(n as i64);
         }
         let accepted = write(stream, &bytes[start..start + length]);
         if accepted < i32::MIN as i64
@@ -612,6 +766,7 @@ impl FileSystem {
         Ok(accepted)
     }
     pub fn advance(&self, fd: u64, count: usize) {
+        if let Some((end, _)) = self.pipe_end(fd, false) { return end.consume(count); }
         if let Ok(d) = self.descriptor(fd) {
             d.description
                 .offset
@@ -646,6 +801,8 @@ impl FileSystem {
         match &description.target {
             OpenTarget::Stream(0) => Err(UNAVAILABLE),
             OpenTarget::Stream(_) => Ok(0),
+            OpenTarget::Pipe(end) => Ok(end.queued() as i32),
+            OpenTarget::Device(_) => Err(-25),
             OpenTarget::Input { node, .. } if node.metadata.mode & 0o170000 == 0o40000 => Err(-25),
             OpenTarget::Input { node, .. } =>
                 Ok((node.metadata.size as i64).wrapping_sub(description.offset.get() as i64) as i32),
@@ -662,8 +819,8 @@ impl FileSystem {
     }
     pub fn pipe_size(&self, fd: u64) -> Result<i64, i64> {
         match self.descriptor(fd)?.description.target {
-            OpenTarget::Stream(_) => Ok(65536),
-            OpenTarget::Input { .. } => Err(-9),
+            OpenTarget::Stream(_) | OpenTarget::Pipe(_) => Ok(super::pipe::CAPACITY as i64),
+            OpenTarget::Input { .. } | OpenTarget::Device(_) => Err(-9),
         }
     }
     pub fn descriptor_flags(&self, fd: u64) -> Result<u32, i64> {
@@ -675,8 +832,10 @@ impl FileSystem {
     }
     pub fn seek(&self, fd: u64, offset: i64, whence: u64) -> Result<i64, i64> {
         let description = &self.descriptor(fd)?.description;
-        let OpenTarget::Input { node, .. } = &description.target else {
-            return Err(-29);
+        let node = match &description.target {
+            OpenTarget::Input { node, .. } => node,
+            OpenTarget::Device(_) => return Ok(0),
+            _ => return Err(-29),
         };
         if node.metadata.mode & 0o170000 == 0o40000 {
             return Err(-22);
@@ -704,9 +863,13 @@ impl FileSystem {
     }
     pub fn stat_fd(&self, fd: u64) -> Result<Metadata, i64> {
         Ok(match &self.descriptor(fd)?.description.target {
-            OpenTarget::Input { node, .. } => node.metadata,
-            OpenTarget::Stream(stream) => Metadata {
-                inode: 2 + *stream as u64,
+            OpenTarget::Input { node, .. } | OpenTarget::Device(node) => node.metadata,
+            target => Metadata {
+                inode: match target {
+                    OpenTarget::Pipe(end) => end.inode(),
+                    OpenTarget::Stream(stream) => 2 + *stream as u64,
+                    _ => unreachable!(),
+                },
                 mode: 0o10600,
                 size: 0,
                 uid: 65534,
@@ -746,7 +909,8 @@ impl FileSystem {
         Ok(())
     }
     pub fn access(&self, path: &[u8], mode: u64) -> Result<(), i64> {
-        Self::check_access(self.stat(path)?, mode, true)
+        let found = self.stat(path)?;
+        Self::check_access(found, mode, found.mode & 0o170000 != 0o20000)
     }
     pub fn add(&mut self, path: &[u8], mode: u32, bytes: Vec<u8>) -> Result<(), i64> {
         if !matches!(mode & 0o170000, 0o100000 | 0o40000)
@@ -759,7 +923,7 @@ impl FileSystem {
         let inode = self.next_inode;
         self.next_inode = self.next_inode.checked_add(1).ok_or(-28)?;
         let size = bytes.len() as u64;
-        self.nodes.insert(
+        self.nodes_mut().insert(
             path,
             Rc::new(NamespaceNode {
                 metadata: Metadata {

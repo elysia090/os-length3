@@ -90,7 +90,7 @@ fn read_files(r: &mut Reader<'_>, count: usize) -> Result<Vec<InputEntry>, ()> {
             1 => true,
             _ => return Err(()),
         };
-        if length > 4095 || data_length != u32::MAX && data_length > 16384 {
+        if length > 4095 || data_length != u32::MAX && data_length as usize > crate::system::linux::files::MAX_INPUT_CONTENT {
             return Err(());
         }
         size_budget

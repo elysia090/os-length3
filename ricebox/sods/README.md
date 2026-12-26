@@ -48,6 +48,20 @@ process.exitCode = await runElf(elf, (fd, bytes) => {
 The callback returns the accepted byte count synchronously. For an npm
 installation, import from `sods` rather than `./src/index.mjs`.
 
+A program can start others. Declare each static ELF as a file. This runs
+a shell pipeline:
+
+```js
+const executable = async (path, from) => ({path, mode: 0o755, bytes: new Uint8Array(await readFile(from))});
+const files = [{path: '/', complete: true}, {path: '/bin', complete: true},
+  await executable('/bin/tr', 'tr.elf'), {path: '/bin/sh', program: true}];
+await runElf(await readFile('sh.elf'), write, {argv: ['sh', '-c', 'echo sods | tr a-z A-Z'], env: ['PATH=/bin'], files});
+```
+
+Prefer static PIE programs: each gets its own addresses, and translated
+code then serves all processes. [Processes](src/process.md#processes) lists
+what they can do.
+
 - **Reuse an owned image:** `await createImageCompiler(compilerBytes)` returns
   `translate(elf)`, which builds an independent Wasm image.
   `runImage(image, write, options)` starts a fresh process.
@@ -86,7 +100,8 @@ bytes. Each machine accepts one request at a time. A work limit bounds
 guest units and includes repeated instruction elements.
 
 To skip the boot and the translation, save a machine that has already
-served the requests you expect, and distribute the copy. Run them 32
+served the requests you expect, and distribute the copy. Start it with
+`copies: true`, which translates more and sooner, and run the requests 32
 times first. A machine translates in its requests 1, 2, 4, 8 and so on,
 so a request that compiles nothing does not mean that it has finished:
 
@@ -130,6 +145,19 @@ runs once up to its first look at stdin, and each input starts there:
 await vm.prepare(['python3', 'filter.py']);
 const r = await vm.runInput(input);
 ```
+
+To run many small Python scripts, prepare an interpreter that has its
+modules and takes the script itself as input, up to 4096 bytes:
+
+```js
+await vm.prepare(['python3', '-c', `import sys, json, re, math, collections, os
+exec(compile(sys.stdin.buffer.read(), '<stdin>', 'exec'))
+sys.stdout.flush(); os._exit(0)`]);
+const r = await vm.runInput(new TextEncoder().encode('print(json.dumps([1, 2]))'));
+```
+
+`os._exit` skips the interpreter's own cleanup, which the next request
+does not need.
 
 A prepared machine takes only `runInput`, and can be saved. The kernel
 gets fresh entropy for each input. What the program itself drew before

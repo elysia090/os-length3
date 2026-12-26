@@ -3,20 +3,15 @@ use super::*;
 fn aggregate_limits_count_exact_names_and_content_transactionally() {
     let mut budget = NamespaceSize::default();
     assert_eq!(budget.names, 13);
-    assert_eq!(budget.include(243, 16384), Ok(()));
-    assert_eq!(
-        (budget.entries, budget.names, budget.content),
-        (1, 256, 16384)
-    );
+    let full = (1, MAX_INPUT_NAMES, MAX_INPUT_CONTENT);
+    assert_eq!(budget.include(MAX_INPUT_NAMES - 13, MAX_INPUT_CONTENT), Ok(()));
+    assert_eq!((budget.entries, budget.names, budget.content), full);
     assert_eq!(budget.include(1, 0), Err(-22));
     assert_eq!(budget.include(0, 1), Err(-22));
     assert_eq!(budget.include(usize::MAX, 0), Err(-22));
-    assert_eq!(
-        (budget.entries, budget.names, budget.content),
-        (1, 256, 16384)
-    );
+    assert_eq!((budget.entries, budget.names, budget.content), full);
     let mut count = NamespaceSize::default();
-    for _ in 0..13 {
+    for _ in 0..MAX_INPUT_ENTRIES {
         assert_eq!(count.include(2, 0), Ok(()));
     }
     assert_eq!(count.include(2, 0), Err(-22));

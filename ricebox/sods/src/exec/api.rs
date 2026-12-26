@@ -1,6 +1,8 @@
 //! Building an engine and the calls its host makes between grants: loading,
 //! mapping memory, external calls, binding prepared code and statistics.
 use super::*;
+use crate::exec::programs::Programs;
+use crate::system::linux::random::Random;
 
 impl Engine {
     pub fn mapped(entry: u64, stack: u64, memory: Box<dyn crate::mem::ExternalMemory>) -> Self {
@@ -40,6 +42,8 @@ impl Engine {
         e.entry = image.entry;
         e.phdr = image.phdr;
         e.phnum = image.phnum;
+        e.processes.programs = Programs::first(image);
+        e.memory.loaded(e.processes.programs.kept());
         Ok(e)
     }
     pub fn new(base: u64, length: u32) -> Self {
@@ -80,6 +84,8 @@ impl Engine {
             phnum: 0,
             repeat_flags: None,
             process: crate::system::linux::syscalls::LinuxProcessState::new(base + length as u64),
+            processes: Default::default(),
+            followed: FOLLOWED,
             environment: Environment::Local,
             call_pending: false,
             call_sequence: 0,
@@ -95,8 +101,13 @@ impl Engine {
     ) -> Result<(), Stop> {
         InitialStack::check_count(argv.len(), env.len())?;
         let args: Vec<_> = argv.iter().chain(env).map(Vec::as_slice).collect();
+        self.seed(random);
         self.start_slices(argv.len(), &args, random)
     }
+
+    /// The host's bytes are the first image's `AT_RANDOM`, as the launch
+    /// promises, and the key of all that `getrandom` returns.
+    pub(crate) fn seed(&mut self, entropy: [u8; 16]) { self.processes.random = Random::new(entropy); }
 
     pub(crate) fn start_slices(
         &mut self,
@@ -181,7 +192,8 @@ impl Engine {
         if self.work.retired != 0 {
             return Err(-22);
         }
-        self.process.namespace(entries)
+        self.process.namespace(entries)?;
+        self.add_programs()
     }
     pub fn grant(&mut self, path: &[u8], mode: u32, bytes: Vec<u8>) -> Result<(), i64> {
         self.process.grant(path, mode, bytes)
@@ -246,7 +258,7 @@ impl Engine {
             .unwrap_or(0)
     }
     /// Is this process still in the part that mostly runs once?
-    pub(super) fn follows(&self) -> bool { self.work.units < crate::exec::FOLLOWED }
+    pub(super) fn follows(&self) -> bool { self.work.units < self.followed }
     pub(super) fn after_scalar_linked(&mut self, op: Instruction, next: u64) {
         let target = self.cpu.pc;
         if !self.follows() {

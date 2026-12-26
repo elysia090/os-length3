@@ -46,20 +46,19 @@ impl Engine {
 
     /// The grant belongs to the guest. Linked code keeps control until it
     /// needs an event, a new binding or an instruction without a live link.
-    pub(crate) fn enter_guest(&mut self, mut budget: u32, io: &mut impl Io) -> Result<(), Stop> {
+    pub(super) fn enter_process(&mut self, left: &mut u32, io: &mut impl Io) -> Result<(), Stop> {
         if self.call_pending || self.acknowledged_waiting() {
             return Err(Stop::Syscall);
         }
         if let Some(stop) = &self.terminal {
             return Err(stop.clone());
         }
-        if budget != 0 && self.handoff_lap.is_some()
+        if *left != 0 && self.handoff_lap.is_some()
             && !self.entry_code.as_ref().is_some_and(|e| e.has_checked_cut(self.cpu.pc))
             && let Some(stop) = self.resume_handoff()
         {
             return Err(stop);
         }
-        let left = &mut budget;
         let mut deadline: Option<u32> = None;
         let mut handoff = None;
         let mut declined = None;

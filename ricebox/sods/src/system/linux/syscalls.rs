@@ -7,24 +7,65 @@ pub(crate) enum SyscallOutcome {
     Value(i64),
     Exit(u8),
     Unsupported,
-    /// Ask again. The process waits for time to pass.
+    /// Ask again. The process waits for time to pass or for another process.
     Again,
+    /// The call is about processes. Their owner makes it.
+    Processes,
+    /// The processor already stands where the call leaves it.
+    Resumed,
+    /// The same, for a process that waits in a call.
+    Yielded,
 }
+/// The program break and where the next mapping goes. They belong to a
+/// memory, which a child of `vfork` borrows from its parent.
 #[derive(Default)]
-pub(crate) struct LinuxProcessState {
-    umask: u32,
-    /// The end of the sleep in progress, on the clock it uses.
-    wake: Option<(i64, u32)>,
-    tid_address: u64,
-    files: crate::system::linux::files::FileSystem,
+pub(crate) struct Space {
     heap_base: u64,
     heap_end: u64,
     heap_region: Option<crate::mem::AnonymousRegion>,
     mmap_next: u64,
-    signal_mask: u64,
-    signal_actions: Vec<[u64; 4]>,
+    /// Some mapping has to stay common to this process and its children.
+    pub(crate) shared: bool,
+}
+impl Space {
+    fn new(heap_base: u64) -> Self {
+        Self { heap_base, heap_end: heap_base, heap_region: None, mmap_next: 0x70000000, shared: false }
+    }
+    pub(crate) fn fork(&self, memory: &Memory) -> Self {
+        Self { heap_region: self.heap_region.as_ref().map(|r| memory.fork_region(r)), ..*self }
+    }
+}
+#[derive(Default)]
+pub(crate) struct LinuxProcessState {
+    pub(crate) pid: i32,
+    pub(crate) parent: i32,
+    pub(crate) group: i32,
+    pub(crate) session: i32,
+    /// What its parent receives when it ends.
+    pub(crate) exit_signal: u32,
+    /// The child of `vfork` that runs in this process's memory.
+    pub(crate) borrower: i32,
+    /// The program it runs.
+    pub(crate) program: usize,
+    /// It has to make its last call again.
+    pub(crate) waits: bool,
+    umask: u32,
+    /// The end of the sleep in progress, on the clock it uses.
+    wake: Option<(i64, u32)>,
+    pub(super) alarm: Option<(i64, u32)>,
+    /// Bytes that the write in progress has already moved.
+    sent: u64,
+    pub(crate) tid_address: u64,
+    pub(crate) files: crate::system::linux::files::FileSystem,
+    pub(crate) space: Space,
+    pub(super) signal_mask: u64,
+    /// The mask to restore after a wait with another one.
+    pub(super) saved_mask: Option<u64>,
+    pub(super) pending: u64,
+    pub(super) causes: Vec<(u32, super::signals::Cause)>,
+    pub(super) signal_actions: Vec<[u64; 4]>,
     /// Base, flags and size, as sigaltstack keeps them. Size 0 means none.
-    signal_stack: (u64, u32, u64),
+    pub(super) signal_stack: (u64, u32, u64),
     undumpable: bool,
 }
 /// The most one read or write moves, whatever the caller asks for.
@@ -36,13 +77,57 @@ const BLOCKABLE: u64 = !(1 << 8 | 1 << 18);
 impl LinuxProcessState {
     pub fn new(heap_base: u64) -> Self {
         Self {
-            heap_base,
-            heap_end: heap_base,
-            mmap_next: 0x70000000,
+            pid: 1,
+            group: 1,
+            session: 1,
+            space: Space::new(heap_base),
             signal_actions: vec![[0; 4]; 65],
             umask: 0o22,
             ..Self::default()
         }
+    }
+    /// A child as `fork` leaves it, still without a memory of its own.
+    pub(crate) fn fork(&self, pid: i32) -> Self {
+        Self {
+            pid,
+            parent: self.pid,
+            group: self.group,
+            session: self.session,
+            umask: self.umask,
+            files: self.files.clone(),
+            signal_mask: self.signal_mask,
+            signal_actions: self.signal_actions.clone(),
+            signal_stack: self.signal_stack,
+            undumpable: self.undumpable,
+            ..Self::default()
+        }
+    }
+    /// What a new program does not inherit.
+    pub(crate) fn execute(&mut self, program: usize, heap_base: u64) {
+        self.program = program;
+        self.space = Space::new(heap_base);
+        self.files.close_on_exec();
+        for action in &mut self.signal_actions { *action = [u64::from(action[0] == 1), 0, 0, 0]; }
+        self.signal_stack = (0, 0, 0);
+        self.undumpable = false;
+        self.tid_address = 0;
+    }
+    pub(crate) fn blocks(&self, signal: u32) -> bool { self.signal_mask & 1 << (signal - 1) != 0 }
+    /// A signal ends the wait of this call. A write that moved something
+    /// answers how much; a sleep tells what is left of it.
+    pub(crate) fn interrupt(&mut self, cpu: &Cpu, memory: &mut Memory, index: &mut SpanIndex, io: &mut impl Io) -> i64 {
+        let r = &cpu.registers;
+        if let Some(wake) = self.wake.take() {
+            let (clock, left) = match r[0] as u32 { 35 => (1, r[6]), 230 if r[6] & 1 == 0 => (r[7] as u32, r[10]), _ => (1, 0) };
+            if left != 0 && let Some(now) = io.clock(clock.min(1)) {
+                let ns = ((wake.0 - now.seconds) * 1_000_000_000 + i64::from(wake.1) - i64::from(now.nanoseconds)).max(0);
+                let mut bytes = [0; 16];
+                bytes[..8].copy_from_slice(&(ns / 1_000_000_000).to_le_bytes());
+                bytes[8..].copy_from_slice(&(ns % 1_000_000_000).to_le_bytes());
+                if memory.copy_to_user(left, &bytes, index).is_err() { return -14; }
+            }
+        }
+        std::mem::take(&mut self.sent) as i64
     }
     pub fn grant(&mut self, path: &[u8], mode: u32, bytes: Vec<u8>) -> Result<(), i64> {
         self.files.add(path, mode, bytes)
@@ -63,6 +148,7 @@ impl LinuxProcessState {
     ) -> SyscallOutcome {
         match self.call(cpu, memory, index, io) {
             SyscallOutcome::Value(crate::system::linux::files::UNAVAILABLE) => SyscallOutcome::Unsupported,
+            SyscallOutcome::Value(crate::system::linux::files::WAITING) => SyscallOutcome::Again,
             other => other,
         }
     }
@@ -87,7 +173,7 @@ impl LinuxProcessState {
             1 => {
                 let stream = match self.files.output(fd) {
                     Ok(stream) => stream,
-                    Err(e) => return Value(e),
+                    Err(e) => return self.write_pipe(fd, &[(b, c.min(MAX_RW_COUNT))], memory).unwrap_or(Value(e)),
                 };
                 if b >= USER_END || c > USER_END - b {
                     return Value(-14);
@@ -97,7 +183,7 @@ impl LinuxProcessState {
                     output_bytes(memory, io, stream, b, c as usize).ok()
                 };
                 let Some(value) = sent else {
-                    return Self::send(stream, vec![(b, c.min(MAX_RW_COUNT))], memory, io);
+                    return Self::offer(stream, vec![(b, c.min(MAX_RW_COUNT))], memory, io);
                 };
                 if value < i32::MIN as i64
                     || value > i32::MAX as i64
@@ -112,8 +198,8 @@ impl LinuxProcessState {
         }
     }
 
-    /// The answer of a call that reads no argument and changes nothing:
-    /// the ids of the one process and its user.
+    /// The answer of a call that reads no argument and changes nothing,
+    /// while the first process is the only one: its ids and its user's.
     pub(crate) fn constant(number: u32) -> Option<i64> {
         match number {
             39 | 111 | 186 => Some(1),
@@ -137,6 +223,12 @@ impl LinuxProcessState {
         io: &mut impl Io,
     ) -> SyscallOutcome {
         match number {
+            7 => self.sys_poll(cpu, memory, index, io),
+            22 | 293 => self.sys_pipe(number, cpu, memory, index),
+            15 | 24 | 56..=59 | 61 | 62 | 109 | 112 | 121 | 124 | 200 | 234 | 318 => SyscallOutcome::Processes,
+            // Linux before clone3 answers like this, and libraries then use clone.
+            435 => SyscallOutcome::Value(-38),
+            34 | 37 | 130 => self.sys_await(number, cpu, memory, io),
             20 => self.sys_writev(
                 cpu.registers[7] as u32 as u64,
                 cpu.registers[6],
@@ -146,19 +238,18 @@ impl LinuxProcessState {
             ),
             0 | 2 | 3 | 4 | 5 | 6 | 8 | 16 | 17 | 19 | 21 | 32 | 33 | 40 | 72 | 79 | 80 | 81 | 89
             | 137 | 138 | 217 | 257 | 262 | 267 | 269 | 292 | 439 => self.sys_fs(number, cpu, memory, index, io),
-            9 | 10 | 11 | 12 => self.sys_mm(number, cpu, memory, index),
+            9..=12 | 25 => self.sys_mm(number, cpu, memory, index),
             13 | 14 | 127 | 131 => self.sys_signal(number, cpu, memory, index),
             35 | 230 => self.sys_sleep(number, cpu, memory, io),
             96 | 100 | 201 | 228 | 229 => self.sys_time(number, cpu, memory, index, io),
-            24 | 39 | 63 | 95 | 97 | 98 | 102 | 104 | 107 | 108 | 109 | 110 | 111 | 112 | 115 | 118 | 120
-            | 41 | 121 | 124 | 157 | 158 | 186 | 202 | 204 | 218 | 273 | 302 | 334 => self.sys_process(number, cpu, memory, index),
+            39 | 63 | 95 | 97 | 98 | 102 | 104 | 107 | 108 | 110 | 111 | 115 | 118 | 120 | 41 | 157 | 158 | 186 | 202 | 204 | 218 | 273 | 302 | 334 => self.sys_process(number, cpu, memory, index),
             _ => SyscallOutcome::Unsupported,
         }
     }
 
     #[inline(never)]
     fn sys_writev(
-        &self,
+        &mut self,
         fd: u64,
         iov: u64,
         count: u32,
@@ -168,8 +259,12 @@ impl LinuxProcessState {
         use SyscallOutcome::*;
 
         let stream = match self.files.output(fd) {
-            Ok(stream) => stream,
-            Err(e) => return Value(e),
+            Ok(stream) => Some(stream),
+            Err(e) => match self.files.sink(fd, 0) {
+                Some(Ok(_)) => None,
+                Some(Err(e)) => return Value(e),
+                None => return Value(e),
+            },
         };
         if count == 0 {
             return Value(0);
@@ -209,13 +304,128 @@ impl LinuxProcessState {
             total += *length;
         }
 
-        Self::send(stream, vectors, memory, io)
+        let Some(stream) = stream else { return self.write_pipe(fd, &vectors, memory).unwrap() };
+        Self::offer(stream, vectors, memory, io)
+    }
+
+    /// Write to a pipe or `/dev/null` or `/dev/zero`. A call that has to wait starts again
+    /// behind the bytes it has moved. `None` is any other file.
+    #[cold]
+    #[inline(never)]
+    fn write_pipe(&mut self, fd: u64, vectors: &[(u64, u64)], memory: &Memory) -> Option<SyscallOutcome> {
+        use SyscallOutcome::*;
+        let total: u64 = vectors.iter().map(|v| v.1).sum();
+        loop {
+            let left = total - self.sent;
+            // Only the first attempt can be a write that is not split.
+            let asked = if self.sent == 0 { left } else { left.max(super::pipe::ATOMIC as u64 + 1) };
+            let n = match self.files.sink(fd, asked)? {
+                Ok(n) => (n as u64).min(left),
+                Err(super::files::WAITING) => return Some(Again),
+                Err(e) => {
+                    let sent = std::mem::take(&mut self.sent);
+                    if e == -32 { self.send(super::signals::PIPE, super::signals::Cause::from(0, self.pid, 0)); }
+                    return Some(Value(if sent != 0 { sent as i64 } else { e }));
+                }
+            };
+            if self.files.discards(fd) || left == 0 {
+                self.sent = 0;
+                return Some(Value(total as i64));
+            }
+            let (mut skip, mut need, mut fault) = (self.sent, n, false);
+            let mut bytes = Vec::with_capacity(n as usize);
+            for &(address, length) in vectors {
+                let from = skip.min(length);
+                skip -= from;
+                let part = (length - from).min(need);
+                if part == 0 { continue; }
+                let readable = memory.prefix(address + from, part as usize, crate::mem::READ);
+                bytes.extend_from_slice(&memory.bytes(address + from, readable).unwrap_or_default());
+                need -= part;
+                if (readable as u64) < part { fault = true; break; }
+            }
+            self.files.fill(fd, &bytes);
+            self.sent += bytes.len() as u64;
+            if fault || self.sent == total {
+                let sent = std::mem::take(&mut self.sent);
+                return Some(Value(if sent == 0 { -14 } else { sent as i64 }));
+            }
+        }
+    }
+
+    #[inline(never)]
+    fn sys_pipe(&mut self, number: u32, cpu: &Cpu, memory: &mut Memory, index: &mut SpanIndex) -> SyscallOutcome {
+        use SyscallOutcome::*;
+        let flags = if number == 22 { 0 } else { cpu.registers[6] as u32 };
+        let [read, write] = match self.files.pipe(flags) { Ok(pair) => pair, Err(e) => return Value(e) };
+        let mut bytes = [0; 8];
+        bytes[..4].copy_from_slice(&(read as u32).to_le_bytes());
+        bytes[4..].copy_from_slice(&(write as u32).to_le_bytes());
+        if memory.copy_to_user(cpu.registers[7], &bytes, index).is_ok() { return Value(0); }
+        self.files.close(read as u64);
+        self.files.close(write as u64);
+        Value(-14)
+    }
+
+    /// `poll`: what each descriptor is ready for, or a wait for it.
+    #[inline(never)]
+    fn sys_poll(&mut self, cpu: &Cpu, memory: &mut Memory, index: &mut SpanIndex, io: &mut impl Io) -> SyscallOutcome {
+        use SyscallOutcome::*;
+        let [list, count, timeout] = [7, 6, 2].map(|r| cpu.registers[r]);
+        let (count, timeout) = (count as u32, timeout as i32);
+        if count as usize > super::files::LIMIT { return Value(-22); }
+        let mut ready = 0;
+        for at in (0..u64::from(count)).map(|i| list.wrapping_add(i * 8)) {
+            let Ok(entry) = memory.block::<8>(at) else { return Value(-14) };
+            let fd = i32::from_le_bytes(entry[..4].try_into().unwrap());
+            let asked = u32::from(u16::from_le_bytes([entry[4], entry[5]]));
+            let events = if fd < 0 { 0 } else {
+                match self.files.events(fd as u64, asked) { Ok(events) => events, Err(-9) => 0x20, Err(e) => return Value(e) }
+            };
+            ready += i64::from(events != 0);
+            if memory.copy_to_user(at.wrapping_add(6), &(events as u16).to_le_bytes(), index).is_err() { return Value(-14); }
+        }
+        if ready == 0 && timeout != 0 {
+            if timeout < 0 { return Again; }
+            let Some(now) = io.clock(1) else { return Unsupported };
+            let wake = *self.wake.get_or_insert_with(|| later(now, i64::from(timeout) * 1_000_000));
+            if (now.seconds, now.nanoseconds) < wake { return Again; }
+        }
+        self.wake = None;
+        Value(ready)
+    }
+
+    /// `pause`, `alarm` and `rt_sigsuspend`.
+    #[inline(never)]
+    fn sys_await(&mut self, number: u32, cpu: &Cpu, memory: &Memory, io: &mut impl Io) -> SyscallOutcome {
+        use SyscallOutcome::*;
+        let [a, b] = [7, 6].map(|r| cpu.registers[r]);
+        match number {
+            34 => Again,
+            37 => {
+                let Some(now) = io.clock(1) else { return Unsupported };
+                let left = self.alarm.take().map_or(0, |(s, ns)| {
+                    ((s - now.seconds) * 1000 + (i64::from(ns) - i64::from(now.nanoseconds)) / 1_000_000 + 500).max(1000) / 1000
+                });
+                if a as u32 != 0 { self.alarm = Some(later(now, i64::from(a as u32) * 1_000_000_000)); }
+                Value(left)
+            }
+            _ => {
+                if b != 8 { return Value(-22); }
+                let Ok(mask) = memory.read(a, 8) else { return Value(-14) };
+                if self.saved_mask.is_none() {
+                    self.saved_mask = Some(self.signal_mask);
+                    self.signal_mask = mask & BLOCKABLE;
+                }
+                Again
+            }
+        }
     }
 
     /// Offer checked ranges to a pipe, which accepts one page at a time.
     #[cold]
     #[inline(never)]
-    fn send(stream: u32, vectors: Vec<(u64, u64)>, memory: &Memory, io: &mut impl Io) -> SyscallOutcome {
+    fn offer(stream: u32, vectors: Vec<(u64, u64)>, memory: &Memory, io: &mut impl Io) -> SyscallOutcome {
         use crate::mem::PAGE;
         use SyscallOutcome::*;
         let total: u64 = vectors.iter().map(|v| v.1).sum();
@@ -422,7 +632,7 @@ impl LinuxProcessState {
                     if length > i64::MAX as u64 { return Value(-22); }
                     let bytes = match self.files.read(fd, length.min(MAX_RW_COUNT - total as u64) as usize) {
                         Ok(bytes) => bytes,
-                        Err(e) => return Value(e),
+                        Err(e) => return Value(if total == 0 { e } else { total }),
                     };
                     let n = memory.write_file_prefix(address, &bytes, index);
                     self.files.advance(fd, n);
@@ -551,16 +761,16 @@ impl LinuxProcessState {
         match number {
             12 => {
                 if a == 0 {
-                    return Value(self.heap_end as i64);
+                    return Value(self.space.heap_end as i64);
                 }
-                if a < self.heap_base || a.saturating_sub(self.heap_base) > 256 * 1024 * 1024 {
-                    return Value(self.heap_end as i64);
+                if a < self.space.heap_base || a.saturating_sub(self.space.heap_base) > 256 * 1024 * 1024 {
+                    return Value(self.space.heap_end as i64);
                 }
-                let old = (self.heap_end + 4095) & !4095;
+                let old = (self.space.heap_end + 4095) & !4095;
                 let new = (a + 4095) & !4095;
                 if new != old {
-                    let base = (self.heap_base + 4095) & !4095;
-                    let result = if let Some(region) = &mut self.heap_region {
+                    let base = (self.space.heap_base + 4095) & !4095;
+                    let result = if let Some(region) = &mut self.space.heap_region {
                         memory.resize_anonymous(region, new - base, index)
                     } else if new > old {
                         if memory.overlaps(old, new) {
@@ -569,17 +779,17 @@ impl LinuxProcessState {
                             memory
                                 .anonymous(base, new - base, 3, true, index)
                                 .map(|region| {
-                                    self.heap_region = Some(region);
+                                    self.space.heap_region = Some(region);
                                 })
                         }
                     } else {
                         Ok(())
                     };
                     if result.is_err() {
-                        return Value(self.heap_end as i64);
+                        return Value(self.space.heap_end as i64);
                     }
                 }
-                self.heap_end = a;
+                self.space.heap_end = a;
                 Value(a as i64)
             }
             9 => {
@@ -602,9 +812,9 @@ impl LinuxProcessState {
                 // before everything else.
                 if !anonymous && let Err(e) = self.files.flags(fd as u32 as u64) { return Value(e); }
                 if flags & !(SHARED | PRIVATE | FIXED | ANONYMOUS | NOREPLACE | HINTS) != 0 { return Unsupported; }
-                // Nobody else can map the memory of the only process, so a
-                // shared anonymous mapping is a private one. A shared file
-                // mapping also limits later mprotect calls.
+                // Only a child could share an anonymous mapping, and a fork
+                // is refused once one exists, so it is a private one. A
+                // shared file mapping also limits later mprotect calls.
                 if !anonymous && flags & SHARED != 0 { return Unsupported; }
                 if !matches!(flags & (SHARED | PRIVATE), SHARED | PRIVATE) || b == 0 || c & !7 != 0 {
                     return Value(-22);
@@ -619,7 +829,7 @@ impl LinuxProcessState {
                 } else if a >= 4096 {
                     a & !4095
                 } else {
-                    self.mmap_next
+                    self.space.mmap_next
                 };
                 if address & 4095 != 0
                     || address < 4096
@@ -654,7 +864,8 @@ impl LinuxProcessState {
                     memory.protect_pages(address >> 12, (address + length) >> 12, rights, index)
                         .expect("the mapping was just made");
                 }
-                self.mmap_next = (address + length).max(self.mmap_next);
+                self.space.shared |= flags & SHARED != 0;
+                self.space.mmap_next = (address + length).max(self.space.mmap_next);
                 Value(address as i64)
             }
             10 | 11 => {
@@ -675,6 +886,53 @@ impl LinuxProcessState {
                     memory.unmap_range(a, end, index);
                 }
                 Value(0)
+            }
+            25 => {
+                const MAYMOVE: u64 = 1;
+                const FIXED: u64 = 2;
+                const DONTUNMAP: u64 = 4;
+                const MOST: u64 = 256 * 1024 * 1024;
+                let (flags, to) = (cpu.registers[10], cpu.registers[8]);
+                if flags & !7 != 0 || flags & (FIXED | DONTUNMAP) != 0 && flags & MAYMOVE == 0
+                    || flags & DONTUNMAP != 0 && b != c || a & 4095 != 0 { return Value(-22); }
+                let round = |n: u64| n.checked_add(4095).map(|n| n & !4095).filter(|&n| n <= USER_END);
+                let (Some(old), Some(new)) = (round(b), round(c)) else { return Value(-22) };
+                if new == 0 { return Value(-22); }
+                // Nothing would be a second mapping of the same pages.
+                if old == 0 { return if memory.overlaps(a, a + 4096) { Unsupported } else { Value(-14) }; }
+                if a >= USER_END || old > USER_END - a { return Value(-14); }
+                if flags & FIXED != 0 {
+                    if to & 4095 != 0 || to > USER_END - new || (a < to + new && to < a + old) { return Value(-22); }
+                    if to < 4096 { return Value(-1); }
+                }
+                let staying = old.min(new);
+                let Some(rights) = memory.uniform_rights(a, a + staying) else { return Value(-14) };
+                if new > MOST { return Value(-12); }
+                if flags & (FIXED | DONTUNMAP) == 0 {
+                    if new <= old {
+                        memory.unmap_range(a + new, a + old, index);
+                        return Value(a as i64);
+                    }
+                    if memory.uniform_rights(a, a + old) != Some(rights) { return Value(-14); }
+                    let (end, more) = (a + old, new - old);
+                    if more <= USER_END - end && !memory.overlaps(end, end + more) {
+                        if memory.anonymous(end, more, rights, false, index).is_err() { return Value(-12); }
+                        self.space.mmap_next = (end + more).max(self.space.mmap_next);
+                        return Value(a as i64);
+                    }
+                    if flags & MAYMOVE == 0 { return Value(-12); }
+                }
+                let to = if flags & FIXED != 0 { to } else {
+                    let Some(free) = memory.vacant(self.space.mmap_next, new, USER_END) else { return Value(-12) };
+                    free
+                };
+                if memory.anonymous(to, new, crate::mem::READ | crate::mem::WRITE, false, index).is_err() { return Value(-12); }
+                memory.copy_pages(a, to, staying, index);
+                memory.protect_pages(to >> 12, (to + new) >> 12, rights, index).expect("the mapping was just made");
+                memory.unmap_range(a, a + old, index);
+                if flags & DONTUNMAP != 0 && memory.anonymous(a, old, rights, false, index).is_err() { return Value(-12); }
+                self.space.mmap_next = (to + new).max(self.space.mmap_next);
+                Value(to as i64)
             }
             _ => Unsupported,
         }
@@ -737,12 +995,11 @@ impl LinuxProcessState {
                 }
                 Value(if c == 0 || memory.copy_to_user(c, &old.to_le_bytes(), index).is_ok() { 0 } else { -14 })
             }
-            // Nothing sends this process a signal, so none is ever pending.
             127 => {
                 if b > 8 {
                     return Value(-22);
                 }
-                Value(if memory.copy_to_user(a, &[0; 8][..b as usize], index).is_ok() { 0 } else { -14 })
+                Value(if memory.copy_to_user(a, &(self.pending & self.signal_mask).to_le_bytes()[..b as usize], index).is_ok() { 0 } else { -14 })
             }
             131 => {
                 const ONSTACK: u32 = 1;
@@ -794,8 +1051,8 @@ impl LinuxProcessState {
         if !absolute && seconds == 0 && nanoseconds == 0 { return Value(0); }
         let Some(now) = io.clock(source) else { return Unsupported };
         let wake = *self.wake.get_or_insert_with(|| if absolute { (seconds, nanoseconds as u32) } else {
-            let n = nanoseconds as u32 + now.nanoseconds;
-            (now.seconds.saturating_add(seconds).saturating_add(i64::from(n / 1_000_000_000)), n % 1_000_000_000)
+            let (s, ns) = later(now, nanoseconds);
+            (s.saturating_add(seconds), ns)
         });
         if (now.seconds, now.nanoseconds) < wake { return Again; }
         self.wake = None;
@@ -892,7 +1149,6 @@ impl LinuxProcessState {
         let b = cpu.registers[6];
         let c = cpu.registers[2];
         match number {
-            24 => Value(0),
             // Nothing here creates a file for the mask to change.
             95 => Value(std::mem::replace(&mut self.umask, a as u32 & 0o777) as i64),
             // CPU time and faults are not measured and read as zero.
@@ -904,7 +1160,7 @@ impl LinuxProcessState {
             // One processor.
             204 => {
                 if b & 7 != 0 || b as u32 == 0 { return Value(-22); }
-                if !matches!(a as i32, 0 | 1) { return Value(-3); }
+                if a as i32 != 0 && a as i32 != self.pid { return Value(-3); }
                 Value(if memory.copy_to_user(c, &1u64.to_le_bytes(), index).is_ok() { 8 } else { -14 })
             }
             // The only thread leaves no lock behind for another.
@@ -959,7 +1215,7 @@ impl LinuxProcessState {
             },
             218 => {
                 self.tid_address = a;
-                Value(1)
+                Value(i64::from(self.pid))
             }
             // Only one task exists, so a wake finds no waiter. A wait returns
             // at once if the word has changed, and would never return otherwise.
@@ -1023,22 +1279,10 @@ impl LinuxProcessState {
                 let range = (0..46).contains(&(a as i32));
                 Value(if kind & !(0xf | 0x80000 | 0x800) != 0 || range && kind & 0xf >= 11 { -22 } else { -97 })
             }
-            39 | 102 | 104 | 107 | 108 | 110 | 111 | 186 => Value(Self::constant(number).unwrap()),
-            121 | 124 => {
-                if matches!(a as i32, 0 | 1) {
-                    Value(1)
-                } else {
-                    Value(-3)
-                }
-            }
-            109 => {
-                if a as u32 > 1 || b as u32 > 1 {
-                    Value(-3)
-                } else {
-                    Value(0)
-                }
-            }
-            112 => Value(-1),
+            39 | 186 => Value(i64::from(self.pid)),
+            110 => Value(i64::from(self.parent)),
+            111 => Value(i64::from(self.group)),
+            102 | 104 | 107 | 108 => Value(Self::constant(number).unwrap()),
             115 => Value(0),
             118 | 120 => {
                 for address in [a, b, c] {
@@ -1052,7 +1296,7 @@ impl LinuxProcessState {
                 let (resource, new, out) = if number == 97 {
                     (a as u32, 0, b)
                 } else {
-                    if !matches!(a as i32, 0 | 1) {
+                    if a as i32 != 0 && a as i32 != self.pid {
                         return Value(-3);
                     }
                     (b as u32, c, cpu.registers[10])
@@ -1062,7 +1306,7 @@ impl LinuxProcessState {
                 }
                 let limit = match resource {
                     3 => (8 * 1024 * 1024, u64::MAX),
-                    6 => (1, 1), // The standalone process owns one task.
+                    6 => (64, 64), // As many processes as one run admits.
                     7 => (crate::system::linux::files::LIMIT as u64, crate::system::linux::files::LIMIT as u64),
                     8 => (65536, 65536),
                     0..=15 => (u64::MAX, u64::MAX),
@@ -1079,6 +1323,12 @@ impl LinuxProcessState {
             _ => Unsupported,
         }
     }
+}
+
+/// The time `nanoseconds` after `now`.
+fn later(now: crate::exec::TimeSample, nanoseconds: i64) -> (i64, u32) {
+    let ns = i64::from(now.nanoseconds) + nanoseconds;
+    (now.seconds.saturating_add(ns.div_euclid(1_000_000_000)), ns.rem_euclid(1_000_000_000) as u32)
 }
 
 /// Only an explicit snapshot sink may observe borrowed resident bytes.

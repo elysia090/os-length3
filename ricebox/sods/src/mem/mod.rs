@@ -21,6 +21,7 @@ mod ticket;
 mod access;
 mod external;
 mod map;
+mod fork;
 pub use external::*;
 use page_table::PageTable;
 pub const PAGE: usize = 4096;
@@ -113,6 +114,7 @@ pub(crate) struct AnonymousRegion {
     allocation: usize,
     length: u64,
 }
+#[derive(Clone)]
 struct Frame {
     allocation: usize,
     offset: usize,
@@ -328,6 +330,12 @@ pub struct Memory {
     lookups: Rc<Cell<Option<LookupRequest>>>,
     lookup_slot: Option<u32>,
     next_mapping: u32,
+    /// An executable page was mapped, unmapped or given other rights.
+    retext: bool,
+    /// The program's read-only runs, and whether any page of them has been
+    /// mapped, unmapped or given other rights since.
+    program: Rc<[(u64, u64)]>,
+    altered: bool,
     frame_work: FrameWork,
     external: Option<Box<dyn ExternalMemory>>,
 }

@@ -4,7 +4,7 @@ use crate::{
     arch::x86::{Cpu, packed},
     mem::Memory,
     ir::{Op, Update},
-    exec::{Engine, Environment, Io, Stop},
+    exec::{Engine, Environment, Io, Stop, processes::{self, Event}},
     arch::x86::decode::{Address, Alu, Instruction, Mmx, Operand, Register, StringOp, Width},
     arch::x86::{sse::{File, Outcome, Sse}, x87::{Transfer, X87}},
 };
@@ -367,6 +367,10 @@ impl Engine {
             .syscall(&mut self.cpu, &mut self.memory, &mut self.index, io)
         {
             crate::system::linux::syscalls::SyscallOutcome::Value(v) => self.cpu.registers[0] = v as u64,
+            crate::system::linux::syscalls::SyscallOutcome::Exit(code) if self.process.pid != processes::ROOT => {
+                self.processes.event = Some(Event::End(u32::from(code) << 8));
+                return Ok(Some(Stop::Budget));
+            }
             crate::system::linux::syscalls::SyscallOutcome::Exit(code) => {
                 self.cpu.registers[1] = next;
                 self.cpu.registers[11] = self.cpu.flags;
@@ -374,10 +378,23 @@ impl Engine {
                 return Ok(Some(Stop::Exit(code)));
             }
             crate::system::linux::syscalls::SyscallOutcome::Unsupported => return Err(Stop::Unsupported),
-            crate::system::linux::syscalls::SyscallOutcome::Again => return Ok(None),
+            crate::system::linux::syscalls::SyscallOutcome::Again => {
+                self.processes.event = Some(Event::Wait { next });
+                return Ok(Some(Stop::Budget));
+            }
+            crate::system::linux::syscalls::SyscallOutcome::Processes
+            | crate::system::linux::syscalls::SyscallOutcome::Resumed | crate::system::linux::syscalls::SyscallOutcome::Yielded => {
+                self.processes.event = Some(Event::Call { next });
+                return Ok(Some(Stop::Budget));
+            }
         }
         self.cpu.registers[1] = next;
         self.cpu.registers[11] = self.cpu.flags;
+        if self.process.deliverable().is_some() {
+            self.cpu.pc = next;
+            self.processes.event = Some(Event::Signal);
+            return Ok(Some(Stop::Budget));
+        }
         if io.take_checkpoint() {
             self.cpu.pc = next;
             return Ok(Some(Stop::Budget));

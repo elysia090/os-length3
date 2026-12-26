@@ -397,6 +397,7 @@ impl Memory {
         }
         let first = frames[0];
         let hi = lo + frames.len() as u64;
+        self.note_rights(lo, hi, permissions);
         let backing = &mut self.frames[first.slot as usize..first.slot as usize + frames.len()];
         let allocation = backing[0].allocation;
         let offset = backing[0].offset;
@@ -474,6 +475,7 @@ impl Memory {
             return Err("obsolete frame");
         }
         let page = address >> 12;
+        self.note_rights(page, page + 1, permissions);
         self.translations = Default::default();
         self.grants.get_mut().revoke();
         let old = self.maps.borrow().view(page).map(|m| (m.id, m.frame));
@@ -512,6 +514,7 @@ impl Memory {
         Ok(())
     }
     pub fn unmap(&mut self, address: u64, index: &mut SpanIndex) {
+        self.note_rights(address >> 12, (address >> 12) + 1, 0);
         self.translations = Default::default();
         self.grants.get_mut().revoke();
         self.lookups.set(None);
@@ -544,6 +547,32 @@ impl Memory {
         }
     }
 
+    /// The rights of a covered interval, if all its pages have the same.
+    pub(crate) fn uniform_rights(&self, start: u64, end: u64) -> Option<u8> {
+        let (lo, hi) = (start >> 12, end >> 12);
+        let maps = self.maps.borrow();
+        if !maps.covers(lo, hi) { return None; }
+        let mut rights = 0;
+        for bit in [READ, WRITE, EXECUTE] {
+            if maps.permitted_end(lo, bit) >= hi { rights |= bit; }
+            else if maps.grants(lo, hi, bit, 0) { return None; }
+        }
+        Some(rights)
+    }
+
+    /// Copy covered pages to pages the program can write, whatever rights
+    /// it has on the source. The two do not overlap.
+    pub(crate) fn copy_pages(&mut self, from: u64, to: u64, length: u64, index: &mut SpanIndex) {
+        let mut runs = Vec::new();
+        self.visit_runs(from, length as usize, 0, |source, done, n| runs.push((source, done, n)))
+            .expect("covered pages");
+        for (source, done, n) in runs {
+            let bytes = self.run_slice(source, n).to_vec();
+            let written = self.write_file_prefix(to + done as u64, &bytes, index);
+            debug_assert_eq!(written, n);
+        }
+    }
+
     pub fn mapped(&self, address: u64) -> bool {
         self.maps.borrow().contains_key(&(address >> 12))
     }
@@ -565,6 +594,8 @@ impl Memory {
         &mut self, lo: u64, hi: u64, permissions: u8, index: &mut SpanIndex,
     ) -> Result<(), &'static str> {
         if lo >= hi || permissions & !7 != 0 { return Err("invalid mapping"); }
+        self.note_rights(lo, hi, permissions);
+        if permissions & WRITE != 0 { self.own_pages(lo, hi); }
         let mut maps = self.maps.borrow_mut();
         if !maps.covers(lo, hi) { return Err("unmapped page"); }
         self.lookups.set(None);

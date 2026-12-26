@@ -286,6 +286,7 @@ pub extern "C" fn sods_start() -> u32 {
             return 0;
         }
         let Some(e) = &mut c.engine else { return 0 };
+        e.seed(random);
         u32::from(
             e.start_slices(argc as usize, &strings, random)
                 .is_ok(),

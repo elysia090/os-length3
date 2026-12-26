@@ -38,6 +38,8 @@ pub struct Image {
     pub entry: u64,
     pub base: u64,
     pub length: u32,
+    /// The program runs at any address.
+    pub(crate) moves: bool,
     segments: Vec<Segment>,
     pub phdr: u64,
     pub phnum: u16,
@@ -62,6 +64,7 @@ pub(crate) struct Header {
     pub count: usize,
     entry: u64,
     bias: u64,
+    moves: bool,
 }
 impl Header {
     pub fn parse(b: &[u8], file_length: u64, load_bias: Option<u64>) -> Result<Self, ElfError> {
@@ -103,6 +106,7 @@ impl Header {
             count,
             entry,
             bias,
+            moves: kind == 3,
         })
     }
     pub fn layout(&self, table: &[u8]) -> Result<Layout, ElfError> {
@@ -217,6 +221,7 @@ impl Header {
             entry: self.entry,
             base,
             length,
+            moves: self.moves,
             phdr,
             phnum: self.count as u16,
         })
@@ -228,10 +233,34 @@ pub(crate) struct Layout {
     entry: u64,
     base: u64,
     length: u32,
+    moves: bool,
     phdr: u64,
     phnum: u16,
 }
+/// Load segments whose pages touch and have the same rights.
+#[derive(Clone, Copy)]
+pub(crate) struct Run<'a> { pub(crate) segments: &'a [Segment] }
+impl Run<'_> {
+    pub(crate) fn pages(&self) -> (u64, u64) {
+        let last = &self.segments[self.segments.len() - 1];
+        (self.segments[0].address & !4095, (last.address + last.memory_size).next_multiple_of(4096))
+    }
+    pub(crate) fn permissions(&self) -> u8 { self.segments[0].permissions }
+}
 impl Image {
+    fn runs(&self) -> impl Iterator<Item = Run<'_>> {
+        self.segments
+            .chunk_by(|a, b| a.permissions == b.permissions && b.address & !4095 <= (a.address + a.memory_size).next_multiple_of(4096))
+            .map(|segments| Run { segments })
+    }
+    pub(crate) fn read_only(&self) -> impl Iterator<Item = Run<'_>> { self.runs().filter(|r| r.permissions() & WRITE == 0) }
+    pub(crate) fn writable(&self) -> impl Iterator<Item = Run<'_>> { self.runs().filter(|r| r.permissions() & WRITE != 0) }
+    pub(crate) fn end(&self) -> u64 { self.base + u64::from(self.length) }
+    /// Is this the program in that file?
+    pub(crate) fn is(&self, file: &[u8]) -> bool { self.source.agrees(file) }
+    pub(crate) fn content(&self, s: &Segment) -> &[u8] {
+        self.source.get(s.file_offset, s.file_size).expect("checked with the layout")
+    }
     pub fn parse(bytes: Vec<u8>) -> Result<Self, ElfError> {
         Self::parse_at(bytes, None)
     }
@@ -271,6 +300,7 @@ impl Image {
             entry: layout.entry,
             base: layout.base,
             length: layout.length,
+            moves: layout.moves,
             segments: layout.segments,
             phdr: layout.phdr,
             phnum: layout.phnum,

@@ -16,6 +16,8 @@ mod handoff;
 use handoff::Handoff;
 mod api;
 mod prepare;
+mod processes;
+mod programs;
 pub(crate) mod replay;
 mod run;
 use crate::{
@@ -251,7 +253,10 @@ pub struct Engine {
     phdr: u64,
     phnum: u16,
     pub(crate) repeat_flags: Option<(u64, u64)>,
+    /// Its last unit as a young process. See `FOLLOWED`.
+    followed: u64,
     pub(crate) process: crate::system::linux::syscalls::LinuxProcessState,
+    processes: processes::Processes,
     pub(crate) environment: Environment,
     pub(crate) call_pending: bool,
     pub(crate) call_sequence: u64,

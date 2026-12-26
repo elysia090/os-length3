@@ -108,7 +108,7 @@ impl Engine {
             self.recur.seek = None;
             return Step::Ordinary;
         }
-        let local = self.environment.local() && !self.acknowledged_enabled();
+        let local = self.environment.local() && !self.acknowledged_enabled() && !self.processes.forked();
         let call = |n: u32| if local { crate::system::linux::syscalls::LinuxProcessState::constant(n) } else { None };
         match self.recur.seek {
             Some((head, _)) if head == pc => self.recur.seek = None,

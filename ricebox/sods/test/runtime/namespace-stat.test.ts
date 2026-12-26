@@ -28,7 +28,7 @@ test('a granted immutable node supplies its own type, owner and size, not host f
   const [[sa,da],[sb,db]]=await Promise.all([wasm(a),wasm(b)]);assert.deepEqual([sa,sb],[37,37]);
   for(const [d,uid,size] of [[da,123,3],[db,444,5]] as const){assert.equal(d.readUInt32LE(24),0o100450);assert.equal(d.readUInt32LE(28),uid);assert.equal(d.readUInt32LE(32),456);assert.equal(d.readBigUInt64LE(48),BigInt(size));assert.deepEqual(d.subarray(72),Buffer.alloc(72));}
   await assert.rejects(wasm(translate(f.elf)),WebAssembly.RuntimeError);
-  for(const bad of [[files[1]],[files[0],files[0]],[{path:'/.'}],[{path:'/etc/',bytes}],[{path:'/too',bytes:new Uint8Array(16385)}]])assert.throws(()=>translate(f.elf,{files:bad}),RangeError);
+  for(const bad of [[files[1]],[files[0],files[0]],[{path:'/.'}],[{path:'/etc/',bytes}],[{path:'/too',bytes:new Uint8Array((1<<25)+1)}]])assert.throws(()=>translate(f.elf,{files:bad}),RangeError);
 });
 test('unknown and proven missing are distinct; registered metadata needs no content copy',async()=>{
   const setup=(g: boolean)=>[{path:'/tree',complete:g},{path:'/tree/tool',size:1668824,mode:0o755}];

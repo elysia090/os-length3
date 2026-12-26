@@ -121,7 +121,7 @@ syscall
 name:.asciz "/meta"
 buffer:.byte 0`,false,false);
   await assert.rejects(run(translate(read.bytes,{files:[{path:'/meta',size:0,mode:0o444}]}),()=>0),WebAssembly.RuntimeError);
-  for(const files of [[{path:'/no/parent',bytes:new Uint8Array()}],[{path:'/x'},{path:'/x'}],[{path:'/.'}],[{path:'/x/',bytes:new Uint8Array()}],[{path:'/x',bytes:new Uint8Array(16385)}],[{path:'/x',size:4,bytes:new Uint8Array(3)}]])
+  for(const files of [[{path:'/no/parent',bytes:new Uint8Array()}],[{path:'/x'},{path:'/x'}],[{path:'/.'}],[{path:'/x/',bytes:new Uint8Array()}],[{path:'/x',bytes:new Uint8Array((1<<25)+1)}],[{path:'/x',size:4,bytes:new Uint8Array(3)}]])
     assert.throws(()=>translate(f.bytes,{files}),RangeError);
 });
 

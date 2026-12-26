@@ -19,6 +19,7 @@ pub(super) struct InitialExtent {
 /// Original mappings never return after they are materialized. Leaves record
 /// those pages. Each bit in the following level means its entire child word
 /// was retired. The storage is allocated only by the first retire operation.
+#[derive(Clone)]
 pub(super) struct RetiredPages {
     origin: u64,
     pages: usize,

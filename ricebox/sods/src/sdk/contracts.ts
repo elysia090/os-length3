@@ -19,7 +19,10 @@ export interface InputFile {
   mode?: number;
   uid?: number;
   gid?: number;
+  /** Every child of this directory is declared. */
   complete?: boolean;
+  /** Another name of the program itself, which `exec` can start again. */
+  program?: boolean;
 }
 export interface SourceOptions {
   profile?: string;

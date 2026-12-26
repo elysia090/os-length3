@@ -7,6 +7,7 @@ Start with the tests closest to the behavior you are reviewing.
 | [Rust unit tests](unit/) | Instruction effects, memory permissions, and ownership rules without host scheduling. |
 | [Runtime tests](runtime/) | Generated Wasm and the public SDK. The harness assembles real ELF programs and can compare their output with native Linux. |
 | [Installed-package tests](package/) | A fresh offline installation, not imports from the source checkout. |
+| [Process test](processes.test.mjs) | One C program with processes, pipes, signals and `exec`, compared line by line with native Linux. It needs `gcc`. |
 | [Original shells](stock.md) | Pinned BusyBox and Bash inputs with native Linux, Node, and the optional browser witness. |
 
 From the Sods directory, run `make check-runtime` for the userspace runtime

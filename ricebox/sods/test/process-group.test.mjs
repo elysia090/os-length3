@@ -17,17 +17,17 @@ test('getpgrp, getsid and getpgid name the actual private leader, not any host g
   assert.ifError(n.error);assert.equal(n.status,37);assert.equal(await run(translate(f.elf),()=>assert.fail('no transport')),37);
 });
 
-test('query actual one-task and 64-slot limits, including self, bad PID, bad resource and a bad old-limit pointer',async()=>{
+test('query the 64-process and 64-slot limits, including self, bad PID, bad resource and a bad old-limit pointer',async()=>{
   const rows=['mov $39,%eax;syscall;mov %rax,%r12'];
   const check=(who,resource,out,n)=>`${who};movabs $${resource},%rsi;xor %edx,%edx;${out};mov $302,%eax;syscall;cmp $${n},%rax;jne fail`;
-  for(const [resource,val] of [[6,1],[7,64]]){
+  for(const [resource,val] of [[6,64],[7,64]]){
     rows.push(check('mov %r12,%rdi',resource,'lea slot(%rip),%r10',0),
       `cmpq $${val},slot(%rip);jne fail;cmpq $${val},slot+8(%rip);jne fail`,
       check('xor %edi,%edi',resource,'xor %r10d,%r10d',0),check('xor %edi,%edi',resource,'mov $1,%r10d',-14));
   }
   rows.push(check('mov $-1,%rdi',97,'mov $1,%r10d',-3),check('xor %edi,%edi',97,'mov $1,%r10d',-22));
   const f=assemble(guest(rows.join('\n')+'\nmov $37,%edi;'+halt+';fail:mov $91,%edi;'+halt,'.data\nslot:.fill 16,1,0xab'));
-  const native=spawnSync('python3',['-c','import os,sys,resource as r; r.setrlimit(r.RLIMIT_NOFILE,(64,64)); r.setrlimit(r.RLIMIT_NPROC,(1,1)); os.execv(sys.argv[1],[sys.argv[1]])',f.file],{timeout:1500});
+  const native=spawnSync('python3',['-c','import os,sys,resource as r; r.setrlimit(r.RLIMIT_NOFILE,(64,64)); r.setrlimit(r.RLIMIT_NPROC,(64,64)); os.execv(sys.argv[1],[sys.argv[1]])',f.file],{timeout:1500});
   assert.ifError(native.error);assert.equal(native.status,37);assert.equal(await run(translate(f.elf),()=>assert.fail()),37);
 });
 
@@ -51,12 +51,12 @@ test('limit queries use the Linux integer argument widths and return two full-wi
     mov $37,%edi; ${halt}`,
     '.data\nreturns:.zero 56\nslots:.fill 48,1,0xa5'));
   const native = spawnSync('python3', ['-c',
-    'import os,resource as r,sys; r.setrlimit(r.RLIMIT_NOFILE,(64,64)); r.setrlimit(r.RLIMIT_NPROC,(1,1)); os.execv(sys.argv[1],[sys.argv[1]])',
+    'import os,resource as r,sys; r.setrlimit(r.RLIMIT_NOFILE,(64,64)); r.setrlimit(r.RLIMIT_NPROC,(64,64)); os.execv(sys.argv[1],[sys.argv[1]])',
     input.file], {timeout: 1500});
   assert.ifError(native.error);
   assert.equal(native.status, 37);
   const words = Array.from({length: 11}, (_, i) => native.stdout.readBigInt64LE(i * 8));
-  assert.deepEqual(words, [0n, 0n, -3n, -22n, -14n, -22n, 0n, 1n, 1n, 64n, 64n]);
+  assert.deepEqual(words, [0n, 0n, -3n, -22n, -14n, -22n, 0n, 64n, 64n, 64n, 64n]);
   assert.equal(native.stdout.length, 104);
   assert.deepEqual(native.stdout.subarray(88), Buffer.alloc(16, 0xa5));
   const written = [];

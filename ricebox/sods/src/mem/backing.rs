@@ -37,6 +37,8 @@ impl Backing {
 
 pub(super) struct Allocation {
     bytes: Vec<u8>,
+    /// Bytes that forks of this memory read too, in place of `bytes`.
+    shared: Option<Rc<Vec<u8>>>,
     pub(super) base: Rc<Backing>,
     pub(super) live_frames: usize,
     pub(super) reserved: bool,
@@ -56,17 +58,63 @@ impl Allocation {
         });
         Self {
             bytes,
+            shared: None,
             base,
             live_frames: 0,
             reserved: false,
         }
     }
 
+    /// Another allocation with the same bytes, or an empty one in place of
+    /// an allocation that nothing uses.
+    pub(super) fn fork(&self) -> Self {
+        if self.live_frames == 0 && !self.reserved { return Self::new(0, false); }
+        let (length, ready) = (self.len(), self.base.initialized());
+        if let Some(shared) = &self.shared {
+            let base = Backing { pointer: self.base.pointer.clone(), initial_len: length, ready: Cell::new(ready) };
+            return Self {
+                bytes: Vec::new(), shared: Some(Rc::clone(shared)), base: Rc::new(base),
+                live_frames: self.live_frames, reserved: false,
+            };
+        }
+        // Only what this one has written needs bytes, and copying is all
+        // the initialization it needs.
+        let mut copy = Self::new(length, true);
+        let written = ready.min(length);
+        // SAFETY: both runs hold at least `length` bytes, the first
+        // `written` of this one are initialized, and they do not overlap.
+        unsafe { self.base.pointer.get().copy_to_nonoverlapping(copy.base.pointer.get(), written) };
+        copy.base.ready.set(ready);
+        if ready == usize::MAX {
+            // SAFETY: the copy filled all `length` bytes.
+            unsafe { copy.bytes.set_len(length) };
+        }
+        (copy.live_frames, copy.reserved) = (self.live_frames, self.reserved);
+        copy
+    }
+
+    /// Let forks read these bytes. Nothing writes them before `own`.
+    pub(super) fn share(&mut self) {
+        assert!(!self.reserved && self.shared.is_none());
+        let length = self.len();
+        self.write(length);
+        self.base.ready.set(usize::MAX);
+        self.shared = Some(Rc::new(std::mem::take(&mut self.bytes)));
+    }
+
+    /// Stop sharing, with a copy if another memory still reads the bytes.
+    pub(super) fn own(&mut self) {
+        let Some(shared) = self.shared.take() else { return };
+        self.bytes = Rc::try_unwrap(shared).unwrap_or_else(|shared| shared.to_vec());
+        self.base.pointer.set(self.bytes.as_mut_ptr());
+    }
+
     pub(super) fn len(&self) -> usize {
-        self.bytes.len().max(self.base.initial_len)
+        self.shared.as_ref().map_or(self.bytes.len(), |s| s.len()).max(self.base.initial_len)
     }
 
     pub(super) fn read(&self, end: usize) -> &[u8] {
+        if let Some(shared) = &self.shared { return &shared[..end]; }
         if end <= self.bytes.len() {
             return &self.bytes[..end];
         }
@@ -78,6 +126,7 @@ impl Allocation {
     }
 
     pub(super) fn write(&mut self, end: usize) -> &mut [u8] {
+        self.own();
         if end > self.bytes.len() {
             assert!(end <= self.base.initial_len);
             self.base.materialize(end);
@@ -92,6 +141,10 @@ impl Allocation {
     /// ordinary, fully initialized storage before any new mapping is visible.
     pub(super) fn reuse(&mut self, length: usize) {
         let previous = self.len();
+        if self.shared.take().is_some() {
+            self.bytes = vec![0; previous];
+            self.base.pointer.set(self.bytes.as_mut_ptr());
+        }
         if self.base.initialized() != usize::MAX {
             self.bytes.clear();
             self.base.ready.set(usize::MAX);

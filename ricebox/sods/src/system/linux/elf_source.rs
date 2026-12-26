@@ -110,6 +110,12 @@ impl Source {
     fn payload_len(&self) -> usize {
         self.parts.iter().map(|p| p.range.len()).sum()
     }
+    /// Does a whole file have every byte this source recorded?
+    pub fn agrees(&self, file: &[u8]) -> bool {
+        self.length == file.len() as u64 && self.parts.iter().all(|p| {
+            self.bytes.get(p.at..p.at + p.range.len()) == file.get(p.range.start as usize..p.range.end as usize)
+        })
+    }
     pub fn length(&self) -> u64 {
         self.length
     }

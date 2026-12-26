@@ -86,7 +86,7 @@ fn observes_same_external_write_granularity_and_exact_fault_boundary() {
     let writes = Trace::default();
     let mut engine = Engine::new(0x400000, 4096);
     engine.memory = Memory::external(Box::new(RecordingProvider { writes: writes.clone(), fail_at: None }));
-    engine.start(&[b"AB".to_vec()], &[b"C".to_vec()], [5; 16]).unwrap();
+    engine.start_slices(1, &[b"AB", b"C"], [5; 16]).unwrap();
     let top = InitialStack::BASE + (InitialStack::PAGES as usize * super::PAGE) as u64;
     let actual = writes.borrow();
     assert_eq!(&actual[..5], &[(top - 3, vec![65]), (top - 2, vec![66]), (top - 1, vec![0]),

@@ -48,7 +48,7 @@ src/
   solver/     loop cuts, polynomial orbits, cosets, first exits
   cache/      learned entries and compiled bytes shared by one Image
   system/
-    linux/    ELF loading, files and system calls of a single process
+    linux/    ELF loading, files, pipes, signals and system calls of processes
     pc/       boot, control registers, exceptions, timers, serial
   abi/        the Wasm exports and imports
   host/       a program image and its origin evidence

@@ -2,7 +2,6 @@
 //! of an initial contiguous run. AddressView consults this same table.
 use super::{FrameHandle, Mapping, MappingView, initial_extent::InitialExtent};
 use std::collections::BTreeMap;
-#[cfg(test)]
 use {super::LogicalRange, std::rc::Rc};
 
 const SMALL_PAGES: usize = 8;
@@ -30,7 +29,7 @@ fn small_page_position(keys: &[u64], page: u64) -> Option<usize> {
 
 /// Maximal disjoint [start, end) intervals keyed by end. A single edit
 /// creates at most two boundaries. Interior boundaries are consumed once.
-#[derive(Default)]
+#[derive(Default, Clone)]
 struct Runs(BTreeMap<u64, u64>);
 
 impl Runs {
@@ -66,6 +65,43 @@ impl Runs {
 }
 
 impl PageTable {
+    /// The same table over copies of all allocations.
+    pub(super) fn fork(
+        &self, allocations: &[super::backing::Allocation],
+        range: &mut dyn FnMut(&LogicalRange) -> Rc<LogicalRange>,
+    ) -> Self {
+        let mut copy = |m: &Mapping| Mapping {
+            base: Rc::clone(&allocations[m.allocation].base),
+            ranges: m.ranges.iter().map(|r| range(r)).collect(),
+            ..*m
+        };
+        let vals = std::array::from_fn(|i| self.vals[i].as_ref().map(&mut copy));
+        let tree = self.tree.iter().map(|(&page, m)| (page, copy(m))).collect();
+        let initial = self.initial.iter().map(|(&end, e)| (end, InitialExtent {
+            base: Rc::clone(&allocations[e.allocation].base),
+            ranges: e.ranges.iter().map(|r| range(r)).collect(),
+            retired: e.retired.clone(),
+            ..*e
+        })).collect();
+        Self { len: self.len, keys: self.keys, vals, tree, initial, occupied: self.occupied.clone(), rights: self.rights.clone() }
+    }
+
+    pub(super) fn writable_text(&self) -> bool {
+        self.rights[2].0.iter().any(|(&hi, &lo)| self.rights[1].next(lo).is_some_and(|(start, _)| start < hi))
+    }
+
+    /// Does any page in `lo..hi` grant `with` but not `without`?
+    pub(super) fn grants(&self, lo: u64, hi: u64, with: u8, without: u8) -> bool {
+        let [with, without] = [with, without].map(|mask| self.rights.get(mask.trailing_zeros() as usize));
+        let mut at = lo;
+        while let Some((start, end)) = with.unwrap().next(at).filter(|&(start, _)| start < hi) {
+            let start = start.max(lo);
+            if without.is_none_or(|r| r.through(start) < end.min(hi)) { return true; }
+            at = end;
+        }
+        false
+    }
+
     pub(super) fn set_rights(&mut self, lo: u64, hi: u64, mask: u8) {
         for (i, runs) in self.rights.iter_mut().enumerate() {
             runs.set(lo, hi, mask & (1 << i) != 0);

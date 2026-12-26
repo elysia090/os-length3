@@ -15,18 +15,20 @@ test('standalone grant capacity counts canonical UTF-8 path bytes and aggregate 
   // Built-ins are the three distinct pathname byte sequences /, /dev, /dev/tty.
   const builtins=['/','/dev','/dev/tty'].reduce((n,p)=>n+Buffer.byteLength(p),0);
   assert.equal(builtins,13);
-  const entries=Array.from({length:13},(_,i)=>({path:'/e'+i}));
+  const entries=Array.from({length:1024},(_,i)=>({path:'/e'+i}));
   assert.doesNotThrow(()=>translate(simple.elf,{files:entries}));
   assert.throws(()=>translate(simple.elf,{files:[...entries,{path:'/extra'}]}),RangeError);
-  const ascii='/'+'a'.repeat(242),utf8='/'+'é'.repeat(121);
-  for(const path of [ascii,utf8]) {
-    assert.equal(Buffer.byteLength(path)+builtins,256);
-    assert.doesNotThrow(()=>translate(simple.elf,{files:[{path}]}));
-    assert.throws(()=>translate(simple.elf,{files:[{path:path+'a'}]}),RangeError);
+  // 256 names of 255 bytes and one that fills what is left.
+  const names=Array.from({length:256},(_,i)=>({path:'/'+String(i).padStart(4,'0')+'é'.repeat(125)}));
+  const left=65536-builtins-256*255;
+  for(const path of ['/'+'a'.repeat(left-1),'/'+'é'.repeat((left-1)/2)]) {
+    assert.equal(names.reduce((n,f)=>n+Buffer.byteLength(f.path),builtins)+Buffer.byteLength(path),65536);
+    assert.doesNotThrow(()=>translate(simple.elf,{files:[...names,{path}]}));
+    assert.throws(()=>translate(simple.elf,{files:[...names,{path:path+'a'}]}),RangeError);
   }
-  const exact=[{path:'/a',bytes:new Uint8Array(8192)},{path:'/b',bytes:new Uint8Array(8192)}];
+  const half=1<<24,exact=[{path:'/a',bytes:new Uint8Array(half)},{path:'/b',bytes:new Uint8Array(half)}];
   assert.doesNotThrow(()=>translate(simple.elf,{files:exact}));
-  assert.throws(()=>translate(simple.elf,{files:[exact[0],{...exact[1],bytes:new Uint8Array(8193)}]}),RangeError);
+  assert.throws(()=>translate(simple.elf,{files:[exact[0],{...exact[1],bytes:new Uint8Array(half+1)}]}),RangeError);
   assert.doesNotThrow(()=>translate(simple.elf,{files:[{path:'/meta',size:2**40}]}));
 });
 

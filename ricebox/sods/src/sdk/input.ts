@@ -35,12 +35,14 @@ export function namespaceInput(files: InputFile[] = []) {
     if (!file || typeof file.path!=='string') throw new TypeError('input path must be text');
     const path=new TextEncoder().encode(file.path);
     const bytes=file.bytes===undefined?undefined:owned(file.bytes);
-    const regular=bytes!==undefined || file.size!==undefined;
+    if (file.program!==undefined && typeof file.program!=='boolean') throw new TypeError('program must be boolean');
+    if (file.program && bytes) throw new TypeError('a name of the program has no bytes of its own');
+    const regular=bytes!==undefined || file.size!==undefined || file.program===true;
     const size=file.size===undefined?(bytes?.length??0):integer(file.size,'file size',Number.MAX_SAFE_INTEGER);
-    const mode=integer(file.mode??(regular?0o644:0o755),'file mode',0o7777);
+    const mode=integer(file.mode??(regular&&!file.program?0o644:0o755),'file mode',0o7777);
     const uid=integer(file.uid??65534,'uid'),gid=integer(file.gid??65534,'gid');
     if (file.complete!==undefined && typeof file.complete!=='boolean') throw new TypeError('complete must be boolean');
-    return {path,bytes,size,mode:mode|(regular?0o100000:0o40000),uid,gid,complete:file.complete===true};
+    return {path,bytes,size,mode:mode|(regular?0o100000:0o40000),uid,gid,complete:file.complete===true||file.program===true};
   });
   const length=4+entries.reduce((n,e)=>n+32+e.path.length+(e.bytes?.length??0),0);
   if (length>64*1024*1024) throw new RangeError('program input capacity');

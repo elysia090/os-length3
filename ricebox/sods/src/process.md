@@ -6,8 +6,10 @@ The implemented profile includes static ELF64 ET_EXEC and self-relocating static
 PIE, the integer instructions, x87, MMX, SSE and SSE2, direct and indirect control
 flow, initial Linux stack/TLS, bounded anonymous memory and read-only input files.
 Unsupported instructions stop; unimplemented syscalls stop explicitly; invalid
-uses of supported calls return Linux errors. A process mode program is alone: `fork`,
-`exec`, pipes to other programs and dynamic linking need the full system.
+uses of supported calls return Linux errors. A program can `fork`, `exec` the static
+programs among its files and connect them with pipes: see
+[processes](#processes). Threads, memory shared between processes, dynamic linking,
+network sockets and code outside the programs' own pages need the full system.
 
 Floating point is computed in software to the last bit where compiled code cannot
 be exact: NaNs, denormals, 80-bit operands, the exception flags and every rounding
@@ -121,13 +123,14 @@ image. Every entry has an absolute canonical `path`. An entry with `bytes` or
 `size` is a regular file; otherwise it is a directory. Declare parent directories
 before children. `mode` contains permission bits (default 0644 for files, 0755
 for directories); `uid` and `gid` default to 65534. The standalone grant admits
-at most 13 additional entries, 256 total UTF-8 pathname bytes including the three
-built-in names, and 16 KiB of supplied content across all files. Name accounting
+at most 1024 additional entries, 64 KiB of UTF-8 pathname bytes including `/`, `/dev`
+and `/dev/tty`, and 32 MiB of supplied content across all files. Name accounting
 counts each complete canonical pathname once, without internal terminators or
 duplicating its parent prefixes. Metadata-only `size` is not content and does not
 spend that content bound. A metadata-only regular file can be statted but cannot
 be opened; a file with `bytes: new Uint8Array()` is a genuinely granted empty file.
 Mutating the caller's inputs after translation cannot change an image or process.
+A file with `program: true` is another name of the program itself.
 
 Guest pathname lookup separately accepts components of at most 255 bytes and
 requires a NUL within 4096 bytes. These are byte limits, not Unicode character
@@ -137,7 +140,8 @@ owns namespace and descriptor services. No host pathname is consulted.
 
 A directory with `complete: true` can be listed, and proves that undeclared children are absent;
 otherwise an undeclared path is explicitly outside the admitted namespace.
-The fixed `/`, `/dev`, and `/dev/tty` metadata are virtual, not host discovery.
+The fixed `/`, `/dev`, `/dev/tty`, `/dev/null` and `/dev/zero` are virtual, not host
+discovery. An entry for `/` describes the root, for example as `complete`.
 Owned processes have no controlling terminal: opening `/dev/tty` returns ENXIO
 without a descriptor, including read/write or nonblocking opens. This is the
 headless process contract, not support for terminal sessions or other device
@@ -361,13 +365,57 @@ that each `munmap` immediately returns physical bytes to the host allocator.
 The owner frees each allocation once at destruction.
 
 
+## Processes
+
+[processes.rs](exec/processes.rs) keeps the processes of a run in one engine. The
+running one owns the processor and the memory; a switch exchanges both with those of
+the next one. A process runs until it waits, ends or has used 4 Mi units. The first
+process has pid 1 and its end ends the run. One killed by a signal gives 128 plus its
+number, as in a shell. When every process waits for time, `run` returns to the host.
+
+- `fork`, `vfork` and `clone` without shared state copy all written memory at once.
+  `vfork` lends the parent's memory. At most 64 processes exist.
+- `execve` starts any executable static ELF among the declared files, the program itself
+  under each name with `program: true` or `/proc/self/exe`, and `#!` scripts for them.
+  It stops explicitly for a dynamic ELF.
+- [programs.rs](exec/programs.rs) gives each program addresses of its own at the start,
+  and their read-only pages stay mapped in every process. A new image needs only new
+  writable pages, and a translation serves every process that runs the program. This
+  needs a static PIE or distinct addresses. A program linked to addresses that another
+  one has replaces the whole memory, and each switch of processes then drops all
+  translations. The same happens when processes change their code pages.
+- Signals reach handlers in an x86-64 signal frame, with `SA_SIGINFO`, `SA_RESTART`,
+  `SA_ONSTACK`, `SA_NODEFER`, `SA_RESETHAND`, masks, `sigsuspend`, `pause` and `alarm`.
+  A fault, a division error and an invalid instruction are signals too; without a
+  handler in the first process they stop the run and name the fault. Job control
+  stops are outside this profile.
+- `wait4` selects by pid or group. An orphan belongs to the first process.
+- The launch's 16 bytes are `AT_RANDOM` of the first image and the key of one ChaCha20
+  stream, from which `getrandom` and the images of `exec` take theirs. The key is
+  replaced before output leaves. A program that reveals its own `AT_RANDOM` reveals the
+  stream too, so draw long-lived secrets from the host.
+
+Milliseconds per lap of a shell loop, from the difference of 300 and 1000 laps, or 200
+and 700 for Bash. BusyBox and Bash are static PIE, and the external program is BusyBox:
+
+| Lap | BusyBox | Bash |
+|---|---:|---:|
+| Empty | 0.40 | 0.80 |
+| `$(...)` of a builtin | 0.90 | 2.71 |
+| Pipe of two builtins | 1.08 | |
+| External program | 0.86 | 1.86 |
+
+[processes.test.mjs](../test/processes.test.mjs) runs one C program with all of this on
+Linux and here and compares every line.
+
 ## Isolated process descriptors
 
 Each owned process has exactly 64 descriptor slots, allocated from a free-bit
 mask without scanning the table. A descriptor owns `FD_CLOEXEC`; duplicates share
 the open description and offset, not that flag. The fixed standard streams are
 one-way pipes, independent of host descriptor numbers and terminal state.
-Supported `fcntl` operations are `F_DUPFD`, `F_DUPFD_CLOEXEC`, `F_GETFD`,
+Pipes hold 64 KiB; a write of up to 4096 bytes is never split. Supported `fcntl`
+operations are `F_DUPFD`, `F_DUPFD_CLOEXEC`, `F_GETFD`,
 `F_SETFD`, `F_GETFL`, `F_SETFL` for `O_APPEND` and `O_NONBLOCK`, and
 `F_GETPIPE_SZ`. Supported `ioctl` requests are `FIOCLEX`, `FIONCLEX`, `FIONBIO`
 and `FIONREAD`; the last one stops on standalone stdin, which has no provider.
