@@ -178,38 +178,34 @@ pub(super) fn string(
 // A zero debit is a refusal and leaves even a delayed status intact.
 pub(super) fn repeat(
     b: &mut Bytes, tail: usize, bias: usize, suffix: usize, effect: u64,
-    offer: &crate::exec::stream::Offer, wait: u32,
+    offer: &crate::exec::stream::Offer, ran: u32,
     depth: u32, fallthrough: impl FnOnce(&mut Bytes, u32),
 ) {
     use super::INDEX;
-    const MIN_LAPS: u64 = 2;
     use crate::exec::stream::Bound;
-    // An arrival to let pass costs one subtraction and one branch.
-    let nested = u32::from(offer.register_only);
-    if offer.register_only {
-        b.local(wait);
-        b.i32(1);
-        b.op(0x6b);
-        b.op(0x22);
-        b.u(wait.into());
-        b.i32(0);
-        b.op(0x48); // i32.lt_s
-        b.0.extend([0x04, 0x40]);
-        b.i32(0);
-        b.set(wait);
-    }
+    // A distance known here answers at once whether a look pays. The laps of
+    // an unknown one are its own prediction: it asks after as many of them.
+    let due = if matches!(offer.distance, Bound::Counter(..)) { 1 } else { offer.laps as i32 };
+    b.local(ran);
+    b.i32(1);
+    b.op(0x6a);
+    b.op(0x22);
+    b.u(ran.into());
+    b.i32(due);
+    b.op(0x4e); // i32.ge_s
+    b.0.extend([0x04, 0x40]);
     match offer.distance {
         Bound::Counter(width, hi, lo, step) => {
             b.value(hi, width);
             b.value(lo, width);
             b.op(0x7d);
-            b.i64(MIN_LAPS * step);
+            b.i64(u64::from(offer.laps).saturating_mul(step).min(i64::MAX as u64));
             b.op(0x59); // i64.ge_s
         }
         Bound::Scan(cost) => {
             b.credit();
             if bias != 0 { b.i32(bias as i32); b.op(0x6b); }
-            b.i32(MIN_LAPS as i32 * cost as i32);
+            b.i32((offer.laps * cost) as i32);
             b.op(0x4f);
         }
     }
@@ -236,11 +232,14 @@ pub(super) fn repeat(
     b.u(effect);
     b.op(0x22);
     b.u(INDEX.into());
-    if offer.register_only {
-        b.local(FRAME);
-        b.memarg(0x28, 2, frame_offset::SCRATCH);
-        b.set(wait);
-    }
+    // The owner names the laps to run before the next look.
+    b.i32(due);
+    b.local(FRAME);
+    b.memarg(0x28, 2, frame_offset::SCRATCH);
+    b.i32(offer.laps as i32);
+    b.op(0x6c);
+    b.op(0x6b);
+    b.set(ran);
     b.0.extend([0x04, 0x40]);
     for r in REGS..FLAGS {
         if output & (1 << r) != 0 { b.load((r - REGS) * 8); b.set(r); }
@@ -263,18 +262,17 @@ pub(super) fn repeat(
         b.memarg(0x29, 3, field);
         b.set(dst);
     }
-    if offer.register_only { b.i32(0); b.set(wait); }
+    b.i32(0);
+    b.set(ran);
     if let Some(batch) = b.1.batch { b.i32(0); b.set(batch.turns); }
     b.i32(suffix as i32);
     b.set(LEFT);
     b.op(0x0c);
-    b.u(u64::from(depth + nested) + 5); // branch, distance, paid, exhausted, loop
+    b.u(u64::from(depth) + 6); // branch, distance, paid, exhausted, loop
     b.op(0x0b);
     if let Some(batch) = b.1.batch { batch.retain(b, bias + suffix); }
-    fallthrough(b, nested);
-    b.op(0x0b);
-    b.op(0x0b);
-    if offer.register_only { b.op(0x0b); }
+    fallthrough(b, 1);
+    b.0.extend([0x0b; 3]);
 }
 
 // A transfer has one of three effects. Positive tags 1..3 suspend

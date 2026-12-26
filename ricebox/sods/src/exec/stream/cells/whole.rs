@@ -131,14 +131,6 @@ impl Whole {
         wide.then(|| Self { length: path.len() as u32, ..Self::new(path[0].pc, 1 << 15) })
     }
 
-    /// Prove nothing before the loop has come back some times: most loops
-    /// of a program that starts run a few laps, for less than a proof costs.
-    pub(crate) fn defer(&self) {
-        const LOOPS: u32 = 4;
-        self.failed.set(LOOPS);
-        self.rest.set((1 << LOOPS) - 1);
-    }
-
     pub(crate) fn length(&self) -> u32 { self.length }
 
     /// The head of the loop that returns to `cpu.pc`: where the last

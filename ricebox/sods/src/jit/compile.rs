@@ -148,7 +148,7 @@ impl Plan {
             }
         }
         let spans = offers.iter().any(|(_, offer)| offer.span.is_some());
-        let waits = offers.iter().filter(|(_, offer)| offer.register_only).count() as u32;
+        let counts = offers.len() as u32;
         let closes = closed.iter().any(Option::is_some);
         imports.effect |= !offers.is_empty();
         // Reading an unchanged word once is cheaper than checking its page
@@ -191,7 +191,7 @@ impl Plan {
         let cyclic_region = imports.tail && projection.is_none();
         if cyclic_region {
             windows.tag_base = words::ANCHOR + 3 + u32::from(windows.locals())
-                + waits + 3 * u32::from(spans);
+                + counts + 3 * u32::from(spans);
         } else {
             windows.dynamic = 0;
         }
@@ -199,7 +199,7 @@ impl Plan {
         let inlines = imports.tail && self.operations.iter().any(|op| matches!(op.taken, Target::Inside(_))
             && matches!(op.rule.instruction, Instruction::Call(_) | Instruction::Indirect(true, _)));
         b.u(5 + u64::from(imports.tail) + u64::from(inlines) + u64::from(windows.dynamic != 0) + u64::from(spans) + u64::from(auxiliary) + u64::from(guard.lookup().is_some())
-            + 2 * u64::from(imports.tail) + u64::from(waits != 0) + u64::from(closes));
+            + 2 * u64::from(imports.tail) + u64::from(counts != 0) + u64::from(closes));
         b.u(17);
         b.byte(0x7e);
         b.u(1);
@@ -222,17 +222,16 @@ impl Plan {
             // Tail-transfer flag, status tag, live range pointers and turns.
             b.0.extend([2 + u8::from(cyclic) + windows.locals() + u8::from(cyclic_region), 0x7f]);
         }
-        // Each register proof has a count of arrivals to let pass. The next
-        // grant starts with fresh operands.
-        let first_wait = if waits != 0 {
-            b.u(waits.into());
+        // Each offer counts the laps its loop ran since the last one.
+        let first_ran = if counts != 0 {
+            b.u(counts.into());
             b.byte(0x7f);
             let first = if words { words::ANCHOR } else { LAST + 1 };
             first + if imports.tail { 2 + u32::from(windows.locals()) + u32::from(cyclic_region) } else { 0 }
         } else { 0 };
         // Scratch for a page-bounded transfer only lives inside its block.
         let span_locals = words::ANCHOR + 2 + u32::from(windows.locals())
-            + u32::from(cyclic_region) + waits;
+            + u32::from(cyclic_region) + counts;
         if spans { b.0.extend([3, 0x7f]); }
         if windows.dynamic != 0 { b.0.extend([windows.dynamic.count_ones() as u8, 0x7e]); }
         if imports.tail { b.0.extend([shared::SLOTS as u8, 0x7f, 1, 0x7e]); }
@@ -375,7 +374,7 @@ impl Plan {
                 let mut offer = offers.binary_search_by_key(&tail, |&(index, _)| index).ok()
                     .map(|i| &offers[i].1);
                 let closed = offers.binary_search_by_key(&tail, |&(index, _)| index).ok().and_then(|i| closed[i].as_ref());
-                let wait = first_wait + offers.iter().filter(|(i, offer)| *i < tail && offer.register_only).count() as u32;
+                let ran = first_ran + offers.iter().filter(|(i, _)| *i < tail).count() as u32;
                 // A failed range check leaves the original operations
                 // intact. Success returns the last committed group.
                 let copied = if let Some(batch) = b.1.batch
@@ -670,7 +669,7 @@ impl Plan {
                         // A loop of additions closes in place. Only one longer
                         // than the credit is worth a call.
                         let within = closed.map_or(0, |c| { counted::begin(&mut b, c, laps, bias + suffix); 2 });
-                        frame::repeat(&mut b, tail, bias, suffix, imports.count() - 1, offer, wait, depth + within, |b, nested| {
+                        frame::repeat(&mut b, tail, bias, suffix, imports.count() - 1, offer, ran, depth + within, |b, nested| {
                             let nested = nested + within;
                             predicate(b, cc);
                             b.0.extend([0x45, 0x04, 0x40]);
@@ -702,7 +701,7 @@ impl Plan {
                         Target::Inside(j) if labels.rank[j as usize] > pos as u32 => labels.reserve,
                         _ => 0,
                     };
-                    frame::repeat(&mut b, tail, bias, suffix, imports.count() - 1, offer, wait, depth, |_, _| {});
+                    frame::repeat(&mut b, tail, bias, suffix, imports.count() - 1, offer, ran, depth, |_, _| {});
                     b.op(0x0b);
                     labels.edge(&mut b, pos, o.taken, end, 0);
                 } else {

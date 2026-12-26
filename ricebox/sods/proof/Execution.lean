@@ -299,6 +299,21 @@ theorem review_wait (n c : Nat) (hn : 0 < n) (hc : 0 < c) :
   calc c * 2^k < c * (2 * n) := Nat.mul_lt_mul_of_pos_left hi hc
     _ = 2 * (c * n) := Nat.mul_left_comm c 2 n
 
+/-- A loop runs `length` instructions in its own code, or asks its owner for a
+look that costs `price` and answers for the rest. A latch that asks once the
+loop has run for one price pays at most twice the better choice, and it need
+not know the length. -/
+theorem look_wait (length price : Nat) :
+    (if length < price then length else price + price) ≤ 2 * min length price := by
+  split <;> omega
+
+/-- A look that gains nothing waits for as much work as the loop has run so
+far, so the loop has run `price * 2^k` before look `k + 1`. All these looks
+together cost no more than the loop itself. -/
+theorem look_debt (price k : Nat) : (k + 1) * price ≤ price * 2^k := by
+  rw [Nat.mul_comm]
+  exact Nat.mul_le_mul_left price Nat.lt_two_pow_self
+
 /-! ### Fused trees
 
 A tree is a graph of labels. Each label stands for one instruction address and

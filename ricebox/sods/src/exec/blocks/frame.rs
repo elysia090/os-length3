@@ -423,29 +423,28 @@ pub(super) unsafe extern "C" fn sods_region_effect(
         Instruction::Branch(..) | Instruction::Jump(_) => {
             let tail = ordinal as usize;
             let plan = &version.plan;
-            frame.scratch = 0;
-            if let Some(wait) = version.repeats.skip(tail) {
-                frame.scratch = wait.into();
-                return 0;
-            }
+            // How many times the offered laps to run before the next look.
+            frame.scratch = 1;
+            if version.repeats.owes(tail) { return 0; }
             let Some(lap) = version.repeats.get(plan, tail) else { return 0 };
             let (cpu, memory, index) = unsafe { (&mut *frame.cpu, &mut *frame.memory, &mut *frame.index) };
             cpu.flags = flags;
             let Some((paid, last, next)) =
                 lap.apply(plan, tail, cpu, memory, index, frame.single_mapping, a as u32, b) else {
                     frame.chain.window.wanted.set(lap.wanted());
-                    frame.scratch = version.repeats.wait(tail, 0).into();
+                    version.repeats.settle(tail, 0);
                     return 0;
                 };
             frame.committed(index, memory);
             if let crate::exec::stream::Lap::Whole(whole) = lap && whole.wanted() != 0 {
                 frame.chain.window.wanted.set(whole.wanted());
             }
+            let worth = version.repeats.settle(tail, paid);
             if paid == a as u32 {
                 frame.scratch = last;
                 frame.next = next;
             } else {
-                frame.scratch = version.repeats.wait(tail, paid).into();
+                frame.scratch = u64::from(!worth);
             }
             return paid;
         }

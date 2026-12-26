@@ -1001,10 +1001,13 @@ branch, so the grant returns flags under which that branch is taken.
 A proof reads only the registers its latch hands over. The unit tests
 apply every lap with all other registers destroyed.
 
-An offer costs more than a short run of the same laps in generated code.
-A latch whose offers gain little waits a growing but bounded number of
-arrivals before the next one, which changes when a proof is asked for,
-never what it answers.
+An offer costs more than a short run of the same laps in generated code,
+and a latch does not know how long its loop will be. It asks once the loop
+has run for the price of one look, or at once where the distance left is
+known and worth it. That costs at most twice the better choice for every
+length (`look_wait`). A look that does not pay doubles the work before the
+next one, so all of them cost no more than the loop itself (`look_debt`).
+This changes when a proof is asked for, never what it answers.
 
 A register that the exit block overwrites before any read need not be
 restored, so it may keep the word it had when the grant began. The last

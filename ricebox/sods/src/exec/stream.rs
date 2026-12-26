@@ -610,7 +610,8 @@ pub(crate) struct Offer {
     pub distance: Bound,
     pub input: u16,
     pub output: u16,
-    pub register_only: bool,
+    /// The laps that cost as much as one look.
+    pub laps: u32,
 }
 
 /// A contiguous transfer whose only runtime predicates are the trip
@@ -626,6 +627,17 @@ pub(crate) struct SpanCopy {
     pub cost: u32,
 }
 
+/// What one look of the owner at a lap costs, in instructions the loop
+/// could have run in its own code instead: the call out of the region with
+/// its live registers, the binding of the operands and the page checks.
+const LOOK: u32 = 256;
+/// The same where the lap has to be proved from its live operands.
+const PROOF: u32 = 2048;
+
+/// Whether to run on or to ask the owner is the question of renting or
+/// buying. A latch asks once its loop has run for the price of a look. No
+/// loop, however long, then costs more than twice the better choice.
+///
 /// Most bindings never reach a summary. Allocate only the pointer
 /// table on first use, then construct each reached latch once.
 #[derive(Default)]
@@ -634,50 +646,37 @@ pub(crate) struct Index(std::cell::OnceCell<Box<[Slot]>>);
 #[derive(Default)]
 struct Slot {
     lap: std::cell::OnceCell<Option<Box<Lap>>>,
-    // Offers in a row that advanced too little to pay for themselves.
-    idle: std::cell::Cell<u32>,
-    // Entries of the region whose first offer is refused unseen.
-    skip: std::cell::Cell<u32>,
+    // Instructions this loop still has to run before the next look, and
+    // how many it had to run before the last one.
+    debt: std::cell::Cell<u32>,
+    price: std::cell::Cell<u32>,
 }
 
 impl Index {
     pub(crate) fn get(&self, plan: &crate::jit::region::Plan, tail: usize) -> Option<&Lap> {
         let slots = self.0.get_or_init(|| (0..plan.operations.len()).map(|_| Slot::default()).collect());
-        slots[tail].lap.get_or_init(|| {
-            let lap = Lap::at(plan, tail)?;
-            if let Lap::Whole(whole) = &lap { whole.defer(); }
-            Some(Box::new(lap))
-        }).as_deref()
+        slots[tail].lap.get_or_init(|| Lap::at(plan, tail).map(Box::new)).as_deref()
     }
 
-    /// A refusal without a look, and the arrivals to let pass after it. The
-    /// wait in the generated code ends with its activation; a loop that is
-    /// entered often and never gains must not be examined on every entry.
-    pub(crate) fn skip(&self, tail: usize) -> Option<u32> {
-        let slot = self.0.get()?.get(tail)?;
-        let left = slot.skip.get().checked_sub(1)?;
-        slot.skip.set(left);
-        Some(Self::PAUSE)
+    /// Every arrival stands for the price of one look in laps. Refuse while
+    /// earlier looks that gained nothing are not paid off.
+    pub(crate) fn owes(&self, tail: usize) -> bool {
+        let Some(slot) = self.0.get().and_then(|s| s.get(tail)) else { return false };
+        let price = slot.lap.get().and_then(|l| l.as_deref()).map_or(LOOK, Lap::price);
+        slot.debt.set(slot.debt.get().saturating_sub(price));
+        slot.debt.get() != 0
     }
 
-    const PAUSE: u32 = 64;
-
-    /// How many arrivals the latch lets pass before its next offer. An
-    /// inner loop of a few laps is cheaper in its own code than any proof;
-    /// each offer that gains little doubles the wait. The bound keeps what
-    /// a later long run can lose independent of its laps.
-    pub(crate) fn wait(&self, tail: usize, paid: u32) -> u32 {
-        const WORTH: u32 = 2048;
-        const FREE: u32 = 3;
-        const MOST: u32 = 12;
-        let Some(slot) = self.0.get().and_then(|s| s.get(tail)) else { return 0 };
-        // A transfer of words pays from its first page and has its own bound.
-        if matches!(slot.lap.get().and_then(|l| l.as_deref()), Some(Lap::Words(_))) { return 0; }
-        let idle = if paid >= WORTH { 0 } else { (slot.idle.get() + 1).min(FREE + MOST) };
-        slot.idle.set(idle);
-        let wait = if idle <= FREE { 0 } else { 1 << (idle - FREE) };
-        slot.skip.set(wait / Self::PAUSE);
-        wait
+    /// Whether the last look paid for itself, so the next arrival may ask at
+    /// once. Each one that did not doubles what the loop runs before the
+    /// next, so all of them together cost no more than the loop itself.
+    pub(crate) fn settle(&self, tail: usize, paid: u32) -> bool {
+        let Some(slot) = self.0.get().and_then(|s| s.get(tail)) else { return false };
+        let price = slot.lap.get().and_then(|l| l.as_deref()).map_or(LOOK, Lap::price);
+        let worth = paid >= price;
+        slot.price.set(if worth { 0 } else { slot.price.get().saturating_mul(2).max(price) });
+        slot.debt.set(slot.price.get());
+        worth
     }
 }
 
@@ -766,43 +765,33 @@ impl Lap {
         }
     }
 
+    fn price(&self) -> u32 { if self.solved() { PROOF } else { LOOK } }
+
     pub(crate) fn offer(&self, paged: bool) -> Option<Offer> {
+        let offer = |distance, cost: u32, mask| Offer {
+            // One lap is always cheaper in its own code.
+            span: None, distance, input: mask, output: mask, laps: self.price().div_ceil(cost.max(1)).max(2),
+        };
+        let scan = |cost, mask| Some(offer(Bound::Scan(cost), cost, mask));
         match self {
             // Process memory runs the same transfer through its owner. The
             // inline span copy reads paged memory only.
             Self::Words(words) => Some(Offer {
-                span: if paged { words.copy() } else { None }, distance: words.distance(),
-                input: words.input_mask, output: words.output_mask, register_only: false,
+                span: if paged { words.copy() } else { None },
+                input: words.input_mask, output: words.output_mask, ..offer(words.distance(), words.cost, 0)
             }),
-            Self::Scan(scan) => paged.then_some(Offer {
-                span: None, distance: Bound::Scan(scan.cost()), input: u16::MAX, output: u16::MAX, register_only: true,
-            }),
+            Self::Scan(lap) => if paged { scan(lap.cost(), u16::MAX) } else { None },
             // Local memory and plain pages are both read without effects.
-            Self::Chase(chase) => Some(Offer {
-                span: None, distance: Bound::Scan(chase.cost()), input: u16::MAX, output: u16::MAX, register_only: true,
-            }),
-            Self::Registers { tapes, .. } => {
-                let mask = tapes.iter().fold(0, |m, t| m | t.operands());
-                let length = tapes.iter().map(|t| t.length).max().unwrap();
-                Some(Offer { span: None, distance: Bound::Scan(length), input: mask, output: mask, register_only: true })
-            }
-            Self::Cells(tapes) => {
-                let mask = tapes.iter().fold(0, |m, t| m | t.operands());
-                let length = tapes.iter().map(|t| t.length()).max().unwrap();
-                Some(Offer { span: None, distance: Bound::Scan(length), input: mask, output: mask, register_only: true })
-            }
-            Self::Rotated(rotated) => Some(Offer {
-                span: None, distance: Bound::Scan(rotated.length()), input: rotated.operands(), output: rotated.operands(), register_only: true,
-            }),
-            Self::Whole(whole) => Some(Offer {
-                span: None, distance: Bound::Scan(whole.length()), input: u16::MAX, output: u16::MAX, register_only: true,
-            }),
+            Self::Chase(lap) => scan(lap.cost(), u16::MAX),
+            Self::Registers { tapes, .. } =>
+                scan(tapes.iter().map(|t| t.length).max().unwrap(), tapes.iter().fold(0, |m, t| m | t.operands())),
+            Self::Cells(tapes) =>
+                scan(tapes.iter().map(|t| t.length()).max().unwrap(), tapes.iter().fold(0, |m, t| m | t.operands())),
+            Self::Rotated(lap) => scan(lap.length(), lap.operands()),
+            Self::Whole(lap) => scan(lap.length(), u16::MAX),
             Self::Composed(composed, alone) => {
                 let inner = alone.as_ref().and_then(|a| a.offer(paged));
-                let mask = composed.operands() | inner.as_ref().map_or(0, |o| o.input | o.output);
-                Some(Offer {
-                    span: None, distance: Bound::Scan(composed.length()), input: mask, output: mask, register_only: true,
-                })
+                scan(composed.length(), composed.operands() | inner.as_ref().map_or(0, |o| o.input | o.output))
             }
         }
     }

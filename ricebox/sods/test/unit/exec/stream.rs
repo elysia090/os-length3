@@ -964,17 +964,29 @@ fn vector_shifts_and_products_advance_by_lanes() {
 }
 
 #[test]
-fn a_latch_waits_longer_after_offers_that_gain_little() {
+fn looks_that_gain_little_never_cost_more_than_the_loop_itself() {
     // h: add $3,%rax; dec %rcx; jnz h
     let code = [0x48, 0x83, 0xc0, 3, 0x48, 0xff, 0xc9, 0x75, 0xf7];
     let e = engine(&code, &[0; 8192]);
     let (p, index) = (plan(&e, &code), super::Index::default());
-    assert!(index.get(&p, 2).is_some());
-    let waits: Vec<u32> = (0..20).map(|_| index.wait(2, 96)).collect();
-    assert_eq!(waits[..6], [0, 0, 0, 2, 4, 8]);
-    assert_eq!(waits[19], 4096);
-    // One long run and the latch asks every time again.
-    assert_eq!((index.wait(2, 100_000), index.wait(2, 0)), (0, 0));
+    // An offer asks only after the price of a look in laps.
+    let price = index.get(&p, 2).unwrap().price();
+    let offer = index.get(&p, 2).unwrap().offer(true).unwrap();
+    assert!(offer.laps * 3 >= price && (offer.laps - 1) * 3 < price);
+    // Every arrival stands for that much work of the loop.
+    let mut looks = 0;
+    for arrivals in 1..=10_000 {
+        if !index.owes(2) {
+            looks += 1;
+            assert!(!index.settle(2, 96));
+        }
+        assert!(looks <= arrivals);
+    }
+    assert!(looks <= 14, "{looks} looks for nothing");
+    // One look that pays for itself and the latch may ask at every arrival.
+    while index.owes(2) {}
+    assert!(index.settle(2, price));
+    assert!(!index.owes(2) && index.settle(2, price) && !index.owes(2));
 }
 
 #[test]

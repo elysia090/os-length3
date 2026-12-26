@@ -252,6 +252,8 @@ example : PageGrant.fills none [1, 1, 1] + PageGrant.fills none [2, 2, 2] = 2 :=
 #print axioms Execution.prepared_eq
 #print axioms Execution.review_count
 #print axioms Execution.review_wait
+#print axioms Execution.look_wait
+#print axioms Execution.look_debt
 #print axioms Execution.tree_eq
 #print axioms Execution.tree_attempts
 #print axioms Execution.walk_moved
