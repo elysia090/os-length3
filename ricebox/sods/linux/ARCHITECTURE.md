@@ -19,7 +19,7 @@ mounts Linux performed the first time. The instance owns the snapshot;
   any other address is unreachable. PCI, ACPI, initrd, the block layer,
   MTD, DAX, UART, TTY and network devices are not used. IPv4 adds
   0.3 MB to the gzipped kernel of 1.8 MB and 15 ms to a boot of 638 ms.
-- [muk's small PID 1](../../muk/src/vm-init.c) mounts filesystems,
+- [muk's small PID 1](../../muk/src/init/command.c) mounts filesystems,
   receives arguments, sets the child's credentials, and starts and reaps
   it. It shares PATH lookup and exit-status translation with muk itself.
   The child runs as UID/GID 1000 with no supplementary groups and

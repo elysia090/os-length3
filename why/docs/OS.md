@@ -842,7 +842,7 @@ What leaves this system is kept to what is said here:
   `/dev` with terminals of its own (a devpts made for each Prompt,
   holding only the ptys opened in it, none of the host's sessions); an
   environment set, not inherited (no host home, keys, agent or
-  variables); and muk's filter (ricebox/muk/src/filter.h) over all of it,
+  variables); and muk's filter (ricebox/muk/src/box/filter.h) over all of it,
   from its program's first instruction, so the kernel answers none of what a
   sandboxed program has no use for and escapes are found through: ptrace,
   mounting, new namespaces, modules, kexec, bpf, perf, keys, userfaultfd,

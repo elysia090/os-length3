@@ -47,7 +47,7 @@ function program(source: string, name: string) {
     'sh', [at('ricebox/toolchain/build.sh'), at(source), out]);
 }
 export const buildMuk = () => program('ricebox/muk/src/muk.c', 'muk');
-const buildInit = () => program('ricebox/muk/src/session-init.c', 'session-init');
+const buildInit = () => program('ricebox/muk/src/init/session.c', 'session-init');
 
 function buildDecoder() {
   const out = join(target(), 'wasm32-unknown-unknown/release/ricebox_decoder.wasm');

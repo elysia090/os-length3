@@ -15,7 +15,7 @@ ln -s ../usr/lib/os-release base/etc/os-release
 printf 'root:x:0:0:root:/root:/bin/sh\nworker:x:1000:1000:worker:/home:/bin/sh\n' > base/etc/passwd
 printf 'root:x:0:\nworker:x:1000:\n' > base/etc/group
 ln -s dash base/usr/bin/sh
-sh "$src/../../toolchain/build.sh" "$src/../../muk/src/vm-init.c" base/init
+sh "$src/../../toolchain/build.sh" "$src/../../muk/src/init/command.c" base/init
 chmod 755 base/init
 
 # Keep package symlinks in /usr. Copy only the named programs and their libraries.

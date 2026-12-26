@@ -15,7 +15,7 @@ permissions wherever it runs.
 | `ricebox/sods/` | Executing x86-64 instructions, the machine's devices, and turning code into WebAssembly |
 | Linux, in the machine | Processes, memory, paths, descriptors, signals, sockets and terminals |
 | `ricebox/muk/` | The container: namespaces, mounts, limits and the filter, set up through Linux's own calls |
-| `ricebox/muk/src/session-init.c` | The machine's first program: mounts, one box at a time, and its control line |
+| `ricebox/muk/src/init/session.c` | The machine's first program: mounts, one box at a time, and its control line |
 | The page or the host | Workers, transport, clock, entropy, stored files and what is shown |
 
 Nothing outside the kernel answers a guest's system call. If the machine

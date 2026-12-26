@@ -64,7 +64,7 @@ for (const file of readdirSync(HERE).sort()) {
   if (make) programs.push({name, source, build: make(source)}); else console.log(`skip ${name} (nothing here makes ${ext})`);
 }
 // The filter muk puts over every box, set and tried by muk's own check of it.
-const filter = join(RICEBOX, 'muk/test/filter.c');
+const filter = join(RICEBOX, 'muk/test/box/filter.c');
 programs.push({name: 'muk-filter', source: filter, build: out => succeeds('sh', [join(RICEBOX, 'toolchain/build.sh'), filter, out])});
 
 rmSync(OUT, {recursive: true, force: true});

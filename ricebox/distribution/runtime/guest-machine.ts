@@ -1,5 +1,5 @@
 // A Linux machine at whose terminal one program runs: the root it is lent stays as it is served, what is written
-// goes to its memory, and one directory is the host's own tree. This is the host's half of muk/src/session-init.c.
+// goes to its memory, and one directory is the host's own tree. This is the host's half of muk/src/init/session.c.
 // It knows nothing of Workers, pages or products.
 import {startMachine, resumeMachine, virtioChannels, virtioFiles, type Device, type LinuxBoot, type SavedMachine} from '../../sods/src/sdk/index.ts';
 import type {FileTree} from '../../sods/src/sdk/tree.ts';

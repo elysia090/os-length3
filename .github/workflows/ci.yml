@@ -242,8 +242,8 @@ jobs:
       - name: Test the Muk parser and Otter catalog composition
         if: ${{ !cancelled() && matrix.part == 'programs' }}
         run: |
-          node --test ricebox/muk/test/*.test.ts ricebox/otter/catalog/*.test.ts
-          sh ricebox/muk/test/same.sh
+          node --test ricebox/muk/test/config/*.test.ts ricebox/otter/catalog/*.test.ts
+          sh ricebox/muk/test/config/corpus.sh
       - name: Test the Otter host profiler
         if: ${{ !cancelled() && matrix.part == 'programs' }}
         run: cargo test --locked --manifest-path ricebox/otter/perf/Cargo.toml
@@ -312,7 +312,7 @@ jobs:
           EVERYDAY_SHELL_ELF="$busybox" EVERYDAY_ALPHA_ELF=target/everyday-fixture/wayland-alpha-presenter \
             sh ricebox/everyday/test/wayland/browser/run.sh target/everyday-fixture/wayland-presenter
 
-      # The one muk on every host: its own corpus (ricebox/muk/test/muk.sh, hostile.sh) run whole in the machine, each box
+      # The one muk on every host: its own corpus (ricebox/muk/test/box) run whole in the machine, each box
       # made by the calls it makes on Linux (a static busybox its shell and tools).
       - name: muk's own corpus, in the machine
         if: matrix.part == 'muk'
@@ -347,8 +347,8 @@ jobs:
           RICEBOX_SYSTEM_STARTER_SITE="$work/site" node --test ricebox/distribution/verification/test/starter-system.integration.ts
 
   # muk beside runc: the same bundles run by both, as root (where one who is not may make no user namespace), and what
-  # each box says of itself the same (ricebox/muk/test/muk.sh); then a config.json written against muk, every
-  # way it has of asking for what is the host's (ricebox/muk/test/hostile.sh).
+  # each box says of itself the same (ricebox/muk/test/box/runc.sh); then a config.json written against muk, every
+  # way it has of asking for what is the host's (ricebox/muk/test/box/hostile.sh).
   muk:
     name: muk
     runs-on: ubuntu-24.04
@@ -360,11 +360,11 @@ jobs:
       - name: The bundles, beside runc
         run: |
           runc --version || echo "no runc here: the boxes are run, and not compared"
-          sudo sh ricebox/muk/test/muk.sh
+          sudo sh ricebox/muk/test/box/runc.sh
       - name: A config.json written against it
-        run: sudo sh ricebox/muk/test/hostile.sh
-      - name: Profiler ownership tests
-        run: python3 ricebox/muk/tool/profile.test.py
+        run: sudo sh ricebox/muk/test/box/hostile.sh
+      - name: What a box costs
+        run: sudo sh ricebox/muk/tool/bench.sh
       - name: prompt, at a terminal
         run: sh ricebox/distribution/terminal/test/prompt.sh
 

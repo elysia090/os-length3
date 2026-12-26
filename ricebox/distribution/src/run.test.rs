@@ -111,7 +111,7 @@ for name, nr, args in [('ptrace', 101, (0, 0, 0, 0)), ('mount', 165, (0, 0, 0, 0
     print(name, r, ctypes.get_errno())
 "#;
 
-/// A root run here is in a box muk made: its programs run, and what muk's filter names (ricebox/muk/src/filter.h) no
+/// A root run here is in a box muk made: its programs run, and what muk's filter names (ricebox/muk/src/box/filter.h) no
 /// program in it asks the kernel.
 #[cfg(target_arch = "x86_64")]
 #[test]
