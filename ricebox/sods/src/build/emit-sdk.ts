@@ -10,6 +10,7 @@ const regular = [
   'mapped-memory', 'mapped', 'work', 'write-ticket', 'userspace',
 ] as const;
 const optional = 'acknowledged-output';
+const relativeSpecifier = new RegExp(String.raw`(\b(?:import|from)\s*)(['"])\./([a-z][a-z-]*)\.ts\2`, 'g');
 
 export function sdkOutputFiles(acknowledged: boolean): readonly string[] {
   return names(acknowledged).map(output);
@@ -21,7 +22,7 @@ export async function emitSdk(source: string, destination: string, acknowledged:
     const file = output(name), path = join(destination, file);
     const authored = await readFile(original, 'utf8');
     const javascript = (await transpileModule(authored, original)).replace(
-      /(\b(?:import|from)\s*)(['"])\.\/([a-z][a-z-]*)\.ts\2/g,
+      relativeSpecifier,
       (_, prefix: string, quote: string, imported: string) => {
         if (!names(acknowledged).some(module => module === imported))
           throw new Error(`Unknown SDK dependency: ${original} → ${imported}`);

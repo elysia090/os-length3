@@ -39,7 +39,7 @@ test('ELF64 starts at the physical entry and reads E820 memory through the ordin
     const cpu = await boot;
     try {
       const read = (at: number, n: number) => Buffer.from(Array.from({length: n}, (_, i) => cpu.physical8(BigInt(at+i))));
-      assert.equal(cpu.mode(), 64);
+      assert.equal(cpu.mode!(), 64);
       assert.equal(cpu.context().pc, BigInt(entry));
       assert.equal(cpu.context().gpr[6], 0x9000n);
       assert.equal(read(0x9218, 8).readBigUInt64LE(), 0n);
@@ -142,7 +142,7 @@ test('machine handoff snapshots inputs and a split grant preserves state and pre
   try {
     assert.equal(a.physical8(BigInt(ramBytes - 4096)), 9);
     assert.equal(a.physical8(0x20000n), 111);
-    assert.equal(a.mode(), 32);
+    assert.equal(a.mode!(), 32);
     const before = a.work();
     const inspect = a.instructionBytes();
     assert.deepEqual([...inspect.slice(0, code.length)], code);
@@ -268,7 +268,7 @@ test('the public boot entry reaches a user syscall and delivers a protected OUT 
         }
       }
       assert(cpu.work().units < 512n);
-      assert.equal(cpu.mode(), 64);
+      assert.equal(cpu.mode!(), 64);
       assert.deepEqual([cpu.transmit(), cpu.transmit(), cpu.transmit()], [0x40, 0x41, undefined]);
       const sp = cpu.context().gpr[4]!;
       assert.equal(sp, 0x60000n - 48n);

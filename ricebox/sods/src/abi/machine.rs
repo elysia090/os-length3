@@ -147,23 +147,43 @@ pub extern "C" fn sods_batch_settle() {
 }
 
 /// Take every free block of at least half a page, largest first, and erase
-/// it. The allocator prefers released blocks, so a block past the old end
-/// says that none of its size is left. This adds less than 2 MiB.
+/// it. All memory after the last word in use or ever used is zero already,
+/// so a block that reaches there says that none of its size is left. It goes
+/// back at once and serves the smaller sizes too. Saving again finds it
+/// free, and the memory does not grow with each save.
 #[cfg(target_arch = "wasm32")]
 fn erase_free_memory() {
-    let end = core::arch::wasm32::memory_size::<0>() * 65536;
-    let mut blocks: Vec<Input> = Vec::with_capacity(end / 2048);
+    use std::alloc::{Layout, alloc, dealloc};
+    // The allocator marks the end of its memory and of each block.
+    const MARKS: usize = 128;
+    let mut end = core::arch::wasm32::memory_size::<0>() * 65536 - MARKS;
+    // SAFETY: every address read is in linear memory.
+    while unsafe { (end as *const u64).sub(1).read_volatile() } == 0 { end -= 8; }
+    // Each held block names the one before it, so holding needs no memory.
+    let mut held: *mut u8 = core::ptr::null_mut();
     let mut size = 1 << 20;
     while size >= 2048 {
+        let layout = Layout::from_size_align(size, 8).unwrap();
         loop {
-            let mut block = Vec::new();
-            if block.try_reserve_exact(size).is_err() { break; }
-            let outside = block.as_ptr() as usize + size > end;
-            if !outside { block.resize(size, 0); }
-            blocks.push(Input(block));
-            if outside { break; }
+            // SAFETY: a block is written and released only while it is held.
+            unsafe {
+                let block = alloc(layout);
+                if block.is_null() { break; }
+                if block as usize + size + MARKS > end { dealloc(block, layout); break; }
+                block.write_bytes(0, size);
+                block.cast::<(*mut u8, usize)>().write((held, size));
+                held = block;
+            }
         }
         size /= 2;
+    }
+    while !held.is_null() {
+        // SAFETY: `held` was allocated above with the size it names.
+        unsafe {
+            let (next, size) = held.cast::<(*mut u8, usize)>().replace((core::ptr::null_mut(), 0));
+            dealloc(held, Layout::from_size_align(size, 8).unwrap());
+            held = next;
+        }
     }
 }
 

@@ -375,8 +375,9 @@ static void programs(char *self) {
   posix_spawn_file_actions_t actions;
   posix_spawn_file_actions_init(&actions);
   posix_spawn_file_actions_adddup2(&actions, p[1], 9);
-  SAY("spawn %d\n", posix_spawn(&pid, self, &actions, 0, argv, env));
+  int spawned = posix_spawn(&pid, self, &actions, 0, argv, env);
   FACT(waitpid(pid, &status, 0) == pid);
+  FACT(spawned);
   FACT(WEXITSTATUS(status));
   FACT(posix_spawn(&pid, "/etc/none", 0, 0, argv, env));
   FACT(execl("/etc/none", "x", (char *)0));

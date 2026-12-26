@@ -6,7 +6,7 @@ import {recordCompilation} from './work.ts';
 import {observeOutput, runProcess} from './launch.ts';
 import {programImage, imageState, type EntryWork, type ProgramImage, type ProgramOrigin} from './image.ts';
 import {directoryFactory, learningCache, preparationProfile} from './learning.ts';
-import {compileResident, kindOf, ownedBytes, transfer} from './bytes.ts';
+import {compileResident, ownedBytes, transfer} from './bytes.ts';
 import {captureInputs, namespaceInput} from './input.ts';
 
 export type {CompilerInput, InputFile, OutputSink, RunOptions, SourceOptions} from './contracts.ts';

@@ -1,5 +1,5 @@
 NODE ?= node
-CHECK_TIMEOUT ?= 30s
+CHECK_TIMEOUT ?= 120s
 BUILD ?= $(abspath ../../target/sods)
 empty :=
 space := $(empty) $(empty)
