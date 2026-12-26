@@ -1,0 +1,100 @@
+// The Linux machine a page runs a root in, made from this tree and put beside a root's layers: the compiler
+// (ricebox/sods), the decoder of the packs, an unmodified kernel, its first program and the maker of boxes
+// (ricebox/muk). Each is a blob named by its digest, and machine.json says which. Whatever is newer than its
+// sources is not made again.
+//
+//   node ricebox/distribution/build/machine.ts WEB
+//
+// By build/distribution.ts for a root made here, and by a product's build for a root released without a machine
+// (why/app/vite.config.ts). RICEBOX_KERNEL names a kernel built elsewhere by ricebox/sods/linux/build-session.sh.
+import {spawnSync} from 'node:child_process';
+import {createHash} from 'node:crypto';
+import {existsSync, mkdirSync, readdirSync, readFileSync, renameSync, statSync, writeFileSync} from 'node:fs';
+import {dirname, join, resolve} from 'node:path';
+import {fileURLToPath} from 'node:url';
+import {gzipSync} from 'node:zlib';
+import {PARTS, readMachine, type MachineAssets, type MachineBytes} from '../format/machine.ts';
+import type {Blob} from '../format/manifest.ts';
+
+const OS = fileURLToPath(new URL('../../..', import.meta.url));
+const at = (path: string) => join(OS, path);
+/** Where what is built is kept (CARGO_TARGET_DIR is honoured, as cargo honours it). */
+const target = () => process.env.CARGO_TARGET_DIR ? resolve(OS, process.env.CARGO_TARGET_DIR) : at('target');
+
+function newest(path: string): number {
+  if (!existsSync(path)) return 0;
+  const stat = statSync(path);
+  if (!stat.isDirectory()) return stat.mtimeMs;
+  return Math.max(stat.mtimeMs, ...readdirSync(path).map(name => newest(join(path, name))));
+}
+function make(out: string, sources: string[], what: string, command: string, args: string[], cwd = OS): string {
+  if (existsSync(out) && statSync(out).mtimeMs > Math.max(...sources.map(path => newest(at(path))))) return out;
+  mkdirSync(dirname(out), {recursive: true});
+  const run = spawnSync(command, args, {cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], maxBuffer: 64 << 20});
+  if (run.error || run.status !== 0 || !existsSync(out)) {
+    throw new Error(`ricebox: ${what} was not built\n${run.error?.message ?? run.stderr.split('\n').slice(-40).join('\n')}`);
+  }
+  return out;
+}
+
+/** One program of C without a library, for x86-64 Linux (ricebox/toolchain/build.sh). */
+function program(source: string, name: string) {
+  const out = join(target(), 'muk', name);
+  return make(out, ['ricebox/muk/src', 'ricebox/toolchain'], `${name} (made on Linux, for x86-64, by a C compiler)`,
+    'sh', [at('ricebox/toolchain/build.sh'), at(source), out]);
+}
+export const buildMuk = () => program('ricebox/muk/src/muk.c', 'muk');
+const buildInit = () => program('ricebox/muk/src/session-init.c', 'session-init');
+
+function buildDecoder() {
+  const out = join(target(), 'wasm32-unknown-unknown/release/ricebox_decoder.wasm');
+  // From the compiler's directory: its pinned Rust has the target.
+  return make(out, ['ricebox/distribution/decoder'], 'the decoder', 'cargo', ['build', '--locked', '--release', '--lib',
+    '--target', 'wasm32-unknown-unknown', '--target-dir', target(), '--manifest-path', at('ricebox/distribution/decoder/Cargo.toml')], at('ricebox/sods'));
+}
+function buildCompiler() {
+  const build = process.env.SODS_BUILD ? resolve(OS, process.env.SODS_BUILD) : join(target(), 'sods');
+  return make(join(build, 'sods.wasm'), ['ricebox/sods/src', 'ricebox/sods/Cargo.toml', 'ricebox/sods/Makefile'], 'the compiler',
+    'make', ['-C', at('ricebox/sods'), `BUILD=${build}`, 'compiler']);
+}
+function buildKernel() {
+  const given = process.env.RICEBOX_KERNEL;
+  if (given) return resolve(OS, given);
+  // Its configuration names it, so a tree with another one makes another kernel.
+  const recipe = createHash('sha256');
+  for (const name of ['session.sh', 'build-session.sh']) recipe.update(readFileSync(at(`ricebox/sods/linux/${name}`)));
+  const out = join(target(), 'kernel', `vmlinux-${recipe.digest('hex').slice(0, 16)}`);
+  return make(out, [], 'the kernel (it needs a C compiler, make, flex, bison, bc and xz)', 'sh', [at('ricebox/sods/linux/build-session.sh'), out]);
+}
+
+/** The machine, each part made from this tree unless its file is given. */
+export function buildMachine(given: Partial<Record<(typeof PARTS)[number], string>> = {}): MachineBytes {
+  const made = {compiler: buildCompiler, decoder: buildDecoder, kernel: buildKernel, init: buildInit, muk: buildMuk};
+  return Object.fromEntries(PARTS.map(name => [name, readFileSync(given[name] ?? made[name]())])) as unknown as MachineBytes;
+}
+
+/** Bytes as a blob of the web root `web`: compressed without a name or time, so the same bytes give the same blob. */
+export function putBlob(web: string, bytes: Uint8Array): Blob {
+  const stored = gzipSync(bytes, {level: 9}), sha256 = createHash('sha256').update(stored).digest('hex');
+  const path = `blobs/${sha256}.bin`;
+  mkdirSync(join(web, 'blobs'), {recursive: true});
+  if (!existsSync(join(web, path))) writeFileSync(join(web, path), stored);
+  return {path, sha256, size: stored.length, bytes: bytes.length};
+}
+
+/** Put the machine beside the web root at `web`. What machine.json says. */
+export function putMachine(web: string, machine: MachineBytes = buildMachine()): MachineAssets {
+  const said = readMachine(Object.fromEntries(PARTS.map(name => [name, putBlob(web, machine[name])])));
+  const file = join(web, 'machine.json'), json = `${JSON.stringify(said)}\n`;
+  if (!existsSync(file) || readFileSync(file, 'utf8') !== json) {
+    writeFileSync(`${file}.new`, json);
+    renameSync(`${file}.new`, file);
+  }
+  return said;
+}
+
+if (process.argv[1] === fileURLToPath(import.meta.url)) {
+  const web = process.argv[2];
+  if (!web) throw new Error('Usage: machine.ts WEB_ROOT');
+  for (const [name, {path, size}] of Object.entries(putMachine(resolve(web)))) console.log(`${name}: ${path} (${size} bytes)`);
+}

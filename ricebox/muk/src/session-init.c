@@ -1,6 +1,7 @@
 /* PID 1 of an interactive Linux machine. It mounts the root its host lends,
  * waits for the host to say what runs, runs it at a terminal, and carries
- * bytes, window size and signals between that terminal and the host.
+ * bytes, window size and signals between that terminal and the host. A program
+ * may also run without a terminal, at three pipes.
  *
  * Once the program has ended it waits to be told again, so a machine can be
  * started, used and then copied.
@@ -9,12 +10,15 @@
  * length, then the bytes.
  *   from the host  S start: columns u16, rows u16, wall time in ms u64, 32
  *                    bytes of entropy, then words, each ended by NUL: the
- *                    directory kept with the host (or empty), and the program
- *                    with its arguments
+ *                    directory kept with the host (or empty), where the
+ *                    program starts (or empty), NAME=VALUE for all of its
+ *                    environment (or none for this one's), and the program
+ *                    with its arguments. No columns: at pipes.
  *                  I typed bytes   E end of input   W columns u16, rows u16
  *                  K signal u8, drop unread output u8, epoch u32
  *                  Q what does the program in front wait for?
- *   from the guest R ready to start   O output   X wait status u32
+ *   from the guest R ready to start   O output   N output of the third pipe
+ *                  X wait status u32
  *                  T terminal modes iflag, oflag, lflag, each u32
  *                  F epoch u32: later output was written after that signal
  *                  A the answer to Q: 0 something else, 1 typed input, 2 time;
@@ -26,8 +30,8 @@
 #include "../../toolchain/arena.h"
 #include "exec.h"
 
-enum { SYS_poll = 7, SYS_lseek = 8, SYS_chroot = 161, SYS_clock_settime = 227, SYS_signalfd4 = 289, SYS_nanosleep = 35, SYS_readlink = 89 };
-enum { POLLIN = 1, POLLOUT = 4, SIGPIPE = 13, SIGTTOU = 22, ENXIO = 6 };
+enum { SYS_poll = 7, SYS_lseek = 8, SYS_chroot = 161, SYS_clock_settime = 227, SYS_signalfd4 = 289, SYS_nanosleep = 35, SYS_readlink = 89, SYS_sched_setscheduler = 144 };
+enum { POLLIN = 1, POLLOUT = 4, SIGPIPE = 13, SIGTTOU = 22, ENXIO = 6, EPIPE = 32 };
 enum { TCGETS = 0x5401, TCFLSH = 0x540b, TIOCSCTTY = 0x540e, TIOCSWINSZ = 0x5414, TIOCSIG = 0x40045436,
        TIOCSPTLCK = 0x40045431, TIOCGPTN = 0x80045430, TIOCGPGRP = 0x540f, RNDADDENTROPY = 0x40085203, RNDRESEEDCRNG = 0x5207 };
 enum { FRAME = 5, CHUNK = 4096, INPUT = 65536, START = 16384 };
@@ -120,6 +124,11 @@ static void build_root(void) {
     sys2(SYS_symlink, (i64)to, (i64)at);
     to = at + slen(at) + 1;
   }
+  /* The machine reaches itself. */
+  struct { char name[16]; short flags; char rest[22]; } link = {"lo", 0x41 /* IFF_UP | IFF_RUNNING */, {0}};
+  i64 network = check(sys3(SYS_socket, 2 /* AF_INET */, 2 | O_CLOEXEC, 0), "the loopback");
+  check(sys3(SYS_ioctl, network, 0x8914 /* SIOCSIFFLAGS */, (i64)&link), "the loopback");
+  sys1(SYS_close, network);
   sys2(SYS_unlink, (i64)"/dev/ptmx", 0);
   sys2(SYS_symlink, (i64)"pts/ptmx", (i64)"/dev/ptmx");
 }
@@ -230,6 +239,56 @@ static void front_waits(int host) {
   send('A', answer, 8);
 }
 
+static int has(const char *word, char c) {
+  for (; *word; word++) if (*word == c) return 1;
+  return 0;
+}
+/* What the program is given as its input, output and errors, and this end of
+ * each. A terminal is one thing: `tty` is its other end, or -1. */
+struct ends { int input, output, errors, tty, given[3]; };
+static void at_terminal(struct ends *e, const u8 *size) {
+  i64 host = check(sys3(SYS_open, (i64)"/dev/pts/ptmx", O_RDWR | O_NOCTTY | O_NONBLOCK | O_CLOEXEC, 0), "a terminal");
+  int unlocked = 0, number = 0;
+  check(sys3(SYS_ioctl, host, TIOCSPTLCK, (i64)&unlocked), "a terminal");
+  check(sys3(SYS_ioctl, host, TIOCGPTN, (i64)&number), "a terminal");
+  if (number) fail("the first terminal", -EEXIST);
+  e->tty = (int)check(sys3(SYS_open, (i64)"/dev/pts/0", O_RDWR | O_NOCTTY | O_CLOEXEC, 0), "a terminal");
+  size_of(e->tty, size);
+  e->input = e->output = (int)host, e->errors = -1;
+  for (int i = 0; i < 3; i++) e->given[i] = e->tty;
+}
+static void at_pipes(struct ends *e) {
+  int *mine[3] = {&e->input, &e->output, &e->errors};
+  for (int i = 0; i < 3; i++) {
+    int pair[2];
+    check(sys2(SYS_pipe2, (i64)pair, O_CLOEXEC), "a pipe");
+    *mine[i] = pair[!i], e->given[i] = pair[!!i];
+    sys3(SYS_fcntl, *mine[i], 4 /* F_SETFL */, O_NONBLOCK);
+  }
+  e->tty = -1;
+}
+/* Pass on what one of them says. 0: nothing now. */
+static int pass(int *from, char kind) {
+  i64 r = sys3(SYS_read, *from, (i64)(out + FRAME), CHUNK);
+  if (!r) sys1(SYS_close, *from), *from = -1; /* every other end is closed */
+  if (r <= 0) return 0;
+  out[0] = (u8)kind;
+  st32(out + 1, (u32)r);
+  out_size = FRAME + (u32)r;
+  if (sys3(SYS_write, port, (i64)out, out_size) > 0) out_size = 0;
+  return 1;
+}
+/* Say how the terminal is set, if that changed, before the output that follows from it. */
+static void say_modes(int tty, struct termios *seen) {
+  struct termios modes = {0};
+  sys3(SYS_ioctl, tty, TCGETS, (i64)&modes);
+  if (modes.iflag == seen->iflag && modes.oflag == seen->oflag && modes.lflag == seen->lflag) return;
+  u8 now[12];
+  st32(now, modes.iflag), st32(now + 4, modes.oflag), st32(now + 8, modes.lflag);
+  send('T', now, 12);
+  *seen = modes;
+}
+
 static void session(char **envp) {
   send('R', "", 0);
   struct pollfd ready = {0, POLLIN, 0};
@@ -250,57 +309,60 @@ static void session(char **envp) {
   sys3(SYS_ioctl, random, RNDRESEEDCRNG, 0);
   sys1(SYS_close, random);
 
-  char *kept = (char *)start + 44, *args[256];
-  char *end = (char *)in + n;
+  char *kept = (char *)start + 44, *where = kept + slen(kept) + 1, *words[513];
+  char *end = (char *)in + n, **args = words;
   u32 count = 0;
-  for (char *word = kept + slen(kept) + 1; word < end; word += slen(word) + 1) {
-    if (count == 255) fail("arguments", -EINVAL);
-    args[count++] = word;
+  for (char *word = where + slen(where) + 1; word < end; word += slen(word) + 1) {
+    if (count == 512) fail("arguments", -EINVAL);
+    words[count++] = word;
   }
-  args[count] = 0;
-  if (!count) fail("the program to run", -EINVAL);
+  words[count] = 0;
+  while (*args && **args != '/' && has(*args, '=')) args++;
+  if (!*args) fail("the program to run", -EINVAL);
+  char *environment[257];
+  u32 nenv = (u32)(args - words);
+  if (nenv > 256) fail("the environment", -EINVAL);
+  if (nenv) {
+    for (u32 i = 0; i < nenv; i++) environment[i] = words[i];
+    environment[nenv] = 0, envp = environment;
+  } else while (envp[nenv]) nenv++;
   char directory[4096] = "";
   if (slen(kept) >= sizeof directory) fail("the directory kept with the host", -EINVAL);
   memcpy(directory, kept, slen(kept) + 1);
   if (*kept) mount_at("work", kept, "9p", MS_NODEV | MS_NOSUID, "trans=virtio,version=9p2000.L,cache=mmap,msize=512000,access=client");
 
-  i64 host = check(sys3(SYS_open, (i64)"/dev/pts/ptmx", O_RDWR | O_NOCTTY | O_NONBLOCK | O_CLOEXEC, 0), "a terminal");
-  int unlocked = 0, number = 0;
-  check(sys3(SYS_ioctl, host, TIOCSPTLCK, (i64)&unlocked), "a terminal");
-  check(sys3(SYS_ioctl, host, TIOCGPTN, (i64)&number), "a terminal");
-  if (number) fail("the first terminal", -EEXIST);
-  i64 tty = check(sys3(SYS_open, (i64)"/dev/pts/0", O_RDWR | O_NOCTTY | O_CLOEXEC, 0), "a terminal");
-  size_of((int)tty, start);
-
-  u64 children = 1ull << (SIGCHLD - 1), old = 0;
-  sys4(SYS_rt_sigprocmask, 0, (i64)&children, (i64)&old, 8);
+  struct ends e;
+  if (start[0] | start[1]) at_terminal(&e, start);
+  else at_pipes(&e);
+  u64 children = 1ull << (SIGCHLD - 1), none = 0;
+  sys4(SYS_rt_sigprocmask, 0, (i64)&children, 0, 8);
   i64 ended = check(sys4(SYS_signalfd4, -1, (i64)&children, 8, O_CLOEXEC | O_NONBLOCK), "signals");
   i64 pid = check(sys1(SYS_fork, 0), "fork");
   if (!pid) {
     sys1(SYS_setsid, 0);
-    sys3(SYS_ioctl, tty, TIOCSCTTY, 0);
-    for (int fd = 0; fd < 3; fd++) sys2(SYS_dup2, tty, fd);
-    sys4(SYS_rt_sigprocmask, 2, (i64)&old, 0, 8);
-    u32 nenv = 0;
-    while (envp[nenv]) nenv++;
-    i64 r = exec_path(args, envp, nenv);
+    if (e.tty >= 0) sys3(SYS_ioctl, e.tty, TIOCSCTTY, 0);
+    for (int fd = 0; fd < 3; fd++) sys2(SYS_dup2, e.given[fd], fd);
+    sys4(SYS_rt_sigprocmask, 2, (i64)&none, 0, 8);
+    i64 r = *where ? sys1(SYS_chdir, (i64)where) : 0;
+    if (r >= 0) r = exec_path(args, envp, nenv);
     static const char missing[] = "session: the program cannot be run\n";
     sys3(SYS_write, 2, (i64)missing, sizeof missing - 1);
     leave(r == -ENOENT ? 127 : 126);
   }
   consume(n);
   typed_at = typed_end = 0;
+  if (e.tty < 0) for (int i = 0; i < 3; i++) sys1(SYS_close, e.given[i]);
 
-  struct termios modes = {0}, seen = {0};
-  int done = 0, status = 0;
+  struct termios seen = {0};
+  int done = 0, status = 0, no_more = 0;
   for (;;) {
-    struct pollfd wait[3] = {{port, 0, 0}, {(int)host, 0, 0}, {(int)ended, POLLIN, 0}};
+    struct pollfd wait[5] = {{port, 0, 0}, {e.output, 0, 0}, {e.errors, 0, 0}, {-1, POLLOUT, 0}, {(int)ended, POLLIN, 0}};
     u32 pending = typed_end - typed_at;
     if (sizeof typed - pending >= START) wait[0].events = POLLIN;
     if (out_size) wait[0].events |= POLLOUT;
-    else wait[1].events = POLLIN;
-    if (pending) wait[1].events |= POLLOUT;
-    sys3(SYS_poll, (i64)wait, 3, done ? 0 : -1);
+    else wait[1].events = wait[2].events = POLLIN;
+    if (pending) wait[3].fd = e.input;
+    sys3(SYS_poll, (i64)wait, 5, done ? 0 : -1);
 
     if (out_size && sys3(SYS_write, port, (i64)out, out_size) > 0) out_size = 0;
     while (sizeof typed - (typed_end - typed_at) >= START && (n = frame())) {
@@ -310,62 +372,54 @@ static void session(char **envp) {
         if (typed_at) memmove(typed, typed + typed_at, typed_end - typed_at), typed_end -= typed_at, typed_at = 0;
         memcpy(typed + typed_end, data, size);
         typed_end += size;
+      } else if (e.tty < 0) {
+        if (in[0] == 'E') no_more = 1;
+        else if (in[0] == 'K' && size == 6 && !done) sys2(SYS_kill, -pid, data[0]);
       } else if (in[0] == 'E') {
         struct termios t;
-        sys3(SYS_ioctl, tty, TCGETS, (i64)&t);
+        sys3(SYS_ioctl, e.tty, TCGETS, (i64)&t);
         if (typed_at) memmove(typed, typed + typed_at, typed_end - typed_at), typed_end -= typed_at, typed_at = 0;
         typed[typed_end++] = t.cc[4];
       } else if (in[0] == 'W' && size == 4) {
-        size_of((int)tty, data);
+        size_of(e.tty, data);
       } else if (in[0] == 'K' && size == 6) {
         typed_at = typed_end = 0;
-        sys3(SYS_ioctl, tty, TCFLSH, 0);
+        sys3(SYS_ioctl, e.tty, TCFLSH, 0);
         if (data[1]) {
           u8 epoch[4];
           memcpy(epoch, data + 2, 4);
           /* A frame the port refused is output the page no longer wants. */
           out_size = 0;
-          while (sys3(SYS_read, host, (i64)(out + FRAME), CHUNK) > 0) {}
+          while (sys3(SYS_read, e.output, (i64)(out + FRAME), CHUNK) > 0) {}
           send('F', epoch, 4);
         }
-        sys3(SYS_ioctl, host, TIOCSIG, data[0]);
+        sys3(SYS_ioctl, e.output, TIOCSIG, data[0]);
       } else if (in[0] == 'Q') {
-        front_waits((int)host);
+        front_waits(e.output);
       }
       consume(n);
     }
     if (typed_end > typed_at) {
-      i64 r = sys3(SYS_write, host, (i64)(typed + typed_at), typed_end - typed_at);
+      i64 r = sys3(SYS_write, e.input, (i64)(typed + typed_at), typed_end - typed_at);
       if (r > 0) typed_at += (u32)r;
-      if (typed_at == typed_end) typed_at = typed_end = 0;
+      if (r == -EPIPE || typed_at == typed_end) typed_at = typed_end = 0;
     }
+    if (no_more && typed_at == typed_end && e.input >= 0) sys1(SYS_close, e.input), e.input = -1;
     if (!out_size) {
-      i64 r = sys3(SYS_read, host, (i64)(out + FRAME), CHUNK);
-      sys3(SYS_ioctl, tty, TCGETS, (i64)&modes);
-      if (modes.iflag != seen.iflag || modes.oflag != seen.oflag || modes.lflag != seen.lflag) {
-        /* Said before the output that follows from it. */
-        u8 now[12], kept_out[CHUNK];
-        st32(now, modes.iflag), st32(now + 4, modes.oflag), st32(now + 8, modes.lflag);
-        if (r > 0) memcpy(kept_out, out + FRAME, (u64)r);
-        send('T', now, 12);
-        if (r > 0) memcpy(out + FRAME, kept_out, (u64)r);
-        seen = modes;
-      }
-      if (r > 0) {
-        out[0] = 'O';
-        st32(out + 1, (u32)r);
-        out_size = FRAME + (u32)r;
-        if (sys3(SYS_write, port, (i64)out, out_size) > 0) out_size = 0;
-      } else if (done) {
+      if (e.tty >= 0) say_modes(e.tty, &seen);
+      int said = e.output >= 0 && pass(&e.output, 'O');
+      if (!out_size && e.errors >= 0) said |= pass(&e.errors, 'N');
+      if (done && !said) {
         u8 code[4];
         st32(code, (u32)status);
-        sys1(SYS_close, host), sys1(SYS_close, tty), sys1(SYS_close, ended);
+        int mine[] = {e.output, e.errors, e.tty, (int)ended, e.tty < 0 ? e.input : -1};
+        for (u32 i = 0; i < sizeof mine / sizeof *mine; i++) if (mine[i] >= 0) sys1(SYS_close, mine[i]);
         if (*directory) check(sys2(SYS_umount2, (i64)directory, MNT_DETACH), directory);
         send('X', code, 4);
         return;
       }
     }
-    if (wait[2].revents) {
+    if (wait[4].revents) {
       u8 info[128];
       sys3(SYS_read, ended, (i64)info, sizeof info);
       int code;
@@ -379,5 +433,10 @@ static int main_(int argc, char **argv, char **envp) {
   (void)argc; (void)argv;
   if (sys1(SYS_getpid, 0) != 1) return 125;
   build_root();
+  /* A program that writes line by line goes on until it waits or its turn
+   * ends, not only until this process, woken by each line, takes it. */
+  enum { BATCH = 3, RESET_ON_FORK = 0x40000000 };
+  int priority = 0;
+  check(sys3(SYS_sched_setscheduler, 0, BATCH | RESET_ON_FORK, (i64)&priority), "the scheduler");
   for (;;) session(envp);
 }

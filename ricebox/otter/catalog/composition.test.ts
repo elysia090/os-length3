@@ -5,6 +5,7 @@ import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {publishCatalog,acquirePackages} from './artifacts.ts';
 import {prepareDistribution} from '../../distribution/build/prepare.ts';
+import {PARTS} from '../../distribution/format/machine.ts';
 import {distributionAssets} from '../../distribution/integrations/vite.ts';
 
 test('otter acquires pinned closure then ricebox composes it without acquisition dependency',async t=>{
@@ -15,10 +16,9 @@ test('otter acquires pinned closure then ricebox composes it without acquisition
     writeFileSync(join(dir,'tree/usr/share',name),name);
     for(const [key,value] of Object.entries({version:'1',source:name+'-source',key:name+'-key'}))writeFileSync(join(dir,key),value);
   }
-  const tool = (name: string) => {
-    const path=join(work,name);writeFileSync(path,name==='sods'?Buffer.from('not-executed-fixture'):Buffer.from([0,97,115,109,1,0,0,0]));return path;
-  };
-  const tools = {translator: tool('translator'), sods: tool('sods'), muk: tool('muk')};
+  const tools = Object.fromEntries(PARTS.map(name => {
+    const path=join(work,name);writeFileSync(path,name==='compiler'||name==='decoder'?Uint8Array.of(0,97,115,109,1,0,0,0):name);return [name,path];
+  }));
   const published=join(work,'published');
   const pin={...publishCatalog({packageCache:source,packages:{base:[],app:['base'],unused:[]},toolchains:{[`${process.platform}-${process.arch}`]:tools},output:published}),url:'https://example.test/catalog.json'};
   let calls=0;
@@ -33,8 +33,8 @@ test('otter acquires pinned closure then ricebox composes it without acquisition
   // cache available to the caller, not removed as part of a failed build.
   await assert.rejects(prepareDistribution({...acquired,tools:{...acquired.tools,muk:{...acquired.tools.muk,sha256:'0'.repeat(64)}},output}),/integrity mismatch/);
   assert.equal(existsSync(output),false);assert.ok(existsSync(acquired.packageCache));
-  await prepareDistribution({...acquired,output,cache:''});
+  await prepareDistribution({...acquired,output});
   const assets=distributionAssets(output);
-  assert.ok(assets.has('ricebox/muk.json'));assert.ok([...assets.keys()].some(p=>p.startsWith('ricebox/packs/')));
+  assert.equal([...assets.keys()].filter(p=>p.startsWith('ricebox/blobs/')).length,PARTS.length-1,'the compiler and the decoder are the same bytes here');assert.ok([...assets.keys()].some(p=>p.startsWith('ricebox/packs/')));
   assert.equal(calls,before);
 });

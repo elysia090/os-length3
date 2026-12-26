@@ -2,30 +2,14 @@
 // one directory a page keeps in step with the guest.
 import {FileTree, TreeNode, TYPE} from '../../sods/src/sdk/tree.ts';
 import {mountPackFiles, type MountTarget, type Packed} from '../format/mount.ts';
-import {entriesOf} from '../format/pack.ts';
-import {fetchStored, type ReadRange} from './pack-range.ts';
-import type {Sha256} from '../format/pack.ts';
+import type {ReadMember} from './pack-range.ts';
 
-/** Reads one file of the packs whole, checked and expanded. */
-export type ReadMember = (file: Packed['files'][number]) => Promise<Uint8Array>;
-
-export function packReader(index: Packed, url: string, tools: {
-  range: ReadRange; sha256: Sha256; decode(stored: Uint8Array, size: number): Uint8Array;
-}): ReadMember {
-  const entries = entriesOf(index);
-  return async file => {
-    if (!file.len) return new Uint8Array(0);
-    const pack = index.packs[file.pack], lines = entries[file.pack], entry = lines?.get(file.at);
-    if (!pack || !lines || !entry || entry.len !== file.len) throw new Error('root: a file outside its pack');
-    const stored = await fetchStored({url, pack: pack.name, at: file.at, len: file.len, lines: lines.size, line: entry.line},
-      tools.sha256, tools.range);
-    return file.raw ? Uint8Array.from(stored) : tools.decode(stored, file.size);
-  };
-}
-
-/** Mount an authenticated index as a tree. Nothing is read. */
-export function packedTree(index: Packed, read: ReadMember, now?: () => number): FileTree {
-  const tree = new FileTree(now);
+/** Mount an authenticated index as a tree. Nothing is read. What was fetched stays while it fits in `room` bytes:
+ * the guest has a copy of what it uses, and a file let go is read again from the browser's own cache. */
+export function packedTree(index: Packed, read: ReadMember, {room = 64 << 20, now}: {room?: number; now?: () => number} = {}) {
+  const tree = new FileTree(now), here = new Set<TreeNode>();
+  let held = 0;
+  const forget = (node: TreeNode) => { here.delete(node); held -= node.held; return node.forget(); };
   const target: MountTarget<TreeNode, TreeNode, Promise<Uint8Array>> = {
     directory: (path, mode) => tree.directory(path, mode),
     parent: path => tree.directory(path),
@@ -33,13 +17,19 @@ export function packedTree(index: Packed, read: ReadMember, now?: () => number):
     symlinkAt(dir, name, to) { const node = tree.node(TYPE.link | 0o777); node.target = to; tree.add(dir, name, node); },
     fileAt(dir, name, mode, size, load) {
       const node = tree.node(TYPE.file | (mode & 0o7777));
-      node.lazy(size, load);
+      node.lazy(size, async () => {
+        const bytes = await load();
+        for (const old of here) if (held + size > room) forget(old); else break;
+        here.add(node);
+        held += size;
+        return bytes;
+      });
       return tree.add(dir, name, node);
     },
     hardlinkAt: (dir, name, node) => tree.link(dir, name, node),
   };
   mountPackFiles(target, index, read);
-  return tree;
+  return {tree, held: () => held, free() { let bytes = 0; for (const node of [...here]) bytes += forget(node); return bytes; }};
 }
 
 /** What changed: directories made, files written (their bytes, whether each was there before), and what went. */

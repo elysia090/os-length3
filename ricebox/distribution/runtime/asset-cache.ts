@@ -1,17 +1,12 @@
 // Browser Cache Storage, quota policy and off-thread integrity checks for a
 // distribution's derived bytes. The loader owns which release assets are live.
-import type {Segment} from '../format/wasm-image.ts';
-import {checkAsset, checkPublishedAot, RejectedPublishedAot, storedParts, type AssetReply, type AssetRequest, type PublishedAotDescriptor,
-  type PublishedAotResult} from './check-assets.ts';
+import {checkAsset, type AssetReply, type AssetRequest} from './check-assets.ts';
 
-export function createAssetCache({base, usedKey, oldKeys = [], oldCaches = [], checkSignal, inlineCheck = false}: {
+export function createAssetCache({base, usedKey, oldKeys = [], oldCaches = []}: {
   base: string;
   usedKey: string;
   oldKeys?: readonly string[];
   oldCaches?: readonly string[];
-  checkSignal?: AbortSignal;
-  /** A guest Worker can check locally rather than start another checker. */
-  inlineCheck?: boolean;
 }) {
   /** Resolve the cache name lazily so importing the package does not require a browser. */
   let cacheName: string | undefined;
@@ -65,35 +60,14 @@ export function createAssetCache({base, usedKey, oldKeys = [], oldCaches = [], c
   let checker: Worker | null | undefined;
   let asking = 0;
   const answers = new Map<number, (reply: AssetReply) => void>();
-  const IDLE_MS = 500;
-  let rest = false, idle: ReturnType<typeof setTimeout> | undefined;
-  function cancelIdle() { clearTimeout(idle); idle = undefined; }
-  function considerIdle(w: Worker | null | undefined) {
-    if (!rest || !w || checker !== w || answers.size || idle !== undefined) return;
-    idle = setTimeout(() => {
-      idle = undefined;
-      if (checker !== w || answers.size) return;
-      checker = undefined; // Later cache/check work can use a fresh checker.
-      try { w.terminate(); } catch { if (checker === undefined) checker = null; }
-    }, IDLE_MS);
-  }
-  /** An opt-in bootstrap is verified. Retire only after the last admitted response,
-   * including writes, and leave a short window for late cache operations. */
-  function restChecker() { rest = true; considerIdle(checker); }
   function stopChecker(w: Worker, error: string) {
     if (checker !== w) return;
-    cancelIdle();
     checker = null;
     for (const answer of answers.values()) answer({error});
     answers.clear();
     try { w.terminate(); } catch { /* termination was not confirmed */ }
   }
-  checkSignal?.addEventListener('abort', () => {
-    if (checker) stopChecker(checker, 'Asset check admission closed');
-  }, {once: true});
   const worker = (): Worker | null => {
-    checkSignal?.throwIfAborted();
-    if (inlineCheck) return null;
     if (checker !== undefined) return checker;
     try {
       const w = new Worker(new URL('./check.worker.ts', import.meta.url), {type: 'module'});
@@ -104,7 +78,6 @@ export function createAssetCache({base, usedKey, oldKeys = [], oldCaches = [], c
         const answer = answers.get(reply.id);
         answers.delete(reply.id);
         answer?.(reply);
-        considerIdle(w);
       });
       const lost = () => stopChecker(w, 'Asset checker response lost');
       w.addEventListener('error', lost);
@@ -115,7 +88,6 @@ export function createAssetCache({base, usedKey, oldKeys = [], oldCaches = [], c
 
   /** Null means sending failed before the Worker took ownership. */
   function send(to: Worker, message: AssetRequest, transfer: ArrayBuffer[]): Promise<AssetReply | null> {
-    cancelIdle();
     const id = ++asking;
     return new Promise(resolve => {
       answers.set(id, resolve);
@@ -123,7 +95,6 @@ export function createAssetCache({base, usedKey, oldKeys = [], oldCaches = [], c
       catch {
         answers.delete(id);
         resolve(null);
-        considerIdle(to);
       }
     });
   }
@@ -133,19 +104,13 @@ export function createAssetCache({base, usedKey, oldKeys = [], oldCaches = [], c
    * buffer must use the returned bytes. If the Worker stops while holding that
    * buffer the check fails; without a Worker, the same check runs locally.
    */
-  async function checked(bytes: Uint8Array, unpack: boolean, lend: boolean): Promise<{bytes: Uint8Array; sha256: string}>;
-  /** The same for a translation, given back as the kernel runs it (`as` selects memory sharing), with its size before. */
-  async function checked(bytes: Uint8Array, unpack: boolean, lend: boolean, as: {shared: boolean}): Promise<{bytes: Uint8Array; sha256: string; size: number; segments: Segment[] | null}>;
-  async function checked(bytes: Uint8Array, unpack: boolean, lend: boolean, as?: {shared: boolean}): Promise<{bytes: Uint8Array; sha256: string; size?: number; segments?: Segment[] | null}> {
+  async function checked(bytes: Uint8Array, unpack: boolean, lend: boolean): Promise<{bytes: Uint8Array; sha256: string}> {
     const w = worker();
     if (w) {
       const own = lend && bytes.buffer instanceof ArrayBuffer && bytes.byteOffset === 0 && bytes.byteLength === bytes.buffer.byteLength;
       const buffer = own ? bytes.buffer as ArrayBuffer : new Uint8Array(bytes).buffer;
-      const reply = await send(w, {bytes: buffer, unpack, ...(as ? {prepare: as} : {})}, [buffer]);
-      checkSignal?.throwIfAborted();
-      if (reply?.bytes && reply.sha256) {
-        return {bytes: new Uint8Array(reply.bytes), sha256: reply.sha256, ...(as ? {size: reply.size, segments: reply.segments ?? null} : {})};
-      }
+      const reply = await send(w, {bytes: buffer, unpack}, [buffer]);
+      if (reply?.bytes && reply.sha256) return {bytes: new Uint8Array(reply.bytes), sha256: reply.sha256};
       // Retry locally when the original is still here. After a handoff a
       // lent buffer must have been returned explicitly before it can be used.
       if (own && reply) {
@@ -153,27 +118,7 @@ export function createAssetCache({base, usedKey, oldKeys = [], oldCaches = [], c
         bytes = new Uint8Array(reply.bytes);
       }
     }
-    return checkAsset(bytes, unpack, as);
-  }
-
-  /** One handoff for the verified body and its derived image. The caller
-   * lends the exact response body; the same stored buffer comes back for cache. */
-  async function publishedAot(bytes: Uint8Array, asset: PublishedAotDescriptor): Promise<PublishedAotResult> {
-    const w = worker();
-    if (w) {
-      const buffer = bytes.buffer instanceof ArrayBuffer && bytes.byteOffset === 0 && bytes.byteLength === bytes.buffer.byteLength
-        ? bytes.buffer : new Uint8Array(bytes).buffer;
-      const reply = await send(w, {bytes: buffer, published: asset}, [buffer]);
-      checkSignal?.throwIfAborted();
-      if (reply) {
-        if (reply.rejected) throw new RejectedPublishedAot(reply.error);
-        if (!reply.bytes || typeof reply.sha256 !== 'string' || reply.published === undefined)
-          throw new Error(reply.error ?? 'published Wasm check response lost');
-        const image = reply.published && {wasm: new Uint8Array(reply.published.wasm), segments: reply.published.segments};
-        return {bytes: new Uint8Array(reply.bytes), sha256: reply.sha256, image};
-      }
-    }
-    return checkPublishedAot(bytes, asset);
+    return checkAsset(bytes, unpack);
   }
 
   /** A kept copy of `url`, if it is still exactly the digest it was kept under. */
@@ -193,38 +138,30 @@ export function createAssetCache({base, usedKey, oldKeys = [], oldCaches = [], c
    * Keep `bytes` as `url` when the browser has room: what is kept may take a
    * share of this origin's quota, the least recently used going first to make
    * room, and what does not fit is not kept (it is fetched again next time).
+   * The Worker writes it when available; the caller keeps its own copy.
    */
-  const keep = (url: string, bytes: Uint8Array): Promise<boolean> => keepParts(url, [bytes], false, false);
+  function keep(url: string, bytes: Uint8Array): Promise<boolean> {
+    const result = writing.then(() => store(url, bytes));
+    writing = result.then(() => {}, () => {});
+    return result;
+  }
 
   // Quota admission and publication share a ledger. Serialize cache writes within
   // this loader, not downloads or checks, so two puts cannot spend the same room.
   let writing = Promise.resolve();
 
-  /**
-   * Store the joined parts, optionally followed by their digest. The Worker
-   * owns this work when available. Transfer buffers only when the caller has
-   * no further use for them; otherwise structured clone keeps the originals.
-   */
-  function keepParts(url: string, parts: Uint8Array[], seal: boolean, lend: boolean): Promise<boolean> {
-    const result = writing.then(() => store(url, parts, seal, lend));
-    writing = result.then(() => {}, () => {});
-    return result;
-  }
-
-  async function store(url: string, parts: Uint8Array[], seal: boolean, lend: boolean): Promise<boolean> {
+  async function store(url: string, bytes: Uint8Array): Promise<boolean> {
     const c = await open();
     if (!c) return false;
-    const size = parts.reduce((n, p) => n + p.byteLength, 0) + (seal ? 32 : 0);
+    const size = bytes.byteLength;
     try {
       if (!await roomFor(c, url, size)) return false;
       const w = worker();
-      const moved = lend ? [...new Set(parts.map(p => p.buffer))].filter((buffer): buffer is ArrayBuffer => buffer instanceof ArrayBuffer) : [];
-      const reply = w ? await send(w, {keep: {url: whole(url), cache: cache(), parts, seal}}, moved) : null;
+      const reply = w ? await send(w, {keep: {url: whole(url), cache: cache(), bytes}}, []) : null;
       if (reply) {
         if (reply.size === undefined) return false;
       } else {
-        const body = await storedParts(parts, seal);
-        await c.put(url, new Response(body as BlobPart, {headers: {'content-type': 'application/octet-stream', 'content-length': String(body.length)}}));
+        await c.put(url, new Response(bytes as BlobPart, {headers: {'content-type': 'application/octet-stream', 'content-length': String(size)}}));
       }
       // If no inventory has been requested, its first scan will see this put.
       if (sizes) (await sizes).set(whole(url), size);
@@ -296,5 +233,5 @@ export function createAssetCache({base, usedKey, oldKeys = [], oldCaches = [], c
     } catch { /* nothing remembered */ }
   }
 
-  return {cache, whole, used, open, gone, worker, checked, publishedAot, kept, keep, keepParts, keptWebroot, forgetOthers, restChecker};
+  return {whole, worker, checked, kept, keep, keptWebroot, forgetOthers};
 }

@@ -9,7 +9,8 @@ type Directory = {path: string; directory: true; mode: number; target?: undefine
 type Link = {path: string; target: string; directory?: false};
 type PackageFile = Artifact | Directory | Link;
 type Package = {version: string; source: string; key: string; requires: string[]; files: PackageFile[]};
-const toolNames = ['sods', 'translator', 'muk'] as const;
+// The parts of the machine a root runs in, as the distribution's builder takes them.
+const toolNames = ['compiler', 'decoder', 'kernel', 'init', 'muk'] as const;
 type ToolName = typeof toolNames[number];
 type Tools<T> = Record<ToolName, T>;
 type Catalog = {format: string; packages: Record<string, Package>; toolchains?: Record<string, Tools<Identity>>};
@@ -130,14 +131,14 @@ export async function acquirePackages({catalog: pin, packages: selected, cache}:
   if (offered) {
     if (!object(offered)) throw new Error('otter: invalid artifact identity');
     for (const n of toolNames) descriptor(offered[n]);
-    toolset = offered as Tools<Identity>; // Each of the three identities was checked.
+    toolset = offered as Tools<Identity>; // Each identity was checked.
   }
   const result = (root: string): Acquisition => {
     if (toolset && (!lstatSync(join(root,'.tools')).isDirectory() || lstatSync(join(root,'.tools')).isSymbolicLink())) throw new Error('otter: unsafe tools directory');
     const selectedTools = toolset;
     const tools = selectedTools && Object.fromEntries(toolNames.map(n=>{
       const d=selectedTools[n], path=join(root,'.tools',n), stat=lstatSync(path);
-      if (!stat.isFile() || stat.isSymbolicLink() || stat.size!==d.size || (stat.mode & 0o777)!==(n==='sods'?0o755:0o644) || hash(readFileSync(path))!==d.sha256) throw new Error('otter: cached tool changed');
+      if (!stat.isFile() || stat.isSymbolicLink() || stat.size!==d.size || (stat.mode & 0o777)!==0o644 || hash(readFileSync(path))!==d.sha256) throw new Error('otter: cached tool changed');
       return [n,{path,sha256:d.sha256,size:d.size}];
     })) as Tools<Identity & {path: string}> | undefined;
     return {packages,packageCache:root,...(tools ? {tools} : {})};
@@ -165,7 +166,7 @@ export async function acquirePackages({catalog: pin, packages: selected, cache}:
       for (const n of toolNames) {
         const file=join(work,'.tools',n);
         writeFileSync(file,await download(new URL(`blobs/${toolset[n].sha256}`,pin.url),toolset[n]));
-        chmodSync(file,n==='sods'?0o755:0o644);
+        chmodSync(file,0o644);
       }
     }
     writeFileSync(join(work,'record'),packages.map(n=>`${n} ${catalog.packages[n].version}`).join('\n')+'\n');

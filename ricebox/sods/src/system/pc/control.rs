@@ -274,6 +274,8 @@ impl Engine {
                 if value > 65535 { return Err(Stop::GeneralProtection); }
                 self.cpu.mxcsr = value as u32;
             }
+            // There is no cache to flush. It faults where a load would.
+            FlushLine(addr) => { self.read_memory(self.address(addr, next), 1).map_err(Stop::Fault)?; }
             FxState(restore, addr) if !matches!(self.environment, Environment::Guest(_)) => {
                 let at = self.address(addr, next);
                 self.cpu.fx_state(&mut self.memory, &mut self.index, at, restore, 16)?;
@@ -308,7 +310,7 @@ impl Engine {
             return Err(Stop::GeneralProtection);
         }
         match op {
-            CpuId | LoadMxcsr(_) => unreachable!(),
+            CpuId | LoadMxcsr(_) | FlushLine(_) => unreachable!(),
             FxState(restore, addr) => {
                 let at = self.address(addr, next);
                 let Environment::Guest(b) = &mut self.environment else { unreachable!() };

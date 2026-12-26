@@ -19,12 +19,12 @@ test('the shared system terminal only opens input for READY and acknowledges the
     terminated = false;
     constructor(url: URL) {
       super();
-      assert.equal(url.href, 'https://example.test/product/ricebox-js/distribution/runtime/published-worker.js');
+      assert.equal(url.href, 'https://example.test/product/ricebox-js/distribution/runtime/system-worker.js');
       owner = this;
     }
     postMessage(message: {type: string}) {
       this.messages.push(message);
-      if (message.type === 'retire') this.heard({type: 'retiring', failures: []});
+      if (message.type === 'retire') this.heard({type: 'retired'});
     }
     heard(data: object) { this.dispatchEvent(new MessageEvent('message', {data})); }
     terminate() { this.terminated = true; }
@@ -59,7 +59,8 @@ test('the shared system terminal only opens input for READY and acknowledges the
     owner.heard({type: 'exit', status: 9472});
     assert.deepEqual(owner.messages.slice(1), [{type: 'drained', n: 1}, {type: 'input', bytes: line}]);
     assert.deepEqual(log, ['booting', [42], 'ready', 'boundary', 9472]);
-  } finally { assert.equal((await good.close()).admission, 'acknowledged'); }
+  } finally { await good.close(); }
+  assert.deepEqual(owner.messages.at(-1), {type: 'retire'});
   assert(owner.terminated);
   const bad = openSystemPrompt(url, pin, 80, 24, view);
   try {

@@ -28,6 +28,8 @@ export class TreeNode {
   #size = 0;
   #data: Uint8Array | null = null;
   #load: Load | null = null;
+  /** Where contents nobody changed came from. */
+  #origin: Load | null = null;
   #loading: Promise<Uint8Array> | null = null;
 
   constructor(id: number, mode: number, now: number) {
@@ -39,8 +41,8 @@ export class TreeNode {
   get type() { return this.mode & TYPE.mask; }
   get size() { return this.children ? 4096 : this.type === TYPE.link ? new TextEncoder().encode(this.target).length : this.#size; }
 
-  lazy(size: number, load: Load) { this.#size = size; this.#data = null; this.#load = load; }
-  replace(bytes: Uint8Array) { this.#data = bytes; this.#size = bytes.length; this.#load = null; }
+  lazy(size: number, load: Load) { this.#size = size; this.#data = null; this.#load = this.#origin = load; }
+  replace(bytes: Uint8Array) { this.#data = bytes; this.#size = bytes.length; this.#load = this.#origin = null; }
 
   /** The whole contents: at once when they are here, otherwise once they are fetched. */
   contents(): Uint8Array | Promise<Uint8Array> {
@@ -58,8 +60,13 @@ export class TreeNode {
     if (loaded instanceof Uint8Array) return accept(loaded);
     return this.#loading = loaded.then(accept).finally(() => { this.#loading = null; });
   }
-  /** Give back fetched contents that `load` can bring again. */
-  forget(load: Load) { if (this.version === 0 && this.#data) this.lazy(this.#size, load); }
+  /** Give back contents that can be fetched again. How many bytes went. */
+  forget(): number {
+    const bytes = this.held;
+    if (!bytes || !this.#origin) return 0;
+    this.lazy(this.#size, this.#origin);
+    return bytes;
+  }
   get held() { return this.#data?.byteLength ?? 0; }
 
   /** Room for `size` bytes, zero where nothing was written. Contents must be here. */
@@ -67,6 +74,7 @@ export class TreeNode {
     if (size > 2 ** 31) throw new TreeError(ERROR.large);
     if (size === 0) { this.replace(new Uint8Array(0)); return; }
     const old = this.contents() as Uint8Array;
+    this.#origin = null;
     const space = this.#data!;
     if (size > space.length || space.buffer.byteLength !== space.length || this.version === 0) {
       const grown = new Uint8Array(size > old.length ? Math.max(size, Math.min(2 * old.length, old.length + (1 << 24))) : size);
@@ -77,8 +85,15 @@ export class TreeNode {
   }
   write(at: number, bytes: Uint8Array) {
     if (this.version === 0 || at + bytes.length > this.#size) this.resize(Math.max(this.#size, at + bytes.length));
+    this.#origin = null;
     this.#data!.set(bytes, at);
   }
+}
+
+/** A path as its directory and its last name. */
+function split(path: string): [string, string] {
+  const at = path.lastIndexOf('/');
+  return [path.slice(0, Math.max(0, at)), path.slice(at + 1)];
 }
 
 export class FileTree {
@@ -167,7 +182,7 @@ export class FileTree {
   }
   /** Put a file at a path. What was there and is not a directory goes. */
   put(path: string, bytes: Uint8Array, mode = 0o644): TreeNode {
-    const at = path.lastIndexOf('/'), dir = this.directory(path.slice(0, at)), name = path.slice(at + 1);
+    const [parent, name] = split(path), dir = this.directory(parent);
     let node = this.child(dir, name);
     if (node && node.type !== TYPE.file) { this.remove(dir, name, false); node = undefined; }
     node ??= this.add(dir, name, this.node(TYPE.file | (mode & 0o7777)));
@@ -177,13 +192,13 @@ export class FileTree {
     return node;
   }
   symlink(path: string, target: string) {
-    const at = path.lastIndexOf('/'), node = this.node(TYPE.link | 0o777);
+    const [parent, name] = split(path), node = this.node(TYPE.link | 0o777);
     node.target = target;
-    return this.add(this.directory(path.slice(0, at)), path.slice(at + 1), node);
+    return this.add(this.directory(parent), name, node);
   }
   /** Remove whatever is at a path, with all below it. */
   discard(path: string) {
-    const at = path.lastIndexOf('/'), dir = this.find(path.slice(0, at)), name = path.slice(at + 1);
+    const [parent, name] = split(path), dir = this.find(parent);
     const node = dir?.children?.get(name);
     if (dir && node) this.#drop(dir, name, node);
     return !!node;

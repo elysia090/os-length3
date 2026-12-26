@@ -1,10 +1,11 @@
-// A stand-in root and translator for tests that do not require actual Linux execution.
+// A stand-in root and machine for tests that do not require actual Linux execution.
 import {execFileSync, spawnSync} from 'node:child_process';
 import {createHash} from 'node:crypto';
 import {chmodSync, linkSync, mkdirSync, rmSync, symlinkSync, writeFileSync} from 'node:fs';
 import {join} from 'node:path';
 import {fileURLToPath} from 'node:url';
 import {zstdCompressSync} from 'node:zlib';
+import {PARTS} from '../../format/machine.ts';
 
 const os = fileURLToPath(new URL('../../../..', import.meta.url));
 const sha = (b: Uint8Array) => createHash('sha256').update(b).digest('hex');
@@ -37,12 +38,16 @@ export function standIn(dir: string, version: string, add?: (root: string) => vo
   return file;
 }
 
-/** webroot.ts into `dir` with a stand-in translator (kept in `work`): a wasm module with nothing in it, and a "translation" that is the same. */
+/** The machine's parts as files that are only what each must look like, and the options that name them. */
+export function standInMachine(work: string): string[] {
+  return PARTS.flatMap(name => {
+    const file = join(work, `machine-${name}`);
+    writeFileSync(file, name === 'compiler' || name === 'decoder' ? Uint8Array.of(0, 97, 115, 109, 1, 0, 0, 0) : `a ${name}`);
+    return [`--${name}`, file];
+  });
+}
+
+/** Layers of `root` in `dir`, with a machine that cannot run (its files kept in `work`). */
 export function makeWebroot(root: string, dir: string, work: string, extra: readonly string[] = []) {
-  const wasm = join(work, 'sods.wasm');
-  writeFileSync(wasm, Buffer.from([0, 0x61, 0x73, 0x6d, 1, 0, 0, 0]));
-  const sods = join(work, 'sods');
-  writeFileSync(sods, `#!${process.execPath}\nrequire('fs').copyFileSync(${JSON.stringify(wasm)}, process.argv.at(-1));\n`);
-  chmodSync(sods, 0o755);
-  return spawnSync(process.execPath, [join(os, 'ricebox/distribution/build/distribution.ts'), root, dir, '--translator', wasm, '--sods', sods, '--hot', '/usr/bin/busybox', '--cache', join(work, 'aot-cache'), ...extra], {encoding: 'utf8'});
+  return spawnSync(process.execPath, [join(os, 'ricebox/distribution/build/distribution.ts'), root, dir, ...standInMachine(work), ...extra], {encoding: 'utf8'});
 }

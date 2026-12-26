@@ -1,13 +1,21 @@
 // Build-only opt-in. The normal browser profile remains unchanged; this
-// build stages exactly one Sods Worker, never the indexed/archive guest.
-import {cpSync, readdirSync, realpathSync} from 'node:fs';
-import {join, resolve} from 'node:path';
+// build stages exactly one Worker, never the page's own guest.
+import {cpSync, lstatSync, readdirSync, realpathSync} from 'node:fs';
+import {dirname, isAbsolute, join, relative, resolve, sep} from 'node:path';
 import {fileURLToPath} from 'node:url';
 import {normalizePath, type Plugin} from 'vite';
-import {buildSystemPromptWorker} from '../../ricebox/distribution/build/published-worker.ts';
+import {buildSystemPromptWorker} from '../../ricebox/distribution/build/system-worker.ts';
 import {visitSystemRelease} from '../../ricebox/distribution/deployment/assets.ts';
-import {publishedWorkerPath} from '../../ricebox/distribution/format/worker-route.ts';
-import {contains, physical} from './published-webroot.ts';
+import {systemWorkerPath} from '../../ricebox/distribution/format/system-prompt-route.ts';
+
+// Resolve through any existing ancestor before Vite clears its output;
+// an explicit source must never be that output or be located inside it.
+const physical = (path: string): string => lstatSync(path, {throwIfNoEntry: false})
+  ? realpathSync(path) : join(physical(dirname(path)), relative(dirname(path), path));
+const contains = (parent: string, path: string): boolean => {
+  const rel = relative(parent, path);
+  return !isAbsolute(rel) && rel !== '..' && !rel.startsWith('..' + sep);
+};
 
 export function systemWebroot(host: 'web' | 'native', directory?: string, pin?: string): Plugin {
   if (host !== 'web' || !directory || !pin || !/^[a-f0-9]{64}$/.test(pin)) {
@@ -27,7 +35,7 @@ export function systemWebroot(host: 'web' | 'native', directory?: string, pin?: 
         if (material.has(name)) throw new Error('Duplicate system capsule asset: ' + name);
         material.set(name, bytes);
       });
-      material.set(publishedWorkerPath, await buildSystemPromptWorker(repository));
+      material.set(systemWorkerPath, await buildSystemPromptWorker(repository));
       return {define: {__WHY_SYSTEM_RELEASE__: JSON.stringify(pin)}, build: {copyPublicDir: false}};
     },
     configResolved(config) {

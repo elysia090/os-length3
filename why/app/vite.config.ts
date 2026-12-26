@@ -5,9 +5,8 @@ import {fileURLToPath} from 'node:url';
 import {defineConfig, type Plugin} from 'vite';
 import {bootScript} from '../build/boot.ts';
 import {buildCoreWasm, coreWasmPath} from '../build/core-wasm.ts';
-import {publishedWebroot} from '../build/published-webroot.ts';
 import {systemWebroot} from '../build/system-webroot.ts';
-import {stagePromptMuk} from '../../ricebox/distribution/build/muk-artifact.ts';
+import {putMachine} from '../../ricebox/distribution/build/machine.ts';
 import {DEFAULT_REMOTE, headersOf, webPolicy} from '../shipto/policy.ts';
 import {shipped} from '../shipto/release-pins.ts';
 
@@ -40,13 +39,9 @@ const WEB_POLICY = webPolicy(REMOTE);
 // Which host a build is for, fixed when it is built: the desktop app's (Tauri's CLI sets TAURI_ENV_PLATFORM for the
 // build it runs) or the web's. host.ts reads it as isNative, so a branch for the other host is dropped from the build.
 const HOST: 'native' | 'web' = process.env.TAURI_ENV_PLATFORM ? 'native' : 'web';
-const indexedSource = process.env.WHY_INDEXED_WEBROOT, indexedPin = process.env.WHY_INDEXED_WEBROOT_SHA256;
 const systemSource = process.env.WHY_SYSTEM_CAPSULE, systemPin = process.env.WHY_SYSTEM_CAPSULE_SHA256;
 const system = systemSource !== undefined || systemPin !== undefined;
-const indexed = indexedSource !== undefined || indexedPin !== undefined;
-if (system && indexed) throw new Error('WHY system and indexed browser profiles are exclusive');
-const guest = system ? systemWebroot(HOST, systemSource, systemPin)
-  : indexed ? publishedWebroot(HOST, indexedSource, indexedPin) : null;
+const guest = system ? systemWebroot(HOST, systemSource, systemPin) : null;
 
 const metaPolicy = (): Plugin => ({
   name: 'why-web-policy',
@@ -98,14 +93,14 @@ const coreWasm = (): Plugin => ({
 });
 
 /**
- * The box's maker beside the web root. A published root already names its Wasm maker.
- * Only older roots need a maker staged from this source tree (the desktop reads the Remote's root).
+ * The machine the root runs in, beside the web root: made from this source tree when the root was released
+ * without one (the desktop runs the root on its own Linux).
  */
-const muk = (): Plugin => ({
-  name: 'why-muk',
+const machine = (): Plugin => ({
+  name: 'why-machine',
   buildStart() {
     const web = resolve(TOP, 'why/app/public', 'webroot');
-    if (!system && HOST === 'web' && existsSync(resolve(web, 'webroot.json'))) stagePromptMuk(web);
+    if (!system && HOST === 'web' && existsSync(resolve(web, 'webroot.json'))) putMachine(web);
   },
 });
 
@@ -206,5 +201,5 @@ export default defineConfig({
   // Most of a build is the core compiled for the browser (coreWasm's buildStart, cargo), which Rolldown would
   // report each time as a plugin's slow callback: it is the build's work, not a plugin's overhead.
   build: {target: 'es2022', outDir: resolve(TOP, ASSETS), emptyOutDir: true, rolldownOptions: {checks: {bundlerTimings: false}}},
-  plugins: [hostOnly(), coreWasm(), guest ?? muk(), boot(), metaPolicy(), buildStamp(), preloadApp()],
+  plugins: [hostOnly(), coreWasm(), guest ?? machine(), boot(), metaPolicy(), buildStamp(), preloadApp()],
 });

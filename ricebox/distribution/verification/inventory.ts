@@ -2,7 +2,6 @@
 import {lstatSync, readFileSync, readdirSync, readlinkSync, statSync} from 'node:fs';
 import {join} from 'node:path';
 import {byPath, type Entry, type Tree} from '../format/inventory.ts';
-import {webExecutableSources} from '../format/executable-source.ts';
 import {sha256} from '../host/node/hash.ts';
 import {readTarball} from '../host/node/tar.ts';
 import {openDistribution} from '../deployment/local.ts';
@@ -43,33 +42,6 @@ export function webTree(dir: string): Tree {
       }),
     ];
     entries.sort(byPath);
-    const programs = webExecutableSources(index);
-    const at = new Map<string, Entry>(), ambiguous = new Set<string>();
-    for (const entry of entries) {
-      if (programs.size && at.has(entry.path)) ambiguous.add(entry.path);
-      at.set(entry.path, entry);
-    }
-    // The source named by a published program is the executable in the
-    // native-parity inventory. The prepared image is a separate artifact.
-    for (const {source} of programs.values()) {
-      const entry = at.get(source.path);
-      if (entry?.type !== 'file' || ambiguous.has(source.path)) {
-        throw new Error(source.path + ': published executable source is not an unambiguous regular file');
-      }
-      if (!Number.isSafeInteger(entry.mode) || entry.mode < 0 || entry.mode > 0o7777 || !(entry.mode & 0o111)) {
-        throw new Error(source.path + ': published executable source must have a valid executable mode');
-      }
-      if (entry.size !== source.size || entry.sha256 !== source.sha256) {
-        throw new Error(source.path + ': published executable source has ' + entry.size + ' bytes and sha256 ' + entry.sha256 +
-          ' in the packed root; expected ' + source.size + ' bytes and sha256 ' + source.sha256);
-      }
-    }
-    // Legacy hot programs instead carry a separate copy of their source bytes.
-    for (const t of index.translations ?? []) {
-      const elf = sha256(web.blob(t.elf));
-      web.blob(t.wasm);
-      if (elf !== t.sha256 || at.get(t.path)?.sha256 !== elf) throw new Error(`${t.elf.path}: sha256 ${elf}, not ${t.path} of the root (${at.get(t.path)?.sha256 ?? 'none'})`);
-    }
     return {entries, about: web.about, index};
   } finally { web.close(); }
 }

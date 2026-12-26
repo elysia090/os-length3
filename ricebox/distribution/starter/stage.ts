@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // Only stage an explicitly trusted prepared environment. No acquisition, execution or publishing.
 import {sha256} from '../host/node/hash.ts';
-import {constants, copyFileSync, closeSync, linkSync, lstatSync, openSync, readSync, readFileSync, realpathSync, mkdirSync, mkdtempSync, rmSync, unlinkSync, writeFileSync} from 'node:fs';
+import {constants, copyFileSync, linkSync, lstatSync, readFileSync, realpathSync, mkdirSync, mkdtempSync, rmSync, unlinkSync, writeFileSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {basename, dirname, join, resolve} from 'node:path';
 import {fileURLToPath} from 'node:url';
@@ -9,7 +9,6 @@ import {parseArgs} from 'node:util';
 import {browserModules, stageSystemRelease} from '../deployment/assets.ts';
 import {guestLinkPath, visitDistributionAssets} from '../deployment/local.ts';
 import type {Index} from '../format/manifest.ts';
-import {buildPublishedNamespace, launchPublished} from '../deployment/indexed.ts';
 import {authoredPlan} from './plan.ts';
 import {systemActivationElement} from '../format/system-prompt-route.ts';
 import {preview} from './preview.ts';
@@ -25,17 +24,19 @@ Preview serves a temporary site on loopback and removes it when stopped.
 To use your own prepared guest in ./prepared:
 {
   "guest": {
-    "webrootSha256": "<trusted SHA-256 of webroot.json>",
-    "mukSha256": "<trusted SHA-256 of muk.json>"
+    "webrootSha256": "<trusted SHA-256 of webroot.json>"
   }
 }
+
+A root released without a machine has machine.json beside it. Pin that file
+too, with guest.machineSha256.
 
 The prepared directory defaults to ./prepared next to ricebox.json. The
 terminal starts /bin/sh -i with an 80 by 24 grid. Set guest.directory or
 terminal.argv, terminal.cols, terminal.rows, and terminal.autoStart to override.
 
 For a real system-mode Linux capsule, use
-{"guest":{"profile":"linux-system-v1","directory":"./capsule","releaseSha256":"<trusted SHA-256 of release.json>"}}
+{"guest":{"profile":"linux-system-v2","directory":"./capsule","releaseSha256":"<trusted SHA-256 of release.json>"}}
 with a guest-owned Prompt init. The capsule chooses argv; terminal.cols,
 terminal.rows and terminal.autoStart remain caller-controlled.`;
 
@@ -109,7 +110,8 @@ async function stage(config: string | undefined, destination: string | AbortSign
     ? outputLocation(resolve(destination)) : {directory: tmpdir(), signal: destination};
   if ('out' in target && lstatSync(target.out, {throwIfNoEntry: false})) throw new Error(`Output already exists: ${target.out}`);
   const pins = plan.mode === 'package'
-    ? [['webroot.json', plan.guest.webrootSha256], ['muk.json', plan.guest.mukSha256]] as const : [];
+    ? Object.entries({'webroot.json': plan.guest.webrootSha256, 'machine.json': plan.guest.machineSha256})
+      .filter((row): row is [string, string] => row[1] !== undefined) : [];
   for (const [name, expected] of pins) {
     const path = join(root, name);
     if (!lstatSync(path).isFile()) throw new Error(`${name} is not a regular file.`);
@@ -136,44 +138,25 @@ async function stage(config: string | undefined, destination: string | AbortSign
     if (plan.mode === 'system') {
       stageSystemRelease(root, plan.guest.releaseSha256, store);
       store('ricebox-starter.json', Buffer.from(JSON.stringify({
-        v: 4, releaseSha256: plan.guest.releaseSha256, terminal: plan.terminal,
+        v: 2, releaseSha256: plan.guest.releaseSha256, terminal: plan.terminal,
         ...(plan.guest.workspace && {workspace: plan.guest.workspace}),
       }) + '\n'));
       identityMeta = '<meta id="' + systemActivationElement + '" content="' + plan.guest.releaseSha256 + '"' +
         (plan.guest.workspace ? ' data-workspace="required"' : '') + '>';
     } else {
-      const {about, descriptor, index, maker} = visitDistributionAssets(root, {}, (path, bytes) => {
+      const {descriptor, index} = visitDistributionAssets(root, {}, (path, bytes) => {
         for (const [name, expected] of pins) if (path === `ricebox/${name}`) checkPin(name, bytes, expected);
         store(path, bytes);
       });
-      const program = executable(index, plan.terminal.argv[0]!);
-      let launch;
-      if (index.execution) {
-        const {namespace} = buildPublishedNamespace(about, index, (name, at, len) => {
-          const fd = openSync(join(scratch, 'ricebox/packs', name), 'r');
-          const target = Buffer.alloc(len);
-          try { if (readSync(fd, target, 0, len, at) !== len) throw new Error('Incomplete verified pack table'); }
-          finally { closeSync(fd); }
-          return target;
-        }, (name, bytes) => store('ricebox/' + name, bytes));
-        launch = {v: 3, activation: await launchPublished(namespace, program, plan.terminal.argv[0]!,
-          index.execution.programs.find(x => x.path === program) ?? null, name => readFileSync(join(scratch, 'ricebox', name)))};
-        // These were offline producer inputs only. No old authority is served.
-        for (const name of ['webroot.json','muk.json',descriptor.path]) {
-          const path = 'ricebox/' + name;
-          unlinkSync(join(scratch, path));
-          files.delete(path);
-        }
-      } else launch = {v: 1, generation: descriptor.sha256, makerSha256: maker.sha256, program};
+      if (!index.machine && !plan.guest.machineSha256) throw new Error('This root has no machine in its index: pin its machine.json.');
+      executable(index, plan.terminal.argv[0]!);
       store('ricebox-starter.json', Buffer.from(JSON.stringify({
-        ...launch, writableHome: plan.bundled, terminal: plan.terminal,
+        v: 1, generation: descriptor.sha256, writableHome: plan.bundled, terminal: plan.terminal,
       }) + '\n'));
-      for (const [name, bytes] of browserModules({display: true, published: launch.v === 3})) store(name, bytes);
+      for (const [name, bytes] of browserModules({display: true})) store(name, bytes);
       const everyday = 'ricebox-js/everyday/src/surface.js';
       if (!files.has(everyday)) throw new Error('Everyday is missing from the browser package.');
       store('everyday.js', Buffer.from(`export * from ${JSON.stringify('./' + everyday)};\n`));
-      if (launch.v === 3 && launch.activation)
-        identityMeta = '<meta id="ricebox-activation" content="' + launch.activation.sha256 + '">';
     }
     const html = readFileSync(new URL('index.html', import.meta.url), 'utf8');
     // Keep the admitted profile and pin in the document. A missing or
@@ -182,8 +165,7 @@ async function stage(config: string | undefined, destination: string | AbortSign
       ? html.replace('<meta charset="utf-8">', '<meta charset="utf-8">\n' + identityMeta) : html));
     store('shell.css', readFileSync(new URL('shell.css', import.meta.url)));
     for (const name of ['distribution/starter/shell.js', 'distribution/starter/plan.js',
-      'distribution/runtime/staged-worker.js', 'distribution/runtime/system-prompt-client.js',
-      'distribution/format/worker-route.js',
+      'distribution/runtime/system-prompt-client.js',
       'distribution/format/system-prompt-route.js',
       'everyday/terminal/vt.js', 'everyday/terminal/vt-view.js', 'everyday/terminal/raw-tty.js']) {
       store('ricebox-js/' + name, readFileSync(new URL('../../' + name, import.meta.url)));

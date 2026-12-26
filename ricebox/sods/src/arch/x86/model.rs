@@ -1,7 +1,8 @@
 //! What CPUID says about the one processor model of both modes.
 //!
-//! A process finds the same baseline a machine has. Unknown operations always
-//! stop, even in an advertised instruction family.
+//! A process finds the same baseline a machine has. Unknown operations never
+//! pass for done, even in an advertised instruction family: they stop the run,
+//! and to a program under a kernel they are illegal instructions.
 use super::Cpu;
 use crate::system::pc::TICKS_PER_SECOND;
 

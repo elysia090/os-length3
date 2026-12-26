@@ -597,7 +597,7 @@ export function attach(e: EngineExports, {realtimeMilliseconds = Date.now, priva
       if (typeof pc !== "bigint" || pc < 0n || pc > 0xffffffffffffffffn) throw new RangeError("guest address");
       return { generation: BigInt.asUintN(64, e.sods_entry_generation(pc)), artifact: BigInt.asUintN(64, e.sods_entry_artifact(pc)) };
     },
-    resources() { return { compilations, loopSlots: ownedSlots.size, tableSlots: e.__indirect_function_table.length }; },
+    resources() { return { memoryBytes: e.memory.buffer.byteLength, compilations, loopSlots: ownedSlots.size, tableSlots: e.__indirect_function_table.length }; },
     register(index: number) {
       if (!Number.isInteger(index) || index < 0 || index > 15) throw new RangeError("register index");
       return BigInt.asUintN(64, e.sods_register(index));

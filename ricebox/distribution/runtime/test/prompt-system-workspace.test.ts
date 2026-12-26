@@ -35,12 +35,14 @@ test('a workspace opens once, only after the exact one-use challenge, with physi
   assert.equal(calls.open, 0);
   ws.offer({type: 'workspace', challenge, file});
   assert.throws(() => ws.offer({type: 'workspace', challenge, file}), /stale/);
-  const {volume} = await opened;
+  const volume = await opened;
   assert.equal(calls.open, 1);
   assert.equal(volume.bytes, 1024);
   const exact = new Uint8Array(512).fill(29);
   await volume.write(512, exact);
-  assert.deepEqual(await volume.read(512, 512), exact);
+  const back = new Uint8Array(512);
+  await volume.read(512, back);
+  assert.deepEqual(back, exact);
   await volume.flush();
   await volume.close();
   assert.deepEqual(calls, {open: 1, close: 1, flush: 1});

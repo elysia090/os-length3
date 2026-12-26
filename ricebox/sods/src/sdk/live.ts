@@ -9,6 +9,8 @@ export interface LiveOptions {
   /** Called each time the guest has nothing to do until something arrives
    * or the given time passes, in milliseconds. */
   idle?(milliseconds: number): void;
+  /** Called after each stretch of work. A promise holds the guest back until it resolves. */
+  between?(): void | Promise<void>;
   /** Longest stretch of work before the host's other tasks get a turn, in milliseconds. */
   slice?: number;
 }
@@ -30,7 +32,7 @@ export function live(e: EngineExports, cpu: Pick<Engine, 'run' | 'compilePending
   const units = () => e.sods_work(10);
   let woken = false, arrived = () => {}, running = false;
   const wake = () => { woken = true; arrived(); };
-  async function run({signal, idle, slice = 8}: LiveOptions = {}) {
+  async function run({signal, idle, between, slice = 8}: LiveOptions = {}) {
     if (running) throw new Error('the machine is running');
     running = true;
     const channel = new MessageChannel();
@@ -52,6 +54,8 @@ export function live(e: EngineExports, cpu: Pick<Engine, 'run' | 'compilePending
         const start = performance.now();
         catchUp();
         const {code, pc} = cpu.run(budget);
+        const held = between?.();
+        if (held) await held;
         if (code === STOP.compile) await cpu.compilePending();
         else if (code === STOP.device) serve();
         else if (code === STOP.halt) {

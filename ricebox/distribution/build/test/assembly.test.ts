@@ -5,6 +5,7 @@ import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {fileURLToPath} from 'node:url';
 import {spawnSync} from 'node:child_process';
+import {standIn, makeWebroot, standInMachine} from '../../test/fixtures/distribution.ts';
 import {packageCache, readArchive} from '../../test/fixtures/package-cache.ts';
 import {openDistribution} from '../../deployment/local.ts';
 
@@ -112,15 +113,13 @@ test('the generated alias does not accept another architecture or package owners
   } finally { rmSync(at, {recursive: true, force: true}); }
 });
 
-test('the same neutral root becomes static layers without requiring why or optional hot programs', async () => {
+test('the same neutral root becomes static layers and a machine, without requiring why', async () => {
   const {at, pkgs} = packageCache();
   try {
     writeFileSync(join(pkgs, 'record'), 'base 1.0 base-source\n');
     const {archive} = assemble(pkgs, join(at, 'root'));
-    const wasm = join(at, 'translator.wasm');
-    writeFileSync(wasm, new Uint8Array([0, 97, 115, 109, 1, 0, 0, 0]));
     const out = join(at, 'site');
-    const r = spawnSync(process.execPath, [fileURLToPath(new URL('../distribution.ts', import.meta.url)), archive, out, '--translator', wasm], {encoding: 'utf8', timeout: 30000});
+    const r = spawnSync(process.execPath, [fileURLToPath(new URL('../distribution.ts', import.meta.url)), archive, out, ...standInMachine(at)], {encoding: 'utf8', timeout: 30000});
     assert.equal(r.status, 0, r.stderr);
     const about = JSON.parse(readFileSync(join(out, 'webroot.json'), 'utf8'));
     assert.equal(about.name, 'ricebox');
@@ -130,7 +129,6 @@ test('the same neutral root becomes static layers without requiring why or optio
     assert.equal(about.sha256, /([0-9a-f]{64})\.tar\.zst$/.exec(archive)?.[1]);
     assert.equal(index.version, about.version);
     assert.equal(index.sha256, about.sha256);
-    assert.equal(index.translations.length, 0);
     assert.ok(index.files.some((f: {path: string}) => f.path === '/usr/bin/tool'));
     const {nativeTree, webTree} = await import('../../verification/inventory.ts');
     const web = webTree(out);
@@ -149,15 +147,14 @@ test('the same neutral root becomes static layers without requiring why or optio
     assert.deepEqual(changed.extra, []);
     assert.deepEqual(changed.changed.map(entry => entry.path), ['/usr/bin/tool']);
     const release = openDistribution(out);
-    try { assert.deepEqual(release.blob(release.index.translator), readFileSync(wasm)); }
+    try { assert.equal(Buffer.from(release.machine().muk).toString(), 'a muk'); }
     finally { release.close(); }
   } finally { rmSync(at, {recursive: true, force: true}); }
 });
 
-test('layers keep identical translated artifacts when the build cache is reused', async () => {
+test('the same root and machine give the same layers', async () => {
   const at = mkdtempSync(join(tmpdir(), 'ricebox-layers-test-'));
   try {
-    const {standIn, makeWebroot} = await import('../../test/fixtures/distribution.ts');
     const archive = standIn(at, '9.9.9');
     const one = join(at, 'one'), two = join(at, 'two');
     for (const out of [one, two]) { const r = makeWebroot(archive, out, at); assert.equal(r.status, 0, r.stderr); }
@@ -166,7 +163,5 @@ test('layers keep identical translated artifacts when the build cache is reused'
     const a = readFileSync(join(one, about.index.path));
     const b = readFileSync(join(two, about.index.path));
     assert.deepEqual(a, b);
-    assert.equal(JSON.parse(a.toString()).translations.length, 1);
-    assert.equal(readdirSync(join(at, 'aot-cache')).length, 1);
   } finally { rmSync(at, {recursive: true, force: true}); }
 });

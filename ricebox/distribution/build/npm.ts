@@ -11,7 +11,7 @@ import {parseArgs} from 'node:util';
 import {sha256} from '../host/node/hash.ts';
 import {prepareDistribution} from './prepare.ts';
 import {releaseVersion} from './version.ts';
-import {buildPublishedWorker, packagePromptSystemWorker, packagePublishedWorker} from './published-worker.ts';
+import {packageSystemPromptWorker} from './system-worker.ts';
 
 const repository = fileURLToPath(new URL('../../../', import.meta.url));
 const version = releaseVersion();
@@ -23,21 +23,20 @@ async function buildPackage(out: string, bundled: boolean) {
   const modules = packageTypeScript(repository, out, [
     entry, display, assets, 'ricebox/distribution/integrations/vite.ts', 'ricebox/distribution/build/prepare.ts',
     'ricebox/distribution/starter/stage.ts', 'ricebox/distribution/starter/shell.ts',
-    // The explicit static-file command adapter is not a dependency of the default Worker.
-    'ricebox/tslinux/file-commands.ts',
+    // One static program run without a machine, which no other entry reaches.
+    'ricebox/distribution/runtime/packed-file.ts',
     // CLI roots invoked by prepare.ts and assemble.sh, not static imports.
     'ricebox/distribution/build/distribution.ts', 'ricebox/distribution/build/package-database.ts',
     'ricebox/distribution/build/script-interpreters.ts',
   ], path => {
-    if (!['ricebox/host/platform.ts', 'ricebox/host/read-once.ts', 'ricebox/host/wasm-image.ts'].includes(path) && (!/^ricebox\/(distribution\/(?:runtime|format|build|deployment|integrations|starter|host\/node)|sods\/(?:runtime|src\/sdk)|tslinux|everyday\/(?:src|terminal))\//.test(path) || !path.endsWith('.ts') || /\/(?:test|verification|site|demos?|examples?|playground)\/|\.(?:test|spec)\.ts$/.test(path))) {
+    if (path !== 'ricebox/host/platform.ts' && (!/^ricebox\/(distribution\/(?:runtime|format|build|deployment|integrations|starter|host\/node)|sods\/src\/sdk|tslinux|everyday\/(?:src|terminal))\//.test(path) || !path.endsWith('.ts') || /\/(?:test|verification|site|demos?|examples?|playground)\/|\.(?:test|spec)\.ts$/.test(path))) {
       throw new Error(`Unexpected dependency outside ricebox and sods: ${path}`);
     }
   });
   packageBrowserManifest(out, entry, display);
-  packagePublishedWorker(out, await buildPublishedWorker(repository, out));
-  await packagePromptSystemWorker(repository, out);
+  await packageSystemPromptWorker(repository, out);
   // Shell and data inputs are not TypeScript graph edges.
-  for (const path of ['RELEASE', 'build/assemble.sh', 'build/codec/build.sh', 'build/codec/decode.c', 'build/codec/wasi-sdk-34.NOTICES', 'etc/os-release', 'pins/sources.env', 'starter/index.html', 'starter/shell.css']) {
+  for (const path of ['RELEASE', 'build/assemble.sh', 'etc/os-release', 'pins/sources.env', 'starter/index.html', 'starter/shell.css']) {
     const name = 'ricebox/distribution/' + path;
     mkdirSync(dirname(join(out, name)), {recursive: true});
     writeFileSync(join(out, name), readFileSync(join(repository, name)));
@@ -52,7 +51,7 @@ async function buildPackage(out: string, bundled: boolean) {
     description: 'The product-independent ricebox distribution loader',
     exports: {
       '.': {types: './' + entry, import: './' + entry.replace(/\.ts$/, '.js')},
-      './tslinux': {types: './ricebox/tslinux/index.ts', import: './ricebox/tslinux/index.js'},
+      './packed-file': {types: './ricebox/distribution/runtime/packed-file.ts', import: './ricebox/distribution/runtime/packed-file.js'},
       './everyday': {types: './' + display, import: './' + display.replace(/\.ts$/, '.js')},
       './assets': {types: './' + assets, import: './' + assets.replace(/\.ts$/, '.js')},
       './vite': {types: './ricebox/distribution/integrations/vite.ts', import: './ricebox/distribution/integrations/vite.js'},
@@ -63,12 +62,12 @@ async function buildPackage(out: string, bundled: boolean) {
   }, null, 2) + '\n');
   const starter = bundled
     ? 'The default Ricebox root is included. Run npm --prefix . exec --offline -- ricebox-stage-shell --preview and open the printed URL.'
-    : 'To run the starter, supply ricebox.json with the location and trusted webroot.json and muk.json pins of your prepared Ricebox root.';
+    : 'To run the starter, supply ricebox.json with the location and the trusted webroot.json pin of your prepared Ricebox root.';
   writeFileSync(join(out, 'README.md'), `# ricebox
 
 This local package exposes the existing createRoot and Box contracts without why.
-It carries the explicitly selectable ricebox/tslinux mode, its Worker entry,
-and the Sods translator it uses. Selecting it does not start a guest.
+It carries the page's half of the Linux machine a root runs in. The machine
+itself, its compiler and kernel included, is part of the root.
 ${starter}
 Run ricebox-stage-shell --help for the declaration format and static output options.
 
@@ -84,8 +83,8 @@ use a bundler with module-Worker support.
 Vite and ricebox/prepare compose prebuilt packages from a supplied cache. They
 default to the Ricebox userland. Supply packages to replace that selection.
 For a pinned catalog, acquire with otter first and pass its packages, packageCache
-and tools. Composition requires Linux shell tools, GNU tar and zstd plus
-integrity-pinned tools or the source toolchain.
+and tools. Composition requires Linux shell tools, GNU tar and zstd, and the
+machine's made parts with their pins, or the source toolchain to make them.
 
 The package is private while public installation is being verified.
 `);
@@ -114,7 +113,6 @@ try {
     const prepared = await prepareDistribution({packageCache, toolchain: repository, output: join(starter, 'prepared')});
     const guest = {
       webrootSha256: sha256(readFileSync(join(prepared, 'webroot.json'))),
-      mukSha256: sha256(readFileSync(join(prepared, 'muk.json'))),
     };
     writeFileSync(join(starter, 'ricebox.json'), JSON.stringify({guest}, null, 2) + '\n');
   }

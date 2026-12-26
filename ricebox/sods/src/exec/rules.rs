@@ -33,7 +33,7 @@ impl Rule {
         use crate::arch::x86::decode::System::*;
         self.can_chain() || matches!(self.instruction, Instruction::System(
             Interrupt(_) | SwapGs | ReadSegment(..) | VerifySegment(..) | Segment(..) | CpuId | Tsc
-            | FxState(..) | LoadMxcsr(_)))
+            | FxState(..) | LoadMxcsr(_) | FlushLine(_)))
     }
 
     /// Imported rules derive dispatch hints from the checked semantic record,

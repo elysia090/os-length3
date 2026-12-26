@@ -123,6 +123,7 @@ pub enum Mode {
 pub enum System {
     FxState(bool, Address),
     LoadMxcsr(Address),
+    FlushLine(Address),
     Task(bool, Operand),
     VerifySegment(bool, Operand),
     Interrupt(bool),
@@ -1072,13 +1073,14 @@ fn decode_extended(
                 Instruction::Nop
             } else {
                 let group = (m >> 3) & 7;
-                if group > 3 {
+                if group > 3 && (group != 7 || m >= 0xc0) {
                     return Err(DecodeError::Unsupported);
                 }
                 let a = lea_address(f, m, rex, segment, narrow)?;
                 match group {
                     3 => Instruction::StoreMxcsr(a),
                     2 => Instruction::System(System::LoadMxcsr(a)),
+                    7 => Instruction::System(System::FlushLine(a)),
                     _ => Instruction::System(System::FxState(group == 1, a)),
                 }
             }

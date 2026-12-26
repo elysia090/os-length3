@@ -11,12 +11,22 @@ export type Waiting = {for: 'input'} | {for: 'time'; milliseconds: number} | {fo
 export interface GuestEvents {
   /** Bytes the terminal shows, of the output epoch last asked for. A promise holds the guest's output back. */
   output(bytes: Uint8Array<ArrayBuffer>, epoch: number): void | Promise<void>;
+  /** What a program without a terminal says on its third descriptor. */
+  errors?(bytes: Uint8Array<ArrayBuffer>): void | Promise<void>;
   modes?(modes: TerminalModes): void;
+  /** The guest has nothing to do. */
+  idle?(): void;
   /** The guest has nothing to do, and this is why the program in front waits. */
   waits?(why: Waiting): void;
 }
 export interface GuestProgram {
   argv: readonly string[];
+  /** All of its environment, else what Linux gives its first program. */
+  env?: readonly string[];
+  /** Where it starts, else at the root. */
+  cwd?: string;
+  /** Without one it has three pipes. */
+  terminal?: boolean;
   /** Where the kept tree is mounted. The root must have this directory. */
   directory?: string;
   cols?: number;
@@ -25,7 +35,7 @@ export interface GuestProgram {
 /** What a new machine starts from. */
 export interface GuestBoot extends Pick<LinuxBoot, 'image' | 'ramBytes'> { init: Uint8Array }
 /** A machine saved while no program ran, and what it had open. */
-export interface SavedGuest extends SavedMachine { handles: [number, string][] }
+export interface SavedGuest extends SavedMachine {  handles: [number, string][] }
 export interface GuestTrees { root: FileTree; kept: FileTree }
 
 const encoder = new TextEncoder(), decoder = new TextDecoder();
@@ -51,6 +61,7 @@ export async function openGuest(compiler: Compiler, start: GuestBoot | SavedGues
     const word = (at: number) => new DataView(data.buffer, data.byteOffset).getUint32(at, true);
     if (kind !== 'A') stirred = true;
     if (kind === 'O') { if (epoch === wanted) return events.output(data, epoch); }
+    else if (kind === 'N') return events.errors?.(data);
     else if (kind === 'T') events.modes?.({iflag: word(0), oflag: word(4), lflag: word(8)});
     else if (kind === 'F') epoch = word(0);
     else if (kind === 'A') {
@@ -97,6 +108,7 @@ export async function openGuest(compiler: Compiler, start: GuestBoot | SavedGues
   let answered = 0n;
   function rested(milliseconds: number) {
     drain();
+    if (running) events.idle?.();
     if (!running || milliseconds < PAUSE || (!stirred && machine.work().retired - answered < MUCH)) return;
     frame('Q');
     stirred = false;
@@ -130,17 +142,17 @@ export async function openGuest(compiler: Compiler, start: GuestBoot | SavedGues
     /** The guest is up and no program runs. */
     ready: () => ready.promise,
     /** Run one program at the terminal. Resolves with its wait status. */
-    run({argv, directory = '', cols = 80, rows = 24}: GuestProgram): Promise<number> {
+    run({argv, env = [], cwd = '', terminal = true, directory = '', cols = 80, rows = 24}: GuestProgram): Promise<number> {
       if (ended) throw new Error('a program is running');
       const exit = ended = Promise.withResolvers<number>();
       exit.promise.catch(() => {}).finally(() => { running = false; });
       void ready.promise.then(() => {
         const head = new Uint8Array(44), view = new DataView(head.buffer);
-        view.setUint16(0, cols, true); view.setUint16(2, rows, true);
+        if (terminal) { view.setUint16(0, cols, true); view.setUint16(2, rows, true); }
         view.setBigUint64(4, BigInt(Date.now()), true);
         crypto.getRandomValues(head.subarray(12));
-        running = true;
-        frame('S', head, encoder.encode([directory, ...argv].join('\0') + '\0'));
+        running = terminal;
+        frame('S', head, encoder.encode([directory, cwd, ...env, ...argv].join('\0') + '\0'));
       }, exit.reject);
       return exit.promise;
     },
@@ -158,7 +170,7 @@ export async function openGuest(compiler: Compiler, start: GuestBoot | SavedGues
     /** Copy the machine while no program runs. */
     async save(): Promise<SavedGuest> {
       await ready.promise;
-      if (running) throw new Error('a program is running');
+      if (ended) throw new Error('a program is running');
       const resume = Promise.withResolvers<void>();
       held = resume.promise;
       quiet = Promise.withResolvers();
@@ -166,7 +178,8 @@ export async function openGuest(compiler: Compiler, start: GuestBoot | SavedGues
       try { await quiet.promise; return {...machine.save(), handles: root.handles()}; }
       finally { resume.resolve(); }
     },
-    memory: () => machine.resources(),
+    /** Bytes held: its memory grows as the guest first uses it. */
+    memory: () => machine.resources().memoryBytes,
     work: () => machine.work(),
     close() { abort.abort(); return done; },
     get failure() { return failure; },
@@ -174,8 +187,9 @@ export async function openGuest(compiler: Compiler, start: GuestBoot | SavedGues
 }
 export type Guest = Awaited<ReturnType<typeof openGuest>>;
 
-/** The kernel's first root: its first program and a console for it, as an archive in the cpio form Linux reads. */
-export function initialRoot(init: Uint8Array<ArrayBufferLike>): Uint8Array<ArrayBuffer> {
+/** The kernel's first root: its first program, a console for it, and what else is in it by name and mode, as an archive
+ * in the cpio form Linux reads. */
+export function initialRoot(init: Uint8Array, more: readonly [name: string, mode: number, bytes?: Uint8Array][] = []): Uint8Array<ArrayBuffer> {
   const parts: Uint8Array[] = [];
   let length = 0, inode = 1;
   const push = (bytes: Uint8Array) => { const pad = -bytes.length & 3; parts.push(bytes, new Uint8Array(pad)); length += bytes.length + pad; };
@@ -188,6 +202,7 @@ export function initialRoot(init: Uint8Array<ArrayBufferLike>): Uint8Array<Array
   add('dev', DIRECTORY);
   add('dev/console', DEVICE, undefined, 5, 1);
   add('init', PROGRAM, init);
+  for (const [name, mode, bytes] of more) add(name, mode, bytes);
   add('TRAILER!!!', 0);
   const out = new Uint8Array(length);
   let at = 0;

@@ -29,6 +29,9 @@ impl Engine {
             Stop::DivideError => (0, None),
             Stop::FloatingPoint(vector) => (if *vector { 19 } else { 16 }, None),
             Stop::InvalidOpcode => (6, None),
+            // A program meets an instruction this processor does not have as
+            // on any other. In a kernel it stops the machine.
+            Stop::Unsupported if user => (6, None),
             _ => return false,
         };
         if self.enter_gate(vector, error, None).is_err() {

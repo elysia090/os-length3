@@ -91,40 +91,20 @@ static char **launch_words(int argc,char **argv)
     }
     return words;
 }
-static const char module_option[]="--prompt-module=";
 static int wants_workspace(char **early,char **end)
 {
-    int workspace=0, modules=0;
+    int workspace=0;
     for(;early<end;++early){
         if(strcmp(*early,"--prompt-workspace")==0){
             if(workspace){errno=EINVAL;return -1;}
             workspace=1;
         }
-        if(strncmp(*early,module_option,sizeof module_option-1)==0){
-            if((*early)[sizeof module_option-1]!='/'){errno=EINVAL;return -1;}
-            ++modules;
-        }
     }
-    if(modules&&!workspace){errno=EINVAL;return -1;}
     return workspace;
 }
-static int load_workspace_module(const char *path)
+static int mount_workspace(void)
 {
-    const int fd=open(path,O_RDONLY|O_CLOEXEC);
-    if(fd<0)return -1;
-    const long status=syscall(SYS_finit_module,fd,"",0);
-    const int error=errno;
-    if(close(fd)<0&&status==0)return -1;
-    if(status!=0){errno=error;return -1;}
-    return 0;
-}
-static int mount_workspace(char **early,char **end)
-{
-    // These modules and mount policy come only from the authenticated
-    // capsule. The disk is the actual granted guest device, not a host path.
-    for(;early<end;++early)
-        if(strncmp(*early,module_option,sizeof module_option-1)==0&&
-            load_workspace_module(*early+sizeof module_option-1)<0)return -1;
+    // The disk is the granted guest device, not a host path.
     struct stat st;
     for(unsigned n=0;n<100&&stat("/dev/vda",&st)<0;++n)
         nanosleep(&(struct timespec){0,20000000},NULL);
@@ -156,7 +136,7 @@ int main(int argc,char **argv)
     const unsigned rows=(unsigned)challenge[18]|((unsigned)challenge[19]<<8);
     if(cols<1u||cols>240u||rows<1u||rows>100u)
         control_fault(control,challenge,"terminal geometry",EINVAL);
-    if(workspace&&mount_workspace(argv+1,requested-1)<0)
+    if(workspace&&mount_workspace()<0)
         control_fault(control,challenge,"mount granted workspace",errno);
 
     /* PID 1 retains the controlling session across the foreground group's

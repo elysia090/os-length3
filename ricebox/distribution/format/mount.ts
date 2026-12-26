@@ -1,8 +1,5 @@
-// Mount the directory/links of an authenticated index, then lazily ask its
-// physical owner for checked bytes. Range-based and whole-file readers share
-// one inode/hardlink implementation; neither chooses the guest execution mode.
-
-import {checkedRange, type Sha256} from './pack.ts';
+// Mount the directories and links of an authenticated index; each file's bytes are asked of its owner when they
+// are first read.
 
 /** The root's index, as far as mounting it reads it (what serves it holds all of it). */
 export interface Packed {
@@ -13,11 +10,6 @@ export interface Packed {
   links: {path: string; target: string}[];
   files: {path: string; mode: number; size: number; pack: number; at: number; len: number; raw?: boolean}[];
 }
-/** How a pack is read. The decoder gives the mounted file ownership of its output. */
-export interface Reading { range: (pack: string, at: number, len: number) => Uint8Array; decode: (bytes: Uint8Array, size: number) => Uint8Array; sha256: Sha256 }
-/** A file given with its bytes (and the root's own, `root`). */
-export interface Given { path: string; bytes: Uint8Array; mode?: number; root?: boolean }
-
 /**
  * The file operations an image consumer lends. D is a directory identity
  * valid during a synchronous mount; no execution engine or inode layout
@@ -32,18 +24,8 @@ export interface MountTarget<F, D, B = Uint8Array> {
   hardlinkAt(dir: D, name: string, file: F): void;
 }
 
-/** Put the pack's tree under `at`; existing names stay. Hard links keep one identity and files stay lazy. */
-export function mountPack<F, D>(target: MountTarget<F, D>, index: Packed, {range, decode, sha256}: Reading, at = '/'): void {
-  const checked = checkedRange(index, range, sha256);
-  mountPackFiles(target, index, f => {
-    const stored = checked(f.pack, f.at, f.len);
-    return f.raw ? new Uint8Array(stored) : decode(stored, f.size);
-  }, at);
-}
-
 /** Mount an authenticated index using its owner's verified whole-file reader.
- * This shares the same directory, symlink and hardlink handling as range-backed mounts.
- * The file reader returns owned bytes, now or once they are fetched; it is called only upon first access. */
+ * Existing names stay. Hard links keep one identity and files stay lazy. The file reader returns owned bytes, now or once they are fetched; it is called only upon first access. */
 export function mountPackFiles<F, D, B extends Uint8Array | Promise<Uint8Array>>(target: MountTarget<F, D, B>, index: Packed,
   read: (file: Packed['files'][number]) => B, at = '/'): void {
   if (index.codec !== 'zstd') throw new Error(`root: packs in ${index.codec ?? 'an older form'} are not read here`);
