@@ -281,9 +281,11 @@ export function attach(e: EngineExports, {realtimeMilliseconds = Date.now, priva
     // A directory stages its own copy before any suspension. A miss
     // submits the original view to the native compiler in this turn.
     const bytes=new Uint8Array(memory.buffer,e.sods_loop_pointer()>>>0,e.sods_loop_length()>>>0);
-    // One bounded private region can be compiled in the caller's turn.
+    // The guest stands still until it has this code, whatever its size, so
+    // a private region compiles in the caller's turn: that skips the queue
+    // of the engine's background compiler and leaves unused functions out.
     // Keep a promise boundary before callbacks and binding in either case.
-    const privateRegion = !learning && bytes.length <= 64 * 1024;
+    const privateRegion = !learning;
     const produce = async (source: Bytes) => {
       const body = readLinked(source);
       const module = await (privateRegion ? new WebAssembly.Module(source) : WebAssembly.compile(source));
