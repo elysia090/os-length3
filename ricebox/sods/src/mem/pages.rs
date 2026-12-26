@@ -282,8 +282,12 @@ impl Pages {
     }
 
     pub(crate) fn watch_upper_half(&mut self, root: usize) {
+        let page = &mut self.state[root];
+        // As in a walk: a write grant given before the first watch would
+        // hide every later store to this table, whatever it is reused for.
+        if page.watched == 0 { self.grants.protect(root, page); }
         for offset in (PAGE / 2..PAGE).step_by(8) {
-            self.state[root].watch(offset, super::EXECUTE | super::UPPER | super::ROOT);
+            page.watch(offset, super::EXECUTE | super::UPPER | super::ROOT);
         }
     }
 

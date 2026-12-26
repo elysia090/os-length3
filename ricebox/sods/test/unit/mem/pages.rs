@@ -300,3 +300,25 @@ fn a_large_leaf_pays_one_walk_per_committed_access_class() {
     m.translate(LARGE_PAGE as u64, READ, true).unwrap();
     assert_eq!(m.control.0.get(), 10);
 }
+
+#[test]
+fn every_first_watch_ends_the_grants_to_store_in_that_table() {
+    let grant = Grant { base: 0xffff_8880_0000_0000 + PAGE as u64, bias: 9, pfn: 1 };
+    let first: [fn(&mut Pages); 3] = [
+        |p| p.table(1).unwrap().0.watch(0, READ),
+        |p| p.watch_upper_half(1),
+        // The kernel has just filled in a new root, then loads it.
+        |p| assert!(p.upper_alike(0, 1)),
+    ];
+    for watch in first {
+        let mut pages = Pages::new(2);
+        for i in 0..2 { pages.writable(i)[0] = 1; }
+        let bank = &mut pages.grants.tables[0][0];
+        bank.write[1] = grant;
+        bank.filled[1][1] = 1;
+        pages.state[1].aliases = 1;
+        watch(&mut pages);
+        assert!(pages.state[1].watches().is_some());
+        assert_eq!(pages.grants.tables[0][0].write, Grants::CLEAR);
+    }
+}
