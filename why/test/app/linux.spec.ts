@@ -45,7 +45,9 @@ test.describe('the Prompt is Linux', {tag: '@slow'}, () => {
   test('jobs in the background are listed, killed by their number and waited for; text past ASCII is characters; the terminal is one', async ({app}) => {
     await says(app, 'sleep 30 & sleep 31 &', /^\[2\] \d+$/m);
     await says(app, 'jobs', /^\[1\]- +Running +sleep 30 &$/m, /^\[2\]\+ +Running +sleep 31 &$/m);
-    await says(app, 'kill %1 %2; wait; echo jobs-done', /^\[1\]- +Terminated +sleep 30$/m, 'jobs-done');
+    // A shell says of a job that it ended once: here to jobs, after both have, whichever its Linux runs first.
+    await says(app, 'kill %1 %2; sleep 0.2; jobs; wait; echo jobs-done', /^\[1\]- +Terminated +sleep 30$/m,
+      /^\[2\]\+ +Terminated +sleep 31$/m, 'jobs-done');
     await says(app, 'echo 日本語 | wc -m; touch 日本.txt; ls 日本.txt; printf "%s\\n" é | wc -c; tty; stty size; [ -t 0 ] && echo in-tty; [ -t 1 ] && echo out-tty',
       '4', '日本.txt', '3', '/dev/pts/0', /^\d+ \d+$/m, 'in-tty', 'out-tty');
   });
