@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import {test} from 'node:test';
 import {existsSync} from 'node:fs';
 import {references} from './imports.ts';
-import {RICEBOX_PLATFORM_ENTRY, RICEBOX_UNITS, SODS_ENTRIES, SODS_MACHINE_ENTRY, TSLINUX_FILES_ENTRY, TSLINUX_FILE_COMMANDS_ENTRY,
+import {RICEBOX_PLATFORM_ENTRY, RICEBOX_UNITS, SODS_ENTRIES, SODS_MACHINE_ENTRY, SODS_USERSPACE_ENTRY, TSLINUX_FILES_ENTRY, TSLINUX_FILE_COMMANDS_ENTRY,
   UNITS, check, dependencyViolations, entryViolations, reaches, unitOf} from './units.ts';
 
 test('every file of code is one unit\'s, or a test, a script or something made (scripts/units.ts)', () => {
@@ -88,7 +88,8 @@ test('muk is a command and sods is imported only through its public entries', ()
   assert.deepEqual(unit('sods').entries, SODS_ENTRIES);
   // (what reads an image's layers is the distribution's, not the machine's: muk holds no TypeScript that runs)
   assert.equal(unitOf('ricebox/distribution/format/mount.ts')?.name, 'ricebox');
-  for (const path of SODS_ENTRIES) assert.ok(existsSync(new URL('../' + path, import.meta.url)), path);
+  // The userspace entry is made from its source, which is one of these, and so is not in a checkout.
+  for (const path of SODS_ENTRIES) if (path !== SODS_USERSPACE_ENTRY) assert.ok(existsSync(new URL('../' + path, import.meta.url)), path);
 });
 
 test('entry checks follow the owner, even outside module/ and under another unit', () => {

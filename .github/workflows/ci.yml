@@ -401,12 +401,6 @@ jobs:
           unshare --user --map-current-user --net --keep-caps sh -ec '
             ip link set lo up
             exec timeout --kill-after=2s 28s node --test ricebox/sods/test/browser-worker.test.mjs'
-      - name: Run one program of a release in Node and in a Chrome Worker
-        # This witness builds its own release, independent of the native suite.
-        if: ${{ !cancelled() && steps.sods_sdk_tools.outcome == 'success' && steps.sods_pinned_wasi.outcome == 'success' }}
-        run: |
-          npm ci --ignore-scripts --no-fund --no-audit
-          CHROMIUM_PATH="$(command -v google-chrome)" node --test ricebox/distribution/verification/test/packed-file.integration.ts
       - name: Record current-source translator identity
         working-directory: target/sods
         run: |
@@ -462,6 +456,10 @@ jobs:
       - name: Test the page's side of the machine
         if: ${{ !cancelled() && matrix.part == 'programs' }}
         run: node --test ricebox/distribution/runtime/test/*.test.ts
+      # From a release this makes itself, in Node and in a Worker of the runner's Chrome.
+      - name: Run one program of a release without a kernel
+        if: ${{ !cancelled() && matrix.part == 'programs' }}
+        run: CHROMIUM_PATH="$(command -v google-chrome)" node --test ricebox/distribution/verification/test/packed-file.integration.ts
       - name: Test the Muk parser and Otter catalog composition
         if: ${{ !cancelled() && matrix.part == 'programs' }}
         run: |
