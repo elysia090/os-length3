@@ -27,6 +27,8 @@ export interface GuestProgram {
   cwd?: string;
   /** Without one it has three pipes. */
   terminal?: boolean;
+  /** Where the program hands over a terminal it makes itself, as muk does for a box that asks for one. */
+  socket?: string;
   /** Where the kept tree is mounted. The root must have this directory. */
   directory?: string;
   cols?: number;
@@ -148,7 +150,7 @@ export async function openGuest(compiler: Compiler, start: GuestBoot | SavedGues
     /** The guest is up and no program runs. */
     ready: () => ready.promise,
     /** Run one program at the terminal. Resolves with its wait status. */
-    run({argv, env = [], cwd = '', terminal: atTerminal = true, directory = '', cols = 80, rows = 24}: GuestProgram): Promise<number> {
+    run({argv, env = [], cwd = '', terminal: atTerminal = true, socket = '', directory = '', cols = 80, rows = 24}: GuestProgram): Promise<number> {
       if (ended) throw new Error('a program is running');
       const exit = ended = Promise.withResolvers<number>();
       exit.promise.catch(() => {});
@@ -159,7 +161,7 @@ export async function openGuest(compiler: Compiler, start: GuestBoot | SavedGues
         crypto.getRandomValues(head.subarray(12));
         started = true;
         terminal = atTerminal;
-        frame('S', head, encoder.encode([directory, cwd, ...env, ...argv].join('\0') + '\0'));
+        frame('S', head, encoder.encode([directory, cwd, socket, ...env, ...argv].join('\0') + '\0'));
       }, exit.reject);
       return exit.promise;
     },

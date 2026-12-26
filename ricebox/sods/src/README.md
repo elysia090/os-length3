@@ -142,7 +142,7 @@ registers and flags. A partial lap remains ordinary scalar work.
   [Published versions](exec/blocks/mod.rs) require live bindings for
   this owner. For loops follow [handoff](exec/handoff.rs) and
   [source versions](exec/blocks/handoff.rs).
-- [Register effects](arch/x86/effect.rs) describe one instruction and a run of
+- [Register effects](ir/op.rs) describe one instruction and a run of
   repeated instructions. [Discovery](jit/entry/register_span.rs)
   builds one tape in instruction address order. A conditional or direct
   return closes a lap. Two adjacent arms may share a header and a single

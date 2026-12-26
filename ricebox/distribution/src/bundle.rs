@@ -1,6 +1,6 @@
 //! A root run in a box: the bundle muk is given for it, said once. On every host a root's programs are started one
-//! way, `muk run` of this bundle: on a Linux machine by the host's kernel (run.rs), anywhere else by the same muk over
-//! the Linux sods answers (runtime/worker.ts). Nothing here makes a namespace, a mount or a filter: this is what is
+//! way, `muk run` of this bundle: on a Linux machine by the host's kernel (run.rs), anywhere else by the same muk on
+//! the Linux of a machine (runtime/guest-worker.ts). Nothing here makes a namespace, a mount or a filter: this is what is
 //! asked for, in the words muk reads (the OCI runtime's config.json) and the words it is run with (what is lent).
 //!
 //!   /                 the root, read-only, or written where it is the box's own to write
@@ -56,9 +56,6 @@ pub struct Lent {
     pub network: Option<String>,
     /// The resolver's file, and where the root looks for it.
     pub resolver: Option<(String, String)>,
-    /// A terminal lent by its own name, to be the box's /dev/console (the one the box is started at, where that is
-    /// the machine's own: sods' console).
-    pub console: Option<String>,
 }
 
 /// What a box runs.
@@ -218,7 +215,6 @@ fn say(out: &mut impl Sink, run: &Run, lent: &Lent) {
         ",{\"destination\":\"/dev\",\"type\":\"tmpfs\",\"source\":\"tmpfs\",\"options\":[\"nosuid\",\"strictatime\",\"mode=755\",\"size=65536k\"]}",
         ",{\"destination\":\"/dev/pts\",\"type\":\"devpts\",\"source\":\"devpts\",\"options\":[\"nosuid\",\"noexec\",\"newinstance\",\"ptmxmode=0666\",\"mode=0620\"]}",
     ));
-    if let Some(console) = &lent.console { bind(out, "/dev/console", console, "[\"bind\"]"); }
     out.put(concat!(
         ",{\"destination\":\"/tmp\",\"type\":\"tmpfs\",\"source\":\"tmpfs\",\"options\":[\"nosuid\",\"nodev\",\"mode=1777\",\"size=1g\"]}",
         ",{\"destination\":\"/run\",\"type\":\"tmpfs\",\"source\":\"tmpfs\",\"options\":[\"nosuid\",\"nodev\",\"mode=1777\",\"size=64m\"]}",
@@ -260,7 +256,6 @@ pub fn bundle(run: &Run, lent: &Lent) -> Bundle {
     lends.extend(lent.binds.iter().map(|b| b.from.clone()));
     lends.extend(lent.network.iter().cloned());
     lends.extend(lent.resolver.iter().map(|(file, _)| file.clone()));
-    lends.extend(lent.console.iter().cloned());
     // To one who is not root the kernel lends the one it is; root's muk lends none until told.
     let ids = (lent.uid == 0).then_some((0, 0));
     Bundle { config, lends, ids }

@@ -14,7 +14,7 @@ import {dirname, join, resolve} from 'node:path';
 import {fileURLToPath} from 'node:url';
 import {gzipSync} from 'node:zlib';
 import {PARTS, readMachine, type MachineAssets, type MachineBytes} from '../format/machine.ts';
-import type {Blob} from '../format/manifest.ts';
+import type {About, Blob} from '../format/manifest.ts';
 
 const OS = fileURLToPath(new URL('../../..', import.meta.url));
 const at = (path: string) => join(OS, path);
@@ -64,7 +64,7 @@ function buildKernel() {
   const recipe = createHash('sha256');
   for (const name of ['session.sh', 'build-session.sh']) recipe.update(readFileSync(at(`ricebox/sods/linux/${name}`)));
   const out = join(target(), 'kernel', `vmlinux-${recipe.digest('hex').slice(0, 16)}`);
-  return make(out, [], 'the kernel (it needs a C compiler, make, flex, bison, bc and xz)', 'sh', [at('ricebox/sods/linux/build-session.sh'), out]);
+  return make(out, [], 'the kernel (it needs a C compiler, make, flex, bison, bc, xz and libelf\'s headers)', 'sh', [at('ricebox/sods/linux/build-session.sh'), out]);
 }
 
 /** The machine, each part made from this tree unless its file is given. */
@@ -91,6 +91,12 @@ export function putMachine(web: string, machine: MachineBytes = buildMachine()):
     renameSync(`${file}.new`, file);
   }
   return said;
+}
+
+/** Put a machine beside the web root at `web`, unless its index carries one. */
+export function completeRoot(web: string) {
+  const json = (name: string) => JSON.parse(readFileSync(join(web, name), 'utf8'));
+  if (!json((json('webroot.json') as About).index.path).machine) putMachine(web);
 }
 
 if (process.argv[1] === fileURLToPath(import.meta.url)) {

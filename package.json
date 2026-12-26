@@ -7,7 +7,7 @@
   "scripts": {
     "dev": "vite --config why/app/vite.config.ts",
     "build": "tsc --noEmit && vite build --config why/app/vite.config.ts",
-    "build:cloudflare": ". why/build/rust.sh && node why/build/fetch-webroot.ts && VITE_LENGTH3_REMOTE= npm run build",
+    "build:cloudflare": ". why/build/rust.sh && . why/build/kernel-tools.sh && node why/build/fetch-webroot.ts && VITE_LENGTH3_REMOTE= npm run build",
     "check": "tsc --noEmit && npm test",
     "test": "node scripts/tests.ts",
     "selftest:cli": "tsc -p why/test/cli && node --test \"why/test/cli/*.test.ts\"",

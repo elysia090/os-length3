@@ -93,13 +93,13 @@ function zone(): string {
  * for every host, asked through the core: prompt/mod.rs), its shell and what it runs with said there, as for the
  * app's Prompts on the machine. What is
  * said here is what this host lends: the tree the Worker's kernel is given, whole and its own to write (the root is
- * `/` there, the repo's copy laid in it already); root as itself; the kernel's console by its name, which is the
- * page's screen (a colour xterm's: output.ts draws what one draws, vt.ts); the person's clock and language.
+ * `/` there, the repo's copy laid in it already); root as itself; and a terminal of the box's own, made
+ * by muk, which is the page's screen (a colour xterm's: output.ts draws what one draws, vt.ts); the person's clock and language.
  */
 const boxOf = (repo: string, more: [string, string][] = []) => core<Box>('prompt_bundle', {
   repo, shell: {bash: true, other: false, edits: false},
   lang: currentLang(), told: {term: 'xterm-256color', zone: zone(), more: [['COLORTERM', 'truecolor'], ...more]},
-  lent: {root: '/', written: true, uid: 0, gid: 0, console: '/dev/pts/0'}, dir: BOX,
+  lent: {root: '/', written: true, uid: 0, gid: 0}, screen: [COLS, ROWS], dir: BOX,
 });
 /** What the Worker of a repo's Prompt is told to start: its box, the person's settings and the repo's copy (`copy`). */
 export function startMessage(repo: string, copy: Awaited<ReturnType<typeof snapshot>>, box: Box): Start {

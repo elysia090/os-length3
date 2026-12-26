@@ -47,14 +47,6 @@ export function browserWorkerURLs(source: string, path: string): string[] {
   const urls = [...source.matchAll(direct)].map(match => match[2]);
   let rest = source.replace(direct, '');
 
-  // Allow the existing feature probe and the explicitly guarded Node adapter.
-  const probe = 'if (going || typeof Worker !== \'function\') return;';
-  const nodeAdapter = 'const NodeWorker = (await nodeThreads())?.Worker ?? null;';
-  if (path === 'distribution/runtime/pretranslate.js' || path === 'tslinux/kernel/remote.js') {
-    const allowed = path === 'distribution/runtime/pretranslate.js' ? probe : nodeAdapter;
-    rest = rest.split('\n').filter(line => line.trim() !== allowed).join('\n');
-  }
-
   // Inert multiword diagnostic literals are not constructor references. Do
   // not strip arbitrary strings or exclude code inside template expressions.
   rest = rest.replace(/(\bnew (?:Error\(\s*|AggregateError\(\s*[\w$]+\s*,\s*)|^[\t ]*error:\s*)(['"])([^'"\n]+)\2(?=\s*[,)}])/gm,

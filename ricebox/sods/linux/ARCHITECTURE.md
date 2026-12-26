@@ -24,7 +24,7 @@ mounts Linux performed the first time. The instance owns the snapshot;
   it. It shares PATH lookup and exit-status translation with muk itself.
   The child runs as UID/GID 1000 with no supplementary groups and
   no_new_privs, starting in /workspace.
-- TSLinux is for launches that delegate user-space system calls to the
+- TSLinux is for one static program that delegates its file calls to the
   host. All work of the Linux booted here stays inside the guest.
 
 ## What happens once

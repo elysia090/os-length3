@@ -6,7 +6,7 @@ import {defineConfig, type Plugin} from 'vite';
 import {bootScript} from '../build/boot.ts';
 import {buildCoreWasm, coreWasmPath} from '../build/core-wasm.ts';
 import {systemWebroot} from '../build/system-webroot.ts';
-import {putMachine} from '../../ricebox/distribution/build/machine.ts';
+import {completeRoot} from '../../ricebox/distribution/build/machine.ts';
 import {DEFAULT_REMOTE, headersOf, webPolicy} from '../shipto/policy.ts';
 import {shipped} from '../shipto/release-pins.ts';
 
@@ -100,7 +100,7 @@ const machine = (): Plugin => ({
   name: 'why-machine',
   buildStart() {
     const web = resolve(TOP, 'why/app/public', 'webroot');
-    if (!system && HOST === 'web' && existsSync(resolve(web, 'webroot.json'))) putMachine(web);
+    if (!system && HOST === 'web' && existsSync(resolve(web, 'webroot.json'))) completeRoot(web);
   },
 });
 
@@ -174,9 +174,8 @@ const boot = (): Plugin => ({
 });
 
 /**
- * Cross-origin isolation, as why/app/public/_headers gives it in production: the page
- * may share memory, so the Prompt runs each guest thread in a Worker of its
- * own. The development server and the preview (the selftest's) say the same.
+ * Cross-origin isolation, as why/app/public/_headers gives it in production. The development server and the
+ * preview (the selftest's) say the same.
  */
 const ISOLATED = {'Cross-Origin-Opener-Policy': 'same-origin', 'Cross-Origin-Embedder-Policy': 'require-corp'};
 

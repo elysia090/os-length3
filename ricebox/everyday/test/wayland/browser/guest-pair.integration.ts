@@ -5,16 +5,15 @@ import {createHash} from 'node:crypto';
 import {rasterStart} from './raster-fixture.ts';
 import {shellStart} from './shell-fixture.ts';
 import {decodeRaster, rasterFile} from '../support/mirror-raster.ts';
-import {machineReady} from '../support/machine.ts';
 import type {GuestEvent} from '../support/worker-events.ts';
 
 const {createRoot} = await import(import.meta.resolve('ricebox')) as typeof import('../../../../distribution/runtime/root.ts');
 const {surfaceFromMirror} = await import(import.meta.resolve('ricebox/everyday')) as typeof import('../../../src/surface.ts');
 // Engine-only corroboration: actual independent Workers/guests, no browser claim.
-const [elfFile, busyboxFile, profile] = process.argv.slice(2);
+const [assets, elfFile, busyboxFile, profile] = process.argv.slice(2);
 const alpha = profile === "--alpha";
 assert.ok(profile === undefined || alpha);
-assert.ok(busyboxFile,'pass WAYLAND_TEST_ELF STATIC_BUSYBOX [--alpha]');
+assert.ok(busyboxFile,'pass STAGED_FIXTURE WAYLAND_TEST_ELF STATIC_BUSYBOX [--alpha]');
 const bridge = new URL('data:text/javascript,' + encodeURIComponent([
   "import {parentPort,workerData} from 'node:worker_threads';",
   "globalThis.self={postMessage(value,{transfer=[]}={}){parentPort.postMessage(value,transfer);}};",
@@ -37,7 +36,9 @@ function startRoot() {
   try { return root.worker(ready) as unknown as NodeWorker; }
   finally { globalThis.Worker=original; }
 }
-const ready=await machineReady();
+const part=(name: string)=>new Uint8Array(readFileSync(`${assets}/${name}`));
+const ready={root:{index:{codec:'zstd',packs:[],dirs:[],links:[],files:[]},url:'file:///'},machine:{
+  compiler:await WebAssembly.compile(part('compiler')),decoder:part('decoder'),kernel:part('kernel'),init:part('init'),muk:part('muk')}};
 const a=startRoot(), b=startRoot();
 const port=Object.assign(new EventTarget(), {postMessage: (data: unknown)=>a.postMessage(data)});
 const source=surfaceFromMirror({worker:port,file:rasterFile,maxEncodedBytes:16+64*48*4,

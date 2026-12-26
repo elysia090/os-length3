@@ -94,9 +94,9 @@ try {
   const promptMode = inputMode();
 
   const first = messages.length;
-  command("printf '<size:%s>\\n' \"$(/bin/busybox stty size)\"; printf '\\033[31mtty-color\\033[0m\\n'");
+  command("printf '<tty:%s>\\n' \"$(/bin/busybox tty)\"; printf '<size:%s>\\n' \"$(/bin/busybox stty size)\"; printf '\\033[31mtty-color\\033[0m\\n'");
   await until('guest ioctl geometry and literal ANSI output', () =>
-    waits(first, 'input') && text().includes('<size:12 53>') && text().includes('\x1b[31mtty-color\x1b[0m'));
+    waits(first, 'input') && text().includes('<tty:/dev/pts/0>') && text().includes('<size:12 53>') && text().includes('\x1b[31mtty-color\x1b[0m'));
   assert.ok(hasInk('tty-color', 1));
 
   {

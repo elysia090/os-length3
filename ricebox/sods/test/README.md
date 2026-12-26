@@ -147,8 +147,8 @@ settings are not changed.
 | --- | --- |
 | Small static `ET_EXEC` | The supported subset is in the [static-process contract](../src/process.md#exact-scope-and-limits). GNU as/ld process tests compare observable behavior to native x86-64 Linux. Unsupported forms must reject explicitly. |
 | Packaged static PIE | First `busybox true`; then BusyBox `sh` and Bash must each return a fresh argument on stdout and stderr, with exit 37. Use these same original Linux ELF bytes and inputs on Node Wasm and a browser Worker. A successful synthetic program or native run is **not** a Sods pass. |
-| External interpreter / libraries | The [distribution](../../distribution/README.md#prepared-code-for-the-inline-dynamic-vm) also exposes grants for main, interpreter and libraries. No ELF in the above shipped sample needs an external interpreter. The existing contract is a **separate migration requirement**, not solved by static PIE and not an implicit fallback. |
-| OS boundary | In [explicit kernel-less mode](../../tslinux/README.md#entry-and-verification), the OS adapter owns process, syscall and VFS service. Sods owns x86 execution and memory access. In full-system mode the real guest Linux kernel owns these services. Running a user ELF is not evidence of Linux boot. |
+| External interpreter / libraries | Without a kernel, the [caller grants](../../tslinux/test/GRANTED-LIBRARIES.md) main, interpreter and libraries by name. No ELF in the above shipped sample needs an external interpreter. In full-system mode the guest's own kernel and loader find them. |
+| OS boundary | In [explicit kernel-less mode](../../tslinux/README.md#entries), the OS adapter owns process, syscall and VFS service. Sods owns x86 execution and memory access. In full-system mode the real guest Linux kernel owns these services. Running a user ELF is not evidence of Linux boot. |
 
 The following are separate native debugger / ELF observations, not assertions
 made by the replay script above. BusyBox (645,376 bytes) has 552 `R_X86_64_RELATIVE` entries; Bash (1,668,824)

@@ -30,9 +30,9 @@ root), read as runc reads it and run as runc runs it, the `run` profile of it (n
 `test/muk.sh` runs the same bundles under both and compares what each box says of itself, line for line. Where muk
 is stricter than runc it refuses in words rather than differing quietly (the floor, below). It has no second
 contract: an image's layers are the distribution's to read ([`../distribution/runtime`](../distribution/runtime)), and where
-there is no Linux under it (a browser, another system), [TSLinux](../tslinux/) can provide the Linux services
-for the same C binary translated by Sods. The [translated Muk test](../tslinux/test/muk/run.sh) runs this corpus
-there, without a guest kernel.
+there is no Linux under it (a browser, another system), the same binary runs on an unmodified Linux kernel in a
+[Sods](../sods/) machine. [`verification/guest/muk.sh`](../distribution/verification/guest/muk.sh) runs this corpus
+there.
 
 **Where muk ends.** A run is a box's whole life here: muk names no box, keeps none beyond its run, lists none, and
 writes nothing about one. A terminal is a device of the box, so muk makes it where only it can (in the box's own

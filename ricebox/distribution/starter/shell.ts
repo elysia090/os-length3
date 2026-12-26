@@ -51,13 +51,17 @@ function phase(at: Phase, message: string) {
 }
 const detail = (error: unknown) => error instanceof Error ? error.message : String(error);
 
-function box(argv: string[], writableHome: boolean): Box {
-  const mounts = [{destination: '/tmp', type: 'tmpfs', source: 'tmpfs', options: ['nosuid', 'nodev', 'mode=1777', 'size=16m']}];
+function box({argv, cols, rows}: {argv: string[]; cols: number; rows: number}, writableHome: boolean): Box {
+  const mounts = [
+    {destination: '/dev', type: 'tmpfs', source: 'tmpfs', options: ['nosuid', 'strictatime', 'mode=755', 'size=65536k']},
+    {destination: '/dev/pts', type: 'devpts', source: 'devpts', options: ['nosuid', 'noexec', 'newinstance', 'ptmxmode=0666', 'mode=0620']},
+    {destination: '/tmp', type: 'tmpfs', source: 'tmpfs', options: ['nosuid', 'nodev', 'mode=1777', 'size=16m']},
+  ];
   if (writableHome) mounts.push({destination: '/root', type: 'tmpfs', source: 'tmpfs', options: ['nosuid', 'nodev', 'mode=0700', 'size=16m']});
   return {
     config: JSON.stringify({
       ociVersion: '1.0.2',
-      process: {args: argv, cwd: writableHome ? '/root' : '/', noNewPrivileges: true,
+      process: {terminal: true, consoleSize: {width: cols, height: rows}, args: argv, cwd: writableHome ? '/root' : '/', noNewPrivileges: true,
         env: ['PATH=/usr/local/bin:/usr/bin:/usr/sbin:/bin:/sbin', 'HOME=/root', 'TERM=xterm']},
       root: {path: '/', readonly: true},
       mounts,
@@ -287,7 +291,7 @@ async function start(automatic: boolean, workspace?: FileSystemFileHandle) {
     current.stage = 'terminal attachment';
     phase('loading', 'Starting the Linux guest…');
     const worker = root.worker(loaded);
-    const message: Start = {type: 'start', box: box(plan.terminal.argv, plan.writableHome), cols, rows};
+    const message: Start = {type: 'start', box: box(plan.terminal, plan.writableHome), cols, rows};
     current.worker = worker;
     const view = current.terminal = terminal(current, cols, rows);
     const fail = (message: string) => { void close(current, 'error', message); };

@@ -1,7 +1,7 @@
 #!/bin/sh
 # Build the kernel of an interactive machine from the pinned upstream source.
 #   sh linux/build-session.sh OUTPUT [SOURCE.tar.xz]
-# Needs a native x86-64 compiler, make, flex, bison, bc and xz.
+# Needs a native x86-64 compiler, make, flex, bison, bc, xz and libelf's headers.
 set -eu
 version=6.12.117
 sum=74e99aa5e60e242e0a165fed8cb2ea0d054bf7a401f01861d403d75733456613

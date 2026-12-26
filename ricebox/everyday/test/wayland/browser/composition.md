@@ -5,8 +5,6 @@ Use the pinned Wayland producer and the sandbox-on browser fixture's ordinary
 static x86-64 BusyBox executable, such as the release's /bin/busybox:
 
     EVERYDAY_SHELL_ELF=/path/to/static/busybox \
-    SODS_TRANSLATOR_WASM=ricebox/sods/target/wasm32-unknown-unknown/release/sods.wasm \
-    RICEBOX_MUK_FILE=target/muk/muk \
       sh ricebox/everyday/test/wayland/browser/run.sh target/everyday-fixture/wayland-presenter
 
 Append --serve to that command to open only the loopback preview for a manual
@@ -27,12 +25,13 @@ filesystem, stdin, session or retirement. Closing the display must not stop
 the shell.
 
 For an independent engine check against the same clean installed JavaScript
-package and both real CPU Worker lanes, stage a temporary consumer:
+package, with a machine for each guest, stage a temporary consumer:
 
     WORK=$(mktemp -d)
     node ricebox/everyday/test/wayland/browser/stage-consumer.ts "$WORK/installed"
+    node ricebox/everyday/test/wayland/browser/stage.ts "$WORK/assets" "$WAYLAND_ELF"
     node "$WORK/installed/consumer/browser/guest-pair.integration.ts" \
-      "$SODS_TRANSLATOR_WASM" "$RICEBOX_MUK_FILE" "$WAYLAND_ELF" "$EVERYDAY_SHELL_ELF"
+      "$WORK/assets/fixture" "$WAYLAND_ELF" "$EVERYDAY_SHELL_ELF"
 
 The Node check does not establish browser pixels, physical presentation, or
 Quickshell running in Sods.

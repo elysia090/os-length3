@@ -554,23 +554,6 @@ node why/build/styles/split.ts  # the stylesheet in parts by what each styles (w
 node why/build/styles/check.ts  # the stylesheet against HEAD's: the same rules in the same order, the same built CSS
 ```
 
-### Opt-in indexed browser build
-
-The default app, CI, desktop, and release pins are unchanged. To build the
-indexed browser artifact separately, provide a prepared published-execution
-webroot and the trusted SHA-256 of its index:
-
-```sh
-WHY_INDEXED_WEBROOT=/path/to/verified-webroot WHY_INDEXED_WEBROOT_SHA256='YOUR_TRUSTED_INDEX_SHA256' \
-  npx vite build --config why/app/vite.config.ts --outDir /path/to/separate-output
-```
-
-Use the actual 64-character digest in place of the placeholder. Serve the
-built artifact, rather than enabling this profile in Vite's dev server.
-A mismatched or non-execution root fails the build; the opted-in browser does
-not use the archive loader if admission fails. It serves the same published
-Worker and CPU worker files as the standalone Ricebox Starter.
-
 ### CI
 
 `.github/workflows/ci.yml` tests a change once, in its pull request (on the merge it would make), and a newer push
@@ -579,14 +562,15 @@ cancels the older run. Jobs run in parallel; queue time and a full package rebui
 | Job | What it does |
 | --- | --- |
 | Core (wasm) | the core for the browser (`why/api/web`, `wasm32-wasip1`), cached by its sources |
-| Web root | `why/app/public/webroot` from the pinned root, checked against that root; cached by the root and the translator |
-| Commands | compares the documented command set under Muk and natively |
+| Web root | `why/app/public/webroot` from the pinned root, with its machine, checked against that root; cached by the root and what the machine is made of |
+| Kernel | the Linux a root's programs run on, built from its pinned source; cached by its configuration |
+| Commands | compares the documented command set in the machine and natively |
 | Typecheck | `tsc --noEmit` |
 | Unit (n/4) | `npm test`, each shard every fourth file (`NODE_OPTIONS=--test-shard=1/4 npm test` locally) |
 | Selftest (n/4) | Playwright in Chromium, one Remote and one build of the app per shard, `@slow` Prompt tests included |
 | Lint | clippy `-D warnings` on the core, why/api/web and why, natively and for `wasm32-wasip1` |
 | Rust | `cargo test` for the core and why, then `npm run selftest:cli` |
-| Sods Linux runtime (native, prompt, muk) | the translator against native; why (static, musl) run under it |
+| Machine (programs, muk, prompt) | programs and shell lines in the machine against native; muk's own corpus; terminals, why and the system Prompt there |
 | Desktop (target) | the app built and bundled on macOS, Windows and Linux on Arm |
 | AppArmor | the .deb's profile on stock Ubuntu 24.04 |
 | Root | the root built, assembled and used as a Prompt uses it; only when its inputs change |
@@ -621,8 +605,8 @@ repository is read.
   `why/test/app/.report`, and what the two servers printed in `why/test/app/.logs`.
 - Locally Chromium is `npx playwright install chromium` (or
   `PLAYWRIGHT_BROWSERS_PATH` where one is installed).
-- The Prompt's tests are tagged `@slow` (the root's BusyBox and why through
-  the translator) and run with `SELFTEST_SLOW=1` once `why/app/public/webroot` holds why
+- The Prompt's tests are tagged `@slow` (the root's shell and programs in
+  the machine) and run with `SELFTEST_SLOW=1` once `why/app/public/webroot` holds why
   (`npm run webroot`, or `node why/build/fetch-webroot.ts`); the build then
   carries it. `first-prompt.spec.ts` measures what a first Prompt fetches.
 - CI (Selftest in `.github/workflows/ci.yml`) runs everything in four

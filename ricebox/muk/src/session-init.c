@@ -11,7 +11,8 @@
  *   from the host  S start: columns u16, rows u16, wall time in ms u64, 32
  *                    bytes of entropy, then words, each ended by NUL: the
  *                    directory kept with the host (or empty), where the
- *                    program starts (or empty), NAME=VALUE for all of its
+ *                    program starts (or empty), the socket at which it hands
+ *                    over a terminal it makes itself (or empty), NAME=VALUE for all of its
  *                    environment (or none for this one's), and the program
  *                    with its arguments. No columns: at pipes.
  *                  I typed bytes   E end of input   W columns u16, rows u16
@@ -30,10 +31,10 @@
 #include "../../toolchain/arena.h"
 #include "exec.h"
 
-enum { SYS_poll = 7, SYS_lseek = 8, SYS_chroot = 161, SYS_clock_settime = 227, SYS_signalfd4 = 289, SYS_nanosleep = 35, SYS_readlink = 89, SYS_sched_setscheduler = 144 };
+enum { SYS_poll = 7, SYS_lseek = 8, SYS_chroot = 161, SYS_clock_settime = 227, SYS_signalfd4 = 289, SYS_nanosleep = 35, SYS_stat = 4, SYS_bind = 49, SYS_listen = 50, SYS_accept4 = 288, SYS_recvmsg = 47, SYS_sched_setscheduler = 144 };
 enum { POLLIN = 1, POLLOUT = 4, SIGPIPE = 13, SIGTTOU = 22, ENXIO = 6, EPIPE = 32 };
 enum { TCGETS = 0x5401, TCFLSH = 0x540b, TIOCSCTTY = 0x540e, TIOCSWINSZ = 0x5414, TIOCSIG = 0x40045436,
-       TIOCSPTLCK = 0x40045431, TIOCGPTN = 0x80045430, TIOCGPGRP = 0x540f, RNDADDENTROPY = 0x40085203, RNDRESEEDCRNG = 0x5207 };
+       TIOCSPTLCK = 0x40045431, TIOCGPTN = 0x80045430, TIOCGPTPEER = 0x5441, TIOCGPGRP = 0x540f, RNDADDENTROPY = 0x40085203, RNDRESEEDCRNG = 0x5207 };
 enum { FRAME = 5, CHUNK = 4096, INPUT = 65536, START = 16384 };
 
 struct pollfd { int fd; short events, revents; };
@@ -179,15 +180,19 @@ static i64 read_process(int pid, const char *name, void *to, u64 n, u64 from) {
   sys1(SYS_close, fd);
   return r;
 }
+static u64 device_of(const char *path) {
+  u64 about[18]; /* struct stat: its sixth word is the device a file stands for */
+  return sys2(SYS_stat, (i64)path, (i64)about) < 0 ? 0 : about[5];
+}
+static u64 terminal_device;
 static int is_terminal(int pid, u64 fd) {
   if (fd > 999999) return 0;
-  char path[48], name[12] = "fd/", target[16];
+  char path[48], name[12] = "fd/";
   *decimal(name + 3, (u32)fd) = 0;
   of_process(path, pid, name);
-  i64 length = sys3(SYS_readlink, (i64)path, (i64)target, sizeof target - 1);
-  target[length > 0 ? length : 0] = 0;
-  /* The box names its terminal by any of these. */
-  return same(target, "/dev/pts/0") || same(target, "/dev/console") || same(target, "/dev/tty");
+  /* By what it is: a box has other names for its terminal, or none. */
+  u64 device = device_of(path);
+  return device && (device == terminal_device || device == 0x500 /* /dev/tty */);
 }
 /* What a process sleeps for, if that is the terminal or some time. 0: it runs. */
 static int waits(int pid, u8 answer[8]) {
@@ -261,18 +266,60 @@ static int has(const char *word, char c) {
   return 0;
 }
 /* What the program is given as its input, output and errors, and this end of
- * each. A terminal is one thing: `tty` is its other end, or -1. */
-struct ends { int input, output, errors, tty, given[3]; };
+ * each. A terminal is one thing: `tty` is its other end, or -1. `handoff` is
+ * the socket where the program's own terminal is waited for, or -1. */
+struct ends { int input, output, errors, tty, given[3], handoff, connected; };
+static void take_terminal(struct ends *e, int host, int tty, const u8 *size) {
+  char path[48], name[12] = "fd/";
+  *decimal(name + 3, (u32)tty) = 0;
+  of_process(path, 1, name);
+  terminal_device = device_of(path);
+  size_of(tty, size);
+  e->input = e->output = host, e->tty = tty;
+}
 static void at_terminal(struct ends *e, const u8 *size) {
   i64 host = check(sys3(SYS_open, (i64)"/dev/pts/ptmx", O_RDWR | O_NOCTTY | O_NONBLOCK | O_CLOEXEC, 0), "a terminal");
   int unlocked = 0, number = 0;
   check(sys3(SYS_ioctl, host, TIOCSPTLCK, (i64)&unlocked), "a terminal");
   check(sys3(SYS_ioctl, host, TIOCGPTN, (i64)&number), "a terminal");
   if (number) fail("the first terminal", -EEXIST);
-  e->tty = (int)check(sys3(SYS_open, (i64)"/dev/pts/0", O_RDWR | O_NOCTTY | O_CLOEXEC, 0), "a terminal");
-  size_of(e->tty, size);
-  e->input = e->output = (int)host, e->errors = -1;
+  take_terminal(e, (int)host, (int)check(sys3(SYS_open, (i64)"/dev/pts/0", O_RDWR | O_NOCTTY | O_CLOEXEC, 0), "a terminal"), size);
+  e->errors = -1;
   for (int i = 0; i < 3; i++) e->given[i] = e->tty;
+}
+static void wait_for_terminal(struct ends *e, const char *path) {
+  struct { u16 family; char path[108]; } at = {1 /* AF_UNIX */, {0}};
+  u32 n = slen(path);
+  if (n >= sizeof at.path) fail("the terminal's socket", -EINVAL);
+  memcpy(at.path, path, n);
+  sys2(SYS_unlink, (i64)path, 0);
+  e->handoff = (int)check(sys3(SYS_socket, 1, 1 /* SOCK_STREAM */ | O_CLOEXEC | O_NONBLOCK, 0), "the terminal's socket");
+  check(sys3(SYS_bind, e->handoff, (i64)&at, 2 + n + 1), "the terminal's socket");
+  check(sys2(SYS_listen, e->handoff, 1), "the terminal's socket");
+}
+/* The program connected, handed its terminal over, or went away without. The
+ * first terminal then only says what the program itself does. */
+static void hand_over(struct ends *e, const u8 *size) {
+  i64 r;
+  if (!e->connected) {
+    if ((r = sys4(SYS_accept4, e->handoff, 0, 0, O_CLOEXEC | O_NONBLOCK)) == -EAGAIN) return;
+    e->connected = 1;
+  } else {
+    struct { u64 len; int level, type, fd; } rights = {0};
+    u8 name[32];
+    struct { void *base; u64 len; } said = {name, sizeof name};
+    struct { void *name; u32 name_len; void *said; u64 saids; void *control; u64 control_len; int flags; } message = {0, 0, &said, 1, &rights, 24, 0};
+    if ((r = sys3(SYS_recvmsg, e->handoff, (i64)&message, 0x40000000 /* MSG_CMSG_CLOEXEC */)) == -EAGAIN) return;
+    if (r > 0 && rights.len == 20) {
+      sys3(SYS_fcntl, rights.fd, 4 /* F_SETFL */, O_RDWR | O_NONBLOCK);
+      i64 tty = check(sys3(SYS_ioctl, rights.fd, TIOCGPTPEER, O_RDWR | O_NOCTTY | O_CLOEXEC), "the program's terminal");
+      e->errors = e->output;
+      take_terminal(e, rights.fd, (int)tty, size);
+    }
+    r = -1;
+  }
+  sys1(SYS_close, e->handoff);
+  e->handoff = r < 0 ? -1 : (int)r;
 }
 static void at_pipes(struct ends *e) {
   int *mine[3] = {&e->input, &e->output, &e->errors};
@@ -312,7 +359,7 @@ static void session(char **envp) {
   ready.fd = port;
   u32 n;
   while (!(n = frame())) sys3(SYS_poll, (i64)&ready, 1, -1);
-  if (in[0] != 'S' || n < FRAME + 44 + 3 || in[n - 1]) fail("the host's start", -EINVAL);
+  if (in[0] != 'S' || n < FRAME + 44 + 4 || in[n - 1]) fail("the host's start", -EINVAL);
   const u8 *start = in + FRAME;
 
   /* A machine may be a copy: its time and its randomness begin here. */
@@ -326,10 +373,10 @@ static void session(char **envp) {
   sys3(SYS_ioctl, random, RNDRESEEDCRNG, 0);
   sys1(SYS_close, random);
 
-  char *kept = (char *)start + 44, *where = kept + slen(kept) + 1, *words[513];
+  char *kept = (char *)start + 44, *where = kept + slen(kept) + 1, *socket = where + slen(where) + 1, *words[513];
   char *end = (char *)in + n, **args = words;
   u32 count = 0;
-  for (char *word = where + slen(where) + 1; word < end; word += slen(word) + 1) {
+  for (char *word = socket + slen(socket) + 1; word < end; word += slen(word) + 1) {
     if (count == 512) fail("arguments", -EINVAL);
     words[count++] = word;
   }
@@ -348,9 +395,13 @@ static void session(char **envp) {
   memcpy(directory, kept, slen(kept) + 1);
   if (*kept) mount_at("work", kept, "9p", MS_NODEV | MS_NOSUID, "trans=virtio,version=9p2000.L,cache=mmap,msize=512000,access=client");
 
-  struct ends e;
+  struct ends e = {0};
+  u8 size[4];
+  memcpy(size, start, 4);
+  e.handoff = -1;
   if (start[0] | start[1]) at_terminal(&e, start);
   else at_pipes(&e);
+  if (*socket) wait_for_terminal(&e, socket);
   u64 children = 1ull << (SIGCHLD - 1), none = 0;
   sys4(SYS_rt_sigprocmask, 0, (i64)&children, 0, 8);
   i64 ended = check(sys4(SYS_signalfd4, -1, (i64)&children, 8, O_CLOEXEC | O_NONBLOCK), "signals");
@@ -373,33 +424,35 @@ static void session(char **envp) {
   struct termios seen = {0};
   int done = 0, status = 0, no_more = 0;
   for (;;) {
-    struct pollfd wait[5] = {{port, 0, 0}, {e.output, 0, 0}, {e.errors, 0, 0}, {-1, POLLOUT, 0}, {(int)ended, POLLIN, 0}};
+    struct pollfd wait[6] = {{port, 0, 0}, {e.output, 0, 0}, {e.errors, 0, 0}, {-1, POLLOUT, 0}, {(int)ended, POLLIN, 0}, {e.handoff, POLLIN, 0}};
     u32 pending = typed_end - typed_at;
     if (sizeof typed - pending >= START) wait[0].events = POLLIN;
     if (out_size) wait[0].events |= POLLOUT;
     else wait[1].events = wait[2].events = POLLIN;
-    if (pending) wait[3].fd = e.input;
-    sys3(SYS_poll, (i64)wait, 5, done ? 0 : -1);
+    if (pending && e.handoff < 0) wait[3].fd = e.input;
+    sys3(SYS_poll, (i64)wait, 6, done ? 0 : -1);
+    if (wait[5].revents) hand_over(&e, size), seen = (struct termios){0};
 
     if (out_size && sys3(SYS_write, port, (i64)out, out_size) > 0) out_size = 0;
     while (sizeof typed - (typed_end - typed_at) >= START && (n = frame())) {
       const u8 *data = in + FRAME;
-      u32 size = n - FRAME;
+      u32 bytes = n - FRAME;
       if (in[0] == 'I') {
         if (typed_at) memmove(typed, typed + typed_at, typed_end - typed_at), typed_end -= typed_at, typed_at = 0;
-        memcpy(typed + typed_end, data, size);
-        typed_end += size;
+        memcpy(typed + typed_end, data, bytes);
+        typed_end += bytes;
       } else if (e.tty < 0) {
         if (in[0] == 'E') no_more = 1;
-        else if (in[0] == 'K' && size == 6 && !done) sys2(SYS_kill, -pid, data[0]);
+        else if (in[0] == 'K' && bytes == 6 && !done) sys2(SYS_kill, -pid, data[0]);
       } else if (in[0] == 'E') {
         struct termios t;
         sys3(SYS_ioctl, e.tty, TCGETS, (i64)&t);
         if (typed_at) memmove(typed, typed + typed_at, typed_end - typed_at), typed_end -= typed_at, typed_at = 0;
         typed[typed_end++] = t.cc[4];
-      } else if (in[0] == 'W' && size == 4) {
+      } else if (in[0] == 'W' && bytes == 4) {
+        memcpy(size, data, 4);
         size_of(e.tty, data);
-      } else if (in[0] == 'K' && size == 6) {
+      } else if (in[0] == 'K' && bytes == 6) {
         typed_at = typed_end = 0;
         sys3(SYS_ioctl, e.tty, TCFLSH, 0);
         if (data[1]) {
@@ -416,7 +469,7 @@ static void session(char **envp) {
       }
       consume(n);
     }
-    if (typed_end > typed_at) {
+    if (typed_end > typed_at && e.handoff < 0) {
       i64 r = sys3(SYS_write, e.input, (i64)(typed + typed_at), typed_end - typed_at);
       if (r > 0) typed_at += (u32)r;
       if (r == -EPIPE || typed_at == typed_end) typed_at = typed_end = 0;
@@ -425,11 +478,12 @@ static void session(char **envp) {
     if (!out_size) {
       if (e.tty >= 0) say_modes(e.tty, &seen);
       int said = e.output >= 0 && pass(&e.output, 'O');
-      if (!out_size && e.errors >= 0) said |= pass(&e.errors, 'N');
+      if (!out_size && e.errors >= 0) said |= pass(&e.errors, e.tty < 0 ? 'N' : 'O');
       if (done && !said) {
         u8 code[4];
         st32(code, (u32)status);
-        int mine[] = {e.output, e.errors, e.tty, (int)ended, e.tty < 0 ? e.input : -1};
+        int first = e.tty >= 0 && e.given[0] != e.tty ? e.given[0] : -1;
+        int mine[] = {e.output, e.errors, e.tty, (int)ended, e.tty < 0 ? e.input : -1, e.handoff, first};
         for (u32 i = 0; i < sizeof mine / sizeof *mine; i++) if (mine[i] >= 0) sys1(SYS_close, mine[i]);
         if (*directory) check(sys2(SYS_umount2, (i64)directory, MNT_DETACH), directory);
         send('X', code, 4);

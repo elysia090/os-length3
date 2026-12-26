@@ -121,7 +121,11 @@ async function start({guest, root: {tree}, kept}: Opened, {box, files = [], dirs
   for (const {path, target} of links) { const [to, name] = place(path); to.discard(name); to.symlink(name, target); }
   tree.put(`${BOX}/config.json`, new TextEncoder().encode(box.config));
   if (directory) mirror = new TreeMirror(kept);
-  const status = await guest.run({argv: [`${BOX}/muk`, ...box.words], directory, terminal, cols, rows});
+  // A box that asks for a terminal has one of its own, made by muk.
+  const its: boolean = terminal !== false && JSON.parse(box.config).process?.terminal === true;
+  const socket = its ? `${BOX}/terminal` : '';
+  const words = its ? [box.words[0]!, '--console-socket', socket, ...box.words.slice(1)] : box.words;
+  const status = await guest.run({argv: [`${BOX}/muk`, ...words], directory, terminal, socket, cols, rows});
   if (echo) show(echo.rested());
   report();
   post({type: 'output-boundary', sentBytes: sent});

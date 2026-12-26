@@ -4,7 +4,7 @@ name: CI
 # (on the merge it would make); a branch without one runs by hand.
 on:
   pull_request:
-    paths: ['why/**', 'ricebox/**', 'scripts/**', 'package.json', 'package-lock.json', 'Cargo.toml', 'Cargo.lock', '.cargo/**', 'tsconfig.json', 'wrangler.toml', '.github/workflows/ci.yml', '.github/actions/pinned-native-root/**']
+    paths: ['why/**', 'ricebox/**', 'scripts/**', 'package.json', 'package-lock.json', 'Cargo.toml', 'Cargo.lock', '.cargo/**', 'tsconfig.json', 'wrangler.toml', '.github/workflows/ci.yml', '.github/actions/pinned-native-root/**', '.github/actions/machine-kernel/**']
   workflow_dispatch:
     inputs:
       everyday_chrome:
@@ -80,9 +80,21 @@ jobs:
           path: target/wasm32-wasip1/web/why_core_web.wasm
           key: ${{ steps.key.outputs.key }}
 
-  # The pinned root as the browser reads it, built with this tree's translator and checked against the root.
+  # The Linux a root's programs run on, kept until its configuration changes: the jobs that need it take the kept one.
+  kernel:
+    name: Kernel
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/machine-kernel
+
+  # The pinned root as the browser reads it, with the machine this tree makes for it, checked against the root.
   webroot:
     name: Web root
+    needs: kernel
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     outputs:
@@ -99,10 +111,10 @@ jobs:
             'why/shipto/desktop-releases.json', 'why/build/fetch-root.ts',
             'why/build/webroot.sh', 'why/LEGACY_RELEASE',
             'ricebox/distribution/build/**', 'ricebox/distribution/format/**',
-            'ricebox/distribution/host/node/**', 'ricebox/distribution/deployment/**',
+            'ricebox/distribution/host/node/**', 'ricebox/distribution/deployment/**', 'ricebox/distribution/decoder/**',
             'ricebox/distribution/verification/distribution.ts',
             'ricebox/distribution/verification/inventory.ts',
-            'ricebox/sods/Makefile', 'ricebox/sods/src/**', 'ricebox/muk/src/**',
+            'ricebox/sods/Makefile', 'ricebox/sods/Cargo.*', 'ricebox/sods/src/**', 'ricebox/sods/linux/*session.sh', 'ricebox/muk/src/**',
             'ricebox/toolchain/build.sh', 'ricebox/toolchain/*.h') }}
         run: echo "key=webroot-$INPUT_HASH" >> "$GITHUB_OUTPUT"
       - id: kept
@@ -121,6 +133,8 @@ jobs:
       - id: native-root
         if: steps.kept.outputs.cache-hit != 'true'
         uses: ./.github/actions/pinned-native-root
+      - if: steps.kept.outputs.cache-hit != 'true'
+        uses: ./.github/actions/machine-kernel
       - name: Build and check
         if: steps.kept.outputs.cache-hit != 'true'
         env:
@@ -149,7 +163,7 @@ jobs:
           path: why/app/public/webroot
           key: ${{ steps.key.outputs.key }}
 
-  # Every command of issue #80 run under muk and natively in the pinned root; the table `help` reads
+  # Every command of issue #80 run in the machine and natively in the pinned root; the table `help` reads
   # (ricebox/distribution/etc/length3/commands) checked against the results.
   commands:
     name: Commands
@@ -174,37 +188,33 @@ jobs:
         run: tar --zstd -xf "$RUNNER_TEMP/ci-webroot.tar.zst" -C why/app/public
       - name: Verify native Prompt ownership with two real PTYs
         run: node --test ricebox/distribution/verification/test/prompt-owner.integration.ts
-      - name: Run the release shell with the shipped Muk
+      - name: Run the release's shell in its machine
         env:
           RICEBOX_RELEASE_DIR: why/app/public/webroot
         run: node --test ricebox/distribution/verification/test/release-shell.integration.ts
-      - name: Test Sods with the BusyBox shipped in the web root
-        env:
-          SODS_TEST_USERLAND_DIR: target/sods-release-fixture
-        run: |
-          node ricebox/distribution/verification/test/fixtures/stage-sods-userland.ts why/app/public/webroot "$SODS_TEST_USERLAND_DIR"
-          node --test --test-concurrency=3 ricebox/tslinux/test/runtime/{interrupt,kept,notprogram,proc,remote,tty,waiting}.test.ts
       # Each line's box is made by muk on both sides (ricebox/distribution/verification/programs.ts), natively in a user namespace
       # of the runner's own, which Ubuntu's AppArmor restricts by default.
       - name: Allow user namespaces
         run: if [ -e /proc/sys/kernel/apparmor_restrict_unprivileged_userns ]; then sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0; fi
-      - name: Check the installed Ricebox root with one native pathname socket
-        run: cargo run --locked -p ricebox --example native-socket-proof -- target/sods-release-fixture/busybox
       - id: native-root
         uses: ./.github/actions/pinned-native-root
+      - name: Unpack the pinned root
+        env:
+          PINNED_NATIVE_ROOT: ${{ steps.native-root.outputs.archive }}
+        run: |
+          mkdir -p target/root-open
+          tar --zstd -xf "${PINNED_NATIVE_ROOT:?Pinned native root was not acquired}" -C target/root-open
+      - name: Check the installed Ricebox root with one native pathname socket
+        run: cargo run --locked -p ricebox --example native-socket-proof -- target/root-open/root/usr/bin/busybox
       - name: Check the command table
         env:
           GITHUB_TOKEN: ${{ github.token }}
-          PINNED_NATIVE_ROOT: ${{ steps.native-root.outputs.archive }}
         run: |
           npm ci
-          root=${PINNED_NATIVE_ROOT:?Pinned native root was not acquired}
-          mkdir -p target/root-open
-          tar --zstd -xf "$root" -C target/root-open
           node ricebox/distribution/verification/commands.ts why/app/public/webroot target/root-open/root --jobs 4 --check
 
   # cowboy: its Rust by itself (names answered on the device, the way to an address, a relay's one line), then as
-  # wasm with a real program: the pinned root's curl on sods' Linux in node, asking a name and reaching a server by it.
+  # wasm with a real program: the pinned root's curl in the machine in node, asking a name and reaching a server by it.
   cowboy:
     name: cowboy
     needs: webroot
@@ -391,28 +401,12 @@ jobs:
           unshare --user --map-current-user --net --keep-caps sh -ec '
             ip link set lo up
             exec timeout --kill-after=2s 28s node --test ricebox/sods/test/browser-worker.test.mjs'
-      - name: Verify current source-release assets in Node and a real isolated Chrome Worker
-        # This witness builds and installs its own package, independent of the native suite.
+      - name: Run one program of a release in Node and in a Chrome Worker
+        # This witness builds its own release, independent of the native suite.
         if: ${{ !cancelled() && steps.sods_sdk_tools.outcome == 'success' && steps.sods_pinned_wasi.outcome == 'success' }}
-        # The normal producer reads only a checked upstream source archive, and
-        # the installed consumers run with loopback as their only interface.
         run: |
-          . ./ricebox/distribution/pins/sources.env
-          archive="$RUNNER_TEMP/zstd-$ZSTD_VERSION.tar.gz"
-          curl --fail --silent --show-error --location --retry 3 "$ZSTD_URL" -o "$archive"
-          printf '%s  %s\n' "$ZSTD_SHA256" "$archive" | sha256sum --check --strict
           npm ci --ignore-scripts --no-fund --no-audit
-          # The existing Muk producer requires GCC's trivial-auto-var-init
-          # support. Pick an installed capable GCC, not an easier C recipe.
-          CC=""
-          for candidate in gcc-14 gcc-13 gcc-12 gcc; do
-            if command -v "$candidate" >/dev/null && "$candidate" -ftrivial-auto-var-init=zero -x c -c /dev/null -o "$RUNNER_TEMP/compiler-probe.o" >/dev/null 2>&1; then CC="$candidate"; break; fi
-          done
-          : "${CC:?GCC with the stock Muk build flags is required}"
-          export CC
-          "$CC" --version
-          export CHROMIUM_PATH="$(command -v google-chrome)"
-          sh ricebox/distribution/verification/test/file-commands/verify-source-release.sh "$archive"
+          CHROMIUM_PATH="$(command -v google-chrome)" node --test ricebox/distribution/verification/test/packed-file.integration.ts
       - name: Record current-source translator identity
         working-directory: target/sods
         run: |
@@ -431,111 +425,77 @@ jobs:
           retention-days: 7
           compression-level: 0
 
-  # The x86-64 → wasm translator against native; and why (static, musl) run under it as the browser runs it.
-  browser:
-    name: tslinux (${{ matrix.part }})
+  # The Linux machine a page runs a root in, beside this Linux: programs that use one part of it each and lines of a
+  # shell, muk's own corpus, and the terminals a person has there, from Node and in Chrome.
+  machine:
+    name: Machine (${{ matrix.part }})
+    needs: kernel
     runs-on: ubuntu-24.04
-    timeout-minutes: 15
+    timeout-minutes: 20
     strategy:
       fail-fast: false
       matrix:
-        part: [native, prompt, muk]
+        part: [programs, muk, prompt]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
-          node-version: 22
+          node-version: 24
       - name: Install toolchains
         run: |
           sudo apt-get update -qq
-          sudo apt-get install -y --no-install-recommends musl-tools busybox-static
-          if [ "${{ matrix.part }}" = native ]; then
-            sudo apt-get install -y --no-install-recommends libexpat1-dev pkg-config
-          fi
+          sudo apt-get install -y --no-install-recommends musl-tools busybox-static libexpat1-dev pkg-config
           rustup target add x86_64-unknown-linux-musl wasm32-unknown-unknown
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           workspaces: . -> target
-          shared-key: tslinux-${{ matrix.part }}-${{ hashFiles('Cargo.toml') }}
+          shared-key: machine-${{ matrix.part }}-${{ hashFiles('Cargo.toml') }}
           cache-on-failure: true
-      - name: Test against native
-        if: matrix.part == 'native'
-        run: sh ricebox/tslinux/test/programs/run.sh
-      - name: Build the mapped-code translator for runtime tests
-        if: matrix.part == 'native'
-        run: >-
-          cargo build --locked --release --lib --features mapped-code --target wasm32-unknown-unknown
-          --manifest-path ricebox/sods/Cargo.toml --target-dir target/sods-mapped
-      - name: Test TSLinux with current Sods translators
-        if: matrix.part == 'native'
-        env:
-          SODS_CURRENT_TRANSLATOR_WASM: ricebox/sods/target/wasm32-unknown-unknown/release/sods.wasm
-          SODS_TRANSLATOR_WASM: ricebox/sods/target/wasm32-unknown-unknown/release/sods.wasm
-          SODS_TEST_MAPPED_WASM: target/sods-mapped/wasm32-unknown-unknown/release/sods.wasm
-          SODS_NATIVE: ricebox/sods/target/release/sods
-        run: node --test --test-concurrency=3 ricebox/tslinux/test/runtime/*.test.ts ricebox/sods/test/runtime/targets.test.ts ricebox/sods/system/test/artifact.mjs
-      # Verify the distribution against the translator binaries this job just built.
-      - name: Test Ricebox with real Sods and Muk
-        if: matrix.part == 'native'
-        env:
-          SODS_TRANSLATOR_WASM: ricebox/sods/target/wasm32-unknown-unknown/release/sods.wasm
-          SODS_NATIVE: ricebox/sods/target/release/sods
-          RICEBOX_AOT_ELF: ricebox/tslinux/test/programs/out/hello
-          RICEBOX_MUK_FILE: target/muk/muk
-        run: |
-          mkdir -p target/muk
-          sh ricebox/toolchain/build.sh ricebox/muk/src/muk.c "$RICEBOX_MUK_FILE"
-          node --test ricebox/distribution/runtime/test/*.test.ts ricebox/distribution/build/test/native-association.integration.ts
+      - uses: ./.github/actions/machine-kernel
+      - run: npm ci
+
+      - name: Programs and lines of a shell, as on this Linux
+        if: matrix.part == 'programs'
+        run: node ricebox/distribution/verification/guest/programs.ts
+      - name: Test the page's side of the machine
+        if: ${{ !cancelled() && matrix.part == 'programs' }}
+        run: node --test ricebox/distribution/runtime/test/*.test.ts
       - name: Test the Muk parser and Otter catalog composition
-        if: matrix.part == 'native'
+        if: ${{ !cancelled() && matrix.part == 'programs' }}
         run: |
           node --test ricebox/muk/test/*.test.ts ricebox/otter/catalog/*.test.ts
           sh ricebox/muk/test/same.sh
       - name: Test the Otter host profiler
-        if: matrix.part == 'native'
+        if: ${{ !cancelled() && matrix.part == 'programs' }}
         run: cargo test --locked --manifest-path ricebox/otter/perf/Cargo.toml
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
-        if: matrix.part == 'native'
-        with:
-          node-version: 24
-      - name: Install locked Ricebox package builder dependencies
-        if: matrix.part == 'native'
-        run: npm ci
-      - name: Test installed TSLinux on its supported Node version
-        if: matrix.part == 'native'
-        env:
-          SODS_TRANSLATOR_WASM: ricebox/sods/target/wasm32-unknown-unknown/release/sods.wasm
-        run: node --test ricebox/tslinux/test/package.test.ts
       # Pin and check only the sources used by the native Wayland test fixture;
       # none of this test SDK is selected for a Ricebox release or served.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        if: matrix.part == 'native'
+        if: matrix.part == 'programs'
         with:
           repository: wayland-mirror/wayland
           ref: 3e673a438b0a9749e3bdf5cac4befac86333024c # 1.25.0
           path: target/everyday-source/wayland
           persist-credentials: false
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        if: matrix.part == 'native'
+        if: matrix.part == 'programs'
         with:
           repository: wayland-mirror/wayland-protocols
           ref: 02e63e74a807afed95bc25a386173110afef24e3 # 1.48
           path: target/everyday-source/wayland-protocols
           persist-credentials: false
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        if: matrix.part == 'native'
+        if: matrix.part == 'programs'
         with:
           repository: libffi/libffi
           ref: e2eda0cf72a0598b44278cc91860ea402273fa29 # 3.5.2
           path: target/everyday-source/libffi
           persist-credentials: false
       - name: Test real guest Wayland commits and mirrored pixels
-        if: matrix.part == 'native'
+        if: matrix.part == 'programs'
         env:
-          SODS_TRANSLATOR_WASM: ricebox/sods/target/wasm32-unknown-unknown/release/sods.wasm
-          RICEBOX_MUK_FILE: target/muk/muk
           EVERYDAY_WITH_ALPHA: ${{ inputs.everyday_chrome && '1' || '0' }}
         run: |
           test_dir=ricebox/everyday/test/wayland
@@ -543,20 +503,16 @@ jobs:
           sh "$test_dir/build.sh" scanner target/everyday-source "$build"
           sh "$test_dir/build.sh" guest target/everyday-source "$build"
           timeout --kill-after=2s 23s python3 "$test_dir/native-check.py" "$build/wayland-presenter"
-          timeout --kill-after=2s 23s node "$test_dir/guest.integration.ts" "$build/wayland-presenter" inline
-          timeout --kill-after=2s 23s node "$test_dir/guest.integration.ts" "$build/wayland-presenter" worker
+          timeout --kill-after=2s 60s node "$test_dir/guest.integration.ts" "$build/wayland-presenter"
           # Repeat with a separately executed guest client, not a host display path.
           timeout --kill-after=2s 23s python3 "$test_dir/native-check.py" "$build/wayland-presenter" "$build/wayland-socket-client"
-          timeout --kill-after=2s 23s node "$test_dir/guest.integration.ts" "$build/wayland-presenter" inline "$build/wayland-socket-client"
-          timeout --kill-after=2s 23s node "$test_dir/guest.integration.ts" "$build/wayland-presenter" worker "$build/wayland-socket-client"
+          timeout --kill-after=2s 60s node "$test_dir/guest.integration.ts" "$build/wayland-presenter" "$build/wayland-socket-client"
 
       # This opt-in gate consumes the fixture already built above. There is no
       # binary, screenshot or app upload, and Chromium uses its own sandbox.
       - name: Test guest Wayland commits in the runner's stock Chrome
-        if: matrix.part == 'native' && inputs.everyday_chrome == true
+        if: matrix.part == 'programs' && inputs.everyday_chrome == true
         env:
-          SODS_TRANSLATOR_WASM: ricebox/sods/target/wasm32-unknown-unknown/release/sods.wasm
-          RICEBOX_MUK_FILE: target/muk/muk
           EVERYDAY_CHROME_BIN: /opt/google/chrome/chrome
         run: |
           echo "Runner image: ${ImageOS:-unknown} ${ImageVersion:-unknown}"
@@ -573,30 +529,45 @@ jobs:
           "$EVERYDAY_CHROME_BIN" --version
           node ricebox/everyday/test/wayland/browser/stock-chrome.ts
           if ! busybox=$(command -v busybox) || [[ ! -x "$busybox" ]]; then
-            echo "::error::The explicitly opted-in Chrome composition needs the native lane's static BusyBox"
+            echo "::error::The explicitly opted-in Chrome composition needs this lane's static BusyBox"
             exit 1
           fi
           EVERYDAY_SHELL_ELF="$busybox" EVERYDAY_ALPHA_ELF=target/everyday-fixture/wayland-alpha-presenter \
             sh ricebox/everyday/test/wayland/browser/run.sh target/everyday-fixture/wayland-presenter
 
-      # The one muk on every host: muk's own corpus (ricebox/muk/test/muk.sh, hostile.sh) run whole inside sods, the
-      # same C muk translated, each box made by the calls it makes on Linux (a static busybox its shell and tools).
-      - name: muk's own corpus, with muk on sods' Linux
+      # The one muk on every host: its own corpus (ricebox/muk/test/muk.sh, hostile.sh) run whole in the machine, each box
+      # made by the calls it makes on Linux (a static busybox its shell and tools).
+      - name: muk's own corpus, in the machine
         if: matrix.part == 'muk'
-        run: sh ricebox/tslinux/test/muk/run.sh "$(command -v busybox)"
-      # And the one prompt: prompt's own check of it at two terminals, the terminals sods' Linux's.
-      - name: prompt, at a terminal, on sods' Linux
-        if: matrix.part == 'muk'
-        run: sh ricebox/tslinux/test/prompt/run.sh
+        run: sh ricebox/distribution/verification/guest/muk.sh "$(command -v busybox)"
 
-      - name: Run why under muk
+      # prompt's own check of it at two terminals, both the machine's.
+      - name: prompt, at a terminal of the machine
         if: matrix.part == 'prompt'
+        run: sh ricebox/distribution/verification/guest/terminal.sh
+      - name: The installed package's guest at a terminal
+        if: ${{ !cancelled() && matrix.part == 'prompt' }}
+        run: sh ricebox/everyday/test/terminal/run.sh "$(command -v busybox)"
+      - name: Run why in the machine
+        if: ${{ !cancelled() && matrix.part == 'prompt' }}
         run: |
-          cargo build -q --locked --release --target wasm32-unknown-unknown --lib --manifest-path ricebox/sods/Cargo.toml
           cargo build --locked --profile prompt -p why --no-default-features --target x86_64-unknown-linux-musl
-          out=$(WHY_REPOS=/root node ricebox/tslinux/run.ts target/x86_64-unknown-linux-musl/prompt/why help all)
+          out=$(node ricebox/distribution/deployment/run.ts --env WHY_REPOS=/root target/x86_64-unknown-linux-musl/prompt/why help all)
           echo "$out" | head -3
           echo "$out" | grep -q 'why issue new'
+      # A capsule of this tree's kernel with one shell, staged by the installed package and opened as a person opens it.
+      - name: The system Prompt, in the runner's Chrome
+        if: ${{ !cancelled() && matrix.part == 'prompt' }}
+        env:
+          RICEBOX_STARTER_CHROME: /opt/google/chrome/chrome
+        run: |
+          work="$RUNNER_TEMP/system-prompt"
+          mkdir "$work"
+          pin=$(node ricebox/distribution/verification/stage-system-prompt.ts "$(command -v busybox)" "$work/capsule")
+          printf '{"guest":{"profile":"linux-system-v2","directory":"./capsule","releaseSha256":"%s"},"terminal":{"cols":83,"rows":29}}\n' "$pin" > "$work/system-prompt.json"
+          node ricebox/distribution/build/npm.ts "$work/package" --runtime-only
+          node "$work/package/ricebox/distribution/starter/stage.js" "$work/system-prompt.json" "$work/site"
+          RICEBOX_SYSTEM_STARTER_SITE="$work/site" node --test ricebox/distribution/verification/test/starter-system.integration.ts
 
   # The desktop app built and bundled on macOS, Windows and Linux on Arm, why beside it (as why/build/desktop.sh
   # does on Linux x86-64). Prompts there run translated.
@@ -709,6 +680,7 @@ jobs:
   # under muk. Runs only when what the root is made of changed (what makes its layers, beside those in make/, is not).
   root:
     name: Root
+    needs: kernel
     runs-on: ubuntu-24.04
     # A cold build (GCC above all) takes most of an hour; later runs rebuild only what a raised pin touches.
     timeout-minutes: 150
@@ -719,7 +691,7 @@ jobs:
       - name: Source download fallback and digest checks
         run: sh ricebox/distribution/build/test/fetch-sources.test.sh
       - id: key
-        run: echo "key=root-${{ hashFiles('why/**', 'Cargo.toml', 'Cargo.lock', '.cargo/**', '.github/workflows/ci.yml', 'ricebox/**', '.github/actions/root-packages/**') }}" >> "$GITHUB_OUTPUT"
+        run: echo "key=root-${{ hashFiles('why/**', 'Cargo.toml', 'Cargo.lock', '.cargo/**', '.github/workflows/ci.yml', 'ricebox/**', '.github/actions/root-packages/**', '.github/actions/machine-kernel/**') }}" >> "$GITHUB_OUTPUT"
       - id: kept
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
@@ -746,6 +718,8 @@ jobs:
       - name: Build packages
         if: steps.kept.outputs.cache-hit != 'true'
         uses: ./.github/actions/root-packages
+      - if: steps.kept.outputs.cache-hit != 'true'
+        uses: ./.github/actions/machine-kernel
       - name: Assemble and check
         if: steps.kept.outputs.cache-hit != 'true'
         run: |
@@ -800,13 +774,13 @@ jobs:
           says "prompt 'cd /tmp/p/src && direnv allow . && echo \$MADE'" here
           # clear sends the clear sequence even on a dumb terminal (ncurses' clear prints nothing there).
           says "prompt clear | od -An -c | tr -d ' \\n'" '033[H033[2J'
-          # The same programs under muk.
-          cargo build -q --locked --release --target wasm32-unknown-unknown --lib --manifest-path ricebox/sods/Cargo.toml
-          node ricebox/tslinux/run.ts "$r/usr/bin/git" --version | grep -F "git version $GIT_VERSION"
-          node ricebox/tslinux/run.ts "$r/usr/bin/openssl" version | grep -F "OpenSSL $OPENSSL_VERSION "
-          node ricebox/tslinux/run.ts "$r/usr/bin/busybox" sh -c 'echo $((6 * 7))' | grep -x 42
-          node ricebox/tslinux/run.ts "$r/usr/bin/rg" --version | grep -F "ripgrep $RIPGREP_VERSION"
-          printf 'lib/x.c\nweb/src/main.ts\n' | node ricebox/tslinux/run.ts "$r/usr/bin/fzf" --filter main | grep -x web/src/main.ts
+          # The same programs in the machine.
+          machine() { node ricebox/distribution/deployment/run.ts --root "$r" "$@"; }
+          machine /usr/bin/git --version | grep -F "git version $GIT_VERSION"
+          machine /usr/bin/openssl version | grep -F "OpenSSL $OPENSSL_VERSION "
+          machine /usr/bin/busybox sh -c 'echo $((6 * 7))' | grep -x 42
+          machine /usr/bin/rg --version | grep -F "ripgrep $RIPGREP_VERSION"
+          printf 'lib/x.c\nweb/src/main.ts\n' | machine /usr/bin/fzf --filter main | grep -x web/src/main.ts
           sudo rm -rf target/root-open
       - if: steps.kept.outputs.cache-hit != 'true'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
