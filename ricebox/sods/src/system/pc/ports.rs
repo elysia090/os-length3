@@ -1,4 +1,4 @@
-//! PC ports. Only the UART connects to the host. Polling reads
+//! PC ports. The UARTs and the virtio bus connect to the host. Polling reads
 //! and writes are CPU effects, never Linux process reads or writes.
 use crate::{
     exec::{Engine, Environment, Stop},
@@ -6,17 +6,18 @@ use crate::{
 };
 use std::collections::VecDeque;
 
-const COM1: u16 = 0x3f8;
+/// First port and interrupt line of each serial line.
+const SERIAL: [(u16, u8); 2] = [(0x3f8, 4), (0x2f8, 3)];
 
 #[derive(Default, Clone)]
 pub(super) struct Ports {
     pic: [super::pic::Pic; 2],
-    serial_irq: bool,
+    serial_irq: [bool; 2],
     post: u8,
     rtc: super::rtc::Rtc,
     timer: super::timer::Timer,
-    config: u32,
-    serial: Uart,
+    pub(super) bus: super::virtio::Bus,
+    serial: [Uart; 2],
 }
 
 #[derive(Default, Clone)]
@@ -37,11 +38,26 @@ impl Ports {
         if self.timer.edge(cycles) {
             self.pic[0].raise(0);
         }
-        let irq = self.serial.modem & 8 != 0 && self.serial.interrupt() != 1;
-        if irq && !self.serial_irq {
-            self.pic[0].raise(4);
+        for ((uart, last), (_, line)) in self.serial.iter().zip(&mut self.serial_irq).zip(SERIAL) {
+            let irq = uart.modem & 8 != 0 && uart.interrupt() != 1;
+            if irq && !*last {
+                self.pic[0].raise(line);
+            }
+            *last = irq;
         }
-        self.serial_irq = irq;
+        if self.bus.raised != 0 {
+            let lines = std::mem::take(&mut self.bus.raised);
+            for line in 0..8 {
+                if lines >> line & 1 != 0 { self.pic[0].raise(line); }
+            }
+        }
+    }
+
+    /// Run the clock `1 << faster` times faster, from this wall time.
+    pub fn set_clock(&mut self, faster: u8, epoch: u64) {
+        self.timer.divisor <<= faster;
+        self.rtc.faster = faster;
+        self.rtc.epoch = epoch;
     }
 
     pub fn next(&mut self, cycles: u64) -> Option<(u8, u8)> {
@@ -58,20 +74,11 @@ impl Ports {
     pub fn access(&mut self, port: u16, width: Width, out: Option<u32>, cycles: u64) -> Result<u32, Stop> {
         self.update(cycles);
         match port {
-            // PCI configuration mechanism 1. There are no attached functions.
-            0xcf8 if width == Width::Dword => {
-                if let Some(value) = out {
-                    self.config = value & 0x80ff_fffc;
-                }
-                Ok(self.config)
-            }
-            0xcfc..=0xcff if port as u32 + width.bits() as u32 / 8 <= 0xd00 => Ok(width.mask() as u32),
-            0x20 | 0x21 | 0x40..=0x43 | 0x61 | 0x70 | 0x71 | 0x80 | 0xa0 | 0xa1 | 0x3f8..=0x3ff
+            0x20 | 0x21 | 0x40..=0x43 | 0x61 | 0x70 | 0x71 | 0x80 | 0xa0 | 0xa1 | 0x2f8..=0x2ff | 0x3f8..=0x3ff
                 if width != Width::Byte =>
             {
                 Err(Stop::Unsupported)
             }
-            0xcf8..=0xcff => Err(Stop::Unsupported),
             0x20 | 0x21 | 0xa0 | 0xa1 => {
                 self.pic[(port >> 7) as usize].access(port & 1 != 0, out.map(|b| b as u8)).map(u32::from)
             }
@@ -83,11 +90,14 @@ impl Ports {
                 }
                 Ok(self.post as u32)
             }
-            0x3f8..=0x3ff => self.serial.access((port - COM1) as usize, out.map(|v| v as u8)).map(u32::from),
+            0x2f8..=0x2ff | 0x3f8..=0x3ff => {
+                let uart = &mut self.serial[usize::from(port < 0x300)];
+                uart.access(usize::from(port & 7), out.map(|v| v as u8)).map(u32::from)
+            }
             // No other ISA devices are installed. An unclaimed port has
             // pulled-up data lines and no write target. A device that owns
             // the port must answer or explicitly refuse its own operation.
-            _ => Ok(width.mask() as u32),
+            _ => Ok(self.bus.access(port, width, out).unwrap_or(width.mask() as u32)),
         }
     }
 }
@@ -173,20 +183,18 @@ impl Uart {
 }
 
 impl Engine {
-    pub fn transmit(&mut self) -> Option<u8> {
+    /// One byte from the guest on this serial line.
+    pub fn transmit(&mut self, line: usize) -> Option<u8> {
         let Environment::Guest(b) = &mut self.environment else {
             return None;
         };
-        b.ports.serial.tx.pop_front()
+        b.ports.serial.get_mut(line)?.tx.pop_front()
     }
 
-    pub fn receive(&mut self, byte: u8) -> bool {
+    pub fn receive(&mut self, line: usize, byte: u8) -> bool {
         let Environment::Guest(b) = &mut self.environment else {
             return false;
         };
-        if b.ports.serial.modem & 0x10 != 0 {
-            return false;
-        }
-        b.ports.serial.receive(byte)
+        b.ports.serial.get_mut(line).is_some_and(|uart| uart.modem & 0x10 == 0 && uart.receive(byte))
     }
 }

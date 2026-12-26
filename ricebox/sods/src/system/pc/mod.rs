@@ -10,6 +10,7 @@ mod pic;
 mod ports;
 mod rtc;
 mod timer;
+mod virtio;
 pub(crate) use timer::HZ as TICKS_PER_SECOND;
 use crate::{
     arch::x86::Cpu,
@@ -18,6 +19,7 @@ use crate::{
 };
 use memory::Ram;
 pub use boot::MemoryImage;
+pub use virtio::Device;
 
 #[derive(Clone)]
 pub(crate) struct Board {
@@ -29,6 +31,8 @@ pub(crate) struct Board {
     ports: ports::Ports,
     inhibit_until: u64,
     halted: bool,
+    /// Idle time passes only as the host says.
+    live: bool,
     task: Option<(u16, u64, u32)>,
     gdtr: (u64, u16),
     idtr: (u64, u16),
@@ -101,7 +105,7 @@ impl Engine {
                 return Ok(Boundary::Elapsed(1));
             }
             if b.halted {
-                let at = b.ports.deadline().ok_or(Stop::Halt)?;
+                let at = b.ports.deadline().filter(|_| !b.live).ok_or(Stop::Halt)?;
                 return Ok(Boundary::Elapsed(u64::from(limit).min(at - now) as u32));
             }
         } else if b.halted {
@@ -119,6 +123,7 @@ impl Engine {
             batch: None,
             inhibit_until: 0,
             halted: false,
+            live: false,
             ports: ports::Ports::default(),
             task: None,
             gdtr: (GDT as u64, 31),

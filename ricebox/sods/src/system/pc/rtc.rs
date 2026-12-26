@@ -1,11 +1,13 @@
-//! MC146818 time-of-day registers. Pin the board epoch to 2000-01-01
-//! 00:00:00 UTC. No wall clock reads, BCD and binary formats share a clock.
+//! MC146818 time-of-day registers. The board epoch is 2000-01-01
+//! 00:00:00 UTC unless the host sets one. No wall clock reads, BCD and binary formats share a clock.
 use crate::exec::Stop;
 
 #[derive(Clone)]
 pub(super) struct Rtc {
     index: u8,
     ram: [u8; 128],
+    pub faster: u8,
+    pub epoch: u64,
 }
 
 impl Default for Rtc {
@@ -14,7 +16,7 @@ impl Default for Rtc {
         ram[10] = 0x26;
         ram[11] = 2;
         ram[13] = 0x80;
-        Self { index: 0, ram }
+        Self { index: 0, ram, faster: 0, epoch: 0 }
     }
 }
 
@@ -37,8 +39,8 @@ impl Rtc {
             }
             return Ok(0);
         }
-        let hz = super::timer::HZ;
-        let seconds = cycles / hz;
+        let hz = super::timer::HZ << self.faster;
+        let seconds = self.epoch + cycles / hz;
         let days = seconds / 86400;
         let value = match reg {
             0 => seconds % 60,

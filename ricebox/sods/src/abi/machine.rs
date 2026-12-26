@@ -65,14 +65,14 @@ pub extern "C" fn sods_mode() -> u32 {
     CONTEXT.with_borrow(|c| c.engine.as_ref().map_or(0, Engine::mode_bits))
 }
 #[unsafe(no_mangle)]
-pub extern "C" fn sods_transmit() -> i32 {
-    CONTEXT.with_borrow_mut(|c| c.engine.as_mut().and_then(Engine::transmit).map_or(-1, i32::from))
+pub extern "C" fn sods_transmit(line: u32) -> i32 {
+    CONTEXT.with_borrow_mut(|c| c.engine.as_mut().and_then(|e| e.transmit(line as usize)).map_or(-1, i32::from))
 }
 
 #[unsafe(no_mangle)]
-pub extern "C" fn sods_receive(byte: u32) -> u32 {
+pub extern "C" fn sods_receive(byte: u32, line: u32) -> u32 {
     let Ok(byte) = u8::try_from(byte) else { return 0 };
-    CONTEXT.with_borrow_mut(|c| u32::from(c.engine.as_mut().is_some_and(|e| e.receive(byte))))
+    CONTEXT.with_borrow_mut(|c| u32::from(c.engine.as_mut().is_some_and(|e| e.receive(line as usize, byte))))
 }
 
 #[unsafe(no_mangle)]
@@ -193,4 +193,85 @@ pub extern "C" fn sods_abandon_batch() {
     CONTEXT.with_borrow_mut(|c| {
         if let Some(engine) = &mut c.engine { engine.abandon_batch(); }
     });
+}
+
+/// Attach a device before the first run. The input holds its kind, its
+/// features, the number of its queues, the size of each, then its
+/// configuration bytes. All numbers are 32 bits.
+#[unsafe(no_mangle)]
+pub extern "C" fn sods_device_attach() -> u32 {
+    CONTEXT.with_borrow_mut(|c| {
+        let input = Input(std::mem::take(&mut c.input));
+        let word = |i: usize| Some(u32::from_le_bytes(input.get(4 * i..4 * i + 4)?.try_into().ok()?));
+        let device = (|| {
+            let queues = word(2)? as usize;
+            if queues > 8 { return None; }
+            let sizes = (0..queues).map(|i| u16::try_from(word(3 + i)?).ok()).collect::<Option<Vec<_>>>()?;
+            crate::system::pc::Device::new(word(0)?, word(1)?, &sizes, input.get(4 * (3 + queues)..)?)
+        })();
+        let Some((device, e)) = device.zip(c.engine.as_mut()) else { return 0 };
+        u32::from(e.attach_device(device))
+    })
+}
+
+/// The next announced request, or 0: the device, the queue, the token, the
+/// number of bytes, the room for an answer, then the bytes.
+#[unsafe(no_mangle)]
+pub extern "C" fn sods_device_next() -> u32 {
+    CONTEXT.with_borrow_mut(|c| {
+        let Some(r) = c.engine.as_mut().and_then(Engine::device_request) else { return 0 };
+        c.input.clear();
+        for n in [r.device, r.queue, r.token, r.bytes.len() as u32, r.room] {
+            c.input.extend_from_slice(&n.to_le_bytes());
+        }
+        c.input.extend_from_slice(&r.bytes);
+        c.input.as_ptr() as u32
+    })
+}
+
+/// Answer a request with the input.
+#[unsafe(no_mangle)]
+pub extern "C" fn sods_device_reply(device: u32, queue: u32, token: u32) -> u32 {
+    CONTEXT.with_borrow_mut(|c| {
+        let bytes = std::mem::take(&mut c.input);
+        u32::from(c.engine.as_mut().is_some_and(|e| e.device_reply(device, queue, token, &bytes)))
+    })
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn sods_device_config(device: u32, at: u32) -> u32 {
+    CONTEXT.with_borrow_mut(|c| {
+        let bytes = std::mem::take(&mut c.input);
+        u32::from(c.engine.as_mut().is_some_and(|e| e.device_config(device, at, &bytes)))
+    })
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn sods_device_restart() {
+    CONTEXT.with_borrow_mut(|c| if let Some(e) = &mut c.engine { e.device_restart(); });
+}
+
+/// Follow a real clock from this wall time, in seconds since 2000.
+/// Returns the units in one second, or 0.
+#[unsafe(no_mangle)]
+pub extern "C" fn sods_live(epoch: u64) -> u64 {
+    CONTEXT.with_borrow_mut(|c| match &mut c.engine {
+        Some(e) => if e.follow_clock(epoch) { crate::system::pc::TICKS_PER_SECOND << e.cpu.clock } else { 0 },
+        None => 0,
+    })
+}
+
+/// Units until a live machine wakes by itself, -1 for never, -2 if it is
+/// not idle.
+#[unsafe(no_mangle)]
+pub extern "C" fn sods_idle() -> i64 {
+    CONTEXT.with_borrow_mut(|c| match c.engine.as_mut().and_then(Engine::idle) {
+        Some(units) => i64::try_from(units).unwrap_or(-1),
+        None => -2,
+    })
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn sods_elapse(units: u64) {
+    CONTEXT.with_borrow_mut(|c| if let Some(e) = &mut c.engine { e.elapse(units); });
 }

@@ -12,6 +12,10 @@ import {captureInputs, namespaceInput} from './input.ts';
 export type {CompilerInput, InputFile, OutputSink, RunOptions, SourceOptions} from './contracts.ts';
 export type {ProgramImage} from './image.ts';
 export {resumeMachine, startMachine, type LinuxBoot, type SavedMachine} from './machine.ts';
+export {virtioChannels, virtioDisk, type Channel, type Device, type DeviceLine, type DeviceRequest, type DiskStore} from './devices.ts';
+export {virtioFiles, type FileServer, type FileServerOptions} from './files.ts';
+export {FileTree, TreeError, TreeNode} from './tree.ts';
+export type {LiveOptions} from './live.ts';
 export type ElfRunner = (elf: Uint8Array, write: OutputSink, options?: RunOptions) => Promise<number>;
 export type ImageCompiler = (elf: Uint8Array, options?: SourceOptions) => ProgramImage;
 

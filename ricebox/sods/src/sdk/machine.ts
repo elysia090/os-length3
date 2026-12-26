@@ -3,6 +3,8 @@
 import type {EngineExports} from './abi.ts';
 import type {Bytes, CompilerInput} from './contracts.ts';
 import {compileResident, kindOf, ownedBytes, transfer} from './bytes.ts';
+import {attachDevices, type Device} from './devices.ts';
+import {live} from './live.ts';
 import {attach, residentExports, STOP, type Engine, type SavedTable} from './engine.ts';
 
 export interface LinuxBoot {
@@ -20,6 +22,10 @@ export interface LinuxBoot {
   /** The machine will be saved and copied: translate sooner what repeats. */
   copies?: boolean;
   ramBytes?: number;
+  /** Virtio devices, on the PCI bus in this order. */
+  devices?: readonly Device[];
+  /** Follow the host's clock from power-on: run it with `live`. */
+  realtime?: boolean;
 }
 
 /** A rootfs runs to the single request barrier. Raw boots stop at the kernel entry. */
@@ -37,6 +43,8 @@ export async function startMachine(compiler: CompilerInput, options: LinuxBoot) 
   if (!Number.isSafeInteger(ramBytes) || ramBytes < 2097152 ||
       ramBytes > 1073741824 || ramBytes % 4096) throw new RangeError('physical RAM size');
   if (typeof commandLine !== 'string' || commandLine.includes('\0')) throw new RangeError('invalid command line');
+  const {devices = [], realtime = false} = options;
+  if (batch && (devices.length || realtime)) throw new TypeError('a batch machine has no devices and no real time');
   const copies = options.copies === true;
   if (copies && !batch) throw new TypeError('batch boot required');
   const kernel = ownedBytes(image);
@@ -78,7 +86,7 @@ export async function startMachine(compiler: CompilerInput, options: LinuxBoot) 
     if (!e.sods_batch_copies) throw new TypeError('batch ABI unavailable');
     e.sods_batch_copies();
   }
-  const cpu = control(e, attach(e, {}), buildOf(module), {batch: type === 'batch', ramBytes, extraSize});
+  const cpu = control(e, attach(e, {}), buildOf(module), {batch: type === 'batch', ramBytes, extraSize, realtime}, devices, false);
   // The rootfs API pays for Linux startup only once. The low-level boot
   // contract remains unfunded, including explicit E820 images.
   if (rootfs !== undefined) {
@@ -88,10 +96,14 @@ export async function startMachine(compiler: CompilerInput, options: LinuxBoot) 
   return cpu;
 }
 
-interface Shape { batch: boolean; ramBytes: number; extraSize: number }
+interface Shape { batch: boolean; ramBytes: number; extraSize: number; realtime: boolean }
 /** The operations of a machine whose engine already holds its state. */
-function control(e: EngineExports, cpu: Engine, build: string, shape: Shape) {
+function control(e: EngineExports, cpu: Engine, build: string, shape: Shape, devices: readonly Device[], resumed: boolean) {
   const {batch, ramBytes, extraSize} = shape;
+  let wake = () => {};
+  const serve = attachDevices(e, devices, resumed, () => wake());
+  const clock = shape.realtime ? live(e, cpu, serve) : null;
+  if (clock) wake = clock.wake;
   // `argv` is absent for a prepared machine, `input` while preparing one.
   function submit(argv: readonly string[] | undefined, input: Uint8Array | undefined) {
     if (!batch || !e.sods_batch) throw new TypeError('batch boot required');
@@ -172,6 +184,10 @@ function control(e: EngineExports, cpu: Engine, build: string, shape: Shape) {
     context: cpu.context, work: cpu.work, run: cpu.run, compilePending: cpu.compilePending,
     discard: cpu.discard, mode: e.sods_mode, linkResolutions: cpu.linkResolutions,
     submitBatch, runBatch, prepare, runInput, untilHalt, resources: cpu.resources,
+    /** Serve the requests the guest announced: due after a stop with `STOP.device`. */
+    serve,
+    /** Run in real time, for a machine started with `realtime`. */
+    live: clock?.run,
     /** Copy the machine between two runs. The last request's memory is
      * rolled back first, so the copy holds the state every request starts
      * from and what translation has learned. Starts this machine has not found
@@ -181,15 +197,17 @@ function control(e: EngineExports, cpu: Engine, build: string, shape: Shape) {
       e.sods_batch_settle?.();
       return save(e, cpu, build, shape);
     },
-    /** Drain one byte from COM1. An empty queue has no byte. */
-    transmit() {
-      const byte = e.sods_transmit!();
+    /** Drain one byte from COM1, or from COM2 as line 1. An empty queue has no byte. */
+    transmit(line: 0 | 1 = 0) {
+      const byte = e.sods_transmit!(line);
       return byte < 0 ? undefined : byte;
     },
     /** A full receive buffer refuses the byte without overwriting guest data. */
-    receive(byte: number) {
+    receive(byte: number, line: 0 | 1 = 0) {
       if (!Number.isInteger(byte) || byte < 0 || byte > 255) throw new RangeError('serial byte');
-      return e.sods_receive!(byte) === 1;
+      const taken = e.sods_receive!(byte, line) === 1;
+      if (taken) wake();
+      return taken;
     },
     /** Up to 15 executable bytes at the current PC, without a guest fetch. */
     instructionBytes() {
@@ -259,7 +277,8 @@ function save(e: EngineExports, cpu: Engine, build: string, shape: Shape): Saved
 }
 
 /** Continue a saved machine without its boot or its translations. */
-export async function resumeMachine(compiler: CompilerInput, saved: {state: Bytes; code: CompilerInput}) {
+export async function resumeMachine(compiler: CompilerInput, saved: {state: Bytes; code: CompilerInput},
+    devices: readonly Device[] = []) {
   const state = ownedBytes(saved.state);
   const view = new DataView(state.buffer, state.byteOffset, state.length);
   if (state.length < 8 || view.getUint32(0, true) !== MAGIC) throw new TypeError('expected a saved machine');
@@ -279,5 +298,5 @@ export async function resumeMachine(compiler: CompilerInput, saved: {state: Byte
   for (const [page, n] of runs) {
     memory.set(state.subarray(at, at += n * PAGE), page * PAGE);
   }
-  return control(e, attach(e, {saved: {...table, module: code, code: bodies}}), build, shape);
+  return control(e, attach(e, {saved: {...table, module: code, code: bodies}}), build, shape, devices, true);
 }

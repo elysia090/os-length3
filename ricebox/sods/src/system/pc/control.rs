@@ -500,6 +500,7 @@ impl Engine {
                     stop = Some(Stop::Halt);
                 }
                 let v = b.ports.access(port, width, out, cycles)?;
+                if write && stop.is_none() && b.ports.bus.waiting() { stop = Some(Stop::Device); }
                 if !write {
                     self.cpu.write(crate::arch::x86::decode::Register { index: 0, high: false }, width, v.into());
                 }

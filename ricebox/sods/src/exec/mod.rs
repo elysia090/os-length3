@@ -35,6 +35,8 @@ use crate::{
 pub enum Stop {
     Budget,
     Halt,
+    /// The guest announced a request to one of its devices.
+    Device,
     Syscall,
     Exit(u8),
     Fault(Fault),

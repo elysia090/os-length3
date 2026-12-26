@@ -86,6 +86,7 @@ fn run(
         let code = match stop {
             Stop::Budget => 0,
             Stop::Halt => 13,
+            Stop::Device => 15,
             Stop::Syscall => 10,
             Stop::Exit(_) => 1,
             Stop::Fault(_) => 2,

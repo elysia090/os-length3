@@ -23,12 +23,12 @@ export interface Given { path: string; bytes: Uint8Array; mode?: number; root?: 
  * valid during a synchronous mount; no execution engine or inode layout
  * crosses the port. Installing one name must not replace any parent.
  */
-export interface MountTarget<F, D> {
+export interface MountTarget<F, D, B = Uint8Array> {
   directory(path: string, mode: number): D;
   parent(path: string): D;
   hasAt(dir: D, name: string): boolean;
   symlinkAt(dir: D, name: string, target: string): void;
-  fileAt(dir: D, name: string, mode: number, size: number, read: () => Uint8Array, origin: string, ownership?: 'owned'): F;
+  fileAt(dir: D, name: string, mode: number, size: number, read: () => B, origin: string, ownership?: 'owned'): F;
   hardlinkAt(dir: D, name: string, file: F): void;
 }
 
@@ -43,9 +43,9 @@ export function mountPack<F, D>(target: MountTarget<F, D>, index: Packed, {range
 
 /** Mount an authenticated index using its owner's verified whole-file reader.
  * This shares the same directory, symlink and hardlink handling as range-backed mounts.
- * The file reader returns owned bytes; it is called only upon first access. */
-export function mountPackFiles<F,D>(target: MountTarget<F,D>, index: Packed,
-  read: (file: Packed['files'][number]) => Uint8Array, at = '/'): void {
+ * The file reader returns owned bytes, now or once they are fetched; it is called only upon first access. */
+export function mountPackFiles<F, D, B extends Uint8Array | Promise<Uint8Array>>(target: MountTarget<F, D, B>, index: Packed,
+  read: (file: Packed['files'][number]) => B, at = '/'): void {
   if (index.codec !== 'zstd') throw new Error(`root: packs in ${index.codec ?? 'an older form'} are not read here`);
   const base = at === '/' ? '' : at.replace(/\/$/, '');
   const dirs = new Map<string, D>();
@@ -77,9 +77,12 @@ export function mountPackFiles<F,D>(target: MountTarget<F,D>, index: Packed,
     const same = f.len ? named.get(where) : undefined;
     if (same !== undefined) { target.hardlinkAt(dir, name, same); continue; }
     const file = target.fileAt(dir, name, f.mode, f.size, () => {
+      const whole = (bytes: Uint8Array): Uint8Array => {
+        if (!(bytes instanceof Uint8Array) || bytes.byteLength !== f.size) throw new Error('root: wrong expanded file size');
+        return bytes;
+      };
       const bytes = read(f);
-      if (!(bytes instanceof Uint8Array) || bytes.byteLength !== f.size) throw new Error('root: wrong expanded file size');
-      return bytes;
+      return (bytes instanceof Promise ? bytes.then(whole) : whole(bytes)) as B;
     }, `${prefix}_${f.at}_${f.len}`, 'owned');
     if (f.len) named.set(where, file);
   }

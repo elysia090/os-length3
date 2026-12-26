@@ -1,0 +1,383 @@
+/* PID 1 of an interactive Linux machine. It mounts the root its host lends,
+ * waits for the host to say what runs, runs it at a terminal, and carries
+ * bytes, window size and signals between that terminal and the host.
+ *
+ * Once the program has ended it waits to be told again, so a machine can be
+ * started, used and then copied.
+ *
+ * One virtio port carries frames both ways: a kind, a 32-bit little-endian
+ * length, then the bytes.
+ *   from the host  S start: columns u16, rows u16, wall time in ms u64, 32
+ *                    bytes of entropy, then words, each ended by NUL: the
+ *                    directory kept with the host (or empty), and the program
+ *                    with its arguments
+ *                  I typed bytes   E end of input   W columns u16, rows u16
+ *                  K signal u8, drop unread output u8, epoch u32
+ *                  Q what does the program in front wait for?
+ *   from the guest R ready to start   O output   X wait status u32
+ *                  T terminal modes iflag, oflag, lflag, each u32
+ *                  F epoch u32: later output was written after that signal
+ *                  A the answer to Q: 0 something else, 1 typed input, 2 time;
+ *                    then the milliseconds it sleeps, each u32
+ *                  ! why it cannot go on, as text */
+#define UNIT "session"
+#define ARENA 8192
+#define ARENA_SERIAL 1
+#include "../../toolchain/arena.h"
+#include "exec.h"
+
+enum { SYS_poll = 7, SYS_lseek = 8, SYS_chroot = 161, SYS_clock_settime = 227, SYS_signalfd4 = 289, SYS_nanosleep = 35, SYS_readlink = 89 };
+enum { POLLIN = 1, POLLOUT = 4, SIGPIPE = 13, SIGTTOU = 22, ENXIO = 6 };
+enum { TCGETS = 0x5401, TCFLSH = 0x540b, TIOCSCTTY = 0x540e, TIOCSWINSZ = 0x5414, TIOCSIG = 0x40045436,
+       TIOCSPTLCK = 0x40045431, TIOCGPTN = 0x80045430, TIOCGPGRP = 0x540f, RNDADDENTROPY = 0x40085203, RNDRESEEDCRNG = 0x5207 };
+enum { FRAME = 5, CHUNK = 4096, INPUT = 65536, START = 16384 };
+
+struct pollfd { int fd; short events, revents; };
+struct termios { u32 iflag, oflag, cflag, lflag; u8 line, cc[19]; };
+struct winsize { u16 rows, cols, x, y; };
+
+static int port;
+static u8 out[FRAME + CHUNK]; /* one frame the port has not taken yet */
+static u32 out_size;
+static u8 in[FRAME + START];
+static u32 in_size;
+static u8 typed[INPUT]; /* what the terminal has not taken yet */
+static u32 typed_at, typed_end;
+
+static void nap(void) { i64 t[2] = {0, 1000000}; sys2(SYS_nanosleep, (i64)t, 0); }
+
+/* A frame outside the flow of output, such as the first and the last. */
+static void send(char kind, const void *data, u32 n) {
+  while (out_size) {
+    if (sys3(SYS_write, port, (i64)out, out_size) > 0) out_size = 0;
+    else nap();
+  }
+  out[0] = (u8)kind;
+  st32(out + 1, n);
+  memcpy(out + FRAME, data, n);
+  out_size = FRAME + n;
+  while (sys3(SYS_write, port, (i64)out, out_size) < 0) nap();
+  out_size = 0;
+}
+__attribute__((noreturn)) static void fail(const char *what, i64 error) {
+  char text[128];
+  u32 n = 0;
+  for (; what[n] && n < 100; n++) text[n] = what[n];
+  text[n++] = ' ';
+  text[n++] = (char)('0' + -error / 100 % 10);
+  text[n++] = (char)('0' + -error / 10 % 10);
+  text[n++] = (char)('0' + -error % 10);
+  if (port > 0) send('!', text, n);
+  text[n++] = '\n';
+  sys3(SYS_write, 2, (i64)text, n);
+  for (;;) sys4(SYS_poll, 0, 0, -1, 0);
+}
+static i64 check(i64 r, const char *what) {
+  if (r < 0) fail(what, r);
+  return r;
+}
+static void make(const char *dir) {
+  i64 r = sys2(SYS_mkdir, (i64)dir, 0755);
+  if (r != -EEXIST) check(r, dir);
+}
+static void mount_at(const char *what, const char *dir, const char *type, u64 flags, const char *data) {
+  check(sys6(SYS_mount, (i64)what, (i64)dir, (i64)type, flags, (i64)data, 0), dir);
+}
+
+/* The host's files stay as they are: what is written goes to memory. */
+static void build_root(void) {
+  make("/dev"), make("/lower"), make("/memory"), make("/root");
+  mount_at("devtmpfs", "/dev", "devtmpfs", MS_NOSUID | MS_NOEXEC, 0);
+  for (int tries = 0;; tries++) {
+    /* Named by the place of its device among the others. */
+    char name[] = "/dev/vport0p1";
+    name[10] = (char)('0' + tries % 10);
+    i64 fd = sys3(SYS_open, (i64)name, O_RDWR | O_NONBLOCK | O_CLOEXEC, 0);
+    if (fd >= 0) { port = (int)fd; break; }
+    if (tries == 20000) fail("the host's port", fd);
+    if (tries % 10 == 9) nap();
+  }
+  mount_at("root", "/lower", "9p", MS_RDONLY | MS_NODEV, "trans=virtio,version=9p2000.L,cache=loose,msize=512000,access=client");
+  mount_at("tmpfs", "/memory", "tmpfs", 0, "mode=0755,size=75%");
+  make("/memory/upper"), make("/memory/work");
+  mount_at("root", "/root", "overlay", 0, "lowerdir=/lower,upperdir=/memory/upper,workdir=/memory/work,xino=off,metacopy=off");
+  make("/root/dev"), make("/root/proc"), make("/root/sys"), make("/root/tmp"), make("/root/run");
+  mount_at("/dev", "/root/dev", 0, 1 << 13 /* MS_MOVE */, 0);
+  mount_at("proc", "/root/proc", "proc", MS_NOSUID | MS_NODEV | MS_NOEXEC, 0);
+  mount_at("sysfs", "/root/sys", "sysfs", MS_NOSUID | MS_NODEV | MS_NOEXEC, 0);
+  /* The first root cannot be left by pivot_root, so this one takes its place. */
+  check(sys1(SYS_chdir, (i64)"/root"), "root");
+  mount_at(".", "/", 0, 1 << 13 /* MS_MOVE */, 0);
+  check(sys1(SYS_chroot, (i64)"."), "root");
+  check(sys1(SYS_chdir, (i64)"/"), "root");
+  make("/dev/pts"), make("/dev/shm");
+  mount_at("devpts", "/dev/pts", "devpts", MS_NOSUID | MS_NOEXEC, "mode=0620,ptmxmode=0666,gid=5");
+  mount_at("tmpfs", "/dev/shm", "tmpfs", MS_NOSUID | MS_NODEV, "mode=1777");
+  static const char links[] =
+    "/proc/self/fd\0/dev/fd\0/proc/self/fd/0\0/dev/stdin\0/proc/self/fd/1\0/dev/stdout\0/proc/self/fd/2\0/dev/stderr\0";
+  for (const char *to = links; *to;) {
+    const char *at = to + slen(to) + 1;
+    sys2(SYS_symlink, (i64)to, (i64)at);
+    to = at + slen(at) + 1;
+  }
+  sys2(SYS_unlink, (i64)"/dev/ptmx", 0);
+  sys2(SYS_symlink, (i64)"pts/ptmx", (i64)"/dev/ptmx");
+}
+
+/* Fill `in` with at least one whole frame. 0: there is none yet. */
+static u32 frame(void) {
+  for (;;) {
+    if (in_size >= FRAME) {
+      u32 n = ld32(in + 1);
+      if (n > START) fail("a frame from the host", -EINVAL);
+      if (in_size >= FRAME + n) return FRAME + n;
+    }
+    i64 r = sys3(SYS_read, port, (i64)(in + in_size), sizeof in - in_size);
+    if (r <= 0) return 0;
+    in_size += (u32)r;
+  }
+}
+static void consume(u32 n) {
+  memmove(in, in + n, in_size - n);
+  in_size -= n;
+}
+
+static void size_of(int tty, const u8 *at) {
+  struct winsize size = {ld16(at + 2), ld16(at), 0, 0};
+  sys3(SYS_ioctl, tty, TIOCSWINSZ, (i64)&size);
+}
+
+static char *decimal(char *at, u32 n) {
+  char digits[10];
+  int count = 0;
+  do digits[count++] = (char)('0' + n % 10); while (n /= 10);
+  while (count) *at++ = digits[--count];
+  return at;
+}
+/* /proc/PID/NAME, with room for the name. */
+static void of_process(char path[48], int pid, const char *name) {
+  memcpy(path, "/proc/", 6);
+  char *at = decimal(path + 6, (u32)pid);
+  *at++ = '/';
+  memcpy(at, name, slen(name) + 1);
+}
+static i64 read_process(int pid, const char *name, void *to, u64 n, u64 from) {
+  char path[48];
+  of_process(path, pid, name);
+  i64 fd = sys3(SYS_open, (i64)path, O_RDONLY | O_CLOEXEC, 0);
+  if (fd < 0) return fd;
+  i64 r = sys4(SYS_pread, fd, (i64)to, (i64)n, (i64)from);
+  sys1(SYS_close, fd);
+  return r;
+}
+static int is_terminal(int pid, u64 fd) {
+  if (fd > 999999) return 0;
+  char path[48], name[12] = "fd/", target[16];
+  *decimal(name + 3, (u32)fd) = 0;
+  of_process(path, pid, name);
+  i64 length = sys3(SYS_readlink, (i64)path, (i64)target, sizeof target - 1);
+  target[length > 0 ? length : 0] = 0;
+  /* The box names its terminal by any of these. */
+  return same(target, "/dev/pts/0") || same(target, "/dev/console") || same(target, "/dev/tty");
+}
+/* What the leader of the terminal's foreground group sleeps for. */
+static void front_waits(int host) {
+  enum { READ = 0, POLL = 7, SELECT = 23, NANOSLEEP = 35, CLOCK_NANOSLEEP = 230, PSELECT = 270, PPOLL = 271 };
+  u8 answer[8] = {0};
+  int pid = 0;
+  char text[160];
+  i64 n = sys3(SYS_ioctl, host, TIOCGPGRP, (i64)&pid);
+  if (n >= 0 && pid > 0) n = read_process(pid, "syscall", text, sizeof text - 1, 0);
+  /* Anything but a number: it runs. */
+  if (n > 0 && text[0] >= '0' && text[0] <= '9') {
+    text[n] = 0;
+    u64 word[4] = {0};
+    const char *at = text;
+    for (int i = 0; i < 4 && *at; i++) {
+      u64 base = 10;
+      if (at[0] == '0' && at[1] == 'x') base = 16, at += 2;
+      for (; *at && *at != ' ' && *at != '\n'; at++)
+        word[i] = word[i] * base + (u64)(*at <= '9' ? *at - '0' : *at - 'a' + 10);
+      if (*at) at++;
+    }
+    switch (word[0]) {
+      case READ: answer[0] = (u8)is_terminal(pid, word[1]); break;
+      case SELECT: case PSELECT: {
+        u64 set = 0;
+        if (read_process(pid, "mem", &set, 8, word[2]) != 8) break;
+        for (u32 fd = 0; fd < 64 && fd < word[1]; fd++)
+          if (set >> fd & 1 && is_terminal(pid, fd)) answer[0] = 1;
+        break;
+      }
+      case POLL: case PPOLL: {
+        struct pollfd list[8];
+        i64 size = (i64)(word[2] < 8 ? word[2] : 8) * (i64)sizeof *list;
+        if (read_process(pid, "mem", list, (u64)size, word[1]) != size) break;
+        for (i64 i = 0; i < size / (i64)sizeof *list; i++)
+          if (list[i].fd >= 0 && list[i].events & POLLIN && is_terminal(pid, (u64)list[i].fd)) answer[0] = 1;
+        break;
+      }
+      case CLOCK_NANOSLEEP: if (word[2]) break; /* until a time: how long is not said here */
+      /* fall through */
+      case NANOSLEEP: {
+        i64 time[2];
+        if (read_process(pid, "mem", time, 16, word[word[0] == NANOSLEEP ? 1 : 3]) != 16 || time[0] < 0 || time[0] >= 2000000) break;
+        answer[0] = 2;
+        st32(answer + 4, (u32)(time[0] * 1000 + time[1] / 1000000));
+      }
+    }
+  }
+  send('A', answer, 8);
+}
+
+static void session(char **envp) {
+  send('R', "", 0);
+  struct pollfd ready = {0, POLLIN, 0};
+  ready.fd = port;
+  u32 n;
+  while (!(n = frame())) sys3(SYS_poll, (i64)&ready, 1, -1);
+  if (in[0] != 'S' || n < FRAME + 44 + 3 || in[n - 1]) fail("the host's start", -EINVAL);
+  const u8 *start = in + FRAME;
+
+  /* A machine may be a copy: its time and its randomness begin here. */
+  u64 ms = ld64(start + 4);
+  i64 now[2] = {(i64)(ms / 1000), (i64)(ms % 1000 * 1000000)};
+  sys2(SYS_clock_settime, 0, (i64)now);
+  struct { int bits, size; u8 seed[32]; } entropy = {256, 32, {0}};
+  memcpy(entropy.seed, start + 12, 32);
+  i64 random = sys3(SYS_open, (i64)"/dev/urandom", O_WRONLY | O_CLOEXEC, 0);
+  sys3(SYS_ioctl, random, RNDADDENTROPY, (i64)&entropy);
+  sys3(SYS_ioctl, random, RNDRESEEDCRNG, 0);
+  sys1(SYS_close, random);
+
+  char *kept = (char *)start + 44, *args[256];
+  char *end = (char *)in + n;
+  u32 count = 0;
+  for (char *word = kept + slen(kept) + 1; word < end; word += slen(word) + 1) {
+    if (count == 255) fail("arguments", -EINVAL);
+    args[count++] = word;
+  }
+  args[count] = 0;
+  if (!count) fail("the program to run", -EINVAL);
+  char directory[4096] = "";
+  if (slen(kept) >= sizeof directory) fail("the directory kept with the host", -EINVAL);
+  memcpy(directory, kept, slen(kept) + 1);
+  if (*kept) mount_at("work", kept, "9p", MS_NODEV | MS_NOSUID, "trans=virtio,version=9p2000.L,cache=mmap,msize=512000,access=client");
+
+  i64 host = check(sys3(SYS_open, (i64)"/dev/pts/ptmx", O_RDWR | O_NOCTTY | O_NONBLOCK | O_CLOEXEC, 0), "a terminal");
+  int unlocked = 0, number = 0;
+  check(sys3(SYS_ioctl, host, TIOCSPTLCK, (i64)&unlocked), "a terminal");
+  check(sys3(SYS_ioctl, host, TIOCGPTN, (i64)&number), "a terminal");
+  if (number) fail("the first terminal", -EEXIST);
+  i64 tty = check(sys3(SYS_open, (i64)"/dev/pts/0", O_RDWR | O_NOCTTY | O_CLOEXEC, 0), "a terminal");
+  size_of((int)tty, start);
+
+  u64 children = 1ull << (SIGCHLD - 1), old = 0;
+  sys4(SYS_rt_sigprocmask, 0, (i64)&children, (i64)&old, 8);
+  i64 ended = check(sys4(SYS_signalfd4, -1, (i64)&children, 8, O_CLOEXEC | O_NONBLOCK), "signals");
+  i64 pid = check(sys1(SYS_fork, 0), "fork");
+  if (!pid) {
+    sys1(SYS_setsid, 0);
+    sys3(SYS_ioctl, tty, TIOCSCTTY, 0);
+    for (int fd = 0; fd < 3; fd++) sys2(SYS_dup2, tty, fd);
+    sys4(SYS_rt_sigprocmask, 2, (i64)&old, 0, 8);
+    u32 nenv = 0;
+    while (envp[nenv]) nenv++;
+    i64 r = exec_path(args, envp, nenv);
+    static const char missing[] = "session: the program cannot be run\n";
+    sys3(SYS_write, 2, (i64)missing, sizeof missing - 1);
+    leave(r == -ENOENT ? 127 : 126);
+  }
+  consume(n);
+  typed_at = typed_end = 0;
+
+  struct termios modes = {0}, seen = {0};
+  int done = 0, status = 0;
+  for (;;) {
+    struct pollfd wait[3] = {{port, 0, 0}, {(int)host, 0, 0}, {(int)ended, POLLIN, 0}};
+    u32 pending = typed_end - typed_at;
+    if (sizeof typed - pending >= START) wait[0].events = POLLIN;
+    if (out_size) wait[0].events |= POLLOUT;
+    else wait[1].events = POLLIN;
+    if (pending) wait[1].events |= POLLOUT;
+    sys3(SYS_poll, (i64)wait, 3, done ? 0 : -1);
+
+    if (out_size && sys3(SYS_write, port, (i64)out, out_size) > 0) out_size = 0;
+    while (sizeof typed - (typed_end - typed_at) >= START && (n = frame())) {
+      const u8 *data = in + FRAME;
+      u32 size = n - FRAME;
+      if (in[0] == 'I') {
+        if (typed_at) memmove(typed, typed + typed_at, typed_end - typed_at), typed_end -= typed_at, typed_at = 0;
+        memcpy(typed + typed_end, data, size);
+        typed_end += size;
+      } else if (in[0] == 'E') {
+        struct termios t;
+        sys3(SYS_ioctl, tty, TCGETS, (i64)&t);
+        if (typed_at) memmove(typed, typed + typed_at, typed_end - typed_at), typed_end -= typed_at, typed_at = 0;
+        typed[typed_end++] = t.cc[4];
+      } else if (in[0] == 'W' && size == 4) {
+        size_of((int)tty, data);
+      } else if (in[0] == 'K' && size == 6) {
+        typed_at = typed_end = 0;
+        sys3(SYS_ioctl, tty, TCFLSH, 0);
+        if (data[1]) {
+          u8 epoch[4];
+          memcpy(epoch, data + 2, 4);
+          /* A frame the port refused is output the page no longer wants. */
+          out_size = 0;
+          while (sys3(SYS_read, host, (i64)(out + FRAME), CHUNK) > 0) {}
+          send('F', epoch, 4);
+        }
+        sys3(SYS_ioctl, host, TIOCSIG, data[0]);
+      } else if (in[0] == 'Q') {
+        front_waits((int)host);
+      }
+      consume(n);
+    }
+    if (typed_end > typed_at) {
+      i64 r = sys3(SYS_write, host, (i64)(typed + typed_at), typed_end - typed_at);
+      if (r > 0) typed_at += (u32)r;
+      if (typed_at == typed_end) typed_at = typed_end = 0;
+    }
+    if (!out_size) {
+      i64 r = sys3(SYS_read, host, (i64)(out + FRAME), CHUNK);
+      sys3(SYS_ioctl, tty, TCGETS, (i64)&modes);
+      if (modes.iflag != seen.iflag || modes.oflag != seen.oflag || modes.lflag != seen.lflag) {
+        /* Said before the output that follows from it. */
+        u8 now[12], kept_out[CHUNK];
+        st32(now, modes.iflag), st32(now + 4, modes.oflag), st32(now + 8, modes.lflag);
+        if (r > 0) memcpy(kept_out, out + FRAME, (u64)r);
+        send('T', now, 12);
+        if (r > 0) memcpy(out + FRAME, kept_out, (u64)r);
+        seen = modes;
+      }
+      if (r > 0) {
+        out[0] = 'O';
+        st32(out + 1, (u32)r);
+        out_size = FRAME + (u32)r;
+        if (sys3(SYS_write, port, (i64)out, out_size) > 0) out_size = 0;
+      } else if (done) {
+        u8 code[4];
+        st32(code, (u32)status);
+        sys1(SYS_close, host), sys1(SYS_close, tty), sys1(SYS_close, ended);
+        if (*directory) check(sys2(SYS_umount2, (i64)directory, MNT_DETACH), directory);
+        send('X', code, 4);
+        return;
+      }
+    }
+    if (wait[2].revents) {
+      u8 info[128];
+      sys3(SYS_read, ended, (i64)info, sizeof info);
+      int code;
+      for (i64 child; (child = sys4(SYS_wait4, -1, (i64)&code, 1 /* WNOHANG */, 0)) > 0;)
+        if (child == pid) done = 1, status = code;
+    }
+  }
+}
+
+static int main_(int argc, char **argv, char **envp) {
+  (void)argc; (void)argv;
+  if (sys1(SYS_getpid, 0) != 1) return 125;
+  build_root();
+  for (;;) session(envp);
+}

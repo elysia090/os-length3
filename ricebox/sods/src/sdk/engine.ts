@@ -20,7 +20,7 @@ interface EngineOptions {
 export interface SavedTable { length: number; slots: readonly number[]; free: readonly number[] }
 // The host handles these resident ABI stops. All other codes keep their diagnostics.
 export const STOP = Object.freeze({
-  budget: 0, exit: 1, compile: 6, syscall: 10, catalog: 11, cutRefused: 12, halt: 13,
+  budget: 0, exit: 1, compile: 6, syscall: 10, catalog: 11, cutRefused: 12, halt: 13, device: 15,
 } as const);
 const cutReasons = ['unknown', 'meaning', 'owner', 'generation', 'bytes', 'entry', 'trap', 'capacity', 'mode', 'prefix','overlap'] as const;
 interface CPUPosition { pc: bigint; flags: bigint; fault: bigint; cutRefusal?: typeof cutReasons[number] }

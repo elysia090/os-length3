@@ -1,6 +1,7 @@
 use super::*;
 use crate::{
-    mem::{EXECUTE, ExternalMemory, WRITE},
+    arch::x86::decode::Width,
+    mem::{EXECUTE, ExternalMemory, PAGE, WRITE},
     exec::{Io, Stop},
 };
 
@@ -343,15 +344,15 @@ fn serial_interrupt_resumes_halt_and_rearms_only_after_a_new_byte() {
     assert_eq!(e.run(3, &mut NoProcessIo), Stop::Halt);
     for byte in [0, 0xff] {
         let (units, retired) = (e.work.units, e.work.retired);
-        assert!(e.receive(byte));
-        assert!(!e.receive(42));
+        assert!(e.receive(0, byte));
+        assert!(!e.receive(0, 42));
         assert_eq!(e.run(0, &mut NoProcessIo), Stop::Budget);
         assert_eq!(e.run(1, &mut NoProcessIo), Stop::Budget);
         assert_eq!((e.cpu.pc, e.work.retired), (handler, retired));
         assert_eq!(e.run(8, &mut NoProcessIo), Stop::Halt);
         assert_eq!((e.work.units, e.work.retired), (units + 7, retired + 6));
-        assert_eq!(e.transmit(), Some(byte));
-        assert_eq!(e.transmit(), None);
+        assert_eq!(e.transmit(0), Some(byte));
+        assert_eq!(e.transmit(0), None);
         assert_eq!(e.call_ticket(), None);
     }
 }
@@ -2410,4 +2411,144 @@ fn an_expired_edge_fetches_its_target_only_when_it_runs() {
     ram.0.borrow_mut().put(FAR as usize, &[0x48, 0xff, 0xc3, 0xeb, 0xfb]);
     assert_eq!(e.run(9, &mut NoProcessIo), Stop::Budget);
     assert_eq!(e.cpu.registers[3], 4);
+}
+
+const RING: usize = 0x20000;
+const DATA: usize = 0x30000;
+
+/// A machine with one disk of a four-entry queue, whose driver set the ring.
+fn with_disk() -> (Engine, Ram) {
+    let (mut e, ram) = protected(&[0xf4]);
+    assert!(e.attach_device(virtio::Device::new(2, 0b101, &[4], &[7, 0, 0, 0]).unwrap()));
+    let bus = &mut e.board_mut().unwrap().ports.bus;
+    bus.access(0xc008, Width::Dword, Some((RING / PAGE) as u32));
+    (e, ram)
+}
+fn port(e: &mut Engine, port: u16, width: Width, out: Option<u32>) -> Option<u32> {
+    e.board_mut().unwrap().ports.bus.access(port, width, out)
+}
+fn describe(ram: &Ram, at: usize, address: usize, length: u32, flags: u16, next: u16) {
+    let mut s = ram.0.borrow_mut();
+    let d = RING + 16 * at;
+    s.put(d, &(address as u64).to_le_bytes());
+    s.put(d + 8, &length.to_le_bytes());
+    s.put(d + 12, &flags.to_le_bytes());
+    s.put(d + 14, &next.to_le_bytes());
+}
+fn announce(e: &mut Engine, ram: &Ram, heads: &[u16], count: u16) {
+    {
+        let mut s = ram.0.borrow_mut();
+        for (i, head) in heads.iter().enumerate() { s.put(RING + 64 + 4 + 2 * i, &head.to_le_bytes()); }
+        s.put(RING + 64 + 2, &count.to_le_bytes());
+    }
+    port(e, 0xc010, Width::Word, Some(0));
+}
+
+#[test]
+fn a_bus_scan_finds_the_devices_and_nothing_else() {
+    let (mut e, _) = with_disk();
+    let mut read = |slot: u32, at: u32| {
+        port(&mut e, 0xcf8, Width::Dword, Some(1 << 31 | slot << 11 | at));
+        port(&mut e, 0xcfc, Width::Dword, None).unwrap()
+    };
+    assert_eq!(read(0, 0), 0x1237_8086);
+    assert_eq!(read(1, 0), 0x1001_1af4);
+    assert_eq!((read(1, 0x10), read(1, 0x2c), read(1, 0x3c)), (0xc001, 0x2_1af4, 0x105));
+    assert_eq!(read(2, 0), u32::MAX);
+    // The size of the port range is what stays writable.
+    port(&mut e, 0xcf8, Width::Dword, Some(1 << 31 | 1 << 11 | 0x10));
+    port(&mut e, 0xcfc, Width::Dword, Some(u32::MAX));
+    assert_eq!(port(&mut e, 0xcfc, Width::Dword, None), Some(0xffff_ff01));
+    assert_eq!(port(&mut e, 0xc200, Width::Dword, None), None);
+}
+
+#[test]
+fn a_machine_without_devices_has_an_empty_bus() {
+    let (mut e, _) = protected(&[0xf4]);
+    port(&mut e, 0xcf8, Width::Dword, Some(1 << 31));
+    assert_eq!(port(&mut e, 0xcfc, Width::Dword, None), Some(u32::MAX));
+}
+
+#[test]
+fn features_are_only_those_both_sides_know() {
+    let (mut e, _) = with_disk();
+    assert_eq!(port(&mut e, 0xc000, Width::Dword, None), Some(0b101));
+    port(&mut e, 0xc004, Width::Dword, Some(0b110));
+    assert_eq!(port(&mut e, 0xc004, Width::Dword, None), Some(0b100));
+    assert_eq!(port(&mut e, 0xc014, Width::Dword, None), Some(7));
+}
+
+#[test]
+fn a_request_crosses_its_descriptors_and_its_answer_fills_the_writable_ones() {
+    let (mut e, ram) = with_disk();
+    ram.0.borrow_mut().put(DATA, b"question");
+    describe(&ram, 0, DATA, 3, 1, 1);
+    describe(&ram, 1, DATA + 3, 5, 1, 2);
+    describe(&ram, 2, DATA + PAGE - 2, 4, 3, 3);
+    describe(&ram, 3, DATA + 0x2000, 8, 2, 0);
+    announce(&mut e, &ram, &[0], 1);
+    let r = e.device_request().unwrap();
+    assert_eq!((r.device, r.queue, r.token, r.room, &r.bytes[..]), (0, 0, 0, 12, &b"question"[..]));
+    assert!(e.device_request().is_none());
+    assert!(!e.device_reply(0, 0, 0, &[0; 13]), "an answer larger than its room");
+    assert!(!e.device_reply(0, 0, 1, b""), "a request nobody made");
+    assert!(e.device_reply(0, 0, 0, b"answer"));
+    assert!(!e.device_reply(0, 0, 0, b"answer"), "a second answer");
+    let s = ram.0.borrow();
+    let read = |at: usize, n: usize| (0..n).map(|i| s.byte((at + i) as u64).unwrap()).collect::<Vec<_>>();
+    assert_eq!((read(DATA + PAGE - 2, 4), read(DATA + 0x2000, 2)), (b"answ".to_vec(), b"er".to_vec()));
+    assert_eq!(read(RING + PAGE + 2, 10), [1, 0, 0, 0, 0, 0, 6, 0, 0, 0]);
+    drop(s);
+    assert_eq!(port(&mut e, 0xc013, Width::Byte, None), Some(1));
+    assert_eq!(port(&mut e, 0xc013, Width::Byte, None), Some(0));
+}
+
+#[test]
+fn broken_rings_reach_no_host() {
+    let (mut e, ram) = with_disk();
+    describe(&ram, 0, DATA, 4, 1, 0); // a chain that never ends
+    describe(&ram, 1, 4 * MIB - 2, 4, 0, 0); // past the end of memory
+    describe(&ram, 2, usize::MAX, 4, 0, 0);
+    describe(&ram, 3, DATA, 5 << 20, 0, 0);
+    announce(&mut e, &ram, &[0, 1, 2, 3], 4);
+    assert!(e.device_request().is_none());
+    announce(&mut e, &ram, &[9], 5);
+    assert!(e.device_request().is_none());
+    port(&mut e, 0xc008, Width::Dword, Some(u32::MAX));
+    port(&mut e, 0xc010, Width::Word, Some(0));
+    assert!(e.device_request().is_none());
+}
+
+#[test]
+fn a_reset_withdraws_requests_and_a_new_host_gets_the_held_ones_again() {
+    let (mut e, ram) = with_disk();
+    for i in 0..3 { describe(&ram, i, DATA + 16 * i, 1, 0, 0); }
+    ram.0.borrow_mut().put(DATA + 16, b"b");
+    ram.0.borrow_mut().put(DATA + 32, b"c");
+    announce(&mut e, &ram, &[0, 1, 2], 3);
+    let tokens = |e: &mut Engine| std::iter::from_fn(|| e.device_request().map(|r| (r.token, r.bytes))).collect::<Vec<_>>();
+    assert_eq!(tokens(&mut e).len(), 3);
+    assert!(e.device_reply(0, 0, 1, b""));
+    e.device_restart();
+    assert_eq!(tokens(&mut e), [(0, vec![0]), (2, b"c".to_vec())]);
+    port(&mut e, 0xc012, Width::Byte, Some(0));
+    assert!(!e.device_reply(0, 0, 0, b""));
+}
+
+#[test]
+fn a_live_machine_leaves_idle_time_to_its_host() {
+    // STI, HLT with nothing that will interrupt.
+    let (mut e, _) = paged(&[0xfb, 0xf4]);
+    assert_eq!(e.idle(), None);
+    assert!(e.follow_clock(0));
+    assert_eq!(e.run(100, &mut NoProcessIo), Stop::Halt);
+    assert_eq!(e.idle(), Some(u64::MAX));
+    let before = e.work.units;
+    e.elapse(500);
+    assert_eq!(e.work.units, before + 500);
+    // Halted for good is not idle.
+    let (mut e, _) = paged(&[0xf4]);
+    e.follow_clock(0);
+    assert_eq!(e.run(100, &mut NoProcessIo), Stop::Halt);
+    assert_eq!(e.idle(), None);
 }

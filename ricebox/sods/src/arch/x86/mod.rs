@@ -94,6 +94,8 @@ pub struct Cpu {
     pub kernel_gs: u64,
     /// The last page-fault address (CR2).
     pub cr2: u64,
+    /// The time stamp counter runs `1 << clock` times its nominal rate.
+    pub clock: u8,
 }
 impl Default for Cpu {
     fn default() -> Self {
@@ -108,6 +110,7 @@ impl Default for Cpu {
             fpu: x87::Fpu::default(),
             kernel_gs: 0,
             cr2: 0,
+            clock: 0,
         }
     }
 }

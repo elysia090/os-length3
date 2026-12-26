@@ -5,11 +5,19 @@ use crate::exec::Stop;
 const DIVISOR: u64 = 256;
 pub(crate) const HZ: u64 = 1_193_182 * DIVISOR;
 
-#[derive(Default, Clone)]
+#[derive(Clone)]
 pub(super) struct Timer {
+    /// Cycles in one tick of the chip.
+    pub divisor: u64,
     channels: [Channel; 3],
     pub next: Option<u64>,
     speaker: u8,
+}
+
+impl Default for Timer {
+    fn default() -> Self {
+        Self { divisor: DIVISOR, channels: Default::default(), next: None, speaker: 0 }
+    }
 }
 
 #[derive(Default, Clone)]
@@ -103,14 +111,14 @@ impl Timer {
         self.next = if matches!(c.mode, 0 | 4) {
             None
         } else {
-            let period = DIVISOR * u64::from(c.reload);
+            let period = self.divisor * u64::from(c.reload);
             Some(cycles + period - (cycles - at) % period)
         };
         true
     }
 
     pub fn access(&mut self, port: u16, out: Option<u8>, cycles: u64) -> Result<u8, Stop> {
-        let now = cycles / DIVISOR;
+        let now = cycles / self.divisor;
         match (port, out) {
             (0x43, Some(control)) => {
                 let index = (control >> 6) as usize;
@@ -128,7 +136,7 @@ impl Timer {
                         // Mode 4 pulses low at terminal count. IRQ0
                         // observes the rising edge one PIT cycle later.
                         let delay = u64::from(channel.reload) + u64::from(channel.mode == 4);
-                        self.next = Some((now + delay) * DIVISOR);
+                        self.next = Some((now + delay) * self.divisor);
                     }
                 } else {
                     return Ok(channel.read(now));
