@@ -57,7 +57,9 @@ else
   film=
 fi
 
-# The web root, the same root: every path, type, mode, link target and sha256 as the app installs.
+# The web root carries the machine that runs it, whose compiler is built with the locked Node tools.
+npm ci
+# It is the same root: every path, type, mode, link target and sha256 as the app installs.
 sh why/build/webroot.sh "$root" why/app/public/webroot
 node ricebox/distribution/verification/distribution.ts "$root" why/app/public/webroot
 webroot=os-length3-linux-$version-webroot.tar
