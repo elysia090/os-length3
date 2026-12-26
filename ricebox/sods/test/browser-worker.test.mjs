@@ -1,5 +1,5 @@
 // Run on Linux/x86-64: SODS_WASM=/.../sods.wasm CHROMIUM=/path/to/chromium
-// timeout --kill-after=2s 28s node --test test/browser-worker.test.mjs ; no external network.
+// timeout --kill-after=2s 60s node --test test/browser-worker.test.mjs ; no external network.
 import assert from 'node:assert/strict';
 import {test} from 'node:test';
 import {createServer} from 'node:http';
@@ -33,6 +33,8 @@ const spin='lea tick(%rip),%rsi\n mov $1,%edx\n mov $2,%edi\n mov $1,%eax\n sysc
 const expected=[[1,[79,0,75]],[2,[69,255]],[1,[10]]];
 const onlyWrite=[{module:'io',name:'write',kind:'function'}];
 const armMs=180;
+// The browser's own start (profile, font cache) depends on the machine; the page's work is what this test bounds.
+const startMs=30000,pageMs=18000;
 async function witness(file,nonce,manifest) {
   assert.equal(process.platform,'linux');assert.equal(process.arch,'x64');
   const browser=process.env.CHROMIUM||'chromium';
@@ -99,10 +101,12 @@ async function witness(file,nonce,manifest) {
       ...Object.entries(bin).map(([name,b])=>['/elf/'+name,['application/octet-stream',b]])
     ]);
     let resolve,reject,armed=0;const result=new Promise((yes,no)=>{resolve=yes;reject=no});
+    const limit=(phase,ms)=>{clearTimeout(deadline);deadline=setTimeout(()=>reject(Error(phase+' passed its '+ms+' ms; '+stderr)),ms)};
     server=createServer(async(req,res)=>{
       try{
         if(req.headers.host!=='127.0.0.1:'+server.address().port){res.writeHead(400).end();return}
         if(req.method==='GET'&&assets.has(req.url)){
+          if(req.url==='/')limit('page',pageMs);
           const [type,v]=assets.get(req.url);res.writeHead(200,{'content-type':type,...(!pkg?{'cross-origin-opener-policy':'same-origin','cross-origin-embedder-policy':'require-corp'}:{}),'cache-control':'no-store','content-security-policy':"default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; worker-src 'self'; connect-src 'self'"}).end(v);return;
         }
         if(req.method==='POST'&&(req.url==='/watchdog'||req.url==='/result')){
@@ -121,7 +125,7 @@ async function witness(file,nonce,manifest) {
     child=spawn(browser,['--headless','--no-first-run','--no-default-browser-check','--noerrdialogs','--disable-dev-shm-usage','--disable-gpu','--disable-sync','--disable-background-networking','--disable-component-update','--disable-breakpad','--disable-crash-reporter','--password-store=basic','--user-data-dir='+profile,'http://127.0.0.1:'+server.address().port+'/'],{env,detached:true,stdio:['ignore','ignore','pipe']});
     child.stderr.on('data',b=>{stderr=(stderr+b).slice(-4500)});
     child.on('error',reject);child.on('exit',(code,signal)=>reject(Error('early Chromium exit: '+code+'/'+signal+' '+stderr)));
-    deadline=setTimeout(()=>reject(Error('outer browser deadline; '+stderr)),18000);
+    limit('browser start',startMs);
     const {traces,userAgent,error,bounded,fragments}=await result;assert.equal(error,undefined);
     assert.match(userAgent,/Chrom(?:e|ium)\//);
     if(pkg){

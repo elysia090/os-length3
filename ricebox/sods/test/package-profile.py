@@ -189,7 +189,7 @@ def sods_shell(name, index, files, wasm, chromium, scripts):
             command = ["node", str(scripts / "browser-worker.test.mjs"), "--package-shell", str(binary), nonce, str(manifest)]
         else:
             command = ["node", str(scripts / "package-shell.mjs"), str(binary), str(wasm), nonce, str(manifest)]
-        stdout = subprocess.run(command, env=env, check=True, timeout=30,
+        stdout = subprocess.run(command, env=env, check=True, timeout=60,
                                 stdout=subprocess.PIPE, text=True).stdout
         receipt = json.loads(stdout)
         expected = {"nonce": nonce, name: RECEIPTS[name][1], "compiler": digest(wasm.read_bytes()),

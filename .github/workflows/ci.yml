@@ -400,7 +400,7 @@ jobs:
           npm ci --prefix "$SODS_INSTALLED_CONSUMER" --offline --ignore-scripts --no-audit --no-fund
           unshare --user --map-current-user --net --keep-caps sh -ec '
             ip link set lo up
-            exec timeout --kill-after=2s 28s node --test ricebox/sods/test/browser-worker.test.mjs'
+            exec timeout --kill-after=2s 60s node --test ricebox/sods/test/browser-worker.test.mjs'
       - name: Record current-source translator identity
         working-directory: target/sods
         run: |
