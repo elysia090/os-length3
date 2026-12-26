@@ -772,7 +772,8 @@ jobs:
           says "prompt 'cd /tmp/p/src && direnv allow . && echo \$MADE'" here
           # clear sends the clear sequence even on a dumb terminal (ncurses' clear prints nothing there).
           says "prompt clear | od -An -c | tr -d ' \\n'" '033[H033[2J'
-          # The same programs in the machine.
+          # The same programs in the machine, which reads the root as whoever starts it.
+          sudo chown -R "$(id -u)" target/root-open
           machine() { node ricebox/distribution/deployment/run.ts --root "$r" "$@"; }
           machine /usr/bin/git --version | grep -F "git version $GIT_VERSION"
           machine /usr/bin/openssl version | grep -F "OpenSSL $OPENSSL_VERSION "
