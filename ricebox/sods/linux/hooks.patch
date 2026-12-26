@@ -1,0 +1,80 @@
+--- a/fs/Kconfig
++++ b/fs/Kconfig
+@@ -4,6 +4,10 @@
+ #
+ 
+ menu "File systems"
++
++config EROFS_FS_RAM
++	bool "Sods flat EROFS and shared I/O"
++	depends on X86_64 && !SMP && !BLOCK && !TTY && EPOLL
+ 
+ # Use unaligned word dcache accesses
+ config DCACHE_WORD_ACCESS
+--- a/fs/Makefile
++++ b/fs/Makefile
+@@ -17,6 +17,7 @@
+ 		fs_types.o fs_context.o fs_parser.o fsopen.o init.o \
+ 		kernel_read_file.o mnt_idmapping.o remap_range.o pidfs.o
+ 
++obj-$(CONFIG_EROFS_FS_RAM) += sods_ramfs.o sods_vmio.o
+ obj-$(CONFIG_BUFFER_HEAD)	+= buffer.o mpage.o
+ obj-$(CONFIG_PROC_FS)		+= proc_namespace.o
+ obj-$(CONFIG_LEGACY_DIRECT_IO)	+= direct-io.o
+--- a/init/main.c
++++ b/init/main.c
+@@ -1553,7 +1553,15 @@
+ 	kunit_run_all_tests();
+ 
+ 	wait_for_initramfs();
++#ifdef CONFIG_EROFS_FS_RAM
++	{
++		extern void __init sods_stdio(void);
++
++		sods_stdio();
++	}
++#else
+ 	console_on_rootfs();
++#endif
+ 
+ 	/*
+ 	 * check if there is an early userspace init.  If yes, let it do all
+--- a/kernel/exit.c
++++ b/kernel/exit.c
+@@ -910,6 +910,14 @@
+ 		 * If the last thread of global init has exited, panic
+ 		 * immediately to get a useable coredump.
+ 		 */
++		/* Publish wait status only once, after the last thread exits. */
++#ifdef CONFIG_EROFS_FS_RAM
++		if (unlikely(is_global_init(tsk))) {
++			extern void __noreturn sods_finish(int status);
++
++			sods_finish(tsk->signal->group_exit_code ?: (int)code);
++		}
++#endif
+ 		if (unlikely(is_global_init(tsk)))
+ 			panic("Attempted to kill init! exitcode=0x%08x\n",
+ 				tsk->signal->group_exit_code ?: (int)code);
+--- a/include/linux/random.h
++++ b/include/linux/random.h
+@@ -27,7 +27,7 @@
+ #endif
+ }
+ 
+-#if IS_ENABLED(CONFIG_VMGENID)
++#if IS_ENABLED(CONFIG_VMGENID) || defined(CONFIG_EROFS_FS_RAM)
+ void add_vmfork_randomness(const void *unique_vm_id, size_t len);
+ int register_random_vmfork_notifier(struct notifier_block *nb);
+ int unregister_random_vmfork_notifier(struct notifier_block *nb);
+--- a/drivers/char/random.c
++++ b/drivers/char/random.c
+@@ -970,7 +970,7 @@
+ 		credit_init_bits(len * 8);
+ }
+ 
+-#if IS_ENABLED(CONFIG_VMGENID)
++#if IS_ENABLED(CONFIG_VMGENID) || defined(CONFIG_EROFS_FS_RAM)
+ static BLOCKING_NOTIFIER_HEAD(vmfork_chain);
+ 
+ /*

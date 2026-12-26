@@ -11,7 +11,7 @@ const rawKeys = new Map([['Escape','\x1b'],['Backspace','\x7f'],['Tab','\t'],['D
 
 export function mountTerminal(section: HTMLElement, output: HTMLElement, line: HTMLInputElement,
   submit: HTMLButtonElement, post: (message: TerminalPost) => void, fail: () => void,
-  fit?: {post: (request: ResizeRequest) => void; fail: () => void}) {
+  fit?: {post: (request: ResizeRequest) => void}) {
   const cols = 80, rows = 24, encode = new TextEncoder();
   let phase = 'off', stopped = false, frame = 0;
   let tty = {iflag: ICRNL, oflag: OPOST | ONLCR, lflag: ICANON | ECHO | ISIG};
@@ -27,15 +27,9 @@ export function mountTerminal(section: HTMLElement, output: HTMLElement, line: H
   view.element.setAttribute('aria-live', 'off');
   output.replaceWith(view.element);
   section.dataset.terminal = 'screen';
-  const resize = fit && typeof ResizeObserver === 'function' ? terminalResize({cols, rows}, fit.post, (grid, sentBytes) => {
-    stream.cut(sentBytes);
+  const resize = fit && typeof ResizeObserver === 'function' ? terminalResize({cols, rows}, fit.post, grid => {
     model.resize(grid.cols, grid.rows);
     schedule();
-  }, reason => {
-    stopWatching?.();
-    section.dataset.terminalResize = reason;
-    if (reason === 'rejected') delete view.element.dataset.fit;
-    else fit.fail();
   }) : undefined;
   const stopWatching = resize && watchTerminalGrid(view.element, resize.offer);
   const interrupt = document.createElement('button');

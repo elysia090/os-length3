@@ -2,9 +2,9 @@
 // or reuse by the static runtime. Records and executable authority are
 // changed together. The same installed records authorize checked user
 // copies and translated data accesses. It is not an exec entry.
-import type {ElfLoadSpec} from '../../sods/runtime/translation/dynamic-load.ts';
-import type {Translate} from '../../sods/runtime/translation/translator.ts';
+import type {ElfLoadSpec, ElfObjectReader} from './exec/elf-object.ts';
 import type {Description} from './fd.ts';
+import {MAPPED_COPY_LIMIT} from './regular-io.ts';
 import {unchangedExecutableSource} from './executable-source.ts';
 import {MappedCodeSpace, type ExecutableMapping, type MappedCodeView} from './exec/mapped-code-space.ts';
 import type {PreparedMappedLookup} from './exec/prepared-mapped-code.ts';
@@ -16,7 +16,7 @@ import {ReadLifetimeError, retireMemoryView} from './read-lifetime.ts';
 export const MAPPED_VM_LIMIT = 256 << 20;
 const PAGE = 4096, WASM_PAGE = 65536, LIMIT = MAPPED_VM_LIMIT, MAX_REGIONS = 4096;
 const MIN = 65536, R = 1, W = 2, X = 4, RX = R | X;
-export const MAPPED_COPY_LIMIT = 1 << 20;
+export {MAPPED_COPY_LIMIT};
 export const MAPPED_STRING_LIMIT = 1 << 20;
 const PATH_LIMIT = 4096;
 const SHARED = 1, PRIVATE = 2, FIXED = 0x10, ANON = 0x20, NOREPLACE = 0x100000;
@@ -42,13 +42,14 @@ export function mappedTidAddress(address: bigint): number {
   return address >= BigInt(MIN) && address + 4n <= BigInt(LIMIT) ? Number(address) : 0;
 }
 
-type Reader = Required<Pick<Translate, 'describeDynamic' | 'notProgram'>>;
+type Reader = ElfObjectReader;
 interface Region {
   start: number;
   end: number;
   prot: number;
   entry?: number;
   initial?: InitialMappedRegion['kind'];
+  anonymous?: boolean; // MAP_PRIVATE|MAP_ANONYMOUS; no file backing to discard into
   shared?: SharedFileRange;
   deferred?: {file: File; bytes: Uint8Array};
 }
@@ -75,7 +76,7 @@ function sharedFileRange(file: File, offset: number, start: number, end: number,
  * retires its code grant; only a fresh executable mmap can create one. */
 function sliceRegion(row: Region, start: number, end: number, prot = row.prot & ~X): Region {
   const source = row.shared, deferred = row.deferred, from = start - row.start;
-  return {start, end, prot, initial: row.initial,
+  return {start, end, prot, initial: row.initial, anonymous: row.anonymous,
     shared: source && sharedFileRange(source.file, source.offset + from, start, end, source.mayWrite),
     deferred: deferred && from < deferred.bytes.length
       ? {file: deferred.file, bytes: deferred.bytes.subarray(from, end - row.start)} : undefined};
@@ -99,6 +100,7 @@ interface MappedMemory extends WebAssembly.Memory {
 }
 interface MemorySpec {
   vfs: Vfs; base: number; pages: number; libraries?: MappedLibraries; reader: Reader; prepared?: PreparedMappedLookup;
+  entryKind?: 'interpreter' | 'static-main';
 }
 
 /** Initial PT_LOAD and stack rows stay distinct from the mmap arena. Writes
@@ -182,7 +184,9 @@ export class MappedVmCommitError extends Error {
 export class MappedVm {
   #vfs: Vfs;
   #base: number;
+  #break: number;
   #reader: Reader;
+  #entryKind: 'interpreter' | 'static-main';
   readonly memory: WebAssembly.Memory;
   #accessPages = new WebAssembly.Memory({initial: 1, maximum: 1});
   #pageRights = new Uint8Array(this.#accessPages.buffer);
@@ -204,7 +208,7 @@ export class MappedVm {
   /** Internal allocation for a distinct, unclaimed backing. If there is an
    * initial layout, validate and initialize it before returning that backing.
    * No kernel/guest API opts into mapped memory as a side effect of mmap. */
-  static allocate({vfs, base, pages, libraries, reader, prepared}: MemorySpec, initial?: InitialLayout): MappedMemory {
+  static allocate({vfs, base, pages, libraries, reader, prepared, entryKind = 'interpreter'}: MemorySpec, initial?: InitialLayout): MappedMemory {
     if (!Number.isSafeInteger(pages) || pages < 1 || pages > LIMIT / WASM_PAGE ||
         !Number.isSafeInteger(base) || base < MIN || base >= LIMIT || base % PAGE)
       throw new RangeError('Invalid mapped memory layout');
@@ -212,7 +216,9 @@ export class MappedVm {
     const libraryView = libraries === undefined ? undefined : mappedLibrariesFor(libraries, vfs);
     libraryView?.check();
     const memory = new WebAssembly.Memory({initial: pages, maximum: LIMIT / WASM_PAGE});
-    const vm = new MappedVm(vfs, memory, base, libraryView, reader, prepared);
+    if (entryKind !== 'interpreter' && (entryKind !== 'static-main' || libraries || prepared))
+      throw new TypeError('invalid initial executable grant set');
+    const vm = new MappedVm(vfs, memory, base, libraryView, reader, entryKind, prepared);
     if (initial) {
       const {regions, verify} = initial;
       try { vm.#seedDetached(regions, verify); verify(); }
@@ -295,9 +301,10 @@ export class MappedVm {
   }
 
   private constructor(vfs: Vfs, memory: WebAssembly.Memory, base: number, libraries: MappedLibraryView | undefined,
-      reader: Reader, prepared?: PreparedMappedLookup) {
+      reader: Reader, entryKind: 'interpreter' | 'static-main', prepared?: PreparedMappedLookup) {
+    this.#entryKind = entryKind;
     this.#vfs = vfs;
-    this.#base = base;
+    this.#base = this.#break = base;
     this.#reader = reader;
     this.memory = memory;
     this.#libraries = libraries;
@@ -326,7 +333,8 @@ export class MappedVm {
   #checkInitialEntry(pc: bigint, main: bigint, sp: number, expected?: object): object {
     const code = this.#code, generation = code.generation;
     if (expected !== undefined && generation !== expected) fail(E.ACCES);
-    if (code.find(pc, generation)?.text.role !== 'interpreter' || code.find(main, generation)?.text.role !== 'main' ||
+    const first = this.#entryKind === 'interpreter' ? code.find(pc, generation)?.text.role === 'interpreter' : pc === main;
+    if (!first || code.find(main, generation)?.text.role !== 'main' ||
         !Number.isSafeInteger(sp) || sp % 16 ||
         !this.#regions.some(r => r.initial === 'stack' && r.start <= sp - 128 && sp + 8 <= r.end) ||
         this.#prefix(sp - 128, 136, 'write') !== 136) fail(E.NOEXEC);
@@ -556,6 +564,24 @@ export class MappedVm {
     return extent;
   }
 
+  /** Linux brk returns the old address for an unavailable extension. Only
+   * newly occupied pages are committed; colliding mmap records are not
+   * displaced and a refused growth publishes neither memory nor a break. */
+  brk(owner: Caller, address: bigint): number {
+    this.#pin(owner)();
+    const old=this.#break;
+    if (address < BigInt(this.#base) || address > BigInt(LIMIT)) return old;
+    const asked=Number(address), after=up(asked), before=up(old);
+    try {
+      if (after > before) this.mmap(owner,BigInt(before),BigInt(after-before),3n,BigInt(PRIVATE|ANON|NOREPLACE),-1n,0n);
+      else if (after < before) this.munmap(owner,BigInt(after),BigInt(before-after));
+    } catch (cause) {
+      if (cause instanceof FsError && [E.NOMEM,E.EXIST,E.INVAL].some(errno=>errno===cause.errno)) return old;
+      throw cause;
+    }
+    return this.#break=asked;
+  }
+
   mmap(owner: Caller, addr: bigint, len: bigint, prot: bigint, bits: bigint, fd: bigint, off: bigint): number {
     return this.#call(owner, (check) => {
       const p = permissions(prot), flags = word(bits, FLAGS);
@@ -620,7 +646,7 @@ export class MappedVm {
         }
         if (!shared && !(p & W)) privateSource = node;
       }
-      const row: Region = {start, end, prot: p, entry: mapping?.text.address, shared: sharedFile};
+      const row: Region = {start, end, prot: p, anonymous: !!anonymous, entry: mapping?.text.address, shared: sharedFile};
       this.#change(range, [row], mapping, unchanged, text => {
         const bytes = text ?? initial, length = bytes?.length ?? 0, file = privateSource;
         const deferred = bytes?.length && file && File.ownsLoadedBacking(file, bytes) && this.#fixedBacking(bytes)
@@ -661,10 +687,32 @@ export class MappedVm {
         return 0; // The first profile has no transition from data to executable code.
       }
       if (touched.every(r => r.prot === p)) return 0;
-      const replacement = touched.some(r => r.shared || r.deferred)
+      const replacement = touched.some(r => r.shared || r.deferred || r.anonymous)
         ? touched.map(r => sliceRegion(r, Math.max(r.start, start), Math.min(r.end, end), p))
         : [{start, end, prot: p, initial: initial ? 'load-data' as const : undefined}];
       this.#change(range, replacement, null, check, () => {});
+      return 0;
+    });
+  }
+
+  /** Decommit private anonymous contents. The Wasm backing may retain its
+   * allocation, but fresh reads return zeros and other pages/rights survive.
+   * File data and executable mappings have different discard semantics. */
+  madvise(owner: Caller, addr: bigint, len: bigint, advice: bigint): number {
+    return this.#call(owner, check => {
+      if (advice !== 4n) fail(E.INVAL); // MADV_DONTNEED only in this profile.
+      const size=up(word(len,LIMIT)), start=this.#range(word(addr,LIMIT),size,MIN), end=start+size;
+      if (!size) return 0;
+      const range=this.#overlapping(start,end); let next=start;
+      for (let i=range.first;i<range.after;i++) {
+        const row=this.#regions[i];
+        if (row.start>next) fail(E.NOMEM);
+        if (!row.anonymous) fail(E.OPNOTSUPP);
+        next=row.end;
+      }
+      if (next<end) fail(E.NOMEM);
+      check();
+      new Uint8Array(this.memory.buffer).fill(0,start,end);
       return 0;
     });
   }

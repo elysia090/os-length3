@@ -11,10 +11,10 @@ import {fileURLToPath} from 'node:url';
 import {Readable} from 'node:stream';
 import {pinnedRoots} from '../shipto/release-pins.ts';
 import {checkPacks} from '../../ricebox/distribution/format/pack.ts';
-import {aotObjects} from '../../ricebox/distribution/format/aot-frames.ts';
+import {PARTS, readMachine} from '../../ricebox/distribution/format/machine.ts';
 import {publishTree} from '../../ricebox/distribution/build/publish-tree.ts';
 import {tarMembers} from '../../ricebox/distribution/host/node/tar.ts';
-import {blobAsset, readReleaseIndex, releaseIndexAsset, type About, type StoredBlob} from '../../ricebox/distribution/format/manifest.ts';
+import {blobAsset, readReleaseIndex, releaseIndexAsset, type About} from '../../ricebox/distribution/format/manifest.ts';
 
 const here = fileURLToPath(new URL('../..', import.meta.url));
 const repo = process.env.GITHUB_REPOSITORY || 'elysia090/os-length3';
@@ -49,6 +49,8 @@ for await (const m of tarMembers(Readable.from([tar]))) {
   const name = m.name.replace(/^\.\//, '');
   if (m.kind === '5' && /^(\.|packs|blobs)?\/?$/.test(name)) continue;
   if (m.kind !== '0' || !NAMES.test(name)) throw new Error(`${asset}: ${m.name} is not part of a web root`);
+  // A root of before carried its muk by itself: the machine beside it has one.
+  if (name === 'muk.json') continue;
   const as = name === 'l3.json' ? 'webroot.json' : name;
   if (members.has(as)) throw new Error(`${asset}: ${m.name} twice`);
   members.set(as, m.bytes);
@@ -63,19 +65,10 @@ if (!indexBytes || indexBytes.length !== descriptor.size || sha(indexBytes) !== 
   throw new Error(`${asset}: ${descriptor.path} is not the index this tree pins (${pin.web})`);
 }
 const index = readReleaseIndex(indexBytes, about);
-const named = [
-  index.translator,
-  ...index.translations.flatMap(t => [t.elf, t.wasm]),
-  ...(index.execution?.programs.flatMap<StoredBlob>(program => aotObjects(program.wasm)) ?? []),
-].map(blobAsset);
-// Published execution has one indexed maker. Unlike an older archive's
-// optional sidecar, it cannot be missing or rebound to another verified blob.
-const mukBytes = members.get('muk.json');
-const maker = mukBytes ? blobAsset(JSON.parse(mukBytes.toString('utf8'))) : null;
-if (index.execution && (maker?.path !== index.execution.maker.path || maker.size !== index.execution.maker.size)) {
-  throw new Error(`${asset}: maker disagrees with its published index`);
-}
-if (maker) named.push(maker);
+// What a root of before was run with, translated programs and their translator, is not part of what is kept.
+if (index.machine === undefined) for (const name of [...members.keys()]) if (name.startsWith('blobs/')) members.delete(name);
+const machine = index.machine === undefined ? null : readMachine(index.machine);
+const named = machine ? PARTS.map(name => blobAsset(machine[name])) : [];
 for (const {path, sha256, size} of named) {
   const bytes = members.get(path);
   if (!bytes || bytes.length !== size) throw new Error(`${asset}: ${path} is missing or not the size its index says`);
@@ -90,7 +83,7 @@ const pack = (name: string): Buffer => {
 };
 checkPacks(index, (name, at, len) => pack(name).subarray(at, at + len), name => pack(name).length,
   b => createHash('sha256').update(b).digest());
-const known = new Set(['webroot.json', ...(mukBytes ? ['muk.json'] : []), descriptor.path, ...named.map(({path}) => path), ...index.packs.map((p) => `packs/${p.name}`)]);
+const known = new Set(['webroot.json', descriptor.path, ...named.map(({path}) => path), ...index.packs.map((p) => `packs/${p.name}`)]);
 const unnamed = [...members.keys()].filter((name) => !known.has(name));
 if (unnamed.length) throw new Error(`${asset} holds ${unnamed.join(', ')}, which its index does not name`);
 

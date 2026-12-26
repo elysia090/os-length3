@@ -68,7 +68,7 @@ test('acquisition preserves package and tool modes under a restrictive umask',as
   const catalog=JSON.parse(readFileSync(join(published,'catalog.json'),'utf8'));
   catalog.packages.base.files.find((f: {path: string})=>f.path==='usr/bin/base').mode=0o644;
   const tool={sha256:hash(Buffer.from('base')),size:4};
-  catalog.toolchains={[`${process.platform}-${process.arch}`]:{sods:tool,translator:tool,muk:tool}};
+  catalog.toolchains={[`${process.platform}-${process.arch}`]:{compiler:tool,decoder:tool,kernel:tool,init:tool,muk:tool}};
   const bytes=Buffer.from(JSON.stringify(catalog)+'\n');
   writeFileSync(join(published,'catalog.json'),bytes);
   const selected={...pin,sha256:hash(bytes),size:bytes.length};
@@ -80,10 +80,9 @@ test('acquisition preserves package and tool modes under a restrictive umask',as
     assert.equal(mode(join(result.packageCache,'app/tree/usr')),0o755);
     assert.equal(mode(join(result.packageCache,'app/tree/usr/bin/app')),0o755);
     assert.equal(mode(join(result.packageCache,'base/tree/usr/bin/base')),0o644);
-    assert.equal(mode(result.tools!.sods.path),0o755);
-    assert.equal(mode(result.tools!.translator.path),0o644);
+    assert.equal(mode(result.tools!.compiler.path),0o644);
     assert.equal(mode(result.tools!.muk.path),0o644);
-    assert.equal(readFileSync(result.tools!.translator.path,'utf8'),'base');
+    assert.equal(readFileSync(result.tools!.compiler.path,'utf8'),'base');
     assert.equal((await acquirePackages({catalog:selected,packages:['app'],cache:join(at,'private-cache')})).packageCache,result.packageCache);
   } finally { process.umask(mask); }
 });

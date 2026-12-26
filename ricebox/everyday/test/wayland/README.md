@@ -8,7 +8,7 @@ browser input, host sockets, a display server, network or graphics devices.
 
 The test covers padded XRGB8888 SHM, separate release and frame-completion
 events, a Wayland pointer redraw, independent host camera geometry, and actual
-xdg configure/ack resize. Both native and translated consumers verify every
+xdg configure/ack resize. Both the native and the machine's consumers verify every
 pixel and receive the same three serial stages. Frame callbacks are not
 physical presentation or browser measurements.
 
@@ -20,21 +20,20 @@ buffer. The server tracks that live resource across commits, so recycling
 an object ID is not evidence of reuse. The checks require one release after
 each actual read, with new, reused, and new resources for the three frames.
 Resize replaces the backing; close drains the client and reaps it without
-another frame. The translated harness also checks Worker retirement
-acknowledgment. This static control does not establish that a dynamically
+another frame. This static control does not establish that a dynamically
 linked client works in the guest.
 
-The native Sods CI lane stages the pinned upstream Wayland, Wayland Protocols
+The CI's Machine (programs) lane stages the pinned upstream Wayland, Wayland Protocols
 and libffi trees before running this fixture. The same offline stages can be
 run with those trees in SOURCE_ROOT and the existing Linux x86-64 GNU tools:
 
     sh build.sh scanner SOURCE_ROOT OUT
     sh build.sh guest SOURCE_ROOT OUT
     python3 native-check.py OUT/wayland-presenter
-    SODS_TRANSLATOR_WASM=/path/to/current/sods.wasm RICEBOX_MUK_FILE=/path/to/muk \
-      node guest.integration.ts OUT/wayland-presenter inline
-    SODS_TRANSLATOR_WASM=/path/to/current/sods.wasm RICEBOX_MUK_FILE=/path/to/muk \
-      node guest.integration.ts OUT/wayland-presenter worker
+    node guest.integration.ts OUT/wayland-presenter
+
+The last builds [the machine](../../../distribution/README.md#the-machine), or
+takes the parts already made in the directory `RICEBOX_MACHINE` names.
 
 The scanner uses host Expat; its outputs are checksum-checked before building
 guest code. The guest uses musl-gcc by default (CC can name another musl
@@ -44,7 +43,7 @@ is a requested release package or visible desktop.
 
 
 The same checks also run with a separately executed static client. Pass
-OUT/wayland-socket-client as the final argument to any of the three test
+OUT/wayland-socket-client as the final argument to either of the last two
 commands. The guest server deliberately inherits only its guest-owned
 WAYLAND_SOCKET endpoint across exec (stdout/stderr remain normal). The client
 has no stdin and verifies an unrelated close-on-exec descriptor disappeared;
@@ -131,17 +130,15 @@ translated Sods Quickshell result.
 
 The `EVERYDAY_WITH_QUICKSHELL=1` guest build also produces
 `wayland-quickshell-listener`. The browser check starts it and the official
-Quickshell binary in two Sods kernels sharing one guest VFS. Quickshell opens
+Quickshell binary as two programs of one Sods machine. Quickshell opens
 its Wayland socket there. The listener mirrors the committed SHM raster to the
 Everyday canvas. The check reads both canvas pixels and Chrome's composited
 screenshot at the original size and after a layer configure. It closes the
-layer and checks that both guest owners retire.
+layer and checks that both programs end.
 
 Supply an offline fixture directory with `web/` (the packed Debian root with
-the QML above at `/etc/ricebox/shell.qml`), `sods.wasm` built with `mapped-code`,
-`muk`, `utc`, and `guest-sources.json`. The source file names the canonical
-`main`, `interpreter` and `libraries` paths in that index and the `pin` of the
-Quickshell binary. The checker does not establish fixture provenance: use
+the QML above at `/etc/ricebox/shell.qml`), and `utc`. The checker makes
+[the machine](../../../distribution/README.md#the-machine) from this tree. The checker does not establish fixture provenance: use
 trusted inputs and supply the expected index SHA-256 separately. For a fixture
 imported from another run, obtain the expected digest independently of the
 fixture. With Node and the repository's locked dependencies, run:
@@ -152,8 +149,7 @@ EVERYDAY_CHROME_BIN=/opt/google/chrome/chrome \
   "$FIXTURE_INPUTS" "$BUILD_ROOT/wayland-quickshell-listener" "$EXPECTED_INDEX_SHA256"
 ```
 
-For a root with a matching `prepared/index.json` and its content-addressed
-Wasm pieces, add `--prepared`. Set `EVERYDAY_QUICKSHELL_SCREENSHOT` to save
+Add `--pointer`, with the pointer listener, to check input as well. Set `EVERYDAY_QUICKSHELL_SCREENSHOT` to save
 Chrome's first composited frame. This check uses a loopback fixture server and
 requires Chrome's Linux namespace and seccomp sandbox.
 
@@ -226,11 +222,11 @@ extracted without installing a package. A successful run logs
 verifying all objects. The default remains audit-only and discards its
 temporary inputs.
 
-The manual `assemble_fixture` option additionally builds mapped Sods, Muk and
+The manual `assemble_fixture` option additionally builds
 the pointer listener on the stock runner. It uses the same pinned Wayland
 sources and scanner checks as native CI, extracting the pinned layer-shell
 XML without installing the Alpine package. It builds and compares two
-fixtures byte for byte with the same verified inputs and tool bytes before
+fixtures byte for byte with the same verified inputs before
 logging `QUICKSHELL_FIXTURE_ASSEMBLED`. This proves only same-run assembly.
 Both copies and the listener are private to the job and discarded; nothing
 is cached or uploaded, and this option does not run the fixture.
@@ -244,24 +240,20 @@ an imported fixture.
 
 #### Assemble the browser fixture from the audited cache
 
-With the same local inputs, Node 24, GNU tar, zstd, dpkg-deb and readelf, and
-the checkout's existing source-built mapped Sods and Muk outputs:
+With the same local inputs, Node 24, GNU tar, zstd, dpkg-deb and readelf:
 
 ```sh
 q=ricebox/everyday/test/wayland/qt/quickshell
 python3 -B "$q/stage-browser-fixture.py" "$CATALOG_CACHE" "$DEB_CACHE" \
-  "$MAPPED_SODS_WASM" "$RICEBOX_MUK_FILE" "$NEW_OUTPUT" \
-  --keyring "$DEBIAN_ARCHIVE_KEYRING" \
-  --sods-sha256 "$MAPPED_SODS_SHA256" --muk-sha256 "$RICEBOX_MUK_SHA256"
+  "$NEW_OUTPUT" --keyring "$DEBIAN_ARCHIVE_KEYRING"
 python3 -B "$q/stage-browser-fixture.test.py"
 ```
 
 Run the producer from the reviewed checkout; it takes the Debian pins from
-that checkout's lock. Record both tool digests from the trusted source build
-independently of the fixture files. The producer takes a private copy before
+that checkout's lock. The producer takes a private copy before
 verification, extracts only authenticated package payloads, and does not
 install anything or run maintainer scripts, a guest, or Chrome. It uses the
-existing distributor without executable translation. It inspects the ELF
+existing distributor. It inspects the ELF
 dependency paths without running a loader and retains the mapped library size
 limit. The UTC bytes come from the exact pinned tzdata member, not the host.
 The original packed `shell.qml` stays distinct from the checkout's optional

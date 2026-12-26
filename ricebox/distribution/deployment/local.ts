@@ -1,13 +1,11 @@
 // Node distribution readers. The lazy reader owns only open pack descriptors;
 // the deployment visitor checks the exact file snapshots it hands off.
-import {createHash} from 'node:crypto';
-import {openSync,readFileSync,readSync,closeSync,statSync,lstatSync} from 'node:fs';
+import {existsSync,openSync,readFileSync,readSync,closeSync,statSync,lstatSync} from 'node:fs';
 import {join,posix,resolve} from 'node:path';
 import {gunzipSync,zstdDecompressSync} from 'node:zlib';
 import {checkPacks,checkedRange} from '../format/pack.ts';
 import {blobAsset,releaseIndexAsset,readReleaseIndex,type About,type Index,type Blob} from '../format/manifest.ts';
-import {aotFraming, orderedAotFrames} from '../format/aot-frames.ts';
-import {webExecutableSources} from '../format/executable-source.ts';
+import {PARTS,readMachine,type MachineAssets,type MachineBytes} from '../format/machine.ts';
 import {sha256,digest} from '../host/node/hash.ts';
 
 type IndexFile = Index['files'][number];
@@ -53,17 +51,21 @@ export function openDistribution(dir: string) {
     if (bytes.length !== asset.size || actual !== asset.sha256) throw new Error(`${asset.path}: not the stored blob its index names (sha256 ${actual})`);
     return bytes;
   };
-  /** A monolithic gzip blob (the translator, a translation), verified and decoded. */
+  /** A gzip blob, verified and decoded. */
   const blob = (b: Blob) => {
-    if ('framing' in b) throw new Error('framed AOT requires the execution loader');
     const decoded = gunzipSync(stored(b));
     if (decoded.length !== b.bytes) throw new Error(`${b.path}: wrong decoded size`);
     return decoded;
   };
+  /** The machine the root runs in: the index's, else the one served beside the root. */
+  const machine = (): MachineBytes => {
+    const assets = readMachine(index.machine ?? JSON.parse(readFileSync(join(dir, 'machine.json'), 'utf8')));
+    return Object.fromEntries(PARTS.map(name => [name, blob(assets[name])])) as unknown as MachineBytes;
+  };
   const close = () => { for (const f of fds.values()) closeSync(f); fds.clear(); };
   /** Every pack whole: its table, each file it stores, and nothing besides (distribution/pack.ts checkPacks). */
   const checkAll = () => checkPacks(index, range, (name) => statSync(join(dir, 'packs', name)).size, digest);
-  return {about, index, dir, packs: join(dir, 'packs'), read, readRange, unzstd, stored, blob, checkAll, close};
+  return {about, index, dir, packs: join(dir, 'packs'), read, readRange, unzstd, stored, blob, machine, checkAll, close};
 }
 
 
@@ -74,7 +76,7 @@ export function visitDistributionAssets(directory: string, {base = 'ricebox', ma
   if (!(maxAssetBytes > 0)) throw new Error('ricebox: maxAssetBytes must be positive');
   const root = resolve(directory);
   const read = (name: string, digest?: string, size?: number) => {
-    if (!/^(?:webroot\.json|muk\.json|index-[0-9a-f]{64}\.json|packs\/[0-9a-f]{64}\.pack|blobs\/[0-9a-f]{64}\.bin)$/.test(name)) {
+    if (!/^(?:webroot\.json|machine\.json|index-[0-9a-f]{64}\.json|packs\/[0-9a-f]{64}\.pack|blobs\/[0-9a-f]{64}\.bin)$/.test(name)) {
       throw new Error(`ricebox: invalid distribution asset ${name}`);
     }
     const parts = name.split('/');
@@ -98,37 +100,20 @@ export function visitDistributionAssets(directory: string, {base = 'ricebox', ma
   const descriptor = releaseIndexAsset(about);
   const index = readReleaseIndex(asset(descriptor.path, descriptor.sha256, descriptor.size), about);
   const verified = new Map<string, number>();
-  const blob = (value: unknown, verify?: (bytes: Buffer) => void) => {
-    const b = blobAsset(value), previous = verified.get(b.path);
-    if (previous !== undefined && previous !== b.size) throw new Error(`ricebox: conflicting sizes for ${b.path}`);
-    if (previous !== undefined && !verify) return;
-    const bytes = read(b.path, b.sha256, b.size);
-    verify?.(bytes);
-    if (previous === undefined) take(`${base}/${b.path}`, bytes);
-    verified.set(b.path, b.size);
-  };
-  blob(index.translator);
-  for (const translation of index.translations ?? []) { blob(translation.elf); blob(translation.wasm); }
-  for (const {program} of webExecutableSources(index).values()) {
-    const asset = program.wasm, framed = aotFraming(asset);
-    if (!framed) { blob(asset); continue; }
-    const whole = createHash('sha256'), frames = orderedAotFrames(framed);
-    let n = 0;
-    for (const part of framed.shards ?? [{...asset, at: 0}]) {
-      blob(part, bytes => {
-        while (n < frames.length && frames[n]!.at < part.at + part.size) {
-          const frame = frames[n++]!, at = frame.at - part.at;
-          if (sha256(bytes.subarray(at, at + frame.size)) !== frame.sha256) {
-            throw new Error(`ricebox: wrong frame digest for ${asset.path} at ${frame.at}`);
-          }
-        }
-        whole.update(bytes);
-      });
+  const blob = ({path, sha256: digest, size}: Blob) => {
+    const previous = verified.get(path);
+    if (previous !== undefined) {
+      if (previous !== size) throw new Error(`ricebox: conflicting sizes for ${path}`);
+      return;
     }
-    // v2 separately binds the logical artifact key, even though no file has
-    // the key's path. The caller publishes nothing until the visitor returns.
-    if (n !== frames.length || whole.digest('hex') !== asset.sha256) throw new Error(`ricebox: wrong framed object digest for ${asset.path}`);
-  }
+    asset(path, digest, size);
+    verified.set(path, size);
+  };
+  let machine: MachineAssets;
+  if (index.machine) machine = readMachine(index.machine);
+  else if (existsSync(join(root, 'machine.json'))) machine = readMachine(JSON.parse(asset('machine.json').toString('utf8')));
+  else throw new Error('ricebox: the distribution has no machine to run in');
+  for (const name of PARTS) blob(machine[name]);
   // The pack checker asks its size before reading its ranges and finishes that
   // pack before asking for another. The size-checked buffer is the only reader.
   let current: {name: string; bytes: Buffer} | undefined, nextPack = 0;
@@ -150,12 +135,5 @@ export function visitDistributionAssets(directory: string, {base = 'ricebox', ma
     return bytes.length;
   }, digest);
   takePack();
-  // A root without this maker would only fail once a visitor launched it.
-  const maker = blobAsset(JSON.parse(asset('muk.json').toString('utf8')));
-  const deployed = index.execution?.maker;
-  if (deployed && (deployed.path !== maker.path || deployed.size !== maker.size)) {
-    throw new Error('ricebox: the box maker disagrees with the deployed Wasm index');
-  }
-  blob(maker);
-  return {about, descriptor, index, maker};
+  return {about, descriptor, index, machine};
 }

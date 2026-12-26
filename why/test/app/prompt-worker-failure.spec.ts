@@ -14,7 +14,7 @@ test.beforeAll(async () => {
         else if (req.url === '/unavailable-kernel.js') { res.writeHead(404, {'content-type': 'text/javascript'}).end(); }
         else if (req.url === '/controlled-kernel.js') {
           res.setHeader('content-type', 'text/javascript');
-          res.end('onmessage=({data})=>{if(data.type==="throw") throw Error("host exception"); if(data.type==="caught") postMessage({type:"error",message:"caught guest error"}); if(data.type==="retire") postMessage({type:"retiring"});}');
+          res.end('onmessage=({data})=>{if(data.type==="throw") throw Error("host exception"); if(data.type==="caught") postMessage({type:"error",message:"caught guest error"});}');
         } else next();
       });
     }}]});
@@ -30,21 +30,17 @@ for (const mode of ['missing-script', 'throw', 'messageerror', 'caught'] as cons
   const result = await page.evaluate(async mode => {
     const load = (p: string) => import(p);
     const {Session} = await load('/why/app/pages/bench/terminal.ts') as typeof import('../../app/pages/bench/terminal.ts');
-    const {executionRoot} = await load('/why/prompt/userland.ts') as typeof import('../../prompt/userland.ts');
+    const {root} = await load('/why/prompt/userland.ts') as typeof import('../../prompt/userland.ts');
     const {useCore} = await load('/why/api/host.ts') as typeof import('../../api/host.ts');
     useCore(async name => ({ok: name === 'repo_tree' ? [] : name === 'prompt_bundle' ? {config: '{}', words: []} : null}));
-    const root = {profile: 'canonical-aot-v1', generation: 'test', index: {}, executables: [], translator: null,
-      muk: null, url: location.href} as unknown as Awaited<ReturnType<typeof executionRoot.load>>;
-    let release!: () => void;
-    const wait = mode === 'missing-script' ? new Promise<void>(ok => { release = ok; }) : Promise.resolve();
-    executionRoot.load = () => wait.then(() => root);
-    executionRoot.executablesNow = () => [];
+    const loaded = {about: {}, root: {index: {}, url: location.href}, machine: {}} as unknown as Awaited<ReturnType<typeof root.load>>;
+    root.load = async () => loaded;
     const workers: Worker[] = [];
     let terminated = 0;
     const Original = Worker;
     window.Worker = class extends Original {
       constructor(url: string | URL, options?: WorkerOptions) {
-        if (!String(url).includes('/runtime/worker.ts')) { super(url, options); return; }
+        if (!String(url).includes('/runtime/guest-worker.ts')) { super(url, options); return; }
         super(mode === 'missing-script' ? '/unavailable-kernel.js' : '/controlled-kernel.js', {type: 'module'});
         workers.push(this);
       }
@@ -65,7 +61,6 @@ for (const mode of ['missing-script', 'throw', 'messageerror', 'caught'] as cons
     const was = {ended: s.ended, running: s.running, finished, ends, terminated, runningBeforeFault,
       message: s.element.textContent, handlersCleared: !!worker && !worker.onerror && !worker.onmessageerror && !worker.onmessage};
     if (!s.ended) await s.stop(); // Unblock the predecessor too.
-    release?.();
     await done;
     let staleSafe = true;
     if (mode === 'throw' && worker) {
@@ -80,7 +75,9 @@ for (const mode of ['missing-script', 'throw', 'messageerror', 'caught'] as cons
     return {...was, staleSafe};
   }, mode);
   expect(result, JSON.stringify(result)).toMatchObject({ended: true, running: false, finished: true, ends: 1,
-    terminated: 1, staleSafe: true, runningBeforeFault: mode !== 'missing-script', handlersCleared: true});
+    terminated: 1, staleSafe: true, handlersCleared: true});
+  // (A script that is not there may be found missing before the run is seen under way.)
+  if (mode !== 'missing-script') expect(result.runningBeforeFault).toBe(true);
   if (mode === 'missing-script' || mode === 'messageerror') expect(result.message).toMatch(/Halted:/);
   if (mode === 'caught') expect(result.message).toContain('caught guest error');
   if (mode === 'throw') expect(result.message).toContain('host exception');

@@ -1,11 +1,12 @@
 # Prompt in a real guest Linux
 
-The system Starter opens the same published Worker URL as the indexed
-Starter, but its staged site contains one Sods-only owner. This is an
-explicit linux-system-v1 capsule, not an alternate loader on error. The
-page's pin names the release; the Worker authenticates boot materials
-before use and cannot choose another release, the synthetic kernel, or a
-host shell. This does not switch the default distribution or admit Muk.
+The system Starter runs one shell on an unmodified Linux kernel in a
+[Sods](../../sods/README.md) machine, without a distribution or muk. This is an
+explicit linux-system-v2 capsule of three objects, the kernel, the compiler and
+the initial root, and not an alternate loader on error. The
+page's pin names the release; the Worker authenticates the three
+before use and cannot choose another release or a
+host shell. This does not switch the default distribution.
 
 A stock Linux 8250 driver owns two independent UARTs. COM1 (IRQ 4) is a
 controlling terminal, with the kernel's line discipline and ordinary byte
@@ -33,18 +34,13 @@ acknowledgements.
 
 ## Reproduce the actual Starter entry
 
-Use the unchanged Debian bzImage and root archive described in
-[Sods system verification](../../sods/system/README.md) and the paired
-emitter. Build the current machine and supply its freshly recorded hash.
+`stage-system-prompt.ts` makes the capsule from this tree's
+[machine](../../distribution/README.md#the-machine) and a static shell, such as
+Debian's busybox-static, and prints the digest that pins it.
 
-    system=ricebox/sods/system
-    make -C "$system/machine/vm" check wasm WASM_CC=/path/to/sdk/bin/clang
-    vm="$system/machine/vm/build/vm.wasm"
-    vm_pin=$(sha256sum "$vm" | cut -d ' ' -f 1)
-    pin=$(python3 ricebox/distribution/verification/stage-system-prompt.py \
-      DEBIAN_BZIMAGE DEBIAN_ROOTFS "$vm" FRESH_MODULES/compiler.object "$PWD/CAPSULE" \
-      --vm-pin "$vm_pin")
-    printf '{"guest":{"profile":"linux-system-v1","directory":"./CAPSULE","releaseSha256":"%s"},"terminal":{"cols":83,"rows":29}}\n' \
+    pin=$(node ricebox/distribution/verification/stage-system-prompt.ts \
+      /usr/bin/busybox "$PWD/CAPSULE")
+    printf '{"guest":{"profile":"linux-system-v2","directory":"./CAPSULE","releaseSha256":"%s"},"terminal":{"cols":83,"rows":29}}\n' \
       "$pin" > system-prompt.json
     node ricebox/distribution/build/npm.ts NEW_PACKAGE --runtime-only
     node NEW_PACKAGE/ricebox/distribution/starter/stage.js system-prompt.json NEW_SITE
@@ -53,8 +49,7 @@ emitter. Build the current machine and supply its freshly recorded hash.
 
 Only use RICEBOX_STARTER_CHROME_NO_SANDBOX=1 in an isolated test container
 without Chromium sandbox support. The witness uses the actual browser
-page, trusted DOM input, the existing Worker route, the released Sods
-loader and the unchanged kernel. It checks exact wait status and uses a
+page, trusted DOM input, the staged Worker and the capsule's own kernel. It checks exact wait status and uses a
 nonce selected after READY. It also substitutes old/corrupt assets and
 cancels a held boot; there is no secondary asset request on failure.
 
@@ -64,11 +59,11 @@ routes. The fixture is an executable behavior check, not a cold-start target.
 ## Open the same system console from WHY
 
 An explicitly built web preview adds **Runtime → Environments → Open Linux
-console**. The preview uses the same Sods Worker bundle, input readiness,
+console**. The preview uses the same Worker bundle, input readiness,
 exit protocol and VT attachment as the Starter. It does not expose the
 guest to Files or lend repositories, dotfiles, keys, clipboard, host paths
 or OCI options. Forge launch is unavailable in this preview; it never falls
-back to the indexed/archive Worker. The ordinary WHY build and native hosts
+back to the ordinary Prompt's Worker. The ordinary WHY build and native hosts
 do not select this profile.
 
 Build the diskless `CAPSULE` above; choose the explicit web build and a fresh
@@ -81,7 +76,6 @@ output directory:
       RICEBOX_STARTER_CHROME=/path/to/chromium \
       node --test why/test/app/system-console.integration.ts
 
-Do not set the indexed build variables together with the system variables.
 The probe opens the actual WHY page and checks one rejected capsule and one
 complete cold guest boot, with no input before the control READY and an exact
 response to a nonce typed through the console.
@@ -105,13 +99,10 @@ extent as a block device and owns the I/O boundary. Linux mounts its actual
 device on `/work` and starts the shell there. A normal shell exit unmounts it
 before Prompt reports the wait status. An explicit Worker retirement is not
 a substitute for an application durability acknowledgement. The capsule opts into that policy
-via `--prompt-workspace` before the existing argv boundary; where necessary
-its authenticated initramfs also contains its own kernel modules, explicitly
-named with `--prompt-module=/guest/file.ko`. No host pathname enters Linux.
+via `--prompt-workspace` before the existing argv boundary. The kernel has the
+disk and its filesystem built in. No host pathname enters Linux.
 
-For the Debian browser fixture above, append `--workspace-modules MODS` to
-`stage-system-prompt.py` using the exact package modules described in
-[Sods block volume verification](../../sods/system/README.md#durable-workspace-through-a-linux-block-device).
+For the browser test above, append `--workspace` to `stage-system-prompt.ts`.
 Set `"workspace":"required"` in the author’s guest object to stage that capsule.
 Prepare a disposable ext4 file whose root contains `workspace-proof` with a
 single line of 16 lowercase hexadecimal digits. Set
@@ -124,8 +115,8 @@ previously-acknowledged write surviving physical power loss.
 
 ### Verify abrupt recovery through the Starter
 
-Build the same Debian workspace fixture with `--workspace-durability`
-as well as `--workspace-modules MODS`. The extra executable is test-only.
+Stage the same capsule with `--durability` as well as `--workspace`.
+The extra executable is test-only.
 Use a disposable, initially empty ext4 image with a root writable by the
 guest user (UID and GID 1000):
 

@@ -17,7 +17,6 @@ export async function promptFixtureServer(): Promise<{server: ViteDevServer; ori
             if(data.type==='start' && !location.search) out('fixture $ ');
             if(data.type==='input') postMessage({fixtureInput:new TextDecoder().decode(data.bytes)});
             if(data.type==='fixtureOutput') out(data.text);
-            if(data.type==='retire') postMessage({type:'retiring'});
           };`);
         else next();
       });
@@ -46,16 +45,14 @@ async function setup() {
     await loadState(['remote','sync']);
   };
   const {SETTLE} = await load('/why/app/pages/kit/common.ts') as typeof import('../../../app/pages/kit/common.ts');
-  const {executionRoot} = await load('/why/prompt/userland.ts') as typeof import('../../../prompt/userland.ts');
-  executionRoot.load = async () => ({profile:'canonical-aot-v1',generation:'test',index:{},executables:[],translator:null,muk:null,
-    url:location.href} as unknown as Awaited<ReturnType<typeof executionRoot.load>>);
-  executionRoot.executablesNow = () => [];
+  const {root} = await load('/why/prompt/userland.ts') as typeof import('../../../prompt/userland.ts');
+  root.load = async () => ({about:{},root:{index:{},url:location.href},machine:{}} as unknown as Awaited<ReturnType<typeof root.load>>);
   const guests:Worker[]=[], inputs:string[][]=[], clipboard:string[]=[];
   Object.defineProperty(navigator, 'clipboard',{configurable:true,value:{writeText:async(s:string)=>{clipboard.push(s);}}});
   const Original=Worker;
   window.Worker=class extends Original {
     constructor(url:string|URL,options?:WorkerOptions) {
-      if (!String(url).includes('/runtime/worker.ts')) {super(url,options);return;}
+      if (!String(url).includes('/runtime/guest-worker.ts')) {super(url,options);return;}
       super('/owner-guest.js'+location.search,{type:'module'});
       guests.push(this); const input:string[]=[]; inputs.push(input);
       this.addEventListener('message',e=>{if(e.data.fixtureInput) input.push(e.data.fixtureInput);});

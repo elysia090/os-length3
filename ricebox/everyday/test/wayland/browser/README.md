@@ -1,7 +1,7 @@
 # Browser conformance gate
 
-This fixture reuses the native lane's freshly built Wayland guest, current
-Sods translator, and Muk. It uses the opt-in Everyday surface API with the
+This fixture reuses its CI lane's freshly built Wayland guest and the machine
+made from this tree. It uses the opt-in Everyday surface API with the
 fixture's own bounded guest-mirror format. The decoder lends the validated
 RGBA span of each fixed, received Worker buffer for its synchronous canvas
 draw. It does not allocate another pixel array on that path; the guest mirror
@@ -10,12 +10,10 @@ Vite runs locally in CI, bound to
 loopback only, without production data. The test always requests Chromium's
 sandbox.
 
-With the build and locked Node dependencies already present, use the
-current runtime artifacts and run from the repository root:
+With the build and locked Node dependencies already present, run from the
+repository root (`RICEBOX_MACHINE` names a directory of parts already built):
 
-    SODS_TRANSLATOR_WASM=ricebox/sods/target/wasm32-unknown-unknown/release/sods.wasm \
-    RICEBOX_MUK_FILE=target/muk/muk \
-      sh ricebox/everyday/test/wayland/browser/run.sh target/everyday-fixture/wayland-presenter
+    sh ricebox/everyday/test/wayland/browser/run.sh target/everyday-fixture/wayland-presenter
 
 This stages a fresh local npm consumer and installs the built Ricebox tarball
 offline. The app exercises the public export names without bundling source
@@ -23,12 +21,12 @@ modules from the checkout. Use --serve as the second argument for a loopback
 preview instead of running Playwright. See [composition](composition.md)
 for the optional independent guest shell.
 
-The optional CI input everyday_chrome runs this gate in the existing native
+The optional CI input everyday_chrome runs this gate in the Machine (programs)
 lane. It uses the runner's preinstalled Google Chrome Stable at
 `/opt/google/chrome/chrome`, not Playwright's downloaded headless shell.
 The job records the runner image, package and browser versions, then checks
 the browser's own Linux sandbox report in a separate process before running
-the guest test and same-page composition with the native lane's already
+the guest test and same-page composition with the lane's already
 installed static BusyBox. A missing prerequisite or inactive sandbox fails the
 lane without installing Chrome, adjusting host policy or falling back to an
 unsandboxed browser. No fixture/video/screenshot is uploaded. On a supported browser,

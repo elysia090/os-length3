@@ -1,13 +1,5 @@
-// A root from packs (ricebox/distribution/build/distribution.ts), put in a tree someone lends (MountTarget: a kernel's, sods' linux.ts
-// mountTarget, or any other): its directories and links at once, each file's bytes only when a program first reads
-// it. A kernel reads inside a system call, where nothing can wait, so the bytes are fetched synchronously:
-// `range(pack, at, len)` returns them from the pack of that name (in a Worker, a synchronous Range request, pack.ts
-// syncRange; in node, a read of the pack file), and they are used only once they are checked against the pack's
-// table (table.ts; `sha256`: in a Worker the translator's, in node its own). A file
-// is stored as zstd frames (`decode(bytes, size)` gives it back: in a Worker the translator's decoder, in node its
-// own) or as it is (`raw`), whichever is smaller.
-
-import {checkedRange, type Sha256} from './pack.ts';
+// Mount the directories and links of an authenticated index; each file's bytes are asked of its owner when they
+// are first read.
 
 /** The root's index, as far as mounting it reads it (what serves it holds all of it). */
 export interface Packed {
@@ -18,27 +10,24 @@ export interface Packed {
   links: {path: string; target: string}[];
   files: {path: string; mode: number; size: number; pack: number; at: number; len: number; raw?: boolean}[];
 }
-/** How a pack is read. The decoder gives the mounted file ownership of its output. */
-export interface Reading { range: (pack: string, at: number, len: number) => Uint8Array; decode: (bytes: Uint8Array, size: number) => Uint8Array; sha256: Sha256 }
-/** A file given with its bytes (and the root's own, `root`). */
-export interface Given { path: string; bytes: Uint8Array; mode?: number; root?: boolean }
-
 /**
  * The file operations an image consumer lends. D is a directory identity
  * valid during a synchronous mount; no execution engine or inode layout
  * crosses the port. Installing one name must not replace any parent.
  */
-export interface MountTarget<F, D> {
+export interface MountTarget<F, D, B = Uint8Array> {
   directory(path: string, mode: number): D;
   parent(path: string): D;
   hasAt(dir: D, name: string): boolean;
   symlinkAt(dir: D, name: string, target: string): void;
-  fileAt(dir: D, name: string, mode: number, size: number, read: () => Uint8Array, origin: string, ownership?: 'owned'): F;
+  fileAt(dir: D, name: string, mode: number, size: number, read: () => B, origin: string, ownership?: 'owned'): F;
   hardlinkAt(dir: D, name: string, file: F): void;
 }
 
-/** Put the pack's tree under `at`; existing names stay. Hard links keep one identity and files stay lazy. */
-export function mountPack<F, D>(target: MountTarget<F, D>, index: Packed, {range, decode, sha256}: Reading, at = '/'): void {
+/** Mount an authenticated index using its owner's verified whole-file reader.
+ * Existing names stay. Hard links keep one identity and files stay lazy. The file reader returns owned bytes, now or once they are fetched; it is called only upon first access. */
+export function mountPackFiles<F, D, B extends Uint8Array | Promise<Uint8Array>>(target: MountTarget<F, D, B>, index: Packed,
+  read: (file: Packed['files'][number]) => B, at = '/'): void {
   if (index.codec !== 'zstd') throw new Error(`root: packs in ${index.codec ?? 'an older form'} are not read here`);
   const base = at === '/' ? '' : at.replace(/\/$/, '');
   const dirs = new Map<string, D>();
@@ -59,7 +48,6 @@ export function mountPack<F, D>(target: MountTarget<F, D>, index: Packed, {range
     if (!target.hasAt(dir, name)) target.symlinkAt(dir, name, l.target);
   }
   const named = new Map<string, F>();
-  const read = checkedRange(index, range, sha256);
   const prefixes = index.packs.map(pack => pack.name.replace(/\.pack$/, ''));
   for (const f of index.files) {
     const path = base + f.path, at = path.lastIndexOf('/');
@@ -71,8 +59,12 @@ export function mountPack<F, D>(target: MountTarget<F, D>, index: Packed, {range
     const same = f.len ? named.get(where) : undefined;
     if (same !== undefined) { target.hardlinkAt(dir, name, same); continue; }
     const file = target.fileAt(dir, name, f.mode, f.size, () => {
-      const stored = read(f.pack, f.at, f.len);
-      return f.raw ? new Uint8Array(stored) : decode(stored, f.size);
+      const whole = (bytes: Uint8Array): Uint8Array => {
+        if (!(bytes instanceof Uint8Array) || bytes.byteLength !== f.size) throw new Error('root: wrong expanded file size');
+        return bytes;
+      };
+      const bytes = read(f);
+      return (bytes instanceof Promise ? bytes.then(whole) : whole(bytes)) as B;
     }, `${prefix}_${f.at}_${f.len}`, 'owned');
     if (f.len) named.set(where, file);
   }

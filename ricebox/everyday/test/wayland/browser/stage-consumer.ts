@@ -24,15 +24,15 @@ npm(['install', '--offline', '--ignore-scripts', '--no-audit', '--no-fund', join
 const installed = realpathSync(join(consumer, 'node_modules/ricebox/ricebox'));
 node(['--no-experimental-strip-types', '--input-type=module', '-e', [
   "import assert from 'node:assert/strict';",
-  "import {createRoot, retireRootWorker} from 'ricebox';",
+  "import {createRoot} from 'ricebox';",
   "import {mountGuestSurface, surfaceFromMirror} from 'ricebox/everyday';",
-  "for (const api of [createRoot, retireRootWorker, mountGuestSurface, surfaceFromMirror]) assert.equal(typeof api,'function');",
+  "for (const api of [createRoot, mountGuestSurface, surfaceFromMirror]) assert.equal(typeof api,'function');",
   "assert.equal(import.meta.resolve('ricebox')," + JSON.stringify(pathToFileURL(join(installed, 'distribution/runtime/root.js')).href) + ");",
   "assert.equal(import.meta.resolve('ricebox/everyday')," + JSON.stringify(pathToFileURL(join(installed, 'everyday/src/surface.js')).href) + ");",
 ].join('\n')], consumer);
 
 for (const dir of ['browser', 'support']) mkdirSync(join(consumer, dir));
-for (const name of ['index.html', 'camera-scrollbars.css', 'demo.mts', 'shell-page.mts', 'terminal-view.mts', 'terminal-stream.mts', 'terminal-input.mts', 'terminal-resize.mts', 'terminal-view.css', 'terminal-view-css.d.ts', 'camera-placement.mts', 'raster-fixture.ts', 'shell-fixture.ts', 'guest-pair.integration.ts']) {
+for (const name of ['index.html', 'camera-scrollbars.css', 'demo.mts', 'fixture-root.mts', 'shell-page.mts', 'terminal-view.mts', 'terminal-stream.mts', 'terminal-input.mts', 'terminal-resize.mts', 'terminal-view.css', 'terminal-view-css.d.ts', 'camera-placement.mts', 'raster-fixture.ts', 'shell-fixture.ts', 'guest-pair.integration.ts']) {
   copyFileSync(new URL(name, import.meta.url), join(consumer, 'browser', name));
 }
 copyFileSync(new URL('../support/mirror-raster.ts', import.meta.url), join(consumer, 'support/mirror-raster.ts'));

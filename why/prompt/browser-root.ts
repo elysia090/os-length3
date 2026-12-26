@@ -1,23 +1,8 @@
-// Archive preparation and published admission are different build profiles.
-// Only the selected profile supplies a root or a worker constructor.
-import type {PublishedActivation} from '../../ricebox/distribution/format/activation.ts';
-import type {TreeEntry} from '../../ricebox/distribution/runtime/directory-tree.ts';
+// What a build runs in a browser: the distribution's root, or the whole Linux of the system console.
 import type {createRoot} from '../../ricebox/distribution/runtime/root.ts';
-import type {aheadFor} from '../../ricebox/distribution/runtime/pretranslate.ts';
 
-export interface ArchiveRoot {
-  kind: 'archive';
-  root: ReturnType<typeof createRoot>;
-  aheadFor: typeof aheadFor;
-}
-export interface IndexedRoot {
-  kind: 'indexed';
-  activation: PublishedActivation;
-  worker(): Worker;
-  base: string;
-  list(path: string): Promise<TreeEntry[]>;
-}
-export type BrowserRoot = ArchiveRoot | IndexedRoot | {kind: 'system-console'};
+export type ArchiveRoot = {kind: 'archive'; root: ReturnType<typeof createRoot>};
+export type BrowserRoot = ArchiveRoot | {kind: 'system-console'};
 
 // Fixed by the selected build, never by storage, URL parameters or a failed guest.
 declare const __WHY_SYSTEM_RELEASE__: string | null;

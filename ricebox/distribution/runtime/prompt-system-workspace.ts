@@ -1,4 +1,7 @@
-import type {BlockLease} from '../../sods/system/index.mjs';
+/** A selected workspace is the bytes of one disk, and nothing else of the page. */
+import type {DiskStore} from '../../sods/src/sdk/index.ts';
+
+interface WorkspaceLease extends DiskStore { close(): void }
 
 interface Access {
   getSize(): number;
@@ -22,8 +25,8 @@ function selection(value: unknown): Selection {
 const freshChallenge = () => Array.from(crypto.getRandomValues(new Uint8Array(16)),
   byte => byte.toString(16).padStart(2, '0')).join('');
 
-/** One reply on this admission. Only the authenticated Sods loader is allowed
- * to call open(); unsolicited, revoked and unrelated-session offers do no I/O. */
+/** One reply on this admission. Only the machine's start calls
+ * open(); unsolicited, revoked and unrelated-session offers do no I/O. */
 export function promptWorkspace(request: (challenge: string) => void, signal: AbortSignal) {
   let started = false;
   let pending: {challenge: string; accept(file: Selection): void} | undefined;
@@ -38,7 +41,7 @@ export function promptWorkspace(request: (challenge: string) => void, signal: Ab
       pending = undefined;
       accept(file);
     },
-    async open(): Promise<BlockLease> {
+    async open(): Promise<WorkspaceLease> {
       signal.throwIfAborted();
       if (started) throw new Error('System Prompt receives one workspace lease');
       started = true;
@@ -63,22 +66,12 @@ export function promptWorkspace(request: (challenge: string) => void, signal: Ab
         const bytes = access.getSize();
         if (!Number.isSafeInteger(bytes) || bytes < 512 || bytes % 512)
           throw new Error('System workspace must contain whole 512-byte sectors');
-        const identity = crypto.getRandomValues(new BigUint64Array(5));
-        return {identity: [identity[0] || 1n, identity[1]!, identity[2] || 1n, identity[3]!],
-          generation: identity[4] || 1n,
-          volume: {
-            bytes,
-            read(at, count) {
-              const buffer = new Uint8Array(count);
-              if (access.read(buffer, {at}) !== count) throw new Error('Short system workspace read');
-              return buffer;
-            },
-            write(at, input) {
-              if (access.write(input, {at}) !== input.length) throw new Error('Short system workspace write');
-            },
-            flush: () => access.flush(),
-            close: () => access.close(),
-          },
+        return {
+          bytes,
+          read(at, into) { if (access.read(into, {at}) !== into.length) throw new Error('Short system workspace read'); },
+          write(at, from) { if (access.write(from, {at}) !== from.length) throw new Error('Short system workspace write'); },
+          flush: () => access.flush(),
+          close: () => access.close(),
         };
       } catch (error) {
         access.close();

@@ -27,24 +27,15 @@ EVERYDAY_WLR_LAYER_XML="$xml" sh "$wayland/build.sh" scanner "$sources" "$work/w
 CC=musl-gcc EVERYDAY_WITH_QUICKSHELL_POINTER=1 sh "$wayland/build.sh" guest "$sources" "$work/wayland"
 
 printf 'Fixture tools: Node %s; %s\n' "$(node --version)" "$(rustc --version)"
-cargo build --locked --release --lib --features mapped-code --target wasm32-unknown-unknown \
-  --manifest-path ricebox/sods/Cargo.toml --target-dir "$work/sods-target"
-sods=$work/sods-target/wasm32-unknown-unknown/release/sods.wasm
-muk=$work/muk
-sh ricebox/toolchain/build.sh ricebox/muk/src/muk.c "$muk"
 sha() { local hash; hash=$(sha256sum -- "$1"); printf '%s' "${hash%% *}"; }
-sods_sha=$(sha "$sods")
-muk_sha=$(sha "$muk")
-
 # Pack twice from the authenticated inputs and the same independently recorded tool bytes.
 # These digests identify this run only, not a reusable cache or cross-toolchain guarantee.
 for output in staged repeat; do
   python3 -B "$q/stage-browser-fixture.py" "$work/inputs/catalogs" "$work/inputs/debs" \
-    "$sods" "$muk" "$work/$output" --keyring "$work/keyring.gpg" \
-    --sods-sha256 "$sods_sha" --muk-sha256 "$muk_sha"
+    "$work/$output" --keyring "$work/keyring.gpg"
 done
 diff -qr "$work/staged" "$work/repeat"
 listener_sha=$(sha "$work/wayland/wayland-quickshell-pointer-listener")
 qml_sha=$(sha "$q/pointer.qml")
-printf 'QUICKSHELL_FIXTURE_ASSEMBLED revision=%s index_sha256=%s sods_sha256=%s muk_sha256=%s listener_sha256=%s pointer_qml_sha256=%s\n' \
-  "$(git rev-parse HEAD)" "$(cat "$work/staged/index-sha256.txt")" "$sods_sha" "$muk_sha" "$listener_sha" "$qml_sha"
+printf 'QUICKSHELL_FIXTURE_ASSEMBLED revision=%s index_sha256=%s listener_sha256=%s pointer_qml_sha256=%s\n' \
+  "$(git rev-parse HEAD)" "$(cat "$work/staged/index-sha256.txt")" "$listener_sha" "$qml_sha"

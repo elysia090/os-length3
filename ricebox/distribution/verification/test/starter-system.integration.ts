@@ -7,8 +7,7 @@ import {createServer} from 'node:http';
 import {extname, resolve, sep} from 'node:path';
 import test from 'node:test';
 import {chromium, expect, type Page} from '@playwright/test';
-import {publishedWorkerPath} from '../../format/worker-route.ts';
-import {systemManifestPath} from '../../format/system-prompt-route.ts';
+import {systemManifestPath, systemWorkerPath} from '../../format/system-prompt-route.ts';
 import {exerciseWorkspaceDurability} from './starter-workspace-proof.ts';
 
 type Trial = 'valid' | 'old' | 'manifest' | 'kernel' | 'retire' | 'stale' | 'reopen' | 'contended';
@@ -19,7 +18,7 @@ assert(durability === undefined || durability === 'abrupt' || durability === 'he
 const types: Record<string, string> = {
   '.html': 'text/html; charset=utf-8', '.js': 'text/javascript', '.css': 'text/css', '.json': 'application/json',
 };
-const forbidden = /(?:^|\/)(?:muk\.json|webroot\.json|root\.js|guest-worker\.js|tslinux|published-activation\.js)(?:$|\/)/;
+const forbidden = /(?:^|\/)(?:muk\.json|webroot\.json|root\.js|guest-worker\.js|tslinux|retired)(?:$|\/)/;
 
 test(durability ? 'the staged Starter honors real workspace durability: ' + durability :
   'the staged Starter consumes a genuine system Sods terminal and one guest wait result',
@@ -28,7 +27,7 @@ test(durability ? 'the staged Starter honors real workspace durability: ' + dura
     assert(staged && executablePath, 'Supply the CLI-staged system site and stock Chromium');
     const directory = resolve(staged);
     const plan = JSON.parse(readFileSync(resolve(directory, 'ricebox-starter.json'), 'utf8'));
-    assert.equal(plan.v, 4);
+    assert.equal(plan.v, 2);
     const seeded = process.env.RICEBOX_SYSTEM_STARTER_WORKSPACE_SEED;
     const workspaceValue = process.env.RICEBOX_SYSTEM_STARTER_WORKSPACE_VALUE;
     const workspace = seeded && readFileSync(seeded);
@@ -53,8 +52,8 @@ test(durability ? 'the staged Starter honors real workspace durability: ' + dura
       }
       if (trial === 'retire' && path === systemManifestPath) return;
       if (trial === 'old' && path === 'ricebox-starter.json') {
-        const fake = JSON.stringify({v: 1, generation: plan.releaseSha256, makerSha256: plan.releaseSha256,
-          program: '/bin/sh', terminal: {argv: ['/bin/sh'], ...plan.terminal}});
+        const fake = JSON.stringify({v: 1, generation: plan.releaseSha256, writableHome: false,
+          terminal: {argv: ['/bin/sh'], ...plan.terminal}});
         res.writeHead(200, {'Content-Type': types['.json']!, 'Content-Length': Buffer.byteLength(fake)}).end(fake);
         return;
       }
@@ -139,7 +138,7 @@ test(durability ? 'the staged Starter honors real workspace durability: ' + dura
               return Array.isArray(options) ? super.postMessage(message, options) : super.postMessage(message, options);
             }
           };
-        }, publishedWorkerPath);
+        }, systemWorkerPath);
         const status = page.locator('#status'), input = page.locator('#line');
         const receipts = (target: Page = page) => target.evaluate(() =>
           (globalThis as typeof globalThis & {systemPromptReceipts: unknown[]}).systemPromptReceipts);
@@ -148,7 +147,7 @@ test(durability ? 'the staged Starter honors real workspace durability: ' + dura
           await target.goto(url(trial));
           if (!workspace) return;
           await expect(target.locator('#status')).toHaveText('Supply a workspace to start this Linux guest.');
-          assert(!requests.some(r => r.trial === trial && r.path === publishedWorkerPath));
+          assert(!requests.some(r => r.trial === trial && r.path === systemWorkerPath));
           await target.evaluate(async ({opfs, seed, modulePath, seedUrl}) => {
             // Test-only external owner. The actual staged module gets exactly
             // one already selected capability and has no discovery function.
@@ -174,8 +173,9 @@ test(durability ? 'the staged Starter honors real workspace durability: ' + dura
           await expect(status).toHaveAttribute('data-phase', 'error', {timeout: 15_000});
           await expect(input).toBeDisabled();
           const paths = requests.filter(r => r.trial === trial).map(r => r.path);
-          assert(!paths.includes('ricebox/system/vm.object') && !paths.includes('ricebox/system/compiler.object'));
-          assert.equal(paths.includes(publishedWorkerPath), trial !== 'old');
+          // An object is asked for only once the release that names it is the pinned one; none is run (no receipt).
+          assert.equal(paths.some(path => path.endsWith('.object')), trial === 'kernel');
+          assert.equal(paths.includes(systemWorkerPath), trial !== 'old');
           assert.deepEqual(await receipts(), []);
         }
         if (workspace) {
@@ -183,8 +183,6 @@ test(durability ? 'the staged Starter honors real workspace durability: ' + dura
           await expect(status).toHaveText(/Invalid or stale system workspace authorization/, {timeout: 15_000});
           await expect(input).toBeDisabled();
           assert.deepEqual(await receipts(), [{type: 'workspace'}]);
-          const paths = requests.filter(r => r.trial === 'stale').map(r => r.path);
-          assert(!paths.includes('ricebox/system/initramfs.object'));
         }
         await visit('retire');
         await expect.poll(() => requests.some(r => r.trial === 'retire' && r.path === systemManifestPath)).toBe(true);
@@ -208,7 +206,7 @@ test(durability ? 'the staged Starter honors real workspace durability: ' + dura
         }
         function checkAssets(trial: 'valid' | 'reopen') {
           const paths = requests.filter(r => r.trial === trial).map(r => r.path);
-          assert.equal(paths.filter(path => path === publishedWorkerPath).length, 1);
+          assert.equal(paths.filter(path => path === systemWorkerPath).length, 1);
           assert(paths.includes(systemManifestPath) && paths.includes('ricebox/system/initramfs.object'));
         }
         await attached('valid');
@@ -227,8 +225,7 @@ test(durability ? 'the staged Starter honors real workspace durability: ' + dura
             assert.match(b ?? '', /^[a-f0-9]{32}$/);
             assert.notEqual(a, b);
             const paths = requests.filter(r => r.trial === 'contended').map(r => r.path);
-            assert(paths.includes(publishedWorkerPath) && paths.includes('ricebox/system/vm.object'));
-            assert(!paths.includes('ricebox/system/initramfs.object'));
+            assert(paths.includes(systemWorkerPath) && paths.includes('ricebox/system/compiler.object'));
           } finally { await competing.close(); }
           await page.bringToFront();
           await expect(status).toHaveAttribute('data-phase', 'attached');

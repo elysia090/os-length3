@@ -6,6 +6,7 @@
 import {Dir, E, MNT, Mount, Super, attach, detach, pathOf} from './fs.ts';
 import type {Entry, Place} from './fs.ts';
 import {spaceId, type UserNs} from './cred.ts';
+import type {Fs} from './space.ts';
 
 /** A mount namespace: its hidden first mount (what the root a process sees is mounted on), and whose it is. */
 export class Space {
@@ -78,6 +79,7 @@ const into = (map: Map<number, Set<Mount>>, id: number, m: Mount): void => { if 
 const outOf = (map: Map<number, Set<Mount>>, id: number, m: Mount): void => { const s = map.get(id); if (s?.delete(m) && !s.size) map.delete(id); };
 
 export const SPREAD = {SHARED: 1 << 20, PRIVATE: 1 << 18, SLAVE: 1 << 19, UNBINDABLE: 1 << 17};
+export const SPREAD_MASK = SPREAD.SHARED | SPREAD.PRIVATE | SPREAD.SLAVE | SPREAD.UNBINDABLE;
 /** `m` made a peer of group `group` (0: of none) and a follower of `master` (0: of none). */
 function spreads(m: Mount, group: number, master: number): void {
   outOf(peers, m.group, m), outOf(followers, m.master, m);
@@ -101,6 +103,51 @@ export function setSpread(m: Mount, how: number): void {
   }
   if (m.group && (peers.get(m.group)?.size ?? 0) <= 1) for (const f of [...followers.get(m.group) ?? []]) spreads(f, f.group, m.master);
   spreads(m, 0, 0);
+}
+
+const LOCKED_FLAGS = MNT.RDONLY | MNT.NODEV | MNT.NOSUID | MNT.NOEXEC;
+
+/** A lesser namespace cannot loosen a locked flag or change its locked atime mode. */
+export function allowsMountFlags(mount: Mount, flags: number): boolean {
+  return !(mount.lockedFlags & LOCKED_FLAGS & ~flags) &&
+    !(mount.lockedFlags & MNT.ATIME && (mount.flags & MNT.ATIME) !== (flags & MNT.ATIME));
+}
+
+interface MountAttributeChange {
+  readonly set: number;
+  readonly clear: number;
+  readonly spread: number;
+}
+
+const ATTRIBUTE_FLAGS = BigInt(MNT.RDONLY | MNT.NOSUID | MNT.NODEV | MNT.NOEXEC | MNT.ATIME | MNT.NODIRATIME | MNT.NOSYMFOLLOW);
+
+/** Decode values already read from the caller. Zero is the no-op receipt;
+ * an errno must be returned before looking up a path or a descriptor. */
+export function mountAttributeChange(set: bigint, clear: bigint, spread: number): MountAttributeChange | number {
+  if (!set && !clear && !spread) return 0;
+  if ((set | clear) & ~ATTRIBUTE_FLAGS) return E.INVAL;
+  if (spread & ~SPREAD_MASK || (spread & (spread - 1)) !== 0) return E.INVAL;
+  const s = Number(set), c = Number(clear);
+  // Atime is one of three modes, not independent flags. Clear the entire
+  // field before choosing a mode.
+  if (c & MNT.ATIME) {
+    if ((c & MNT.ATIME) !== MNT.ATIME || (s & MNT.ATIME) > MNT.STRICTATIME) return E.INVAL;
+  } else if (s & MNT.ATIME) return E.INVAL;
+  return {set: s, clear: c, spread};
+}
+
+/** The syscall adapter has already authorized the target. A locked member
+ * anywhere in the tree refuses the whole update before any publication. */
+export function applyMountAttributeChange(mount: Mount, change: MountAttributeChange, recursive: boolean): number {
+  const all = recursive ? tree(mount) : [mount];
+  for (const m of all) if (!allowsMountFlags(m, (m.flags & ~change.clear) | change.set)) return E.PERM;
+  for (const m of all) {
+    // Read the live flags again: an earlier NOEXEC change can have
+    // synchronously notified an executable-permission observer.
+    m.flags = (m.flags & ~change.clear) | change.set;
+    if (change.spread) setSpread(m, change.spread);
+  }
+  return 0;
 }
 
 /** A mount ended: it is in no group, and follows none. */
@@ -222,6 +269,25 @@ export function put(m: Mount, at: Place, dir: Dir | null, name: string): number 
   return 0;
 }
 
+/**
+ * Move a resolved mount within its namespace, or attach a detached tree.
+ * Check the whole move before the first topology change. Propagation is
+ * resolved by put after unlinking, in the same synchronous owner operation.
+ */
+export function moveMount(space: Space, from: Readonly<Place>, at: Readonly<Place>, named: Readonly<{parent: Dir | null; name: string}>): number {
+  const old = from.mnt;
+  if (at.mnt.space !== space) return E.INVAL;
+  const attached = old.parent !== null;
+  if (attached ? old.space !== space : old.space !== null) return E.INVAL;
+  if (old.locked || from.node !== old.root) return E.INVAL;
+  if ((old.root instanceof Dir) !== (at.node instanceof Dir)) return E.INVAL;
+  if (attached && old.parent!.group) return E.INVAL;
+  if (at.mnt.group && tree(old).some((x) => x.unbindable)) return E.INVAL;
+  for (let up: Mount | null = at.mnt; up; up = up.parent) if (up === old) return E.LOOP;
+  if (attached) detach(old);
+  return put(old, at, named.parent, named.name);
+}
+
 /** `m` and all in it, out of its namespace: nothing reaches it by a path again; what holds it still has it. */
 function out(m: Mount): void {
   detach(m);
@@ -249,8 +315,11 @@ export function take(m: Mount, lazy: boolean): number {
  * root), takes that root's place, and the old root's mount is put on `old`, a directory at or under `fresh`. As
  * Linux refuses it: EINVAL where one is not a mount's root or `old` is not under `fresh`, or where what would move
  * is shared (it would move for its peers too); EBUSY where `fresh` or `old` is in the root's own mount.
+ * Only after the topology is changed, rebase the live filesystem contexts
+ * that hold the exact old root. A context shared by several tasks moves once.
  */
-export function pivot(root: Place, fresh: Place, old: Place, oldDir: Dir | null, oldName: string): number {
+export function pivot(root: Readonly<Place>, fresh: Readonly<Place>, old: Readonly<Place>, oldDir: Dir | null, oldName: string,
+    live: Iterable<Fs>): number {
   const was = root.mnt, now = fresh.mnt;
   if (!(fresh.node instanceof Dir) || !(old.node instanceof Dir)) return E.NOTDIR;
   if (!now.space || now.space !== was.space || old.mnt.space !== was.space) return E.INVAL;
@@ -274,6 +343,13 @@ export function pivot(root: Place, fresh: Place, old: Place, oldDir: Dir | null,
   attach(now, parent, point, pointDir, pointName);
   // (a root that was locked where it is: the new root is, in its place, and the old one may be taken away)
   if (was.locked) { now.locked = true; was.locked = false; }
+  const seen = new Set<Fs>();
+  for (const fs of live) {
+    if (seen.has(fs)) continue;
+    seen.add(fs);
+    if (fs.pwd.mnt === was && fs.pwd.node === root.node) fs.go(fresh);
+    if (fs.root.mnt === was && fs.root.node === root.node) fs.turn(fresh);
+  }
   return 0;
 }
 

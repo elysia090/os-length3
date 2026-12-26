@@ -1,6 +1,7 @@
-import {runLinux} from '../../sods/system/index.mjs';
+import {startMachine, virtioDisk} from '../../sods/src/sdk/index.ts';
 import {promptControl, validPromptGeometry} from './prompt-system-control.ts';
 import {promptWorkspace} from './prompt-system-workspace.ts';
+import {loadSystemRelease} from './system-image.ts';
 import {systemManifestPath, type SystemPromptActivation} from '../format/system-prompt-route.ts';
 
 export interface SystemPromptPort {
@@ -21,8 +22,8 @@ function activation(value: unknown): SystemPromptActivation {
   return a;
 }
 
-/** Spawn one Sods machine in this Worker. Failure retires the admission; it
- * cannot switch loader, kernel, terminal, or data authority. */
+/** Run one Linux machine in this Worker. Failure ends it; it cannot switch
+ * loader, kernel, terminal, or data authority. */
 export function serveSystemPrompt(port: SystemPromptPort, site: URL) {
   const release = new URL(systemManifestPath, site);
   const cancelled = new AbortController();
@@ -30,10 +31,10 @@ export function serveSystemPrompt(port: SystemPromptPort, site: URL) {
   let head = 0, queued = 0, used = 0, sent = 0, pending = 0, status: number | undefined;
   let admission = false, ready = false, closed = false;
   let workspace: ReturnType<typeof promptWorkspace> | undefined;
-  const retirementFailures: string[] = [];
-  let work: Promise<void> | undefined, retirement: Promise<void> | undefined;
   let timer: ReturnType<typeof setTimeout> | undefined;
   let resume: (() => void) | undefined;
+  let work = Promise.resolve();
+  let deliver = () => {};
   const post = (message: unknown, transfer?: Transferable[]) => port.postMessage(message, transfer);
   const flush = () => {
     clearTimeout(timer); timer = undefined;
@@ -65,12 +66,9 @@ export function serveSystemPrompt(port: SystemPromptPort, site: URL) {
     return new Promise<void>(resolve => { resume = resolve; })
       .then(() => cancelled.signal.throwIfAborted());
   };
-  const outputBytes = (bytes: Uint8Array) => {
-    cancelled.signal.throwIfAborted();
-    for (const b of bytes) {
-      output[used++] = b;
-      if (used === batch) flush();
-    }
+  const outputByte = (byte: number) => {
+    output[used++] = byte;
+    if (used === batch) flush();
     if (used && timer === undefined) timer = setTimeout(() => {
       try { flush(); } catch (error) { fail(error); }
     }, 8);
@@ -94,12 +92,33 @@ export function serveSystemPrompt(port: SystemPromptPort, site: URL) {
     });
     if (a.workspace) workspace = promptWorkspace(
       challenge => post({type: 'workspace', challenge}), cancelled.signal);
-    await runLinux(release, a.releaseSha256, {
-      ...(workspace && {disk: workspace.open}),
-      signal: cancelled.signal, onConsole: outputBytes, readConsoleByte: inputByte,
-      beforeConsoleByte: beforeOutput, controlPort, shouldClose: () => status !== undefined,
-      onBootAssets: () => post({type: 'boot-assets'}),
-    });
+    const {kernel, initramfs, compiler, command, ramBytes} = await loadSystemRelease(release, a.releaseSha256, cancelled.signal);
+    const volume = await workspace?.open();
+    try {
+      cancelled.signal.throwIfAborted();
+      const machine = await startMachine(compiler, {image: kernel, initrd: initramfs, commandLine: command, ramBytes,
+        realtime: true, devices: volume ? [virtioDisk(volume)] : []});
+      try {
+        cancelled.signal.throwIfAborted();
+        post({type: 'boot-assets'});
+        const finished = new AbortController();
+        deliver = () => {
+          for (let byte; (byte = inputByte(false)) !== undefined && machine.receive(byte);) inputByte(true);
+          for (let byte; (byte = controlPort.read(false)) !== undefined && machine.receive(byte, 1);) controlPort.read(true);
+        };
+        const how = await machine.live!({signal: AbortSignal.any([cancelled.signal, finished.signal]), async between() {
+          for (let byte; (byte = machine.transmit()) !== undefined;) {
+            const room = beforeOutput();
+            if (room) await room;
+            outputByte(byte);
+          }
+          for (let byte; (byte = machine.transmit(1)) !== undefined;) controlPort.write(Uint8Array.of(byte));
+          if (status !== undefined) finished.abort();
+          else deliver();
+        }});
+        if (how === 'halted' && status === undefined) throw new Error('Linux stopped');
+      } finally { deliver = () => {}; machine.discard(); }
+    } finally { await volume?.close(); }
     if (closed) return;
     controlPort.finish();
     if (status === undefined) throw new Error('Missing observed guest wait status');
@@ -112,10 +131,9 @@ export function serveSystemPrompt(port: SystemPromptPort, site: URL) {
     if (!data || typeof data !== 'object') return fail(new Error('Invalid system Prompt message'));
     const m = data as {type?: unknown; bytes?: unknown; n?: unknown};
     if (m.type === 'retire') {
-      if (!retirement) {
-        stop();
-        retirement = Promise.resolve(work).then(() => post({type: 'retiring', failures: retirementFailures}));
-      }
+      // Its workspace is written and let go before the page ends this Worker.
+      stop();
+      void work.then(() => post({type: 'retired'}));
       return;
     }
     if (closed) return;
@@ -123,11 +141,7 @@ export function serveSystemPrompt(port: SystemPromptPort, site: URL) {
       if (m.type === 'activate') {
         if (admission) throw new Error('System Prompt has one admission');
         admission = true;
-        work = boot(m).catch(error => {
-          if (!closed) fail(error);
-          else if (error !== cancelled.signal.reason && !(error instanceof Error && error.name === 'AbortError'))
-            retirementFailures.push(error instanceof Error ? error.message : String(error));
-        });
+        work = boot(m).catch(fail);
       } else if (m.type === 'workspace') {
         if (!workspace) throw new Error('This guest did not request a workspace');
         workspace.offer(m);
@@ -137,6 +151,7 @@ export function serveSystemPrompt(port: SystemPromptPort, site: URL) {
             bytes.length > inputLimit || queued > limit - bytes.length)
           throw new Error('Unexpected system Prompt input');
         for (const byte of bytes) input[(head + queued++) & (limit - 1)] = byte;
+        deliver();
       } else if (m.type === 'drained') {
         const n = m.n;
         if (typeof n !== 'number' || !Number.isSafeInteger(n) || n < 1 || n > pending)

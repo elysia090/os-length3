@@ -458,7 +458,7 @@ to this repository, and its Settings → Build say, once:
 | | |
 |---|---|
 | Root directory | the repository's own (empty) |
-| Build command | `npm run build:cloudflare`: the newest distribution root pinned by `why/prompt/roots/pins.rs` (`why/build/fetch-webroot.ts`, taken only at the index pinned for it), then the app |
+| Build command | `npm run build:cloudflare`: the newest distribution root pinned by `why/prompt/roots/pins.rs` (`why/build/fetch-webroot.ts`, taken only at the index pinned for it), then the app. The root of 0.6.5 has no machine, so the build makes one from this tree: Rust (`why/build/rust.sh`) and what a kernel is built with (`why/build/kernel-tools.sh`) are put under `HOME` where the build machine lacks them |
 | Deploy command | `npm run deploy:cloudflare` (`why/shipto/remote/ship/deploy.ts`): the migrations on Neon's production branch (no branch is made for a deploy; a contract step waits until the new Worker answers), the bucket, then the Worker with the secrets it lacks (the first build prints the link in its log), then the release's files the Remote serves to anyone (`why/shipto/remote/bytes/mirror.ts`): each root `why/prompt/roots/pins.rs` pins and the newest desktop app `why/shipto/desktop-releases.json` pins, taken from the GitHub release where the bucket lacks them, checked against those pins, and put with wrangler |
 | Variables and secrets | `NEON_PROJECT_ID`; secrets `NEON_API_KEY` (a Neon API key for the project) and `GITHUB_TOKEN` (optional, read-only: the deploy reads the release's files through GitHub's API, which limits a caller without one to 60 requests an hour; the build's Prompt is read from the public release without it) |
 | Non-production branch deploy command | `npx wrangler versions upload`: another branch's build uploads a version and never deploys (`why/shipto/remote/ship/deploy.ts` refuses to run for a branch other than main). The version has no preview URL (`wrangler.toml`: `workers_dev = false`, `preview_urls = false`), since it would run against production's database and bucket: it is checked that it builds. A version that brings a Durable Object class production has not made yet (`[[migrations]]`, as `mark` did) is refused by Cloudflare until main's deploy has made it. Never `npx wrangler deploy`, which would replace production from any branch, without its migrations or its bucket |
@@ -554,51 +554,36 @@ node why/build/styles/split.ts  # the stylesheet in parts by what each styles (w
 node why/build/styles/check.ts  # the stylesheet against HEAD's: the same rules in the same order, the same built CSS
 ```
 
-### Opt-in indexed browser build
-
-The default app, CI, desktop, and release pins are unchanged. To build the
-indexed browser artifact separately, provide a prepared published-execution
-webroot and the trusted SHA-256 of its index:
-
-```sh
-WHY_INDEXED_WEBROOT=/path/to/verified-webroot WHY_INDEXED_WEBROOT_SHA256='YOUR_TRUSTED_INDEX_SHA256' \
-  npx vite build --config why/app/vite.config.ts --outDir /path/to/separate-output
-```
-
-Use the actual 64-character digest in place of the placeholder. Serve the
-built artifact, rather than enabling this profile in Vite's dev server.
-A mismatched or non-execution root fails the build; the opted-in browser does
-not use the archive loader if admission fails. It serves the same published
-Worker and CPU worker files as the standalone Ricebox Starter.
-
 ### CI
 
-`.github/workflows/ci.yml` tests a change once, in its pull request (on the merge it would make), and a newer push
-cancels the older run. Jobs run in parallel; queue time and a full package rebuild can extend a run.
+A change is tested once, in its pull request (on the merge it would make). There is a workflow for each thing this
+tree ships ([what is shipped](../../docs/STRUCTURE.md#what-is-shipped)), run only when what it is made of changed:
 
-| Job | What it does |
-| --- | --- |
-| Core (wasm) | the core for the browser (`why/api/web`, `wasm32-wasip1`), cached by its sources |
-| Web root | `why/app/public/webroot` from the pinned root, checked against that root; cached by the root and the translator |
-| Commands | compares the documented command set under Muk and natively |
-| Typecheck | `tsc --noEmit` |
-| Unit (n/4) | `npm test`, each shard every fourth file (`NODE_OPTIONS=--test-shard=1/4 npm test` locally) |
-| Selftest (n/4) | Playwright in Chromium, one Remote and one build of the app per shard, `@slow` Prompt tests included |
-| Lint | clippy `-D warnings` on the core, why/api/web and why, natively and for `wasm32-wasip1` |
-| Rust | `cargo test` for the core and why, then `npm run selftest:cli` |
-| Sods Linux runtime (native, prompt, muk) | the translator against native; why (static, musl) run under it |
-| Desktop (target) | the app built and bundled on macOS, Windows and Linux on Arm |
-| AppArmor | the .deb's profile on stock Ubuntu 24.04 |
-| Root | the root built, assembled and used as a Prompt uses it; only when its inputs change |
-| Audit | `npm audit`, `cargo audit` of both lockfiles, osv-scanner on the root's Rust and Go programs |
+| Workflow | Job | What it does |
+| --- | --- | --- |
+| `ci.yml` | Typecheck, Unit, Lint | `tsc --noEmit`; `npm test`; clippy `-D warnings` on the core, why/api/web and why, natively and for `wasm32-wasip1` |
+| | Rust | `cargo test` for the core and why, then `npm run selftest:cli` |
+| | Audit | `npm audit`, `cargo audit` of every tracked lockfile, osv-scanner on the root's Rust and Go programs |
+| | Machine (parts) | the machine a page runs a root in, made once for the jobs below |
+| | Machine (programs, muk, prompt) | programs and shell lines in the machine against native; muk's own corpus; terminals, why and the system Prompt there |
+| | muk | muk's corpus on this Linux, beside runc |
+| | Web root | `why/app/public/webroot` from the pinned root, checked against that root |
+| | Commands, cowboy | the documented commands in the machine and natively; a program of the root reaching a host by name |
+| | Core (wasm) | the core for the browser (`why/api/web`, `wasm32-wasip1`) |
+| | Selftest (n/4) | Playwright in Chromium, one Remote and one build of the app per shard, `@slow` Prompt tests included |
+| `sods.yml` | Sods | the Sods package built, checked against native Linux, packed, and run from its tarball |
+| `sods-proof.yml` | Check the Sods proof | the Lean proof |
+| `root.yml` | Root | the root's packages and the root, used as a Prompt uses it; on main, also kept for the release |
+| `desktop.yml` | Desktop (target), AppArmor | the app bundled on macOS, Windows and Linux on Arm; the .deb's profile on stock Ubuntu 24.04 |
 
-Other workflows: `release.yml` (a release from main), `prune-releases.yml` (releases main no longer pins),
-`root-packages.yml` (the root's packages, cached for CI and the release) and `upstream.yml` (newest upstream
-releases and advisories, weekly).
+Others: `release.yml` (a release from main), `prune-releases.yml` (releases main no longer pins) and `upstream.yml`
+(newest upstream releases and advisories, weekly).
 
-What several jobs need (the core as wasm, the web root) is built once by its own job, only when its inputs change;
-Chromium and cargo's dependencies are cached between runs. A test file's in-process Remote is closed when the file
-ends (an open PGlite keeps its process up for seconds).
+Nothing is made or checked twice from the same inputs. The machine, the core and the web root are kept by a digest of
+their sources. Root and each Desktop target leave a mark when they pass, and a push that changes none of their inputs
+finds it. A newer push cancels the older run, except in `desktop.yml`, where it waits: a build cut short would leave
+neither a mark nor all of its cache. A test file's in-process Remote is closed when the file ends (an open PGlite
+keeps its process up for seconds).
 
 ### Selftest
 
@@ -621,8 +606,8 @@ repository is read.
   `why/test/app/.report`, and what the two servers printed in `why/test/app/.logs`.
 - Locally Chromium is `npx playwright install chromium` (or
   `PLAYWRIGHT_BROWSERS_PATH` where one is installed).
-- The Prompt's tests are tagged `@slow` (the root's BusyBox and why through
-  the translator) and run with `SELFTEST_SLOW=1` once `why/app/public/webroot` holds why
+- The Prompt's tests are tagged `@slow` (the root's shell and programs in
+  the machine) and run with `SELFTEST_SLOW=1` once `why/app/public/webroot` holds why
   (`npm run webroot`, or `node why/build/fetch-webroot.ts`); the build then
   carries it. `first-prompt.spec.ts` measures what a first Prompt fetches.
 - CI (Selftest in `.github/workflows/ci.yml`) runs everything in four

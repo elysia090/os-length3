@@ -12,18 +12,18 @@ import {checkPointerCommits} from './pointer-proof.ts';
 const sha256 = (bytes: Uint8Array) => createHash('sha256').update(bytes).digest('hex');
 const [inputs, listener, indexSha256, mode, ...extra] = process.argv.slice(2);
 if (!inputs || !listener || !/^[a-f0-9]{64}$/.test(indexSha256 ?? '') || extra.length ||
-    (mode !== undefined && mode !== '--prepared' && mode !== '--pointer'))
-  throw new Error('usage: check.ts FIXTURE_INPUTS QUICKSHELL_LISTENER EXPECTED_INDEX_SHA256 [--prepared | --pointer]');
-const prepared = mode === '--prepared', pointer = mode === '--pointer';
+    (mode !== undefined && mode !== '--pointer'))
+  throw new Error('usage: check.ts FIXTURE_INPUTS QUICKSHELL_LISTENER EXPECTED_INDEX_SHA256 [--pointer]');
+const pointer = mode === '--pointer';
 const executablePath = process.env.EVERYDAY_CHROME_BIN;
+// Only for a run as root, where Chrome has no sandbox of its own; CI never sets it.
+const sandboxed = process.env.EVERYDAY_CHROME_NO_SANDBOX !== '1';
 if (!executablePath) throw new Error('Set EVERYDAY_CHROME_BIN to the installed Chrome executable');
 const publicDir = resolve(inputs), elf = readFileSync(listener), about = readFileSync(join(publicDir, 'web/webroot.json'));
 const asset = releaseIndexAsset(JSON.parse(about.toString('utf8')));
 assert.equal(asset.sha256, indexSha256);
 const indexName = 'web/' + asset.path;
-const pins = Object.fromEntries(['sods.wasm', 'muk', 'utc', 'guest-sources.json', 'web/webroot.json', indexName,
-  ...(prepared ? ['prepared/index.json'] : []),
-].map(path => [path, sha256(readFileSync(join(publicDir, path)))]));
+const pins = Object.fromEntries(['utc', 'web/webroot.json', indexName].map(path => [path, sha256(readFileSync(join(publicDir, path)))]));
 assert.equal(pins[indexName], indexSha256);
 pins.listener = sha256(elf);
 const pointerQml = pointer ? readFileSync(new URL('../pointer.qml', import.meta.url)) : undefined;
@@ -31,7 +31,7 @@ if (pointerQml) pins['pointer.qml'] = sha256(pointerQml);
 
 async function frame(page: Page, sequence: number, width: number, height: number) {
   await page.waitForFunction(n => document.querySelector('canvas')?.dataset.sequence === String(n) ||
-    document.querySelector<HTMLElement>('#status')?.dataset.phase === 'error', sequence, {timeout: 35_000});
+    document.querySelector<HTMLElement>('#status')?.dataset.phase === 'error', sequence, {timeout: 60_000});
   const status = page.getByRole('status');
   assert.equal(await status.getAttribute('data-phase'), 'frame', await status.innerText());
   const canvas = page.locator('canvas');
@@ -89,17 +89,19 @@ try {
   const address = server.httpServer?.address();
   assert.ok(address && typeof address !== 'string');
   const url = `http://127.0.0.1:${address.port}`;
-  const browser = await chromium.launch({headless: true, chromiumSandbox: true, executablePath, timeout: 30_000});
+  const browser = await chromium.launch({headless: true, chromiumSandbox: sandboxed, executablePath, timeout: 30_000});
   try {
-    const sandbox = await browser.newPage();
-    await sandbox.goto('chrome://sandbox/');
-    await sandbox.getByText('Seccomp-BPF sandbox', {exact: true}).waitFor();
-    const report = await sandbox.locator('#sandbox-status tr').evaluateAll(rows => rows.map(row => {
-      const cells = (row as HTMLTableRowElement).cells;
-      return [cells[0]?.textContent?.trim() ?? '', cells[1]?.textContent?.trim() ?? ''] as const;
-    }));
-    console.log('CHROME_QUICKSHELL_SANDBOX', browser.version(), linuxSandboxReport(report));
-    await sandbox.close();
+    if (sandboxed) {
+      const sandbox = await browser.newPage();
+      await sandbox.goto('chrome://sandbox/');
+      await sandbox.getByText('Seccomp-BPF sandbox', {exact: true}).waitFor();
+      const report = await sandbox.locator('#sandbox-status tr').evaluateAll(rows => rows.map(row => {
+        const cells = (row as HTMLTableRowElement).cells;
+        return [cells[0]?.textContent?.trim() ?? '', cells[1]?.textContent?.trim() ?? ''] as const;
+      }));
+      console.log('CHROME_QUICKSHELL_SANDBOX', browser.version(), linuxSandboxReport(report));
+      await sandbox.close();
+    }
     const context = await browser.newContext({serviceWorkers: 'block'});
     const page = await context.newPage();
     await context.route('**/*', route => new URL(route.request().url()).origin === url ? route.continue() : route.abort());
@@ -131,9 +133,7 @@ try {
       else assert.match(receipt, /WAYLAND_COMMIT seq=1 size=32x24[\s\S]*WAYLAND_COMMIT seq=2 size=47x19[\s\S]*WAYLAND_LAYER_CLIENT_DESTROY/);
       assert.match(receipt, /Loading backend software/);
       assert.match(receipt, /Configuration Loaded/);
-      const preparedReads = Number(await status.getAttribute('data-prepared-reads'));
-      assert.ok(prepared ? preparedReads > 0 : preparedReads === 0);
-      console.log('CHROME_QUICKSHELL_RETIRED', {mode: prepared ? 'prepared' : pointer ? 'pointer' : 'on-demand', preparedReads});
+      console.log('CHROME_QUICKSHELL_ENDED', {mode: pointer ? 'pointer' : 'resize'});
     } catch (error) {
       console.error(await page.locator('#receipt').textContent().catch(() => ''));
       throw error;

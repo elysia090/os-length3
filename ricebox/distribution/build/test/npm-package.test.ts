@@ -6,6 +6,7 @@ import {join, dirname, resolve} from 'node:path';
 import {fileURLToPath, pathToFileURL} from 'node:url';
 import {execFileSync, spawnSync} from 'node:child_process';
 import {createHash} from 'node:crypto';
+import {PARTS} from '../../format/machine.ts';
 import {packOf} from '../../format/pack.ts';
 import {withStarterPreview} from '../../verification/test/fixtures/starter-preview.ts';
 const builder = fileURLToPath(new URL('../npm.ts', import.meta.url));
@@ -58,11 +59,10 @@ test('built npm package contains builder dependencies and imports public JS with
     execFileSync(process.execPath,[builder,out,'--runtime-only'],{encoding:'utf8',timeout:30_000});
     const pkg=JSON.parse(readFileSync(join(out,'package.json'),'utf8'));
     assert.equal(pkg.private,true);
-    assert.deepEqual(pkg.exports['./tslinux'],{
-      types: './ricebox/tslinux/index.ts', import: './ricebox/tslinux/index.js',
+    assert.deepEqual(pkg.exports['./packed-file'],{
+      types: './ricebox/distribution/runtime/packed-file.ts', import: './ricebox/distribution/runtime/packed-file.js',
     });
-    assert.ok(!existsSync(join(out,'ricebox/sods/runtime/linux')));
-    assert.ok(!existsSync(join(out,'ricebox/sods/runtime/linux.js')));
+    assert.ok(!existsSync(join(out,'ricebox/sods/runtime')));
     assert.equal(pkg.version,'0.0.1');
     assert.equal(readFileSync(join(out,'ricebox/distribution/RELEASE'),'utf8').trim(),pkg.version);
     for(const path of ['make','maintenance','test/fixtures']) assert.equal(existsSync(join(out,'ricebox/distribution',path)),false,path+' is not package content');
@@ -77,7 +77,7 @@ test('built npm package contains builder dependencies and imports public JS with
     assert.deepEqual(pkg.exports['./everyday'],{
       types:'./ricebox/everyday/src/surface.ts', import:'./ricebox/everyday/src/surface.js',
     });
-    for(const name of ['ricebox/distribution/format/executable-source.ts','ricebox/distribution/build/distribution.ts',
+    for(const name of ['ricebox/distribution/format/machine.ts','ricebox/distribution/build/distribution.ts',
       'ricebox/distribution/deployment/assets.ts','ricebox/distribution/deployment/assets.js',
       'ricebox/distribution/integrations/vite.ts','ricebox/distribution/integrations/vite.js','ricebox/distribution/build/prepare.ts','ricebox/distribution/build/prepare.js']) {
       assert.ok(existsSync(join(out,name)),`missing ${name}`);
@@ -91,7 +91,7 @@ test('built npm package contains builder dependencies and imports public JS with
         assert.ok(existsSync(resolve(dirname(path),m[1])),`${path} lacks ${m[1]}`);
       }
     }
-    const imports=['.','./vite','./prepare','./assets','./tslinux'].map(key=>pathToFileURL(join(out,pkg.exports[key].import)).href);
+    const imports=['.','./vite','./prepare','./assets','./packed-file'].map(key=>pathToFileURL(join(out,pkg.exports[key].import)).href);
     const result=execFileSync(process.execPath,['--no-experimental-strip-types','--input-type=module','-e',
       `for (const url of ${JSON.stringify(imports)}) await import(url); console.log('imports-ok');`],{encoding:'utf8',timeout:30_000});
     assert.match(result,/imports-ok/);
@@ -107,7 +107,7 @@ test('built npm package contains builder dependencies and imports public JS with
       'ricebox/everyday/terminal/vt-view.js','ricebox/everyday/terminal/vt-view.ts',
       'ricebox/everyday/terminal/vt.js','ricebox/everyday/terminal/vt.ts',
     ],'only the explicit Everyday surface API and the shared VT implementation are package content');
-    assert.ok(packed[0].files.some((f:{path:string})=>f.path==='ricebox/distribution/format/executable-source.ts'));
+    assert.ok(packed[0].files.some((f:{path:string})=>f.path==='ricebox/distribution/format/machine.ts'));
     assert.ok(packed[0].files.some((f:{path:string})=>f.path==='ricebox/distribution/integrations/vite.js'));
     const consumer=join(work,'consumer'); mkdirSync(consumer);
     writeFileSync(join(consumer,'package.json'),'{"private":true}\n');
@@ -125,22 +125,22 @@ test('built npm package contains builder dependencies and imports public JS with
       if(typeof mountGuestSurface!=='function'||typeof surfaceFromMirror!=='function')throw Error('missing installed Everyday API');
       console.log('everyday-js-ok');
       const {prepareDistribution}=await import('ricebox/prepare');
-      const {distributionAssets,browserModules,legacyBrowserEntries}=await import('ricebox/assets');
+      const {distributionAssets,browserModules}=await import('ricebox/assets');
       const work=${JSON.stringify(work)}, cache=join(work,'selected-cache'), base=join(cache,'base');
       mkdirSync(join(base,'tree/usr/share'),{recursive:true});writeFileSync(join(base,'tree/usr/share/base'),'package');
       for(const [key,value] of Object.entries({version:'1',source:'fixture',key:'fixture'}))writeFileSync(join(base,key),value);
-      const tools=Object.fromEntries(['translator','sods','muk'].map(name=>{
-        const path=join(work,name),bytes=name==='sods'?Buffer.from('fixture'):Buffer.from([0,97,115,109,1,0,0,0]);
+      const tools=Object.fromEntries(['compiler','decoder','kernel','init','muk'].map(name=>{
+        const path=join(work,name),bytes=Buffer.from(name);
         writeFileSync(path,bytes);return [name,{path,size:bytes.length,sha256:createHash('sha256').update(bytes).digest('hex')}];
       }));
-      const output=join(work,'composed');await prepareDistribution({packages:['base'],packageCache:cache,tools,output,cache:''});
+      const output=join(work,'composed');await prepareDistribution({packages:['base'],packageCache:cache,tools,output});
       if(JSON.parse(readFileSync(join(output,'webroot.json'),'utf8')).version!==${JSON.stringify(pkg.version)})throw Error('wrong packaged version');
       const site=join(work,'site');mkdirSync(site);
       const installed='node_modules/ricebox/ricebox';
       const stamped=join(installed,'distribution/deployment/browser-modules.json');
       const original=readFileSync(stamped);
       try {
-        for (const bad of ['../package.json','sods/runtime/../host.js','/distribution/runtime/root.js','distribution/build/prepare.js']) {
+        for (const bad of ['../package.json','sods/src/sdk/../host.js','/distribution/runtime/root.js','distribution/build/prepare.js']) {
           const manifest=JSON.parse(original);manifest.core.push(bad);
           writeFileSync(stamped,JSON.stringify(manifest));
           assert.throws(()=>browserModules(),/invalid browser module manifest paths/);
@@ -151,37 +151,10 @@ test('built npm package contains builder dependencies and imports public JS with
       writeFileSync(join(installed,'distribution/runtime/rogue.js'),'throw Error("not for staging");');
       const browser=browserModules();
       const withDisplay=browserModules({display:true});
-      const published=browserModules({published:true}), entry='ricebox-js/distribution/runtime/published-worker.js';
-      assert.ok(published.has(entry) && !published.get(entry).equals(browser.get(entry)));
-      const flat=new SourceTextModule(published.get(entry).toString('utf8'));
+      const workerFile=join(installed,'distribution/runtime/prompt-system-worker.bundle.js'), workerBytes=readFileSync(workerFile);
+      const flat=new SourceTextModule(workerBytes.toString('utf8'));
       assert.equal((flat.moduleRequests??flat.dependencySpecifiers).length,0);
-      for(const path of legacyBrowserEntries) assert.ok(!published.has('ricebox-js/'+path),path);
-      const cpu='ricebox-js/tslinux/kernel/cpu.js';
-      assert.deepEqual(published.get(cpu),browser.get(cpu));
-      assert.ok([...published.keys()].every(path=>path===entry||path==='ricebox-js/distribution/runtime/retire-worker.js'||
-        path.startsWith('ricebox-js/tslinux/kernel/') || path==='ricebox-js/sods/runtime/host.js' ||
-        path==='ricebox-js/sods/runtime/translation/x87.js'));
-      assert.ok(!browser.has('ricebox-js/sods/runtime/linux/cpu.js'));
-      assert.ok(!published.has('ricebox-js/sods/runtime/linux/cpu.js'));
-      const workerFile=join(installed,'distribution/runtime/published-worker.bundle.js');
-      const workerManifest=join(installed,'distribution/deployment/published-worker.json');
-      const sealed=readFileSync(workerManifest), workerBytes=readFileSync(workerFile);
-      const empty=Buffer.from(workerBytes); empty[0]^=1;
-      try {
-        writeFileSync(workerFile,empty);
-        assert.throws(()=>browserModules({published:true}),/wrong published Worker asset/);
-        assert.deepEqual(browserModules(),browser,'the raw package route does not read the browser bundle');
-      } finally {writeFileSync(workerFile,workerBytes);}
-      try {
-        for(const path of ['ricebox-js/distribution/runtime/root.js','ricebox-js/tslinux/kernel/../private.js','ricebox-js/sods/runtime/linux/cpu.js']) {
-          const manifest=JSON.parse(sealed); manifest.files.push({...manifest.files[0],path});
-          writeFileSync(workerManifest,JSON.stringify(manifest));
-          assert.throws(()=>browserModules({published:true}),/invalid published Worker asset/);
-        }
-        const manifest=JSON.parse(sealed); manifest.files=manifest.files.filter(row=>row.path!==cpu);
-        writeFileSync(workerManifest,JSON.stringify(manifest));
-        assert.throws(()=>browserModules({published:true}),/missing published Worker entry/);
-      } finally {writeFileSync(workerManifest,sealed);}
+      assert.ok(!browser.has('ricebox-js/distribution/runtime/system-worker.js'));
 
       assert.ok(existsSync(join(installed,'distribution/format/inventory.js')));
       for (const path of ['distribution/runtime/rogue.js','distribution/format/inventory.js']) {
@@ -190,7 +163,7 @@ test('built npm package contains builder dependencies and imports public JS with
       assert.deepEqual([...withDisplay.keys()].filter(path=>!browser.has(path)).sort(),[
         'ricebox-js/everyday/src/mirror-surface.js', 'ricebox-js/everyday/src/surface.js',
       ]);
-      const promised=join(installed,'distribution/runtime/worker.js');
+      const promised=join(installed,'distribution/runtime/guest-worker.js');
       renameSync(promised,promised+'.moved');
       try {
         assert.throws(()=>browserModules(),{code:'ENOENT'});
@@ -206,14 +179,14 @@ test('built npm package contains builder dependencies and imports public JS with
         assert.throws(()=>browserModules({display:true}),{code:'ENOENT'});
       } finally {renameSync(renderer+'.moved',renderer);}
       for(const [path,bytes] of browser){
-        assert.match(path,/^ricebox-js\\/(?:distribution\\/(?:format|runtime)|sods\\/runtime|tslinux)\\/.+[.]js$/);
+        assert.match(path,/^ricebox-js\\/(?:host\\/platform|(?:distribution\\/(?:format|runtime)|sods\\/src\\/sdk)\\/.+)[.]js$/);
         assert.deepEqual(bytes,readFileSync(join(installed,path.slice('ricebox-js/'.length))));
       }
       for(const [path,bytes] of [...distributionAssets(output), ...browser]){
         const file=join(site,path);mkdirSync(dirname(file),{recursive:true});writeFileSync(file,bytes,{flag:'wx'});
       }
       const layers=join(site,'ricebox');
-      for(const name of ['webroot.json','muk.json']){
+      for(const name of ['webroot.json']){
         if(!readFileSync(join(layers,name)).equals(readFileSync(join(output,name))))throw Error('wrong static asset: '+name);
       }
       assert.ok(!existsSync(join(site,'ricebox-js/everyday')));
@@ -249,30 +222,24 @@ test('built npm package contains builder dependencies and imports public JS with
       const runtime='ricebox-js/distribution/runtime/';
       const {module:root}=await load(runtime+'root.js');
       const api=root.namespace.createRoot({base:new URL('ricebox/',origin).href,
-        usedKey:'example-used',planKey:'example-plan',message:key=>key,missing:()=>'',errorText:String});
+        usedKey:'example-used',message:key=>key,missing:()=>'',errorText:String});
       const stages=[];
       api.watchLoad(stage=>stages.push(stage.at))();
       assert.deepEqual(stages,['prepare']);
-      for(const path of [runtime+'worker.js', runtime+'published-worker.js', runtime+'check.worker.js', runtime+'translate.worker.js', 'ricebox-js/tslinux/kernel/cpu.js']){
+      for(const path of [runtime+'guest-worker.js', runtime+'check.worker.js']){
         const messages=[], listeners=[];
-        const {context,modules}=await load(path,{
+        const {context}=await load(path,{
           postMessage(message){messages.push(message.type);},
           addEventListener(event,listener){assert.equal(event,'message');listeners.push(listener);},
         });
         assert.equal(typeof (context.onmessage ?? listeners[0]),'function',path);
-        assert.deepEqual(messages,path.endsWith('/cpu.js')?['up']:[],path);
-        if(path===runtime+'published-worker.js'){
-          for(const type of ['start','ready','hot','warm','kept','executables']){
+        assert.deepEqual(messages,[],path);
+        if(path===runtime+'guest-worker.js'){
+          for(const type of ['start','input']){
             await context.onmessage({data:{type}});
-            assert.equal(messages.pop(),'error','published owner refuses '+type);
+            assert.equal(messages.splice(0)[0]??'error','error','a guest that is not ready refuses '+type);
           }
         }
-        if(path===runtime+'worker.js'){
-          await context.onmessage({data:{type:'activate'}});
-          assert.equal(messages.pop(),'error','older owner cannot admit published activation');
-        }
-        if(path.endsWith('/cpu.js'))assert.ok(!modules.has(new URL('ricebox-js/tslinux/kernel/process.js',origin).href),
-          'guest CPU starts without loading the process kernel');
       }
       assert.deepEqual([...reached].sort(),[...browser.keys()].sort(),'core is exactly the root and module Worker closure');
       for(const [path,bytes] of withDisplay){
@@ -298,24 +265,22 @@ test('built npm package contains builder dependencies and imports public JS with
       writeFileSync(join(release,path),bytes);
       return {path,sha256,size:bytes.length,bytes:bytes.length};
     };
-    const translator=blob('translator'),maker=blob('muk'),rootSHA='a'.repeat(64);
+    const machine=Object.fromEntries(PARTS.map(name=>[name,blob(name)])),rootSHA='a'.repeat(64);
     const shell=Buffer.from('guest payload placeholder, not executable machine code');
     const pack=packOf([shell],bytes=>createHash('sha256').update(bytes).digest());
     writeFileSync(join(release,'packs',pack.name),pack.bytes);
-    const muk=Buffer.from(JSON.stringify(maker));writeFileSync(join(release,'muk.json'),muk);
-    const descriptor=(version:string,path='/usr/bin/selected-shell', indexVersion=version,published=false)=>{
+    const beside=Buffer.from(JSON.stringify(machine));writeFileSync(join(release,'machine.json'),beside);
+    const descriptor=(version:string,path='/usr/bin/selected-shell', indexVersion=version,carried=true)=>{
       const index=Buffer.from(JSON.stringify({sha256:rootSHA,version:indexVersion,codec:'zstd',dirs:[],
         links:[{path:'/bin',target:'usr/bin'},{path:'/usr/bin/terminal',target:'selected-shell'},
           {path:'/usr/bin/sh',target:'selected-shell'},
-          {path:'/usr/bin/cycle',target:'cycle'}],translator,
-        translations:[],packs:[{name:pack.name,bytes:pack.bytes.length}],
-        ...(published && {execution:{maker,programs:[]}}),
+          {path:'/usr/bin/cycle',target:'cycle'}],...(carried && {machine}),
+        packs:[{name:pack.name,bytes:pack.bytes.length}],
         files:[{path,mode:0o755,size:shell.length,pack:0,at:pack.at[0],len:shell.length,raw:true}],
       }));
       const sha256=hash(index),indexPath='index-'+sha256+'.json';
       writeFileSync(join(release,indexPath),index);
-      const about=Buffer.from(JSON.stringify({sha256:rootSHA,version,index:{path:indexPath,sha256,size:index.length},
-      ...(published && {name:'ricebox',bytes:0,file:'test.tar.zst',root:{name:'test',profile:'test'}})}));
+      const about=Buffer.from(JSON.stringify({sha256:rootSHA,version,index:{path:indexPath,sha256,size:index.length}}));
       writeFileSync(join(release,'webroot.json'),about);
       return hash(about);
     };
@@ -323,8 +288,8 @@ test('built npm package contains builder dependencies and imports public JS with
     mkdirSync(physicalPreview);
     symlinkSync(physicalPreview,preview,'junction'); // An ordinary supported alias for the output parent.
     const declaration=join(work,'terminal.json');
-    const source=(webPin:string,mukPin=hash(muk), terminal:unknown={argv:['/bin/terminal','-i'],cols:96}) =>
-      ({guest:{directory:'./shell-release',webrootSha256:webPin,mukSha256:mukPin},terminal});
+    const source=(webPin:string,machinePin?:string, terminal:unknown={argv:['/bin/terminal','-i'],cols:96}) =>
+      ({guest:{directory:'./shell-release',webrootSha256:webPin,machineSha256:machinePin},terminal});
     const invokeStarter = (...args: string[]) => spawnSync('npm',
       ['exec', '--offline', '--', 'ricebox-stage-shell', ...args],
       {cwd: consumer, encoding: 'utf8', timeout: 15_000, env: {...process.env, npm_config_cache: join(work, 'empty-consumer-cache')}});
@@ -339,12 +304,12 @@ test('built npm package contains builder dependencies and imports public JS with
     const webPin=descriptor(pkg.version);
     for (const [value, expected] of [
       [source('0'.repeat(64)),/webroot.json does not match/],
-      [source(webPin,'0'.repeat(64)),/muk.json does not match/],
-      [source(webPin,hash(muk),{argv:['/usr/bin/missing','-i']}),/executable .*missing.*not present/],
-      [source(webPin,hash(muk),{argv:['/bin/cycle']}),/executable .*cycle.*not present/],
-      [source(webPin,hash(muk),{argv:['/bin/terminal'],cols:241}),/Terminal geometry/],
-      [source(webPin,hash(muk),{autoStart:'false'}),/autoStart must be true or false/],
-      [source(webPin,hash(muk),{argv:['relative'],rows:30}),/absolute guest executable/],
+      [source(webPin,'0'.repeat(64)),/machine.json does not match/],
+      [source(webPin,undefined,{argv:['/usr/bin/missing','-i']}),/executable .*missing.*not present/],
+      [source(webPin,undefined,{argv:['/bin/cycle']}),/executable .*cycle.*not present/],
+      [source(webPin,undefined,{argv:['/bin/terminal'],cols:241}),/Terminal geometry/],
+      [source(webPin,undefined,{autoStart:'false'}),/autoStart must be true or false/],
+      [source(webPin,undefined,{argv:['relative'],rows:30}),/absolute guest executable/],
       [{...source(webPin),display:{}},/only guest and terminal are supported/],
     ] as const) {
       const result=execStage(value);
@@ -381,10 +346,9 @@ test('built npm package contains builder dependencies and imports public JS with
     const stagedWebroot=readFileSync(join(staged,'ricebox/webroot.json'));
     assert.equal(hash(stagedWebroot),exactWebPin);
     assert.equal(JSON.parse(stagedWebroot.toString()).version,'9.8.7');
-    assert.equal(hash(readFileSync(join(staged,'ricebox/muk.json'))),hash(muk));
+    assert.ok(!existsSync(join(staged,'ricebox/machine.json')),'the machine is the index\'s');
     assert.deepEqual(JSON.parse(readFileSync(join(staged,'ricebox-starter.json'),'utf8')),{
-      v:1,generation:JSON.parse(stagedWebroot.toString()).index.sha256,makerSha256:maker.sha256,
-      program:'/usr/bin/selected-shell',writableHome:false,terminal:{argv:['/bin/terminal','-i'],cols:96,rows:24,autoStart:true},
+      v:1,generation:JSON.parse(stagedWebroot.toString()).index.sha256,writableHome:false,terminal:{argv:['/bin/terminal','-i'],cols:96,rows:24,autoStart:true},
     });
     assert.deepEqual(files(join(staged,'ricebox-js/everyday')).map(file=>file.slice(staged.length)).sort(),[
       '/ricebox-js/everyday/src/mirror-surface.js','/ricebox-js/everyday/src/surface.js',
@@ -402,7 +366,7 @@ test('built npm package contains builder dependencies and imports public JS with
     const js=moduleRead(moduleURL);
     const rootURL=new URL(js.match(/import\('([^']+root\.js)'\)/)![1]!,moduleURL);
     assert.ok(moduleRead(rootURL).includes('createRoot'));
-    assert.ok(moduleRead(new URL('worker.js',rootURL)));
+    assert.ok(moduleRead(new URL('guest-worker.js',rootURL)));
     // Evaluate the shipped page under a URL prefix with the actual npm runtime.
     // A missing release and interrupted module load exercise the UI without a guest.
     const elementIds=Array.from(html.matchAll(/\sid="([^"]+)"/g), match=>match[1]!);
@@ -522,9 +486,9 @@ test('built npm package contains builder dependencies and imports public JS with
     assert.match(repeated.stderr,/Output already exists/);
     assert.equal(readFileSync(join(staged,'index.html'),'utf8'),html);
 
-    // The conventional layout needs only the two trusted pins.
+    // The conventional layout needs only the trusted pin.
     symlinkSync(release, join(consumer, 'prepared'), 'junction');
-    writeFileSync(join(consumer, 'ricebox.json'), JSON.stringify({guest: {webrootSha256: exactWebPin, mukSha256: hash(muk)}}));
+    writeFileSync(join(consumer, 'ricebox.json'), JSON.stringify({guest: {webrootSha256: exactWebPin}}));
     const defaults = invokeStarter();
     assert.equal(defaults.status, 0, defaults.stderr);
     const site = join(consumer, 'ricebox-site');
@@ -562,7 +526,7 @@ test('built npm package contains builder dependencies and imports public JS with
     mkdirSync(bundled);
     mkdirSync(fresh);
     symlinkSync(release, join(bundled, 'prepared'), 'junction');
-    const guest = {webrootSha256: exactWebPin, mukSha256: hash(muk)};
+    const guest = {webrootSha256: exactWebPin};
     writeFileSync(join(bundled, 'ricebox.json'), JSON.stringify({guest}));
     const fromBundle = (...args: string[]) => spawnSync(process.execPath, ['--no-experimental-strip-types', entry, ...args],
       {cwd: fresh, encoding: 'utf8', timeout: 15_000});
@@ -576,29 +540,21 @@ test('built npm package contains builder dependencies and imports public JS with
     assert.equal(changed.status, 0, changed.stderr);
     assert.equal(starter('changed').writableHome, true);
     assert.equal(starter('changed').terminal.cols, 104);
-    writeFileSync(join(fresh, 'ricebox.json'), JSON.stringify({guest: {...guest, directory: release, mukSha256: 'b'.repeat(64)}}));
+    writeFileSync(join(fresh, 'ricebox.json'), JSON.stringify({guest: {...guest, directory: release, machineSha256: 'b'.repeat(64)}}));
     const badOverride = fromBundle('ricebox.json', 'invalid');
     assert.equal(badOverride.status, 1);
-    assert.match(badOverride.stderr, /muk.json does not match/);
+    assert.match(badOverride.stderr, /machine.json does not match/);
     assert.ok(!existsSync(join(fresh, 'invalid')));
 
-    const currentPin = descriptor('9.8.7','/usr/bin/selected-shell','9.8.7',true);
-    writeFileSync(declaration,JSON.stringify(source(currentPin)));
-    const current = join(preview,'published');
-    const published = invokeStarter(declaration,current);
-    assert.equal(published.status,0,published.stderr);
-    const declared = JSON.parse(readFileSync(join(current,'ricebox-starter.json'),'utf8'));
-    assert.equal(declared.v,3);
-    const entryPath = 'ricebox-js/distribution/runtime/published-worker.js';
-    assert.deepEqual(readFileSync(join(current,entryPath)),readFileSync(join(out,'ricebox/distribution/runtime/published-worker.bundle.js')));
-    const cpuPath = 'ricebox-js/tslinux/kernel/cpu.js';
-    assert.deepEqual(readFileSync(join(current,cpuPath)),readFileSync(join(out,'ricebox/tslinux/kernel/cpu.js')));
-    const filesNow = files(current).map(path=>path.slice(current.length+1));
-    for (const legacy of ['root.js','worker.js','published-client.js','guest-worker.js','check.worker.js']) {
-      assert.ok(!filesNow.includes('ricebox-js/distribution/runtime/'+legacy),legacy);
-    }
-    assert.ok(filesNow.includes('ricebox-js/distribution/runtime/staged-worker.js'));
-    assert.ok(!filesNow.some(path=>path.endsWith('.bundle.js')||path.endsWith('published-worker.json')));
+    // A root released without a machine is staged with the one served beside it, once that is pinned.
+    const olderPin = descriptor('9.8.7','/usr/bin/selected-shell','9.8.7',false), current = join(preview,'older');
+    writeFileSync(declaration,JSON.stringify(source(olderPin)));
+    assert.match(invokeStarter(declaration,current).stderr,/no machine in its index/);
+    writeFileSync(declaration,JSON.stringify(source(olderPin,hash(beside))));
+    const older = invokeStarter(declaration,current);
+    assert.equal(older.status,0,older.stderr);
+    assert.deepEqual(readFileSync(join(current,'ricebox/machine.json')),beside);
+    assert.ok(!files(current).some(path=>path.endsWith('.bundle.js')));
 
     assert.throws(()=>execFileSync(process.execPath,[builder,out],{stdio:'pipe',timeout:30_000}),/Refusing to replace/);
   } finally {rmSync(work,{recursive:true,force:true});}

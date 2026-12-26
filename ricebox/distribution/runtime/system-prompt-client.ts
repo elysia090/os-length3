@@ -1,8 +1,6 @@
 // The browser side of one authenticated Linux terminal. Only READY opens
 // input; boot text and VT escapes never carry lifecycle or host authority.
-import {waitStatus, type SystemPromptActivation} from '../format/system-prompt-route.ts';
-import {retireRootWorker} from './retire-worker.ts';
-import {stagedPublishedWorker} from './staged-worker.ts';
+import {systemWorkerPath, waitStatus, type SystemPromptActivation} from '../format/system-prompt-route.ts';
 
 export interface SystemTerminalView {
   booting(): void;
@@ -21,10 +19,19 @@ export function formatSystemPromptExit(status: number): string {
   return signal ? `Linux guest terminated by signal ${signal}.` : `Linux guest exited with code ${status >>> 8}.`;
 }
 
+/** The one Worker of a staged site, by its place there and not by this module's. */
+function systemWorker(site: URL): Worker {
+  if (site.origin !== location.origin || !/^https?:$/.test(site.protocol) ||
+      site.username || site.password || site.search || site.hash || !site.pathname.endsWith('/')) {
+    throw new Error('Invalid system Prompt site');
+  }
+  return new Worker(new URL(systemWorkerPath, site), {type: 'module'});
+}
+
 export function openSystemPrompt(site: URL, releaseSha256: string, cols: number, rows: number,
     view: SystemTerminalView, file?: FileSystemFileHandle, authenticationMs = 30_000) {
   if (!/^[a-f0-9]{64}$/.test(releaseSha256)) throw new Error('Invalid system Prompt release pin');
-  const worker = stagedPublishedWorker(site);
+  const worker = systemWorker(site);
   const listeners = new AbortController(), options = {signal: listeners.signal};
   let stage: 'auth' | 'workspace' | 'boot' | 'ready' | 'boundary' | 'exit' | 'failed' | 'closed' = 'auth';
   let received = 0;
@@ -35,11 +42,21 @@ export function openSystemPrompt(site: URL, releaseSha256: string, cols: number,
     clearTimeout(timer);
     view.failed(message);
   };
-  const close = () => {
+  /** Let the Worker finish with its workspace, for a second at most, and end it. */
+  const close = async () => {
+    if (stage === 'closed') return;
     stage = 'closed';
     clearTimeout(timer);
     listeners.abort();
-    return retireRootWorker(worker, 1_000);
+    try {
+      await new Promise<void>(done => {
+        const late = setTimeout(done, 1_000);
+        const over = () => { clearTimeout(late); done(); };
+        worker.addEventListener('message', ({data}) => { if (data?.type === 'retired') over(); });
+        worker.addEventListener('error', over);
+        worker.postMessage({type: 'retire'});
+      });
+    } finally { worker.terminate(); }
   };
   function send(bytes: Uint8Array) {
     if (stage !== 'ready' || !bytes.length || bytes.length > 4096) return false;

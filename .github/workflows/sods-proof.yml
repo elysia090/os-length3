@@ -1,0 +1,35 @@
+name: Sods proof
+
+on:
+  pull_request:
+    paths:
+      - 'ricebox/sods/Makefile'
+      - 'ricebox/sods/proof/**'
+      - 'ricebox/sods/test/proof.lean'
+      - 'ricebox/sods/PROOF.md'
+      - '.github/workflows/sods-proof.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  lean:
+    name: Check the Sods proof (Lean 4.37.0)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install the pinned Lean release
+        run: |
+          archive="$RUNNER_TEMP/lean-4.37.0-linux.tar.zst"
+          curl --fail --silent --show-error --location --retry 3 \
+            https://github.com/leanprover/lean4/releases/download/v4.37.0/lean-4.37.0-linux.tar.zst \
+            --output "$archive"
+          echo "7b808df6098591a7f3ce1d473e7a6d55043683fc9fb35242db744ce871f25a43  $archive" | sha256sum --check
+          tar --zstd -xf "$archive" -C "$RUNNER_TEMP"
+          echo "$RUNNER_TEMP/lean-4.37.0-linux/bin" >> "$GITHUB_PATH"
+      - name: Verify the Sods proof
+        working-directory: ricebox/sods
+        run: make check-proof

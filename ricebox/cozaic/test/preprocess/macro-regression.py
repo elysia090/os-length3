@@ -1890,8 +1890,8 @@ with tempfile.TemporaryDirectory(prefix='cozaic-cast-boundary-') as tmp:
 repo=fixture.parents[3]
 ordinary=(fixture/'character_words.c').read_bytes()
 for rel,spelling in (
-    ('muk/src/bundle.h',rb"else if (c == 'b') c = '\b';"),
-    ('muk/src/bundle.h',rb"else if (c == 'f') c = '\f';"),
+    ('muk/src/bundle/json.h',rb"else if (c == 'b') c = '\b';"),
+    ('muk/src/bundle/json.h',rb"else if (c == 'f') c = '\f';"),
     ('you/rg/re/parse.h',rb"return '\f';"),
     ('you/rg/re/parse.h',rb"return '\v';"),
 ):

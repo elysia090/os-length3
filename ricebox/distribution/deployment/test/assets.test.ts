@@ -8,28 +8,37 @@ import {fixture} from './fixture.ts';
 
 test('connects only manifest-listed assets, no secrets or product paths', t => {
   const {root} = fixture(t), files = distributionAssets(root);
-  assert.equal(files.size, 6);
+  assert.equal(files.size, 8);
   assert.ok([...files.keys()].every(p => p.startsWith('ricebox/')));
   assert.ok(![...files.keys()].some(p => /why|\.env/.test(p)));
 });
-test('rejects a changed translator before emission', t => {
-  const {root, translator} = fixture(t);
-  writeFileSync(join(root, translator.path), 'translatox');
+test('rejects a changed part of the machine before emission', t => {
+  const {root, machine: {compiler}} = fixture(t), bytes = readFileSync(join(root, compiler.path));
+  bytes[bytes.length - 1]! ^= 1;
+  writeFileSync(join(root, compiler.path), bytes);
   assert.throws(() => distributionAssets(root), /wrong digest/);
 });
 test('fails before deployment when asset limit is exceeded', t => {
   const {root} = fixture(t);
   assert.throws(() => distributionAssets(root, {maxAssetBytes: 1}), /deployment asset limit/);
 });
-test('refuses missing maker instead of producing a broken first launch', t => {
-  const {root} = fixture(t); rmSync(join(root, 'muk.json'));
+test('a root without a machine needs one beside it', t => {
+  const {root, machine} = fixture(t), about = JSON.parse(readFileSync(join(root, 'webroot.json'), 'utf8'));
+  const {machine: _, ...index} = JSON.parse(readFileSync(join(root, about.index.path), 'utf8'));
+  const bytes = Buffer.from(JSON.stringify(index)), sha256 = createHash('sha256').update(bytes).digest('hex'), path = `index-${sha256}.json`;
+  writeFileSync(join(root, path), bytes);
+  writeFileSync(join(root, 'webroot.json'), JSON.stringify({...about, index: {path, sha256, size: bytes.length}}));
+  assert.throws(() => distributionAssets(root), /no machine/);
+  writeFileSync(join(root, 'machine.json'), JSON.stringify(machine));
+  assert.ok(distributionAssets(root).has('ricebox/machine.json'));
+  rmSync(join(root, machine.muk.path));
   assert.throws(() => distributionAssets(root), /ENOENT/);
 });
 test('refuses symbolic links and path escape declarations', t => {
-  const {root, translator} = fixture(t);
-  const bytes = readFileSync(join(root, translator.path));
-  rmSync(join(root, translator.path)); writeFileSync(join(root,'outside'),bytes);
-  symlinkSync('../outside', join(root, translator.path));
+  const {root, machine: {compiler}} = fixture(t);
+  const bytes = readFileSync(join(root, compiler.path));
+  rmSync(join(root, compiler.path)); writeFileSync(join(root,'outside'),bytes);
+  symlinkSync('../outside', join(root, compiler.path));
   assert.throws(() => distributionAssets(root), /symbolic link/);
   assert.throws(() => distributionAssets(root, {base:'../oops'}), /relative asset directory/);
 });

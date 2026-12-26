@@ -1,137 +1,237 @@
-# Sods: instructions and the machine
+# Sods
 
-Sods owns x86-64 instruction translation, the compiled formats, and the host
-execution boundary. [TSLinux](../tslinux) owns the kernel-less implementation
-of Linux services. [The independent system entry](system/) runs guest Linux
-under its own execution contract; it does not depend on TSLinux. Ricebox owns
-distribution and which mode a launch uses. Muk owns OCI setup.
+Sods runs x86 instructions in WebAssembly. Start from an ELF, an
+externally managed task or a Linux kernel. Each launch owns a CPU,
+memory and a work counter. The same engine can retire an instruction
+directly or use generated code while all its dependencies remain valid.
 
-## Translator entries
+Choose the [owner of OS effects](src/ownership.md) at launch.
 
-| Source | What it gives |
-| --- | --- |
-| `runtime/translate.ts` | Load the translator, prepare an executable artifact, and encode/decode its cached form |
-| `runtime/host.ts` | Host clocks, random bytes, shared memory, Worker facilities, and artifact byte/digest facilities |
-| `runtime/targets.ts` | The supported translation and host target table |
+| Input | Who handles Linux calls? | Entry |
+|---|---|---|
+| Supported static ELF64 or static PIE | The embedded process | `createElfRunner` or `runImage` |
+| Delegated userspace | TSLinux or another explicit OS | `sods/userspace` |
+| x86-64 bzImage or vmlinux | The guest kernel | `startMachine` |
 
-Build the native translator and the Wasm frontend from the repository root:
+A grant pays for the work actually performed. Memory authority, fault
+handling and instruction retirement remain in the engine. A failure
+never selects a second OS or execution engine.
+
+## Run a program
+
+From the Sods directory, build with the pinned Rust toolchain and
+`wasm32-unknown-unknown` target, Node.js 22.18 or newer, and GNU make:
 
 ```sh
-cargo build --locked --release --manifest-path ricebox/sods/Cargo.toml
-cargo build --locked --release --target wasm32-unknown-unknown --lib --manifest-path ricebox/sods/Cargo.toml
-cargo test --locked --release --manifest-path ricebox/sods/Cargo.toml
+npm ci --prefix src/build/tools --ignore-scripts --include=optional --no-audit --no-fund
+make compiler
 ```
 
-`ricebox/sods/target/release/sods [--whole] IN.elf OUT.wasm` translates an
-ELF file; it does not run it. `node ricebox/sods/package/npm.ts NEW_DIRECTORY`
-builds a private tarball source with the explicit `sods/translate`, `sods/host`
-and `sods/targets` exports. It contains no TSLinux or Ricebox services.
-For the relocated Node execution runner and Worker checks, see [TSLinux](../tslinux).
+The build generates `compiler.wasm` and uses the locked esbuild tool to emit
+JavaScript from the [SDK's TypeScript source](src/sdk/index.ts). The installed
+SDK has no runtime dependency on esbuild. Launch a program in a fresh owner:
 
-## What runs where
+```js
+import { readFile } from "node:fs/promises";
+import { createElfRunner } from "./src/index.mjs";
 
-`runtime/targets.ts` is the table (`node ricebox/sods/runtime/targets.ts` prints it; a test holds this copy to it).
-A state is one of four, never read as another: **verified** (a check of this repository runs it there),
-**unverified** (what is made should run there; no check does), **unimplemented** (owed: what it needs is named),
-**excluded** (cannot be on that platform: the reason is named, and it is not owed). The order things are made in is
-not the goal made smaller: all nine pairs of instruction sets are the goal.
+const runElf = await createElfRunner(await readFile("compiler.wasm"));
+const elf = await readFile("program.elf");
 
-| Input | Runs on | Where | State |
-| --- | --- | --- | --- |
-| x86-64 | x86-64 | linux | verified: `ricebox/tslinux/test/programs/run.sh` |
-| x86-64 | x86-64 | macos | unverified: the same WebAssembly under node there (host.ts asks node, not the system); no check runs on macos |
-| x86-64 | x86-64 | windows | unverified: the same WebAssembly under node there (host.ts asks node, not the system); no check runs on windows |
-| x86-64 | x86-64 | browser, worker | verified: `why/test/app/linux.spec.ts` |
-| x86-64 | x86-64 | bare | unimplemented: a host with no system under it: host.ts answers for a page, a Worker and node |
-| x86-64 | arm64 | linux, macos, windows | unverified: the same WebAssembly under node there; no check runs on arm64 |
-| x86-64 | arm64 | browser, worker | unverified: the same WebAssembly under a browser there; no check runs on arm64 |
-| x86-64 | arm64 | bare | unimplemented: a host with no system under it: host.ts answers for a page, a Worker and node |
-| x86-64 | riscv64 | linux | unverified: the same WebAssembly under node there; no check runs on riscv64 |
-| x86-64 | riscv64 | macos | excluded: macOS runs on no RISC-V machine |
-| x86-64 | riscv64 | windows | excluded: Windows is released for no RISC-V machine |
-| x86-64 | riscv64 | browser, worker | unverified: the same WebAssembly under a browser there; no check runs on riscv64 |
-| x86-64 | riscv64 | bare | unimplemented: a host with no system under it: host.ts answers for a page, a Worker and node |
-| arm64 | x86-64 | linux, macos, windows, browser, worker, bare | unimplemented: a translator for arm64 programs: src/ reads x86-64 (elf.rs refuses another machine's) |
-| arm64 | arm64 | linux, macos, windows, browser, worker, bare | unimplemented: a translator for arm64 programs: src/ reads x86-64 (elf.rs refuses another machine's) |
-| arm64 | riscv64 | linux, browser, worker, bare | unimplemented: a translator for arm64 programs: src/ reads x86-64 (elf.rs refuses another machine's) |
-| arm64 | riscv64 | macos | excluded: macOS runs on no RISC-V machine |
-| arm64 | riscv64 | windows | excluded: Windows is released for no RISC-V machine |
-| riscv64 | x86-64 | linux, macos, windows, browser, worker, bare | unimplemented: a translator for riscv64 programs: src/ reads x86-64 (elf.rs refuses another machine's) |
-| riscv64 | arm64 | linux, macos, windows, browser, worker, bare | unimplemented: a translator for riscv64 programs: src/ reads x86-64 (elf.rs refuses another machine's) |
-| riscv64 | riscv64 | linux, browser, worker, bare | unimplemented: a translator for riscv64 programs: src/ reads x86-64 (elf.rs refuses another machine's) |
-| riscv64 | riscv64 | macos | excluded: macOS runs on no RISC-V machine |
-| riscv64 | riscv64 | windows | excluded: Windows is released for no RISC-V machine |
+process.exitCode = await runElf(elf, (fd, bytes) => {
+  const stream = fd === 2 ? process.stderr : process.stdout;
+  stream.write(bytes);
+  return bytes.length;
+}, { argv: ["program"] });
+```
 
-The implementation-ownership summary from `targets.ts --one` is:
+The callback returns the accepted byte count synchronously. For an npm
+installation, import from `sods` rather than `./src/index.mjs`.
 
-No box and no terminal is made by anything but muk and prompt.
+A program can start others. Declare each static ELF as a file. This runs
+a shell pipeline:
 
-This describes container creation and native terminal attachment, not host
-coverage. Browser console integration remains the page's responsibility.
+```js
+const executable = async (path, from) => ({path, mode: 0o755, bytes: new Uint8Array(await readFile(from))});
+const files = [{path: '/', complete: true}, {path: '/bin', complete: true},
+  await executable('/bin/tr', 'tr.elf'), {path: '/bin/sh', program: true}];
+await runElf(await readFile('sh.elf'), write, {argv: ['sh', '-c', 'echo sods | tr a-z A-Z'], env: ['PATH=/bin'], files});
+```
 
-## A translation kept
+Prefer static PIE programs: each gets its own addresses, and translated
+code then serves all processes. [Processes](src/process.md#processes) lists
+what they can do.
 
-A translation is good for exactly what made it: the program's bytes, the translator's, the ABI between the code
-and what runs it, and every option that changes the output. `src/identity.rs` makes one key of those
-(`identity::Key`), and nothing is ever invalidated in place: what changes, changes the key. `src/cache.rs` keeps
-translations under that key on a host with files (a directory private to one user, an entry published whole or not
-at all, built once across threads and processes). In a browser the same rule is `madeBy` (`runtime/translate.ts`):
-a copy is kept under the translator that made it and whether its memory is shared, and one kept under another name
-is never read. Which programs are translated ahead and shipped is not sods' to say: ricebox puts them in its
-layers, named by the translator's digest.
+- **Reuse an owned image:** `await createImageCompiler(compilerBytes)` returns
+  `translate(elf)`, which builds an independent Wasm image.
+  `runImage(image, write, options)` starts a fresh process.
+- **Supply an OS:** `sods/userspace` exposes resumable syscall handling and
+  a mapped-memory entry point.
+- **Drive a finite grant:** `src/engine.mjs` exposes the source-level
+  `instantiate` and `run(budget)` interface. Use it when the caller owns
+  the stop and resume policy, not as the default SDK entry.
 
-## The boundaries, and which are taken on
+## Run a kernel
 
-| The boundary | Who takes it on | Where it stands |
-| --- | --- | --- |
-| no x86-64 under the program | `src/`: the program made WebAssembly ahead of the run | done for static Linux programs; the lowering still reads its operands through a decoder that is not sods' |
-| no Linux under it | [TSLinux](../tslinux), answering calls for the kernel-less mode | done in a browser and in node, in TypeScript and far from its bound, for what a program asks and for what a box's maker asks: namespaces of every kind but time's, mounts and how they spread, users and capabilities, cgroups that count processes, terminals, the filter (muk's corpus passes on it) |
-| which host this is (a page, a Worker, node) | `runtime/host.ts` | asked in one place: node or not, its threads, shared memory, running apart, waiting, processors, what was said from outside |
-| a host's clocks | `runtime/host.ts` (`steady`, `began`, `epoch`) | asked in one place: the Linux here reads none of the host's own (a test reads its sources for them) |
-| a host's random bytes | `runtime/host.ts` (`random`) | asked in one place: `getrandom` and `AT_RANDOM`, `/dev/urandom`, the UUIDs `/proc` says all draw there |
-| where bytes are kept, how they are fetched, their digest | `runtime/host.ts` (`kept`, `range`, `rangeNow`, `sha256`) | asked in one place: a browser's Cache Storage, its Range requests (waited for, or had inside a call in a Worker) and its SHA-256; a host with no store keeps nothing and says so |
-| a program for another machine (ARM64, RISC-V) | nothing yet | `src/` reads x86-64 alone; the table above says so for each pair |
-| a host of another system (macOS, Windows), natively | nothing yet | the same wasm under an engine there, `host.ts` answering for it; not checked, and without an engine not begun |
-| no system at all | nothing yet | not begun |
+Use [the prepared Linux root](linux/ARCHITECTURE.md) for repeated commands.
+With `rootfs`, `startMachine` boots to PID 1's first request. Keep this
+object alive to reuse the checkpoint. Each later request restores only
+the physical frames changed by the preceding one. The browser and Node
+use the same API and require Web Crypto.
 
-## Its counts
+```js
+import {startMachine} from 'sods';
 
-These historical implementation-ledger estimates are not proved specification lower bounds;
-[the runtime contract](../../docs/runtime-foundation.md) separates required work from interface-imposed copies and measurements.
+const vm = await startMachine(compiler, {image, rootfs: [metadata, base, app]});
+try {
+  for (const text of ['alpha', 'beta']) {
+    const input = new TextEncoder().encode(text);
+    const r = await vm.runBatch(['tr', 'a-z', 'A-Z'], input, 100_000_000n);
+    console.log(r.exit, new TextDecoder().decode(r.stdout), r.restoredPages);
+  }
+} finally {
+  vm.discard();
+}
+```
 
-A program made a module, in the translator's own instructions (callgrind, one machine, 2026-11-11). By hand, an
-x86 instruction is about 550: scanned once, decoded once, its block and its function laid out, the 30 bytes of
-wasm it comes to written, and what the whole program decides shared out.
+Supply merged metadata and its immutable EROFS layers in manifest order.
+The default RAM size is 32 MiB. Each standard stream holds up to 4096
+bytes. Each machine accepts one request at a time. A work limit bounds
+guest units and includes repeated instruction elements.
 
-| | 2026-11-11, morning | now | by hand |
-| --- | --- | --- | --- |
-| busybox whole (141,000 instructions) | 333 M | 301 M | 77 M |
-| git, as it first runs (680,000) | 1.40 G | 1.29 G | 0.37 G |
-| hello (3,900) | 20.5 M | 12.4 M | 2.1 M |
-| allocations, busybox whole | 61,500 | 29,600 | a few hundred |
+To skip the boot and the translation, save a machine that has already
+served the requests you expect, and distribute the copy. Start it with
+`copies: true`, which translates more and sooner, and run the requests 32
+times first. A machine translates in its requests 1, 2, 4, 8 and so on,
+so a request that compiles nothing does not mean that it has finished:
 
-Where busybox's 301 M are, most first:
+```js
+const {state, code} = vm.save();          // two Uint8Arrays, between two requests
+const copy = await resumeMachine(compiler, {state, code});
+```
 
-| part | instructions | what is over |
-| --- | --- | --- |
-| a walk (`find.rs`, `scan.rs`) | 57 M | 290 for each instruction walked: two passes over a function, each asking the map and the marks again |
-| what each instruction means (`operand.rs` … `sse.rs`) | 52 M | every operand read through the decoder's instruction: a register's number and width looked up at each use |
-| a function's control flow (`lower.rs`) | 39 M | 940 a block |
-| its syncs and its bytes onto the module (`sync.rs`, `lower.rs`) | 29 M | each sync's place copied round, 60,000 pieces |
-| the layout (`layout.rs`) | 22 M | 530 a block; twenty lists cleared for each function |
-| finding, between walks (`find.rs`) | 20 M | sets and maps by address, where the code is one stretch |
-| the decoder (iced), for the lowering | 19 M | a whole instruction built to read a few fields of it |
-| the facts (`facts.rs`) | 17 M | functions decoded a third time for what registers they touch |
-| copying, allocating, sorting | 33 M | |
+`code` is an ordinary Wasm module, and may be passed as a compiled
+`WebAssembly.Module`. The copy accepts only the compiler build that saved
+it. It runs with the compiler's authority, so take it from the same
+source. The memory of the last request is rolled back before the copy is
+made, but the translations tell which programs have run. Each request
+still gets fresh entropy. A copy can be saved again after it has learned
+other requests, unless it got `code` as a compiled module.
 
-What has gone since the morning: an instruction decoded again each time its function was walked again (a third of
-all walking; now 16 bits kept by its address); the decoder in the walk at all (`scan.rs`: tables, checked against
-it over every opcode); two tables made whole at the first instruction of every process (7.8 M, most of a small
-program's translation); half the allocations; every reference sorted again at each round of finding. What it makes
-is the same to the byte throughout (174 modules of 39 programs compared at each step), but for a function whose
-symbol has no name, now shown as any with none.
+[pack.mjs](linux/pack.mjs) does all of this for a list of requests. It
+checks that the copy gives the same results, and writes the compiler, the
+machine, gzipped versions of both and a manifest with sizes and hashes:
 
-Next, in the order of what is over: the lowering on an instruction of sods' own (operands already what the
-lowering asks: a register's number and part, a memory operand's terms), decoded by tables as the scan is, so the
-foreign decoder and its tables go from what a page loads; then a walk in one pass; then the layout and the syncs
-on lists that are not cleared.
+```sh
+echo '{"requests": [{"argv": ["sh", "-c", "tr a-z A-Z"], "stdin": "sods"}]}' > requests.json
+node linux/pack.mjs compiler.wasm vmlinux rootfs/ requests.json site/
+```
+
+In a browser, compile while the bytes arrive. Serve `.wasm` files as
+`application/wasm`, so that the browser can keep the compiled code for the
+next visit:
+
+```js
+const wasm = name => WebAssembly.compileStreaming(fetch(name));
+const [compiler, code, state] = await Promise.all([wasm('compiler.wasm'), wasm('machine.wasm'),
+  fetch('machine.state').then(r => r.arrayBuffer()).then(b => new Uint8Array(b))]);
+const vm = await resumeMachine(compiler, {state, code});
+```
+
+If only stdin differs between requests, prepare the command first. It
+runs once up to its first look at stdin, and each input starts there:
+
+```js
+await vm.prepare(['python3', 'filter.py']);
+const r = await vm.runInput(input);
+```
+
+To run many small Python scripts, prepare an interpreter that has its
+modules and takes the script itself as input, up to 4096 bytes:
+
+```js
+await vm.prepare(['python3', '-c', `import sys, json, re, math, collections, os
+exec(compile(sys.stdin.buffer.read(), '<stdin>', 'exec'))
+sys.stdout.flush(); os._exit(0)`]);
+const r = await vm.runInput(new TextEncoder().encode('print(json.dumps([1, 2]))'));
+```
+
+`os._exit` skips the interpreter's own cleanup, which the next request
+does not need.
+
+A prepared machine takes only `runInput`, and can be saved. The kernel
+gets fresh entropy for each input. What the program itself drew before
+that point, such as Python's hash seed, and the time it read are the same
+in every run. Use `runBatch` where that matters.
+
+For manual control, omit `rootfs`. A raw boot accepts a Linux protocol
+2.12+ bzImage or a fixed x86-64 ELF vmlinux with a physical entry.
+It starts with zero work charged. The [Debian test](test/debian/README.md) checks two real prompts,
+PID 1 and a child process over COM1 using the original kernel and initrd.
+
+For [direct boot](test/debian/README.md#direct-boot), omit `initrd` and
+pass `memoryImage: {type: 'reserved', bytes: rootfs}`. It starts at
+`ramBytes` and must be a multiple of 4096 bytes. The guest chooses the
+driver and filesystem. Type `'pmem'` describes E820 type 12. Both images
+are private RAM snapshots with no writeback. The optional `rngSeed` is
+32 fresh bytes of bootloader entropy. Supply a separate seed per launch.
+
+```js
+import {startMachine} from 'sods';
+
+const cpu = await startMachine(compiler, {image, initrd, commandLine, ramBytes: 512 << 20});
+try {
+  const end = 2500000n;
+  while (cpu.work().units < end) {
+    const stop = cpu.run(Number(end - cpu.work().units));
+    for (let byte; (byte = cpu.transmit()) !== undefined;) onSerialByte(byte);
+    if (stop.code === 6) await cpu.compilePending();
+    else if (stop.code !== 0) break;
+  }
+  console.log(cpu.mode(), cpu.context().pc, cpu.work().retired);
+} finally {
+  cpu.discard();
+}
+```
+
+The caller supplies the Wasm bytes, input bytes, command string and
+`onSerialByte`. A full COM1 input buffer makes `receive(byte)` return false.
+Keep that byte until the guest can accept it. `run(0)` consumes no work.
+Code 0 exhausts a grant, 6 requests compilation, 13 indicates a halted
+CPU with no scheduled wakeup. Inspect other stops before resuming.
+
+## Read the source
+
+In a source checkout, `src/README.md` follows one launch from ELF
+admission through guest execution and the first write. The
+[process contract](src/process.md) describes input, output, memory, and
+syscalls. [Compilation and ownership](src/compilation.md) describes code
+preparation, binding, and exact stop boundaries.
+
+The shorter exports `open`, `openFixed`, `openDirect`, and `run` remain aliases
+for the same implementations.
+
+## Verify a change
+
+The [derivation and theorem guide](PROOF.md) links a
+[standalone Lean file](proof/Execution.lean) to the program model.
+Start with `Execution.runBatched_eq` for the observable result. Lean 4.37.0 checks the file alone. The Make target also runs the
+[regression tests](test/proof.lean) with warnings treated as errors.
+
+```sh
+make check-proof
+```
+
+The native and SDK regressions are separate:
+
+```sh
+make check-runtime  # Rust and Wasm execution; requires GNU as/ld on Linux x86-64
+make package-check  # fresh offline SDK installation and runtime checks
+make check-sdk-types  # requires the repository-pinned TypeScript compiler
+```
+
+In the source checkout, [the test map](test/README.md) separates source tests,
+installed-package checks, original shell workloads and the full-system target.
+[Measure SDK wall time](test/README.md#direct-sdk-wall-time) from a new
+runner to the first output callback and to process exit.
+`BUILD=/absolute/path` selects an independent output directory.

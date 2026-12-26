@@ -1,4 +1,4 @@
-"""Build Quickshell's on-demand browser inputs from a supplied signed cache, offline."""
+"""Build Quickshell's browser inputs, a root with the machine of this tree, from a supplied signed cache, offline."""
 
 import argparse
 import hashlib
@@ -19,7 +19,6 @@ MAIN = "/usr/bin/quickshell"
 MAIN_SHA256 = "5f108683b0e292772cd7c0bb1ce0265e1c3257a3214ec5cb712d1fcad174779c"
 LIB = "/usr/lib/x86_64-linux-gnu"
 LOADER = LIB + "/ld-linux-x86-64.so.2"
-MAPPED_FILE_LIMIT = 64 << 20  # Match the Sods dynamic-file load limit.
 
 
 def require(ok, message):
@@ -96,7 +95,7 @@ def guest_sources(root):
     match = re.search(r"Requesting program interpreter: (.*)\]", readelf("-lW", at(MAIN)))
     require(match and guest_real(root, match[1]) == LOADER and at(LOADER).is_file(),
             "wrong canonical Quickshell interpreter")
-    libraries, oversized = set(), []
+    libraries = set()
     for path in sorted((root / "usr/lib").rglob("*")):
         info = path.lstat()
         if not stat.S_ISREG(info.st_mode) or info.st_mode & 0o6000 or info.st_size < 64:
@@ -104,10 +103,7 @@ def guest_sources(root):
         name = "/" + path.relative_to(root).as_posix()
         if name == LOADER or not shared_object(path, info.st_size):
             continue
-        if info.st_size > MAPPED_FILE_LIMIT:
-            oversized.append({"path": name, "bytes": info.st_size})
-        else:
-            libraries.add(name)
+        libraries.add(name)
 
     qt = LIB + "/qt6"
     platforms = [f"{qt}/plugins/platforms/libqwayland-{tail}.so" for tail in ("generic", "egl")]
@@ -133,9 +129,9 @@ def guest_sources(root):
             source = next((p for d in dirs if (p := guest_real(root, d + "/" + name)) in libraries or p == LOADER), None)
             require(source is not None, f"{path}: DT_NEEDED {name} lacks a permitted canonical source")
             pending.append(source)
-    return {"main": MAIN, "interpreter": LOADER, "libraries": sorted(libraries), "pin": MAIN_SHA256}, {
+    return {
         "interpreterSha256": digest(at(LOADER)), "libraries": len(libraries),
-        "staticDependencyFiles": len(visited), "oversizedNotGranted": oversized,
+        "staticDependencyFiles": len(visited),
     }
 
 
@@ -159,20 +155,6 @@ def prepare_root(root, version):
     release.write_text(normalized, encoding="utf-8")
 
 
-def validate_tools(fixture):
-    # Compile only for format/export inspection. Do not instantiate or call the translator.
-    subprocess.run(["node", "--input-type=module", "-e", """
-import {readFileSync} from 'node:fs';
-const names = new Set(WebAssembly.Module.exports(new WebAssembly.Module(readFileSync(process.argv[1])))
-  .filter(row => row.kind === 'function').map(row => row.name));
-for (const name of ['sods_describe_dynamic_v2', 'sods_open_mapped_v2', 'sods_mapped_core_v4', 'sods_replay_mapped_v1'])
-  if (!names.has(name)) throw new Error('Expected source-built mapped Sods: missing ' + name);
-""", fixture / "sods.wasm"], check=True, timeout=30)
-    info = readelf("-hW", "-lW", "-dW", fixture / "muk")
-    require("ELF64" in info and "X86-64" in info and not re.search(r"\b(?:INTERP|NEEDED)\b", info),
-            "expected source-built static x86-64 Muk")
-
-
 def pack_root(work, version, fixture):
     tar = ["tar", "--format=pax", "--pax-option=exthdr.name=%d/PaxHeaders/%f,delete=atime,delete=ctime",
            "--sort=name", "--mtime=@0", "--owner=0", "--group=0", "--numeric-owner", "--hard-dereference",
@@ -185,8 +167,7 @@ def pack_root(work, version, fixture):
         require(source.wait(timeout=5) == 0, "root tar creation failed")
     root_sha = digest(compressed)
     release = compressed.rename(work / f"everyday-quickshell-{version}-x86_64-{root_sha}.tar.zst")
-    subprocess.run(["node", PACKER, release, fixture / "web", "--translator", fixture / "sods.wasm", "--hot", ","],
-                   check=True, timeout=120)
+    subprocess.run(["node", PACKER, release, fixture / "web"], check=True, timeout=600)
     return {"sha256": root_sha, "bytes": release.stat().st_size}
 
 
@@ -224,15 +205,6 @@ def build(args, work):
         copy_bytes(args.debs / dest.name, dest, row["Size"])
     subprocess.run([sys.executable, "-B", HERE / "verify-debian-fixture.py", catalogs, debs,
                     "--keyring", args.keyring.resolve()], check=True, timeout=120)
-    tools = ((args.sods, "sods.wasm", args.sods_sha256), (args.muk, "muk", args.muk_sha256))
-    for source, name, expected in tools:
-        require(re.fullmatch(r"[0-9a-f]{64}", expected), f"invalid independent SHA-256: {name}")
-        length = source.stat().st_size
-        require(0 < length <= MAPPED_FILE_LIMIT, f"invalid source-built artifact size: {name}")
-        body = copy_bytes(source, fixture / name, length)
-        require(hashlib.sha256(body).hexdigest() == expected, f"source-built SHA-256 mismatch: {name}")
-    validate_tools(fixture)
-
     for row in lock["packages"]:
         subprocess.run(["dpkg-deb", "-x", staged_deb(row), root], check=True, timeout=30)
     utc_root = work / "timezone"
@@ -246,8 +218,7 @@ def build(args, work):
     version = lock["catalogs"]["trixie"]["version"] + ".0"
     require(re.fullmatch(r"\d+\.\d+\.\d+", version), "invalid Debian fixture version")
     prepare_root(root, version)
-    sources, receipt = guest_sources(root)
-    write_json(fixture / "guest-sources.json", sources)
+    receipt = guest_sources(root)
     lock_sha = hashlib.sha256(lock_bytes).hexdigest()
     (work / "manifest").write_text(f"base.profile=everyday-quickshell-offline-fixture\ndebian.lock.sha256={lock_sha}\n")
     archive = pack_root(work, version, fixture)
@@ -255,8 +226,7 @@ def build(args, work):
     # Handoff inside this trusted run only; not a pin for imported fixtures.
     (output / "index-sha256.txt").write_text(index + "\n")
     write_json(output / "fixture-receipt.json", {
-        "mode": "on-demand",
-        "inputPins": {"debianLockSha256": lock_sha, "sodsSha256": args.sods_sha256, "mukSha256": args.muk_sha256},
+        "inputPins": {"debianLockSha256": lock_sha},
         "generatedIndex": {"sha256": index, "custody": "trusted-same-run-only"},
         "rootPackageCount": lock["packageCount"], "rootArchive": archive, **receipt,
         "files": {p.relative_to(fixture).as_posix(): {"bytes": p.stat().st_size, "sha256": digest(p)}
@@ -267,11 +237,9 @@ def build(args, work):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    for name in ("catalogs", "debs", "sods", "muk", "output"):
+    for name in ("catalogs", "debs", "output"):
         parser.add_argument(name, type=Path)
     parser.add_argument("--keyring", required=True, type=Path)
-    parser.add_argument("--sods-sha256", required=True, help="independently recorded mapped Sods build digest")
-    parser.add_argument("--muk-sha256", required=True, help="independently recorded Muk build digest")
     args = parser.parse_args()
     os.umask(0o022)  # Stable modes for the generated fixture, not a system setting.
     try:
@@ -282,7 +250,7 @@ def main():
             result.rename(args.output)
     except (ValueError, OSError, subprocess.SubprocessError) as error:
         parser.exit(1, f"Quickshell fixture staging failed: {error}\n")
-    print(f"Staged on-demand Quickshell fixture inputs in {args.output}; no guest or browser run.")
+    print(f"Staged Quickshell fixture inputs in {args.output}; no guest or browser run.")
 
 
 if __name__ == "__main__":

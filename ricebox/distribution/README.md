@@ -7,9 +7,9 @@ release remains `0.6.5`; Why sources that version from `why/LEGACY_RELEASE` and
 consumes existing artifacts only through its unchanged pins.
 
 Native execution uses [muk](../muk/) to create a Linux container and the
-[terminal helper](terminal/) to attach its terminal. Browser execution uses
-[TSLinux](../tslinux/) and the Sods translator in module Workers. The embedding application supplies input,
-output, persistent storage and service authorization. Static hosting, including
+[terminal helper](terminal/) to attach its terminal. A browser page and Node run the same root in a
+[Sods](../sods/) machine with an unmodified Linux kernel, where the same muk makes the container.
+The embedding application supplies input, output, persistent storage and service authorization. Static hosting, including
 Cloudflare hosting, does not imply execution inside that host's isolates.
 
 ## Setup
@@ -36,9 +36,8 @@ An optional local declaration can change the terminal or pin a different prepare
 
 The package exports `ricebox` (`createRoot` and its types), `ricebox/everyday`
 (the optional presenter), `ricebox/prepare` (composition), `ricebox/assets`
-([framework-neutral static staging](docs/installation.md#stage-a-static-site-without-the-vite-adapter)),
-`ricebox/vite` (the Vite adapter, with the existing `distributionAssets` alias), and
-`ricebox/tslinux` (direct access to the explicit kernel-less mode).
+([framework-neutral static staging](docs/installation.md#stage-a-static-site-without-the-vite-adapter)), and
+`ricebox/vite` (the Vite adapter, with the existing `distributionAssets` alias).
 Repository paths are not additional package exports. Native build prerequisites
 are not installed by this package.
 
@@ -50,78 +49,48 @@ are not installed by this package.
 | `src/bundle.rs`, `src/run.rs` | Container configuration and native launch |
 | `terminal/` | Native terminal attachment helper |
 | `format/manifest.ts`, `format/pack.ts` | Stored descriptors, pack format and integrity checks |
+| `format/machine.ts` | The parts of the machine a root runs in |
 | `format/mount.ts` | Lazy mounting through a caller-supplied port |
 | `format/inventory.ts` | Pure inventory comparison |
-| `runtime/root.ts`, `runtime/root-types.ts` | Release loading, cache policy and session contracts |
-| `runtime/worker.ts` | Execution through sods and muk |
+| `runtime/root.ts` | Release loading, the Workers that run it, and cache policy |
+| `runtime/guest-worker.ts`, `runtime/guest-machine.ts` | One machine in its Worker: boot, a box at a time, terminal and control line |
+| `runtime/guest-tree.ts`, `runtime/guest-box.ts` | The root and what a session keeps, as the machine mounts them; the box's configuration |
 | `runtime/pack-range.ts`, `runtime/download.ts` | Range reads, downloads and integrity |
-| `runtime/pretranslate.ts`, `runtime/translate.worker.ts` | Background translation |
 | `runtime/asset-cache.ts`, `runtime/check.worker.ts` | Browser cache storage and off-thread integrity checks |
 | `runtime/directory-tree.ts` | Directory listing projection |
-| `build/` | Package assembly, source builds and artifact production |
-| `deployment/` | Local readers and asset collection |
+| `decoder/` | The pack decoder, as WebAssembly |
+| `build/` | Package assembly, source builds, the machine and artifact production |
+| `deployment/` | Local readers, asset collection and running a program in Node |
 | `integrations/vite.ts` | Composition and asset emission through Vite hooks |
-| `verification/` | Release parity and matched native/sods workloads |
+| `verification/` | Release parity, and the same programs here and in the machine |
 
 `format/` has no execution, sods, host-API or product dependency. Producers,
-readers and runtime use this shared stored-format contract. Compiled modules and
-other execution objects belong to `runtime/root-types.ts`, not the manifest.
+readers and runtime use this shared stored-format contract.
 The browser, local reader and deployment adapter bind the authenticated index
 to the release’s root digest and version before using it.
 
-## Prepared execution
+## The machine
 
-Regular guest file payloads belong to sods' TypeScript Vfs. Release and AOT
-artifacts authenticate sources and code; they do not select another file owner.
+A release's index names five parts beside its packs: the compiler, the pack
+decoder, the kernel, the first program and muk. `build/machine.ts` makes them
+from this tree. A root released without a machine is served with one in
+`machine.json`. See [execution and file ownership](../../docs/runtime-foundation.md)
+for what each part does.
 
-The default Web distributor and `prepareDistribution` publish one Wasm
-artifact per executable ELF inode in the selected packages and a Wasm module
-for Muk. Scripts use their packaged interpreter. The browser fetches each
-published module when its guest command needs it. An executable built or
-copied into a running guest becomes runnable through a subsequent deployment
-that includes it. The guest's ELF files remain available for ordinary reads.
+The kernel is Linux built from its pinned source by
+[`build-session.sh`](../sods/linux/build-session.sh), which needs a C compiler,
+make, flex, bison, bc, xz and libelf's headers. The compiler needs Rust with the Wasm target, and the
+two guest programs need a C compiler for x86-64 Linux.
 
-`createRoot(config).execution` selects the `canonical-aot-v1` profile. Its
-`PreparedRoot` associates compiled artifacts with a release generation and exact
-canonical sources, rather than installing byte-bearing file overlays. The
-materialized `loadWebroot`/`Webroot.files` interface remains separate.
+Run a program of this computer, or of an unpacked root, in the machine:
 
-`format/executable-source.ts` validates source associations from a trusted index.
-A present malformed association fails; releases without an explicit association
-use the legacy derivation. These checks do not independently prove that arbitrary
-compiled code corresponds to the declared source.
+```sh
+node ricebox/distribution/deployment/run.ts /path/to/static-program ARGUMENT
+node ricebox/distribution/deployment/run.ts --root ROOT_DIR /usr/bin/git --version
+```
 
-Before overlays, `prepareTree` captures sods' canonical inode tokens. AOT admission
-uses those tokens rather than resolving a potentially replaced pathname. Hardlink
-aliases may share a source; conflicting artifacts are rejected. Canonical files
-remain lazy until their complete original bytes are needed. When a deployed
-module fails to load or compile, the guest receives that failure. Older roots
-permit ordinary execution after an engine compilation failure. Linux permission
-and mount decisions remain with sods.
-
-Retirement closes admission but does not itself prove that a Worker or host access
-has stopped. See the [runtime foundation](../../docs/runtime-foundation.md) for
-compatibility and browser-transfer constraints. Node integration results are not
-browser cold-start measurements. See the [framed AOT trial](docs/framed-aot.md)
-for the paired opt-in and remaining rollout checks.
-
-### Prepared code for the inline dynamic VM
-
-`build/mapped-code.ts` uses a supplied translator loader to replay ordered
-dispatch misses for each exact RX placement in a verified root. It emits
-content-addressed Wasm and a sidecar bound to the root generation and decoded
-translator. A replay keeps earlier
-discovery fences and each part's register and flag analysis, then emits one
-module for the placement. Direct branches can target functions in that module.
-Each PC has one dispatcher record with the target from the last part that
-published it.
-
-`runtime/mapped-code.ts` binds a trusted sidecar to a prepared tree's captured
-inodes. Supply the resulting `preparedCode` to `prepareMappedInitial` with the
-ordinary main, interpreter and library grants. Make artifacts available through
-its reader. The first matching dispatch miss checks the blob digest and
-attaches the code under the VM's live RX permission. Missing code uses the
-ordinary translator. Withdrawal retires an attached piece with its mapping.
+A program built or copied inside a running guest runs there as it would on
+Linux. No translation of it is published or stored with the root.
 
 ## Build, deploy and verify
 
@@ -131,10 +100,9 @@ ordinary translator. Withdrawal retires an attached piece with its mapping.
   their inventory; `script-interpreters.ts` checks interpreters in the guest root.
 - `build/default-packages.ts` names the standard userland. `build/prepare.ts`
   composes it or an explicit selection using pinned tools or a source toolchain.
-- `build/distribution.ts` produces packs, blobs and translations.
-  `build/distribution.sh` builds the source translators, stages the layers
-  with the box maker, and only then replaces the output. This requires Cargo,
-  the Wasm target and a C compiler. Replacing an existing directory is not an
+- `build/distribution.ts` produces the packs, the index and the machine.
+  `build/distribution.sh` stages them and only then replaces the output.
+  Replacing an existing directory is not an
   atomic exchange: pause readers during replacement. On a failed restore the
   previous tree remains in the reported recovery directory.
 - `deployment/assets.ts` validates and collects assets without building or
@@ -146,13 +114,13 @@ ordinary translator. Withdrawal retires an attached piece with its mapping.
   with complete decoded distributions. Verification checks whole packs and
   individual files, including their hashes.
 - `verification/programs.ts`, `verification/commands.ts` and `workloads/` compare
-  native and sods execution. These tools are not production package exports.
+  each program here and in the machine. These tools are not production package exports.
 
 The web layer builder admits at most three compressions and 224 MiB of input
 bodies at once. A larger member runs alone. The archive can hold one more
 member while waiting, not a queue of bodies. Workers take ownership of complete
 disposable buffers and return them when compression saves no bytes; inputs shared
-with the allocator or kept for AOT are not moved. Archive reads, compression
+with the allocator are not moved. Archive reads, compression
 scratch and the selected stored bytes for pack assembly still have separate
 costs. This is not a process-memory limit. The pool stops admission on failure
 and awaits all build Worker terminations; failed termination remains unconfirmed.
@@ -161,39 +129,36 @@ and awaits all build Worker terminations; failed termination remains unconfirmed
 
 `npm test` runs the distribution’s fixture-only tests, including package
 assembly, packaging, deployment and the Vite integration. They do not need a
-downloaded root or built Rust translator.
+downloaded root or a built machine.
 
-CI runs the execution tests with a real Sods translator and Muk. For an
-isolated reproduction, provide the artifacts explicitly (paths may be absolute):
+The execution tests build the machine, or take the parts of it that
+are already in the directory `RICEBOX_MACHINE` names:
 
 ```sh
-SODS_TRANSLATOR_WASM=/path/to/sods.wasm SODS_NATIVE=/path/to/sods \
-RICEBOX_AOT_ELF=/path/to/program RICEBOX_MUK_FILE=/path/to/muk \
-  node --test ricebox/distribution/runtime/test/*.test.ts \
-    ricebox/distribution/build/test/native-association.integration.ts
+node ricebox/distribution/verification/guest/programs.ts
+sh ricebox/distribution/verification/guest/muk.sh "$(command -v busybox)"
+sh ricebox/distribution/verification/guest/terminal.sh
 
 RICEBOX_RELEASE_DIR=/path/to/webroot \
   node --test ricebox/distribution/verification/test/release-shell.integration.ts
 ```
 
-The release shell test uses the Muk named by the prepared web root, checks its
-digest and runs the release’s shell through Sods. It does not publish anything.
-For BusyBox-based Sods tests, [stage the verified release fixture](../sods/README.md#runtime-tests)
-explicitly; the distribution producer does not write test outputs.
+The first runs each program and shell line on this Linux and in the machine
+and compares output and exit status. The second runs muk's own corpus there
+and needs a static BusyBox. The last checks every asset of a prepared web root
+and runs its shell.
 
 ### Native installed-root socket check
 
-The Linux x86-64 `Commands` CI job reuses its staged, digest-checked static
-BusyBox and runs the proof as an unprivileged user. On an already compatible
-runner, from the repository root:
+The Linux x86-64 `Commands` CI job runs the proof as an unprivileged user with
+the static BusyBox of the pinned root. On an already compatible runner, from
+the repository root:
 
 ```sh
-node ricebox/distribution/verification/test/fixtures/stage-sods-userland.ts \
-  /path/to/prepared/webroot target/sods-release-fixture
-cargo run --locked -p ricebox --example native-socket-proof -- target/sods-release-fixture/busybox
+cargo run --locked -p ricebox --example native-socket-proof -- ROOT_DIR/usr/bin/busybox
 ```
 
-The staging destination must not exist. The test needs Rust, Node, a C compiler
+The test needs Rust, Node, a C compiler
 with static libc, GNU tar, zstd and a runner that allows Muk's normal native
 namespaces/mounts and pathname AF_UNIX sockets. A missing prerequisite fails the
 test. Do not change host security settings to make it pass.
@@ -219,3 +184,17 @@ about a released installer, Wayland, Everyday UI, or Sods-to-host transport.
 release. `maintenance/advisories.sh` extracts sources into temporary storage,
 applies the builder's dependency adjustments and queries vulnerability data.
 Both may access the network and remain separate from runtime and composition.
+
+### One program without a kernel
+
+`runtime/packed-file.ts` runs one static program of a release by itself, with
+the descriptors its caller lends, on [TSLinux](../tslinux/)'s file services.
+It uses the release's compiler and decoder, checks every byte it reads against
+the index, and refuses a program whose permissions do not allow it. It has no
+terminal, processes or kernel. This check builds a small release and runs its
+program natively, in Node and in a Chromium Worker:
+
+```sh
+CHROMIUM_PATH=/path/to/chromium \
+  node --test ricebox/distribution/verification/test/packed-file.integration.ts
+```

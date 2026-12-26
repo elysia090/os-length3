@@ -5,11 +5,9 @@ import {h} from '../../ui/dom.ts';
 import {bytes} from '../../../text/format.ts';
 import {core, promptOpen, rootFetch, rootHere, rootStatus, type Holding, type NativePromptExit, type Stopped} from '../../../api/host.ts';
 import {currentLang, onLang, t, tn} from '../../../text/i18n.ts';
-import {browserRoot, type Box, type PreparedRoot, type Stage} from '../../../prompt/userland.ts';
-import type {ArchiveRoot, IndexedRoot} from '../../../prompt/browser-root.ts';
+import {browserRoot, type Box, type Stage} from '../../../prompt/userland.ts';
 import {BOX} from '../../../../ricebox/distribution/runtime/guest-box.ts';
-import type {ActivationStart} from '../../../../ricebox/distribution/runtime/published-client.ts';
-import {retireRootWorker} from '../../../../ricebox/distribution/runtime/retire-worker.ts';
+import type {Start} from '../../../../ricebox/distribution/runtime/root.ts';
 import {watchRootWorkerFailure} from '../../../../ricebox/distribution/runtime/worker-owner.ts';
 import {every} from '../../../api/runs.ts';
 import {errorText} from '../../../api/errors.ts';
@@ -21,7 +19,7 @@ import {TerminalControls, type ControlSink} from '../../../prompt/terminal/contr
 import {Output, strip} from './output.ts';
 import {asOne, asOneRun, FirstPrompt, waitsAt} from './prompt-line.ts';
 import {mirror, snapshot, WriteBack} from './repo-copy.ts';
-import {allSessions, forgetPrompt, keepPrompt, sessionIfAny, type Prompt, type Run, type TerminalSide} from './sessions.ts';
+import {forgetPrompt, keepPrompt, sessionIfAny, type Prompt, type Run, type TerminalSide} from './sessions.ts';
 import {Consumption, type ConsumptionResult} from './consumption.ts';
 
 // Independent shells for the two positions of a repo: in a browser, why's root (its BusyBox sh, and every other
@@ -95,55 +93,21 @@ function zone(): string {
  * for every host, asked through the core: prompt/mod.rs), its shell and what it runs with said there, as for the
  * app's Prompts on the machine. What is
  * said here is what this host lends: the tree the Worker's kernel is given, whole and its own to write (the root is
- * `/` there, the repo's copy laid in it already); root as itself; the kernel's console by its name, which is the
- * page's screen (a colour xterm's: output.ts draws what one draws, vt.ts); the person's clock and language.
+ * `/` there, the repo's copy laid in it already); root as itself; and a terminal of the box's own, made
+ * by muk, which is the page's screen (a colour xterm's: output.ts draws what one draws, vt.ts); the person's clock and language.
  */
 const boxOf = (repo: string, more: [string, string][] = []) => core<Box>('prompt_bundle', {
   repo, shell: {bash: true, other: false, edits: false},
   lang: currentLang(), told: {term: 'xterm-256color', zone: zone(), more: [['COLORTERM', 'truecolor'], ...more]},
-  lent: {root: '/', written: true, uid: 0, gid: 0, console: '/dev/pts/0'}, dir: BOX,
+  lent: {root: '/', written: true, uid: 0, gid: 0}, screen: [COLS, ROWS], dir: BOX,
 });
-/** Prepare the next Worker. Only the earlier pinned root rehearses a shell and needs a spare box. */
-async function readyNext(webroot: PreparedRoot) {
-  if (!archive) return;
-  try {
-    const executionRoot = archive.root.execution;
-    if (webroot.index.execution) executionRoot.readyWorker(webroot);
-    else executionRoot.readyWorker(webroot, await boxOf(''));
-  } catch { /* optional preparation; the actual start reports its own failure */ }
-}
-
-/**
- * What a browser's Prompt's Worker is told to start with: why, the repo's copy (`copy`), what was kept of why, and the
- * Agent's key, if one is kept on this device, under its maker's variable (`key`), as the app's Prompts have it. A
- * Worker readied ahead has the translator, canonical root and prepared executable keys already: only the rest goes.
- */
-export function startMessage(repo: string, webroot: PreparedRoot, copy: Awaited<ReturnType<typeof snapshot>>,
-                             kept: Awaited<ReturnType<ArchiveRoot['root']['keptNow']>>, box: Box, givenExecutables: Set<string> | null) {
-  const cwd = `/root/${repo}`;
-  if (!archive) throw new Error('Archive start is not available in this build');
-  const executionRoot = archive.root.execution;
-  const published = webroot.index.execution !== undefined;
-  // A published Ready sent the entire fixed initial inventory for this generation.
-  // Nothing can arrive late, so a resident Start does not even scan the resident keys.
-  const executables = published && givenExecutables ? undefined :
-    executionRoot.executablesNow(webroot).filter((e) => !givenExecutables?.has(e.key));
+/** What the Worker of a repo's Prompt is told to start: its box, the person's settings and the repo's copy (`copy`). */
+export function startMessage(repo: string, copy: Awaited<ReturnType<typeof snapshot>>, box: Box): Start {
   return {
-    type: 'start', profile: webroot.profile, generation: webroot.generation,
-    // Prepared programs name captured canonical sources; only ordinary overlays carry bytes.
-    ...(executables === undefined ? {} : {executables}),
-    files: [...dotfiles.asFiles(), ...copy.files],
-    dirs: copy.dirs,
-    // The whole root around them: the same programs, files and links as the app's Prompt, each file read when a program first opens it.
-    ...(givenExecutables ? {} : {translator: webroot.translator, root: {index: webroot.index, url: webroot.url}, muk: webroot.muk}),
-    box,
+    type: 'start', box, files: [...dotfiles.asFiles(), ...copy.files], dirs: copy.dirs, mirror: `/root/${repo}`,
     // It is a terminal, shown as a screen as wide as a box on the desk (80 columns) and 24 rows tall: a listing comes in
-    // columns, and a whole-screen program (vi, less, top) has all of it.
-    screen: true, cols: COLS, rows: ROWS,
-    cwd,
-    mirror: cwd,
-    // Published programs only take prepared images from their index, not a Prompt's translation cache.
-    ...(published ? {} : {kept}),
+    // columns, and a whole-screen program (vi, less, top) has all of it. A line sent is drawn here (output.ts sent).
+    cols: COLS, rows: ROWS, drawsInput: true,
   };
 }
 
@@ -192,14 +156,7 @@ export class Session implements Prompt {
   /** What the root's processes hold, read every 3 s while the page is in view. */
   private measuring: {stop(): void} | null = null;
   private readonly id = `shell:${Math.random().toString(36).slice(2)}`;
-  /** why, in a browser, until the shell's first prompt line. */
-  private webroot: PreparedRoot | null = null;
-  /** The why it runs, in a browser. */
-  private webrootOf: PreparedRoot | null = null;
   private unwatch: (() => void) | null = null;
-  /** Prepared association identities, never conflated with overlay file paths. */
-  private givenExecutables = new Set<string>();
-  private unhear: (() => void) | null = null;
   private copy: WriteBack;
   /** Whether the shell has waited at a prompt line yet; what was sent before it did, held for it. */
   private first = new FirstPrompt();
@@ -276,14 +233,14 @@ export class Session implements Prompt {
     void this.start();
   }
 
-  /** Rehearse only once, and never begin a shell merely by revealing it. */
+  /** A machine readied while the Prompt is only shown, once; this never begins a shell. */
   warm() {
     if (!archive || this.warmed || this.begun || this.ended) return;
-    const executionRoot = archive.root.execution;
+    const {root} = archive;
     this.warmed = true;
     void rootHere().then(here => {
       if (!here.native && !this.begun && !this.ended)
-        void executionRoot.load().then(webroot => { if (!this.begun && !this.ended) readyNext(webroot); }, () => {});
+        void root.load().then(webroot => { if (!this.begun && !this.ended) root.readyWorker(webroot); }, () => {});
     }, () => {});
   }
 
@@ -349,9 +306,6 @@ export class Session implements Prompt {
     });
   }
 
-  /** Keys pressed on the page: its kernel waits for them to be still before work that would hold up the page (ricebox/distribution/runtime/worker.ts). */
-  typing() { this.worker?.postMessage({type: 'typing'}); }
-
   /** `sig` to what runs in front (a key that makes a signal). */
   private signal(sig: number) {
     if (this.native) { void this.native.interrupt().catch(() => {}); return; }
@@ -376,16 +330,7 @@ export class Session implements Prompt {
     this.out.keys(this.raw ? {cols: COLS, rows: ROWS, newline: !!(tio.oflag & OPOST) && !!(tio.oflag & ONLCR), reply: (text) => this.typeIn(text)} : null);
     // A whole-screen program waits for keys by its nature: nothing is said of it under its screen.
     this.element.classList.toggle('raw', this.raw);
-    this.holding(this.raw);
     if (was !== this.raw || hushed !== this.hushed) this.tell();
-  }
-
-  /** Whether this Prompt holds what is translated ahead (a program in front reads each key as it comes: ahead.ts). */
-  private held = false;
-  private holding(on: boolean) {
-    if (on === this.held) return;
-    this.held = on;
-    archive?.root.holdAhead(on);
   }
 
   /** The prompt line the shell waits at (`garden $ `), or nothing while a line runs or it is not running. */
@@ -540,39 +485,8 @@ export class Session implements Prompt {
   /** Visible bytes and shell controls take effect in wire order, even in one transport message. */
   private received(piece: string) { this.controls.feed(piece, this.controlSink); }
 
-  private warmAfterPrompt() {
-    // Its first prompt line: up. What the Prompts after it are given ahead of time (why's translation) comes a moment later, quietly,
-    // so it takes nothing from the first line run.
-    if (archive && this.webroot) {
-      const {execution: executionRoot, hearAhead, translateAhead} = archive.root;
-      const webroot = this.webroot;
-      const worker = this.worker;
-      this.webroot = null;
-      setTimeout(() => {
-        if (!worker || this.worker !== worker || this.webrootOf !== webroot) return;
-        executionRoot.warm(webroot);
-        // And this Prompt runs each of them from its next run on, as it is ready.
-        const hot = executionRoot.hearLater((f) => {
-          if (f.generation !== webroot.generation || this.givenExecutables.has(f.key) || this.worker !== worker || this.webrootOf !== webroot) return;
-          this.givenExecutables.add(f.key);
-          worker.postMessage({type: 'executables', generation: webroot.generation, executables: [f]});
-          // Which programs it was given so, as its threads are said (data-threads).
-          this.element.dataset.ahead = [this.element.dataset.ahead, f.path].filter(Boolean).join(' ');
-        });
-        // What this repo is likely to run next, translated by this browser while the person reads (ahead.ts): each one
-        // kept is told to this Prompt's kernel, which reads it when it is first run rather than translating it then.
-        const ahead = hearAhead((origin, url) => {
-          if (this.worker === worker && this.webrootOf === webroot) worker.postMessage({type: 'kept', at: {[origin]: {main: url, more: null}}});
-        });
-        this.unhear = () => { hot(); ahead(); };
-        void translateAhead(webroot, archive.aheadFor(webroot.index));
-      }, 3000);
-    }
-  }
-
   private firstHeard(waits: boolean) {
     this.first.heard(waits, held => { if (this.live) this.send(held); }, () => this.tell());
-    if (waits && this.webroot) this.warmAfterPrompt();
   }
 
   private visible(s: string) {
@@ -716,78 +630,35 @@ export class Session implements Prompt {
   /** In a browser: why's root in a Worker, given the repo's copy. */
   private async startWebroot() {
     this.on = 'why';
-    if (browser.kind === 'indexed') return this.startPublishedWebroot(browser);
-    if (browser.kind === 'system-console') throw new Error('This build only enables the Linux console in Runtime; no Forge guest is available.');
-    const {rootWorker: promptWorker, execution: executionRoot, keptNow, watchLoad} = browser.root;
+    if (!archive) throw new Error('This build only enables the Linux console in Runtime; no Forge guest is available.');
+    const {root} = archive;
     // While why comes, the status says how far it is and what it is doing.
     // (Ready, it is starting: what loading said goes, and starting is said only if it takes a while, as a start at once
     // says nothing.)
-    const unwatch = this.unwatchStarting = watchLoad((s) => {
+    const unwatch = this.unwatchStarting = root.watchLoad((s) => {
       if (s.at !== 'ready') { this.status.textContent = loadWords(s); return; }
       this.status.textContent = '';
       this.sayStarting();
     });
-    // Its Worker was readied while the Prompt was shown (readyPrompt), else it is made now, while why and the repo's copy
-    // come, and starts the Workers its first threads run in: their scripts are loaded and run by the time it is given
-    // what to run, rather than after.
-    let ready = executionRoot.takeReady();
-    let worker = ready?.worker ?? promptWorker();
-    this.ownWorker(worker);
-    if (!ready) worker.postMessage({type: 'warm'});
-    const loading = executionRoot.load();
-    const [webroot, copy, kept, box] = await Promise.all([loading, snapshot(this.repo), loading.then(keptNow).catch(() => null),
-      // The Agent's key, if one is kept on this device, under its maker's variable, as the app's Prompts have it.
+    // The Agent's key, if one is kept on this device, goes under its maker's variable, as the app's Prompts have it.
+    const [webroot, copy, box] = await Promise.all([root.load(), snapshot(this.repo),
       agentUse(false).then((use) => boxOf(this.repo, use ? [[use.variable, use.key]] : []))]).finally(unwatch);
     if (this.unwatchStarting === unwatch) this.unwatchStarting = null;
     // Stopped while it came: it stays stopped.
-    if (this.worker !== worker) return;
-    if (ready && ready.generation !== webroot.generation) {
-      // A rehearsed kernel belongs to exactly one release. Retirement closes admission;
-      // it does not prove host shutdown or permit recycling its resources.
-      this.detachWorker?.();
-      this.detachWorker = null;
-      const retired = await retireRootWorker(worker);
-      if (retired.failures.length) this.retirementFailures.push(new AggregateError(retired.failures.map(f => f.error), 'Stale Worker retirement failed'));
-      if (this.worker !== worker) return;
-      ready = null;
-      worker = promptWorker();
-      this.ownWorker(worker);
-      worker.postMessage({type: 'warm'});
-    }
-    this.webrootOf = webroot;
-    const start = startMessage(this.repo, webroot, copy, kept, box, ready?.givenExecutables ?? null);
-    worker.postMessage(start);
-    this.givenExecutables = new Set([...(ready?.givenExecutables ?? []), ...(start.executables ?? []).map((e) => e.key)]);
+    if (this.ended) return;
+    // Its machine was started while the Prompt was shown (warm), else it is started now.
+    const worker = root.takeReady() ?? root.worker(webroot);
+    this.ownWorker(worker);
+    worker.postMessage(startMessage(this.repo, copy, box));
     // What is saved elsewhere comes into the shell's copy.
     this.unwatch = mirror(this.repo, this.id, (m) => this.worker?.postMessage(m));
     // Running is the usual state and says nothing; only what is missing is said. Until the shell says its first
     // line (a cold start is some seconds), it is still starting, and says so: not an empty Prompt.
     if (copy.complete) this.sayStarting(); else this.status.textContent = t('Large files and binaries excluded');
     this.live = true;
-    // Only roots without a published inventory learn and subscribe to more code after the first prompt.
-    this.webroot = webroot.index.execution ? null : webroot;
     this.tell();
   }
 
-
-  /** This profile has one admission owner and never retries through an archive. */
-  private async startPublishedWebroot(root: IndexedRoot) {
-    const worker = root.worker();
-    this.ownWorker(worker, error => this.end(() => t('Failed to start'), errorText(error)));
-    const [copy, box] = await Promise.all([snapshot(this.repo),
-      agentUse(false).then(use => boxOf(this.repo, use ? [[use.variable, use.key]] : []))]);
-    if (this.worker !== worker) return;
-    const cwd = `/root/${this.repo}`;
-    worker.postMessage({type: 'activate', activation: root.activation, base: new URL(root.base, location.href).href,
-      cwd, mirror: cwd, box, screen: true, cols: COLS, rows: ROWS,
-      files: [...dotfiles.asFiles(), ...copy.files], dirs: copy.dirs} satisfies ActivationStart);
-    // Worker mail is ordered: puts recorded after activate reach the same
-    // owner's startup FIFO even while its authenticated assets are pending.
-    this.unwatch = mirror(this.repo, this.id, m => { if (this.worker === worker) worker.postMessage(m); });
-    if (!copy.complete) this.status.textContent = t('Large files and binaries excluded');
-    this.live = true;
-    this.tell();
-  }
 
   /** What the Worker says. */
   private fromWorker(data: MessageEvent['data']) {
@@ -806,14 +677,6 @@ export class Session implements Prompt {
       case 'tty': this.setTty(data); break;
       case 'changes': this.consumption.write(this.copy.write(data)); break;
       case 'output-boundary': this.consumptionBoundary = this.consumption.boundary(data.sentBytes); break;
-      // Code its shell reached later, a program of the root it translated and the code that reached later, and what it
-      // read of what was kept: kept for the Prompts after it, and counted as used.
-      case 'more': if (archive && this.webrootOf) archive.root.execution.keepMore(this.webrootOf, data.path, data.from, data.more); break;
-      case 'translated': if (archive && this.webrootOf) archive.root.keepTranslation(this.webrootOf, data.origin, data.wasm, data.segments); break;
-      case 'reached': if (archive && this.webrootOf) archive.root.keepReached(this.webrootOf, data.origin, data.from, data.more); break;
-      case 'used': archive?.root.usedKept(data.urls); break;
-      // Where its threads run: each in a Worker of its own (the page is cross-origin isolated), or in turn in this one.
-      case 'threads': this.element.dataset.threads = data.apart ? 'apart' : 'in-turn'; break;
       case 'freed':
         this.memory = data.after.total;
         this.spare = data.after.spare;
@@ -831,18 +694,13 @@ export class Session implements Prompt {
     this.memory = data.memory ?? 0;
     this.spare = data.held?.spare ?? 0;
     const open = this.commandPending;
-    // ('read': a program's kept translation is being read, and it goes on by itself once it is.)
     this.activity.inputWait = open && data.for === 'input';
     this.activity.sleepsUntil = open && data.for === 'time' ? Date.now() + data.ms : 0;
     this.follow();
     this.tell();
   }
 
-  /**
-   * In a browser, give back what the Prompt keeps for programs it ran
-   * (their translations, the translator's memory, root files read) without
-   * stopping it; programs run again are translated and read again.
-   */
+  /** In a browser, give back the root files the Prompt keeps in case they are read again. */
   free() { this.worker?.postMessage({type: 'free'}); }
 
   /** Whether it has ended (stopped, exited, or never started): only then does its switch start it again. */
@@ -976,8 +834,7 @@ export class Session implements Prompt {
   }
   /** Started again: its own ending is not shown going dark, the new one comes at once. */
   private restarting = false;
-  private retirementGeneration = 0;
-  private readonly retirementFailures: unknown[] = [];
+  private endings = 0;
 
   /** What the ended Prompt says, drawn again in the language chosen meanwhile. */
   private said: (() => string) | null = null;
@@ -990,9 +847,8 @@ export class Session implements Prompt {
    * element: a desk takes its box off, to be opened again from the band), unless it is being started again.
    */
   private end(message: () => string, why = '', gone = false) {
-    const generation = ++this.retirementGeneration;
+    const generation = ++this.endings;
     this.ended = true;
-    this.holding(false);
     this.said = message;
     this.why = why;
     this.activity.end();
@@ -1001,25 +857,13 @@ export class Session implements Prompt {
     this.unwatchStarting = null;
     this.unwatch?.();
     this.unwatch = null;
-    this.unhear?.();
-    this.unhear = null;
     const worker = this.worker;
-    this.worker = null; // No more input/hot updates, including during retirement callbacks.
+    this.worker = null;
     this.detachWorker?.();
     this.detachWorker = null;
-    if (worker) {
-      void retireRootWorker(worker).then(result => {
-        if (!result.failures.length) return;
-        const failure = new AggregateError(result.failures.map(f => f.error), 'Worker retirement failed');
-        this.retirementFailures.push(failure);
-        if (generation !== this.retirementGeneration || this.restarting) return;
-        const detail = result.failures.map(({phase, error}) => `${phase}: ${errorText(error)}`).join('; ');
-        this.why = [this.why, detail].filter(Boolean).join('\n');
-        this.sayEnded(false);
-      });
-    }
+    worker?.terminate();
     if (this.consumptionBoundary) void this.consumptionBoundary.then(result => {
-      if (generation !== this.retirementGeneration || this.restarting) return;
+      if (generation !== this.endings || this.restarting) return;
       if (result.prefixReceived && result.storeAccepted) return;
       const detail = !result.prefixReceived ? 'Final output prefix was not received completely' : 'Repository writeback did not complete successfully';
       this.why = [this.why, detail].filter(Boolean).join('\n');
@@ -1053,15 +897,6 @@ export class Session implements Prompt {
   }
 }
 
-/** Keys pressed anywhere on the page: every Prompt hears of it, at most every so often (Session.typing). */
-let typedAt = 0;
-if (typeof addEventListener === 'function') addEventListener('keydown', () => {
-  const now = performance.now();
-  if (now - typedAt < 400) return;
-  typedAt = now;
-  for (const [, s] of allSessions()) if (s instanceof Session) s.typing();
-}, {capture: true, passive: true});
-
 /** The repo's session, made if it has none (made, it is not started: writing to it starts it). */
 export function sessionFor(repo: string, side: TerminalSide = 'left'): Session {
   const s = sessionIfAny(repo, side);
@@ -1082,9 +917,8 @@ export function agentSessionFor(repo: string): Session {
 }
 
 /**
- * The repo's Prompt as it is shown, its session made if it has none. Shown, it is not started; what it will run (why,
- * in a browser) is read ahead meanwhile, and a Worker readied with it (readyPrompt), so the first line written waits
- * for neither, and holds no repo.
+ * The repo's Prompt as it is shown, its session made if it has none. Shown, it is not started; in a browser its root is
+ * fetched and a machine started meanwhile, so the first line written waits for neither.
  */
 export function terminalFor(repo: string, side: TerminalSide = 'left'): HTMLElement {
   const session = sessionFor(repo, side);

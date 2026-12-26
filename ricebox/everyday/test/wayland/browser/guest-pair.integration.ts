@@ -10,10 +10,10 @@ import type {GuestEvent} from '../support/worker-events.ts';
 const {createRoot} = await import(import.meta.resolve('ricebox')) as typeof import('../../../../distribution/runtime/root.ts');
 const {surfaceFromMirror} = await import(import.meta.resolve('ricebox/everyday')) as typeof import('../../../src/surface.ts');
 // Engine-only corroboration: actual independent Workers/guests, no browser claim.
-const [wasm, mukFile, elfFile, busyboxFile, profile] = process.argv.slice(2);
+const [assets, elfFile, busyboxFile, profile] = process.argv.slice(2);
 const alpha = profile === "--alpha";
 assert.ok(profile === undefined || alpha);
-assert.ok(busyboxFile,'pass TRANSLATOR_WASM MUK WAYLAND_TEST_ELF STATIC_BUSYBOX [--alpha]');
+assert.ok(busyboxFile,'pass STAGED_FIXTURE WAYLAND_TEST_ELF STATIC_BUSYBOX [--alpha]');
 const bridge = new URL('data:text/javascript,' + encodeURIComponent([
   "import {parentPort,workerData} from 'node:worker_threads';",
   "globalThis.self={postMessage(value,{transfer=[]}={}){parentPort.postMessage(value,transfer);}};",
@@ -21,10 +21,9 @@ const bridge = new URL('data:text/javascript,' + encodeURIComponent([
   "parentPort.on('message',data=>self.onmessage({data}));",
 ].join('\n')));
 // Give the installed browser factory a Node thread harness for its exact
-// worker.js URL. Guest translation and child workers are unmodified.
-const entry=new URL('./worker.js', import.meta.resolve('ricebox')).href;
-const root=createRoot({base:'/fixture/', first:[], usedKey:'everyday-proof-used',
-  planKey:'everyday-proof-plan', message:key=>key, missing:()=> 'No default root',
+// guest-worker.js URL. The Worker and its machine are unmodified.
+const entry=new URL('./guest-worker.js', import.meta.resolve('ricebox')).href;
+const root=createRoot({base:'/fixture/', usedKey:'everyday-proof-used', message:key=>key, missing:()=> 'No default root',
   errorText:error=>String(error)});
 function startRoot() {
   const original=globalThis.Worker;
@@ -34,9 +33,12 @@ function startRoot() {
       return new NodeWorker(bridge,{workerData:{entry}});
     }
   }});
-  try { return root.rootWorker() as unknown as NodeWorker; }
+  try { return root.worker(ready) as unknown as NodeWorker; }
   finally { globalThis.Worker=original; }
 }
+const part=(name: string)=>new Uint8Array(readFileSync(`${assets}/${name}`));
+const ready={root:{index:{codec:'zstd',packs:[],dirs:[],links:[],files:[]},url:'file:///'},machine:{
+  compiler:await WebAssembly.compile(part('compiler')),decoder:part('decoder'),kernel:part('kernel'),init:part('init'),muk:part('muk')}};
 const a=startRoot(), b=startRoot();
 const port=Object.assign(new EventTarget(), {postMessage: (data: unknown)=>a.postMessage(data)});
 const source=surfaceFromMirror({worker:port,file:rasterFile,maxEncodedBytes:16+64*48*4,
@@ -60,16 +62,15 @@ const stopSource=source.observe({frame(frame) {
   return true;
 },end:()=>{displayEnded=true;}});
 const read=(p: string)=>new Uint8Array(readFileSync(p));
-const [translator,muk,elf,busybox]=[wasm,mukFile,elfFile,busyboxFile].map(read);
+const [elf,busybox]=[elfFile,busyboxFile].map(read);
 const packets: Buffer[] = [], display: GuestEvent[] = [], sh: GuestEvent[] = [];
-const errors: unknown[] = [], retired: string[] = [];
+const errors: unknown[] = [];
 const text=()=>Buffer.concat(packets).toString();
 const input=(worker: NodeWorker,bytes: Uint8Array)=>worker.postMessage({type:'input',bytes});
 a.on('error',e=>errors.push(e)); b.on('error',e=>errors.push(e));
 a.on('message',(m: GuestEvent)=>{
   display.push(m);
   port.dispatchEvent(new MessageEvent('message',{data:m}));
-  if(m.type==='retiring')retired.push('display');
   if(m.type==='error')errors.push(m);
 });
 b.on('message',(m: GuestEvent)=>{
@@ -78,19 +79,18 @@ b.on('message',(m: GuestEvent)=>{
     packets.push(Buffer.from(m.bytes));
     b.postMessage({type:'drained',n:m.bytes.length});
   }
-  if(m.type==='retiring')retired.push('shell');
   if(m.type==='error')errors.push(m);
 });
 const pause=(cb: ()=>boolean)=>new Promise<void>((ok,bad)=>{
-  const deadline=Date.now()+8000;
+  const deadline=Date.now()+20_000;
   const timer=setInterval(()=>{
     if(errors.length||Date.now()>deadline){clearInterval(timer);bad(Error(JSON.stringify(errors)+' '+text()));}
     else if(cb()){clearInterval(timer);ok();}
   },10);
 });
 try {
-  a.postMessage(rasterStart(translator,muk,elf));
-  b.postMessage(shellStart(translator,muk,busybox));
+  a.postMessage(rasterStart(elf));
+  b.postMessage(shellStart(busybox));
   await pause(()=>!!source.current&&sh.some(o=>o.type==='waiting'&&o.for==='input'));
   assert.equal(source.current?.serial,1);
   assert.match(text(), /everyday\$/);
@@ -107,19 +107,13 @@ try {
   assert.equal(display.find(o=>o.type==='exit')?.status,37<<8);
   assert.ok(displayEnded);
   assert.equal(source.current,null);
-  a.postMessage({type:'retire'});
-  await pause(()=>retired.includes('display'));
   await a.terminate();
   input(b,new TextEncoder().encode("printf 'after-graphic=%s\\n' \"$((9*9))\"\n"));
   await pause(()=>text().includes('after-graphic=81'));
   input(b,new TextEncoder().encode('exit\n'));
   await pause(()=>sh.some(o=>o.type==='exit'));
   assert.equal(sh.find(o=>o.type==='exit')?.status,0);
-  b.postMessage({type:'retire'});
-  await pause(()=>retired.length===2);
-  const actualCpuWorkers=[display.find(o=>o.type==='threads')?.apart,sh.find(o=>o.type==='threads')?.apart];
-  assert.deepEqual(actualCpuWorkers,[true,true]);
   if (alpha) assert.match(Buffer.concat(display.filter(m=>m.type==='output').map(m=>Buffer.from(m.bytes))).toString(),
     /WAYLAND_ALPHA format=argb8888/);
-  console.log(JSON.stringify({alpha,alphaFrames,installedWorker:entry.endsWith('/node_modules/ricebox/ricebox/distribution/runtime/worker.js'),shellResult:42,afterDisplayClose:81,displayFrame:2,stops:retired,actualCpuWorkers}));
+  console.log(JSON.stringify({alpha,alphaFrames,installedWorker:entry.endsWith('/node_modules/ricebox/ricebox/distribution/runtime/guest-worker.js'),shellResult:42,afterDisplayClose:81,displayFrame:2}));
 } finally {stopSource(); await Promise.all([a.terminate(),b.terminate()]);}

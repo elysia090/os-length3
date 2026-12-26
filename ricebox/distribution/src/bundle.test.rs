@@ -10,7 +10,7 @@ fn lent() -> Lent {
         binds: vec![bind("root", "/data/boxes/7/home"), bind("root/t", "/home/me/repos/a \"b\"\\c\n"), bind("var/cache", "/data/caches/t/var-cache"),
             Bind { inside: "etc/ssl".into(), from: "/etc/ssl".into(), read_only: true }],
         uid: 1000, gid: 1000, network: Some("/proc/self/ns/net".into()),
-        resolver: Some(("/data/boxes/7/resolv.conf".into(), "/etc/resolv.conf".into())), console: None,
+        resolver: Some(("/data/boxes/7/resolv.conf".into(), "/etc/resolv.conf".into())),
     }
 }
 
@@ -18,7 +18,7 @@ fn lent() -> Lent {
 fn a_bundle_is_written_once_into_memory_asked_for_once_at_its_size() {
     let argv = vec!["/bin/sh".to_string(), "-c".into(), "printf 'a\tb\u{1}\n' \"$HOME\"".into()];
     let env = environment(&argv, &Told { term: "xterm-256color".into(), zone: Some("Asia/Tokyo".into()), more: vec![("TASK".into(), "say \"hi\"".into())] });
-    for (screen, l) in [(None, lent()), (Some((80, 24)), Lent { console: Some("/dev/pts/0".into()), network: None, resolver: None, written: true, ..lent() }), (None, Lent::default())] {
+    for (screen, l) in [(None, lent()), (Some((80, 24)), Lent { network: None, resolver: None, written: true, ..lent() }), (None, Lent::default())] {
         let run = Run { argv: &argv, env: &env, cwd: "/root/t", hostname: "box", screen };
         let b = bundle(&run, &l);
         // As long as it was counted, in the memory it was given: it never grew, so nothing was copied after it was written.

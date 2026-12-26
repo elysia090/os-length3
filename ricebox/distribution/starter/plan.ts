@@ -1,6 +1,5 @@
 // One author-controlled, build-time declaration, and the normalized data served with its site.
 import {systemProfile} from '../format/system-prompt-route.ts';
-import type {PublishedActivation} from '../format/activation.ts';
 import {GUEST_SCREEN_LIMITS} from '../../everyday/terminal/vt.ts';
 
 const sha256 = /^[a-f0-9]{64}$/;
@@ -50,11 +49,12 @@ function systemTerminal(value: unknown, workspace?: 'required') {
 }
 
 function guestPlan(guest: unknown) {
-  const {directory = './prepared', webrootSha256, mukSha256} =
-    object(guest, ['directory', 'webrootSha256', 'mukSha256'], 'prepared guest declaration');
+  const {directory = './prepared', webrootSha256, machineSha256} =
+    object(guest, ['directory', 'webrootSha256', 'machineSha256'], 'prepared guest declaration');
   if (!localText(directory)) throw new Error('guest.directory must name a local prepared directory');
-  if (!pin(webrootSha256) || !pin(mukSha256)) throw new Error('guest requires trusted SHA-256 pins for webroot.json and muk.json');
-  return {directory, webrootSha256, mukSha256};
+  if (!pin(webrootSha256)) throw new Error('guest requires the trusted SHA-256 of webroot.json');
+  if (machineSha256 !== undefined && !pin(machineSha256)) throw new Error('guest.machineSha256 must be the trusted SHA-256 of machine.json');
+  return {directory, webrootSha256, ...(machineSha256 !== undefined && {machineSha256})};
 }
 
 export function authoredPlan(value: unknown, defaultGuest?: ReturnType<typeof guestPlan>) {
@@ -76,26 +76,17 @@ export function authoredPlan(value: unknown, defaultGuest?: ReturnType<typeof gu
 }
 
 export function stagedPlan(value: unknown) {
-  if (value && typeof value === 'object' && 'v' in value && value.v === 4) {
+  if (value && typeof value === 'object' && 'v' in value && value.v === 2) {
     const {releaseSha256, terminal: requested, workspace: requestedWorkspace} =
       object(value, ['v', 'releaseSha256', 'terminal', 'workspace'], 'staged system Prompt');
     if (!pin(releaseSha256)) throw new Error('Invalid staged system guest identity');
     const workspace = workspaceRequest(requestedWorkspace);
-    return {v: 4 as const, releaseSha256, ...(workspace && {workspace}),
+    return {v: 2 as const, releaseSha256, ...(workspace && {workspace}),
       terminal: systemTerminal(requested, workspace)};
   }
-  const {v, generation, makerSha256, program, activation, writableHome = false, terminal: requested} =
-    object(value, ['v', 'generation', 'makerSha256', 'program', 'activation', 'writableHome', 'terminal'], 'staged terminal declaration');
+  const {v, generation, writableHome = false, terminal: requested} =
+    object(value, ['v', 'generation', 'writableHome', 'terminal'], 'staged terminal declaration');
   if (typeof writableHome !== 'boolean') throw new Error('Invalid staged guest home');
-  const common = {writableHome, terminal: terminal(requested)};
-  if (v === 3 && activation && typeof activation === 'object' &&
-      !('generation' in (value as object)) && !('makerSha256' in (value as object)) && !('program' in (value as object))) {
-    // Full descriptor verification is done by the sole execution owner, not by
-    // a second page-side loader. Never interpret a broken v3 header as v1.
-    return {v: 3 as const, activation: activation as PublishedActivation, ...common};
-  }
-  if (v !== 1 || 'activation' in (value as object) || !pin(generation) || !pin(makerSha256) || !localText(program) || !program.startsWith('/')) {
-    throw new Error('Invalid staged guest identity');
-  }
-  return {v: 1 as const, generation, makerSha256, program, ...common};
+  if (v !== 1 || !pin(generation)) throw new Error('Invalid staged guest identity');
+  return {v: 1 as const, generation, writableHome, terminal: terminal(requested)};
 }

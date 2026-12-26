@@ -1,12 +1,8 @@
 // Open file descriptions and per-process descriptor tables.
 
+import type {BoundSocket, SocketReleaseView} from './socket-owner.ts';
 import type {TimerFd} from './timerfd.ts';
 import type {Dir, Entry, Mount} from './fs.ts';
-
-declare module './fs.ts' {
-  /** A named pipe's pipe: what its opens share, made afresh once every end of the last is closed. */
-  interface Fifo { pipe: Pipe | null }
-}
 
 /** Preserve a single failure's identity; multiple independent failures remain visible. */
 function retirementFailed(errors: unknown[] | undefined): void {
@@ -178,6 +174,7 @@ export interface Counter { count: bigint; semaphore: boolean; changes: number }
 export interface Interest { desc: Description; events: number; data: bigint; seen: number; off: boolean }
 
 export class Description {
+  declare sock?: BoundSocket;
   declare kind: Kind;
   declare node: Entry | null;
   declare pipe: Pipe | null;
@@ -232,10 +229,11 @@ export class Description {
   }
   retain(): this { this.refs++; return this; }
   release(): void {
+    const attachment: SocketReleaseView = this;
     if (this.closed) return; // A terminal callback may reenter release.
     if (--this.refs > 0) {
       // A local socket still held, perhaps only by descriptors in flight that no one can receive any more (sys-net.ts).
-      if (this.kind === 'socket') this.sock?.released();
+      if (this.kind === 'socket') attachment.sock?.released();
       return;
     }
     this.closed = true;
@@ -248,7 +246,7 @@ export class Description {
     try { if (this.pipe && (this.kind === 'pipe-w' || this.kind === 'pipe-rw')) { this.pipe.writers--; this.pipe.changes++; } }
     catch (error) { (errors ??= []).push(error); }
     // A local socket's last descriptor gone: it is closed even if another finalizer failed.
-    try { if (this.kind === 'socket') this.sock?.close(); } catch (error) { (errors ??= []).push(error); }
+    try { if (this.kind === 'socket') attachment.sock?.close(); } catch (error) { (errors ??= []).push(error); }
     retirementFailed(errors);
   }
 }
@@ -306,6 +304,21 @@ export class FdTable {
     this.#revision++;
     this.marked(fd);
     return fd;
+  }
+  /** dup2/dup3 at this table. The source must still exist even if the two
+   * descriptors are equal. Publish the retained replacement before retiring
+   * the old slot: its finalizer observes the new owner, never an empty slot. */
+  duplicateTo(from:number,to:number,cloexec=false):number {
+    const source=this.get(from);
+    if(!source)return -1;
+    if(from===to)return to; // dup2 leaves all flags alone; dup3 rejects this at its ABI
+    if(to<0||to>=this.limit)return -1;
+    const displaced=this.get(to);
+    this.slots.set(to,{description:source.retain(),cloexec});
+    this.#revision++;this.marked(to);
+    if(displaced)try{displaced.release();}
+    catch(cause){throw new AggregateError([cause],'Displaced descriptor retirement failed');}
+    return to;
   }
   close(fd: number): boolean {
     const slot = this.slots.get(fd);

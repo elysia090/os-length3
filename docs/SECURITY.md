@@ -79,7 +79,7 @@ request passes, and the one secret") and are tested in
 - **What runs where.** A Prompt runs a distribution's root on the device's
   own kernel without privilege: user, mount, pid, ipc, uts and network
   namespaces, a read-only root, no_new_privs and a seccomp filter
-  (muk's: `ricebox/muk/src/filter.h`; what why lends a box is `why/prompt/start.rs`). Its network is a per-device grant. The desktop
+  (muk's: `ricebox/muk/src/box/filter.h`; what why lends a box is `why/prompt/start.rs`). Its network is a per-device grant. The desktop
   webview runs only the app's own files and may only listen for events and
   set its title.
 - **A link carried.** The Remote opens TCP connections for a box in a page

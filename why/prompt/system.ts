@@ -70,11 +70,6 @@ export async function list(path: string): Promise<SystemEntry[]> {
     if (path === '/') return origins(path, [{name: 'root', kind: 'dir', path: '/root'}]);
     throw new Error(t('The Linux system console does not lend its guest filesystem to Files'));
   }
-  if (profile.kind === 'indexed') {
-    const entries = profile.list(path);
-    return origins(path, path === '/' ? await entries.catch(() => [{name: 'root', kind: 'dir' as const, path: '/root'}]) : await entries);
-  }
-  // The existing archive build keeps its original directory view.
   distribution ??= root(profile).catch((e) => { distribution = null; throw e; });
   // Its index not here yet (offline, or why still on its way): "/" still has /root, the repos, which are this
   // device's own; the rest of the tree comes with why.

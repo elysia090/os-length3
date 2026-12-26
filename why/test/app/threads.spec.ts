@@ -3,9 +3,8 @@ import {expect, test} from './fixtures.ts';
 import {WEBROOT_MANIFEST} from './paths.ts';
 
 // The page is cross-origin isolated (COOP and COEP, why/app/public/_headers and
-// vite.config.ts), so it may share memory: the Prompt runs each guest
-// thread in a Worker of its own, all at once, as Linux runs processes.
-// What the Prompt then does is checked as Linux does it: a background job
+// vite.config.ts), and the Prompt runs processes at once, as Linux does. That
+// is checked by what a person sees of it: a background job
 // does not hold its shell, a trap runs, Ctrl-C reaches what runs in front,
 // a job that computes without a system call is ended where it is.
 
@@ -23,7 +22,7 @@ test('the page is cross-origin isolated, and what it loads from its own origin a
   expect(page.headers()['cross-origin-opener-policy']).toBe('same-origin');
 });
 
-test.describe('the Prompt with its threads apart', {tag: '@slow'}, () => {
+test.describe('the Prompt with several processes at once', {tag: '@slow'}, () => {
   test.skip(!process.env.SELFTEST_SLOW, '@slow: SELFTEST_SLOW=1 runs it');
   // On 'hello', made from C's files once for the worker and kept (fixtures.ts, helloC), opened again in Forge.
   test.use({storageState: async ({helloC}, use) => { await use(helloC); }});
@@ -32,10 +31,6 @@ test.describe('the Prompt with its threads apart', {tag: '@slow'}, () => {
     test.setTimeout(300_000);
     await app.newRepo.openInForge();
     await app.forge.startPrompt('hello');
-  });
-
-  test('each thread runs in a Worker of its own', async ({app}) => {
-    await expect(app.page.locator('.term[data-threads]')).toHaveAttribute('data-threads', 'apart');
   });
 
   test('a background job does not hold its shell: READY comes while it sleeps, DONE after', async ({app}) => {

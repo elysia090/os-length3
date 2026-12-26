@@ -1,4 +1,4 @@
-import {createRoot} from 'ricebox';
+import {fixtureRoot} from './fixture-root.mts';
 import {mountGuestSurface, surfaceFromMirror} from 'ricebox/everyday';
 import {lendRaster, rasterFile} from '../support/mirror-raster.ts';
 import {rasterStart} from './raster-fixture.ts';
@@ -26,7 +26,7 @@ async function load([name,expected]:readonly [string,string], signal?: AbortSign
   if (hash!==expected) throw new Error('Unexpected fixture bytes '+name);
   return new Uint8Array(bytes);
 }
-function report(phase: 'loading' | 'stopping' | 'frame' | 'closed' | 'error', detail: string) {
+function report(phase: 'loading' | 'frame' | 'closed' | 'error', detail: string) {
   if (status.dataset.phase === 'error' && phase === 'closed') return;
   status.textContent = detail;
   status.dataset.phase = phase;
@@ -42,8 +42,7 @@ async function start() {
   const response = await fetch('/fixture/pins.json');
   if (!response.ok) throw new Error('Missing private fixture pins');
   const manifest = await response.json();
-  if (!manifest || !pin(manifest.translator,'sods.wasm') || !pin(manifest.muk,'muk') ||
-      !pin(manifest.elf,'wayland-presenter')) throw new Error('Invalid fixture pins');
+  if (!manifest || !pin(manifest.elf,'wayland-presenter')) throw new Error('Invalid fixture pins');
   const shell = pin(manifest.shell,'busybox') ? manifest.shell : null;
   const profile = new URLSearchParams(location.search);
   if (profile.get('scrollbars') === 'hairline') viewport.dataset.scrollbars = 'hairline';
@@ -52,12 +51,10 @@ async function start() {
     if (!pin(manifest.alpha,'wayland-alpha-presenter')) throw new Error('No staged Wayland alpha guest');
     displayPin = manifest.alpha;
   }
-  const [translator,muk,elf] = await Promise.all([load(manifest.translator),load(manifest.muk),load(displayPin)]);
-  // The caller owns the pinned fixture assets; use the installed package to
-  // make both standard Workers without loading a default distribution.
-  const root = createRoot({base:'/fixture/', first:[], usedKey:'everyday-proof-used',
-    planKey:'everyday-proof-plan', message:key=>key, missing:()=> 'No default root',
-    errorText:error=>String(error)});
+  const [guestWorker, elf] = await Promise.all([
+    fixtureRoot(name => { if (!pin(manifest[name], name)) throw new Error('Invalid fixture pins'); return load(manifest[name]); }),
+    load(displayPin),
+  ]);
   let ended = false, retireShell: (() => Promise<void>) | undefined;
   // Match the default line-console fixture; the overlay and camera profiles keep their own layout.
   const session = shell && profile.get('terminal') !== 'screen' && !profile.get('over') && !profile.get('camera') ? {
@@ -78,10 +75,10 @@ async function start() {
     const section = required('#shell'), asset = shell;
     const overSurface = profile.get('surface') === 'alpha' && profile.get('over') === 'shell';
     const fit = !overSurface && profile.get('terminalResize') === 'fit';
-    function setupShell(terminal?: Parameters<typeof offerShell>[5], fallback = false) {
+    function setupShell(terminal?: Parameters<typeof offerShell>[3], fallback = false) {
       try {
         if (!canAct()) return;
-        retireShell = offerShell(section, signal => load(asset, signal), translator, muk, root.rootWorker, terminal, fit, canAct);
+        retireShell = offerShell(section, signal => load(asset, signal), guestWorker, terminal, fit, canAct);
         if (fallback) required('#shell-status').textContent = 'Terminal view unavailable; the line console is available.';
         if (overSurface) {
           // The controls stay in their own section and never share guest input.
@@ -120,7 +117,7 @@ async function start() {
     // Keep the next action focusable while a close settles, but reject activation.
     session.open.setAttribute('aria-disabled', String(!closed || ended || drawingHeld || !!current));
     session.status.textContent = ended ? 'Guest session ended.' : !closed ? '' :
-      drawingHeld ? 'Drawing could not be retired. The window will stay closed.' :
+      drawingHeld ? 'The drawing could not be cleared away. The window will stay closed.' :
       current ? 'Closing drawing window…' : 'Drawing window closed. The guest shell stays open.';
   }
   function endSession() {
@@ -190,13 +187,12 @@ async function start() {
   function launchDrawing() {
     const decoder = new TextDecoder();
     delete canvas.dataset.sequence;
-    delete status.dataset.wait;
     canvas.width = canvas.height = 1;
     canvas.style.width = canvas.style.height = '';
     viewport.scrollLeft = viewport.scrollTop = 0;
     protocol.textContent = '';
     report('loading', 'Opening drawing');
-    const worker = root.rootWorker();
+    const worker = guestWorker();
     const post = (bytes: Uint8Array) => { if (canAct()) worker.postMessage({type:'input',bytes}); };
     // Only this fixture knows its RBF1 format and control bytes.
     const source = surfaceFromMirror({worker, file:rasterFile, maxEncodedBytes:16+64*48*4,
@@ -220,55 +216,35 @@ async function start() {
           required('#camera-handle'),required('#camera-pin'),placement);
       }
     } catch (error) { try { surface.close(); } finally { worker.terminate(); } throw error; }
-    let retiring = false, finished = false, cleanupHeld = false, timer: ReturnType<typeof setTimeout> | undefined;
+    let retiring = false, cleanupHeld = false;
     let settle!: (released: boolean) => void;
     const released = new Promise<boolean>(resolve => { settle=resolve; });
-    function stop(acknowledged: boolean) {
-      if (finished) return;
-      finished = true;
-      clearTimeout(timer);
+    /** The machine is all inside its Worker, so ending the Worker ends the guest. */
+    function retire() {
+      if (retiring) return released;
+      retiring = true;
       worker.removeEventListener('message', message);
       worker.removeEventListener('error', failed);
       worker.removeEventListener('messageerror', failed);
       window.removeEventListener('pagehide', retire);
-      try { worker.terminate(); } catch { cleanupHeld=true; }
-      const clean = acknowledged && !cleanupHeld && status.dataset.phase !== 'error';
-      if (clean) report('closed', 'admission acknowledged');
-      else if (status.dataset.phase !== 'error') report('error', 'Drawing Worker retirement unconfirmed');
-      settle(clean);
-    }
-    function retire() {
-      if (retiring || finished) return released;
-      retiring = true;
-      // The Worker must be retired even if a compositor/placement callback fails.
-      timer = setTimeout(() => stop(false), 1000);
-      for (const releaseView of [stopPlacement, () => surface.close()]) {
-        try { releaseView?.(); }
+      // It ends even if a compositor/placement callback fails.
+      for (const release of [stopPlacement, () => surface.close(), () => worker.terminate()]) {
+        try { release?.(); }
         catch { cleanupHeld=true; }
       }
       if (cleanupHeld) report('error', 'Drawing view cleanup was not confirmed');
-      else if (status.dataset.phase !== 'error') report('stopping', 'Stopping drawing');
-      try { worker.postMessage({type:'retire'}); }
-      catch { stop(false); }
+      else if (status.dataset.phase !== 'error') report('closed', 'Drawing ended');
+      settle(!cleanupHeld && status.dataset.phase !== 'error');
       return released;
     }
     function message(ev: MessageEvent) {
       const msg = ev.data;
-      if (msg?.type === 'retiring') {
-        if (retiring) {
-          const clean=Array.isArray(msg.failures)&&msg.failures.length===0;
-          if (!clean) report('error', 'Guest admission closed with retirement errors');
-          stop(clean);
-        }
-        return;
-      }
       if (retiring || !canAct()) return;
       if (msg?.type === 'error') { report('error', String(msg.message)); retire(); return; }
       if (msg?.type === 'output' && msg.bytes instanceof Uint8Array) {
         protocol.textContent=(protocol.textContent+decoder.decode(msg.bytes,{stream:true})).slice(-4096);
         worker.postMessage({type:'drained', n:msg.bytes.length});
       }
-      if (msg?.type === 'waiting' && msg.for === 'input') status.dataset.wait = 'input';
       if (msg?.type === 'exit') {
         if (msg.status !== (37 << 8)) report('error', 'Unexpected guest exit ' + String(msg.status));
         retire();
@@ -293,7 +269,7 @@ async function start() {
     worker.addEventListener('error', failed);
     worker.addEventListener('messageerror', failed);
     window.addEventListener('pagehide', retire, {once:true});
-    try { worker.postMessage(rasterStart(translator,muk,elf)); }
+    try { worker.postMessage(rasterStart(elf)); }
     catch (error) { void retire(); throw error; }
     return {retire,released};
   }

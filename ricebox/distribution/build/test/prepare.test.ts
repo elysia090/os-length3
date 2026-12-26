@@ -5,6 +5,7 @@ import {join} from 'node:path';
 import {tmpdir} from 'node:os';
 import {fileURLToPath} from 'node:url';
 import {spawnSync} from 'node:child_process';
+import {PARTS, readMachine} from '../../format/machine.ts';
 import {defaultPackages, selectPackages, prepareDistribution} from '../prepare.ts';
 function fixture(t: TestContext, packages: readonly string[] = ['base', 'extra'], location = 'usr/bin') {
   const at = mkdtempSync(join(tmpdir(), 'ricebox-selection-'));
@@ -39,16 +40,16 @@ test('selected packages pass through the real neutral archive assembler', t => {
   assert.match(list.stdout,/root\/usr\/bin\/extra\n/);
   assert.doesNotMatch(list.stdout,/root\/usr\/bin\/base\n/);
 });
-test('orchestration invokes assemble then AOT and publishes only after success', async t => {
+test('orchestration invokes assemble, then makes the layers, and publishes only after success', async t => {
   const {at,cache}=fixture(t), toolchain=join(at,'toolchain'), make=join(toolchain,'ricebox/distribution/build'); mkdirSync(make,{recursive:true});
   // Contract doubles only. The preceding test exercises real archive assembly;
-  // this checks the subprocess boundary, not Linux execution or translation.
+  // this checks the subprocess boundary, not Linux execution.
   mkdirSync(join(toolchain,'ricebox/distribution/build'),{recursive:true});
   writeFileSync(join(toolchain,'ricebox/distribution/build/assemble.sh'),'set -eu\nmkdir -p "$2"\nprintf root > "$2/root.tar.zst"\n');
   writeFileSync(join(make,'distribution.sh'),'set -eu\nmkdir -p "$2"\nprintf "%s\\n" "$@" > "$2/arguments"\n');
   const output=join(at,'out');
-  await prepareDistribution({packages:['base'],packageCache:cache,toolchain,output,cache:join(at,'aot'),hot:['/usr/bin/base']});
-  assert.match(readFileSync(join(output,'arguments'),'utf8'),/--deploy\n--cache\n.*\/aot\n--hot\n\/usr\/bin\/base/);
+  await prepareDistribution({packages:['base'],packageCache:cache,toolchain,output});
+  assert.match(readFileSync(join(output,'arguments'),'utf8'),/root\.tar\.zst\n/);
   await assert.rejects(prepareDistribution({packages:['base'],packageCache:cache,toolchain,output}),/already exists/);
   writeFileSync(join(make,'distribution.sh'),'exit 4\n');
   await assert.rejects(prepareDistribution({packages:['base'],packageCache:cache,toolchain,output:join(at,'failed')}),/failed/);
@@ -65,23 +66,17 @@ test('pinned prebuilt tools compose real layers without cargo or a C build', asy
     const path = join(at,name); writeFileSync(path,bytes);
     return {path,size:bytes.length,sha256:createHash('sha256').update(bytes).digest('hex')};
   };
-  // Nonexecutable package fixture: no program is claimed to run or translate.
-  // Real assemble, layers, manifest and pack validation are exercised here.
-  const tools = {
-    translator: artifact('translator.wasm',Buffer.from([0,97,115,109,1,0,0,0])),
-    sods: artifact('sods',Buffer.from('not invoked: no executable fixture')),
-    muk: artifact('muk',Buffer.from([0,97,115,109,1,0,0,0])),
-  };
-  t.mock.method(globalThis,'fetch',()=>{throw new Error('composition must not fetch');});
+  // Nothing here is run. Real assemble, layers, manifest and pack validation are.
+  const tools = Object.fromEntries(PARTS.map(name => [name, artifact(name, name === 'compiler' || name === 'decoder' ? Uint8Array.of(0,97,115,109,1,0,0,0) : Buffer.from(name))])) as unknown as NonNullable<Parameters<typeof prepareDistribution>[0]['tools']>;
   const output=join(at,'path with spaces','layers');
-  await prepareDistribution({packageCache:cache,tools,output,cache:''});
-  const {index,maker}=visitDistributionAssets(output, {}, () => {});
-  assert.equal(maker.sha256,tools.muk.sha256);
-  assert.deepEqual(index.execution, {maker, programs: []});
+  await prepareDistribution({packageCache:cache,tools,output});
+  const {index}=visitDistributionAssets(output, {}, () => {});
+  assert.deepEqual(Object.keys(index.machine!).sort(), [...PARTS].sort());
+  assert.equal(readMachine(index.machine).muk.bytes, tools.muk.size);
   assert.ok(index.packs.length);
   const selected = index.files.filter(file => file.path.startsWith('/usr/share/fixture/')).map(file => file.path);
   assert.deepEqual(selected.sort(), defaultPackages.map(name => `/usr/share/fixture/${name}`).sort());
-  tools.translator.sha256='0'.repeat(64);
+  tools.compiler.sha256='0'.repeat(64);
   await assert.rejects(prepareDistribution({packages:['extra'],packageCache:cache,tools,output:join(at,'bad')}),/integrity mismatch/);
   assert.equal(existsSync(join(at,'bad')),false);
 });

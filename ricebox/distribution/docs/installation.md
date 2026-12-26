@@ -30,7 +30,7 @@ paths are compatibility identifiers, not release names. Why uses its own
 composition step to add its overlay; that is not a Ricebox artifact.
 
 For browser use, `prepareDistribution` builds static layers from a supplied
-package cache and pinned tools without acquisition. To derive layers from an
+package cache and a pinned machine without acquisition. To derive layers from an
 existing archive instead, use `build/distribution.sh ARCHIVE NEW_LAYER_DIR`
 with the local Rust/C toolchain and dependencies already available. The generated
 `webroot.json` records the source archive's version, exact size and SHA-256.
@@ -39,8 +39,6 @@ Serve its files at a caller-chosen URL; the archive itself is a separate output.
 These are local build instructions, not a download URL for Ricebox 0.0.1.
 Verify an externally supplied artifact against a digest and size from a trusted
 source. Do not rename or repin old OS Length3 artifacts under the Ricebox name.
-Public release remains subject to the target readiness check:
-`node ricebox/sods/runtime/targets.ts --owed`.
 
 ## Prerequisites
 
@@ -49,11 +47,9 @@ that package from repository sources, as shown in the [setup guide](../README.md
 Composition also requires Linux shell tools, GNU tar and zstd. ricebox does not
 install these prerequisites.
 
-Supply either integrity-pinned `tools` for the translator, native sods executable
-and muk, or an explicit source `toolchain` for development. Source builds require
-the corresponding Rust/C toolchains and Wasm target. Translator and AOT artifacts
-provide executable code, not alternate file ownership; regular guest payloads
-remain in sods' TypeScript Vfs.
+Supply either integrity-pinned `tools`, one for each part of [the machine](../README.md#the-machine),
+or an explicit source `toolchain` for development. Source builds require the
+corresponding Rust and C toolchains, the Wasm target and what a kernel build needs.
 
 ## Acquire, then compose
 
@@ -125,11 +121,13 @@ with `--runtime-only` uses this same declaration.
 ```json
 {
   "guest": {
-    "webrootSha256": "<trusted SHA-256 of webroot.json>",
-    "mukSha256": "<trusted SHA-256 of muk.json>"
+    "webrootSha256": "<trusted SHA-256 of webroot.json>"
   }
 }
 ```
+
+A root released without a machine has one in `machine.json` beside it. Pin that
+file too, as `machineSha256`.
 
 ### Configure and stage
 
@@ -214,7 +212,7 @@ execution and transfer.
 
 If you already have a prepared distribution, use `ricebox/assets` from Node.
 `distributionAssets` verifies the release index and the assets it names, including
-Muk. `browserModules` copies the browser JavaScript listed at package build
+the machine. `browserModules` copies the browser JavaScript listed at package build
 time, including the module Workers, with their relative paths intact. Neither
 acquires packages, builds a distribution, starts guests, or publishes the site.
 Save the example as `stage-ricebox.mts` beside your local npm installation.
@@ -289,6 +287,6 @@ composition succeeds. On failure, ricebox removes its temporary build directory,
 not the provider's cache or earlier acquisition results.
 
 Asset collection retains the selected stored bytes and enforces a per-asset limit,
-not a total memory budget. Translation, archive construction and compression have
+not a total memory budget. Building the machine, archive construction and compression have
 separate work and retention costs; the composition interface makes no speedup or
 fixed syscall-count promise.

@@ -18,16 +18,16 @@ test('required work cannot pass by agreeing on a failed native reference',()=>{
   const missing={status:1,stdout:'',stderr:'\nCannot open /etc/ssl/openssl.cnf'};
   assert.equal(expectedFailure(expected,ok,ok),'');
   assert.equal(expectedFailure(expected,missing,missing),
-    'native exit 1, missing expected output: Cannot open /etc/ssl/openssl.cnf; translated exit 1, missing expected output: Cannot open /etc/ssl/openssl.cnf');
+    'native exit 1, missing expected output: Cannot open /etc/ssl/openssl.cnf; machine exit 1, missing expected output: Cannot open /etc/ssl/openssl.cnf');
   assert.equal(expectedFailure(expected,ok,missing),
-    'translated exit 1, missing expected output: Cannot open /etc/ssl/openssl.cnf');
+    'machine exit 1, missing expected output: Cannot open /etc/ssl/openssl.cnf');
   assert.equal(expectedFailure(expected,missing,ok),
     'native exit 1, missing expected output: Cannot open /etc/ssl/openssl.cnf');
   const timeout={status:'no end',stdout:expected,stderr:''};
-  assert.equal(expectedFailure(expected,timeout,timeout),'native no end; translated no end');
-  assert.equal(expectedFailure(expected,ok,{status:0,stdout:'',stderr:''}),'translated exit 0, missing expected output');
+  assert.equal(expectedFailure(expected,timeout,timeout),'native no end; machine no end');
+  assert.equal(expectedFailure(expected,ok,{status:0,stdout:'',stderr:''}),'machine exit 0, missing expected output');
   assert.equal(expectedFailure(expected,ok,{status:null,stdout:'',stderr:'',error:'box could not start'}),
-    'translated no observed exit, missing expected output: box could not start');
+    'machine no observed exit, missing expected output: box could not start');
 });
 
 test('the recorded command table names its current verifier without regenerating evidence',()=>{

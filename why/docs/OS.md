@@ -284,41 +284,35 @@ the same thing for the desktop app and for the web.
   it at all (`lifts=`, `ricebox/distribution/build/lift-dependencies.sh`); what those programs are made of is
   asked of OSV with every change and every week (`ricebox/distribution/maintenance/advisories.sh`), and
   what no lift answers is written down with why and until when
-  (`ricebox/distribution/pins/advisories.toml`). For the web it also holds the translator
-  (sods, as WebAssembly) and the translations of the hot programs made
-  ahead of time.
+  (`ricebox/distribution/pins/advisories.toml`). For the web it also holds the
+  machine a page runs it in: sods as WebAssembly, an unmodified Linux kernel,
+  its first program and muk.
 - **On a device**, the app and `why` install the root by its digest: from the
   device's Remote, then the publisher's (each deploy mirrors every pinned
   root to its bucket), then the release itself.
-- **In a browser**, the same root is read through muk (`why/app/public/webroot`, made
+- **In a browser**, the same root runs in a Linux machine of the page's own (`why/app/public/webroot`, made
   from the root itself by `ricebox/distribution/build/distribution.ts`, never from anything built
   beside it): `webroot.json` (which why: its version and the root's digest), an
   index of every path (type, mode, link target; where each file's bytes
-  are), a pack per package of the root, each file a zstd frame, and blobs
-  for the translator and the hot programs (BusyBox, why and git) with their
-  translations. Everything but `webroot.json` is named by its digest; a pack by
+  are), a pack per package of the root, each file a zstd frame, and a blob
+  for each part of the machine (a root released without one has it in
+  `machine.json`, made by the app's build). Everything but `webroot.json` and
+  `machine.json` is named by its digest; a pack by
   the digest of its table, the SHA-256 of each file it stores, at its head
   (`ricebox/distribution/format/pack.ts`), so a file read alone from it is checked as
   the whole pack would be, and one that is not what its table says is not
-  used (its read fails with EIO, and says why). A Prompt fetches the index,
-  the translator and BusyBox with its translation; every other file comes
+  used (its read fails with EIO, and says why). A Prompt fetches the index and
+  the machine; every file comes
   from its pack (one Range request, and its pack's table once) when a
-  program first opens it, and every
-  other program is translated when it first runs (why's and git's
-  translations follow quietly once the first Prompt is up, and that Prompt
-  and every one after runs them from its next run of why or git; each name of
-  git, a hard link in the root, is the one file and runs the one
-  translation). A program run again that reached much of its code later is
-  translated again as one module only while the Prompt waits for its next
-  line, so no run waits on that. What was
+  program first opens it. sods turns a program's code into WebAssembly as it
+  becomes hot, in the Prompt's Worker, and processes that run the same code
+  share it (docs/runtime-foundation.md). What was
   fetched is kept by digest (Cache Storage; the packs in the browser's HTTP
   cache), checked whenever it is read, and only within a quarter of what
   the browser says this origin may hold, the least recently used going
-  first; what the current why does not name goes. What is kept is joined,
-  sealed with its digest and put there by the worker that checks why's files,
-  never on the page's thread (a translation of tens of MB, copied and put
-  there, held it 20–60 ms a time); a translation made ahead comes to the page
-  moved, not copied. Runtime lists it under この端末 and frees it like
+  first; what the current why does not name goes. Digests are taken and
+  copies written by a worker, never on the page's thread, and the worker ends
+  once it has nothing left to check. Runtime lists what is kept under この端末 and frees it like
   anything derived.
 - **The same content.** The web's tree is the root's: every path, type,
   mode, link target and sha256 the same as the root why installs
@@ -820,13 +814,12 @@ What leaves this system is kept to what is said here:
   descriptors passed between processes) and TCP, UDP and ICMP to this
   machine's own addresses (127.0.0.0/8, ::1; a server and its client, as
   `openssl s_server` and curl are; ping) are channels inside its kernel
-  (ricebox/tslinux/kernel/sys-net.ts), and what it is told of its network (netlink as
+  (Linux's own), and what it is told of its network (netlink as
   `ip` and `ss` read it, the interface ioctls, /proc/net) is that machine's:
-  lo alone (ricebox/tslinux/kernel/net-view.ts). Every other address is no one's to
+  lo alone. Every other address is no one's to
   bind (EADDRNOTAVAIL) and unreachable (ENETUNREACH), and every other family
   is refused as a host without it refuses it (EAFNOSUPPORT).
-  ricebox/tslinux/test/runtime/boundary.test.ts holds the line, and ricebox/tslinux/test/programs/inet.c and
-  icmp.c compare with native. The page itself
+  `inet.c` and `icmp.c` in ricebox/distribution/verification/guest/programs compare with native. The page itself
   may reach its own origin, the Remote and, for the box's Agent, the APIs of
   the models' makers whose keys it knows (agent/makers.ts), nothing else: the
   web build carries that Content-Security-Policy, and the desktop's (Tauri's)
@@ -849,7 +842,7 @@ What leaves this system is kept to what is said here:
   `/dev` with terminals of its own (a devpts made for each Prompt,
   holding only the ptys opened in it, none of the host's sessions); an
   environment set, not inherited (no host home, keys, agent or
-  variables); and muk's filter (ricebox/muk/src/filter.h) over all of it,
+  variables); and muk's filter (ricebox/muk/src/box/filter.h) over all of it,
   from its program's first instruction, so the kernel answers none of what a
   sandboxed program has no use for and escapes are found through: ptrace,
   mounting, new namespaces, modules, kexec, bpf, perf, keys, userfaultfd,

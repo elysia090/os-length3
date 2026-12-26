@@ -1,10 +1,11 @@
 // Why, the legacy OS Length3 release, and the independent Ricebox producer each have a version source.
 import assert from 'node:assert/strict';
 import {spawnSync} from 'node:child_process';
-import {readFileSync} from 'node:fs';
+import {mkdtempSync, readFileSync, rmSync} from 'node:fs';
+import {tmpdir} from 'node:os';
+import {join} from 'node:path';
 import {test} from 'node:test';
 import {fileURLToPath} from 'node:url';
-import {owed} from '../ricebox/sods/runtime/targets.ts';
 
 const read = (path: string): string => readFileSync(new URL(`../${path}`, import.meta.url), 'utf8');
 
@@ -38,10 +39,11 @@ test('Ricebox has its own version while Why keeps the legacy release default', (
 });
 
 test('a local version does not bypass the public-release readiness gate', () => {
-  const gate = fileURLToPath(new URL('../ricebox/sods/runtime/targets.ts', import.meta.url));
-  const result = spawnSync(process.execPath, [gate, '--owed'], {encoding: 'utf8'});
-  const outstanding = owed().length;
-  assert.equal(result.status, outstanding ? 1 : 0, result.stderr);
-  if (outstanding) assert.match(result.stderr, new RegExp(`${outstanding} owed`));
-  assert.match(read('why/build/release.sh'), /0\.\[0-5\]\.\*\) node ricebox\/sods\/runtime\/targets\.ts --owed/);
+  const release = fileURLToPath(new URL('../why/build/release.sh', import.meta.url)), work = mkdtempSync(join(tmpdir(), 'release-gate-'));
+  try {
+    const version = read('ricebox/distribution/RELEASE').trim();
+    const result = spawnSync('sh', [release, work], {encoding: 'utf8', env: {...process.env, VERSION: version, GITHUB_SHA: '0'.repeat(40)}});
+    assert.equal(result.status, 1, result.stderr);
+    assert.match(result.stderr, /not ready for release/);
+  } finally { rmSync(work, {recursive: true, force: true}); }
 });

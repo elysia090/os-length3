@@ -211,7 +211,6 @@ pub fn run(a: &Asked) -> io::Result<i32> {
         gid: rustix::process::getgid().as_raw(),
         network: a.network.then(|| "/proc/self/ns/net".to_string()),
         resolver,
-        console: None,
     };
     let term = std::env::var("TERM").ok().filter(|t| t != "dumb" && at_terminal()).unwrap_or_default();
     let env = bundle::environment(argv, &Told { term, zone: zone(), more: a.more.to_vec() });

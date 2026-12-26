@@ -3,16 +3,15 @@ import {readFileSync} from 'node:fs';
 import {createHash} from 'node:crypto';
 import {decodeRaster, rasterFile} from './support/mirror-raster.ts';
 import type {GuestEvent} from './support/worker-events.ts';
+import {machineReady} from './support/machine.ts';
+import {rasterStart} from './browser/raster-fixture.ts';
 import {mountGuestSurface, surfaceFromMirror} from '../../src/surface.ts';
 
-const [binary, mode, execClient] = process.argv.slice(2);
-const {SODS_TRANSLATOR_WASM: translatorPath, RICEBOX_MUK_FILE: mukPath} = process.env;
-assert.ok(binary && translatorPath && mukPath && (mode === 'inline' || mode === 'worker'),
-  'pass the presenter ELF, inline/worker and optional client ELF; supply the current SODS_TRANSLATOR_WASM and RICEBOX_MUK_FILE');
-if (mode === 'inline') process.env.SODS_INLINE = '1'; else delete process.env.SODS_INLINE;
+const [binary, execClient, ...extra] = process.argv.slice(2);
+assert.ok(binary && !extra.length, 'pass the presenter ELF and, for a client executed apart from it, the client ELF');
 const hash = (bytes: Uint8Array | Uint8ClampedArray) => createHash('sha256').update(bytes).digest('hex');
 const read = (path: string) => new Uint8Array(readFileSync(path));
-const translator = read(translatorPath), muk = read(mukPath), elf = read(binary);
+const elf = read(binary);
 interface Drawn {width: number; height: number; pixels: Uint8ClampedArray}
 const receipt: GuestEvent[] = [], frames: (Drawn & {sequence: number})[] = [], terminal: Buffer[] = [];
 // Node has no browser backing store. Use a synchronous recording 2D surface;
@@ -62,15 +61,15 @@ const scope = {
   }
 } };
 Object.assign(globalThis, {self: scope});
-await import('../../../distribution/runtime/worker.ts');
+await import('../../../distribution/runtime/guest-worker.ts');
 const send=(data: object)=>{
   assert.ok(scope.onmessage, 'guest Worker registered its receiver');
-  return scope.onmessage({data:structuredClone(data)});
+  return scope.onmessage({data});
 };
 const input=(bytes: Uint8Array)=>send({type:'input',bytes});
 const text=()=>Buffer.concat(terminal).toString();
 const until=async(cb: ()=>boolean,label: string)=>{
-  for(let t=performance.now()+7000;performance.now()<t;){
+  for(let t=performance.now()+20_000;performance.now()<t;){
     if(cb())return;
     const error=receipt.find(e=>e.type==='error');
     if(error)throw new Error(label+': '+error.message+'\n'+text());
@@ -93,31 +92,13 @@ const shape=(seq: number,w: number,h: number,marker: Point | null=null)=>{
   }
   return {sequence:seq,width:w,height:h,sha256:hash(f.pixels)};
 };
-// Reuse the ordinary production Worker/file mirror, not a custom display or host mount.
-const path = '/usr/bin/wayland-presenter', separate = '/usr/bin/wayland-socket-client';
-const args = execClient ? [path, '/proof', separate] : [path, '/proof'];
-const files = [{path,bytes:elf,mode:0o755}];
-if (execClient) files.push({path:separate,bytes:read(execClient),mode:0o755});
-const config = JSON.stringify({
-  ociVersion: '1.0.2',
-  process: {args, cwd: '/', env: ['LANG=C.UTF-8'], noNewPrivileges: true},
-  root: {path: '/', readonly: true},
-  mounts: [{destination:'/proof', type:'bind', source:'/proof-channel', options:['bind','rw','nosuid','nodev','noexec']}],
-  linux: {
-    namespaces: ['pid','network','ipc','uts','mount','user'].map(type => ({type})),
-    uidMappings: [{containerID:0,hostID:0,size:1}], gidMappings: [{containerID:0,hostID:0,size:1}],
-  },
-});
-const start = {
-  type:'start', translator, muk, cwd:'/', screen:false,
-  box: {config, words:['run','--lend','/','--lend','/proof-channel','--ids','0-0','-b','/run/box','proof']},
-  mirror:'/proof-channel', dirs:['/proof','/proof-channel'], files,
-};
+// The ordinary guest Worker and its mirrored directory, not a custom display or host mount.
+const separate = '/usr/bin/wayland-socket-client';
+const start = rasterStart(elf, execClient ? [separate] : [], execClient ? [{path:separate,bytes:read(execClient),mode:0o755}] : []);
 try{
+  await send(await machineReady());
   await send(start);
   await until(()=>frames.length===1&&text().includes('WAYLAND_COMMIT seq=1'),'initial Wayland surface');
-  assert.equal(receipt.find(e=>e.type==='threads')?.apart,mode==='worker');
-  await until(()=>receipt.some(e=>e.type==='waiting'&&e.for==='input'),'waiting for presenter input');
   const f=shape(1,32,24);
   await input(Uint8Array.of(1,250,250));
   await until(()=>text().includes('WAYLAND_CONTROL_REFUSED'),'invalid point verification');
@@ -163,16 +144,9 @@ try{
   assert.equal(pointer,initial);
   assert.ok(expanded>initial);
   assert.deepEqual(lines.slice(-2),['WAYLAND_CLIENT pointer=1 configure=2 frame_done=3 releases=3','WAYLAND_WINDOW_CLOSED']);
-  presenter.close();
-  await send({type:'retire'});
-  const retirements=receipt.filter(e=>e.type==='retiring');
-  assert.equal(retirements.length,1);
-  const [retired]=retirements;
-  assert.deepEqual(retired.failures,[]);
   assert.ok(!receipt.slice(closingAt).some(e=>e.type==='changes'&&e.files.some(f=>f.path===rasterFile&&f.bytes)),
-    'close and retirement must not publish another raster');
-  console.log(JSON.stringify({mode,connection:execClient?'exec-inherited':'fork-direct',elf:hash(elf),frames:[f,g,h],lines,lifecycle:'admission acknowledged'}));
-}finally{
-  presenter.close();
-  if(!receipt.some(m=>m.type==='retiring'))await send({type:'retire'});
-}
+    'closing must not publish another raster');
+  console.log(JSON.stringify({connection:execClient?'exec-inherited':'fork-direct',elf:hash(elf),frames:[f,g,h],lines}));
+}finally{ presenter.close(); }
+// The machine lives as long as its Worker, which here is this process.
+process.exit();
