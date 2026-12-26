@@ -62,11 +62,11 @@ for(const name of ['bash','busybox'])test(`packaged ${name}: same Image, fresh h
     if(owner){
       // A start can still earn its first region in a later process. No
       // process repeats a translation or a decode that an earlier one kept.
-      // A region at a new place can have the code of a module that exists.
-      later+=Math.max(record.actualCompileCalls,Number(work(20)));
+      // A grant can end between finding a loop and asking for the kept
+      // region. Its code is then emitted again and matched to its module.
+      later+=record.actualCompileCalls;
       assert.equal(image.work.decoded,previous.publicWork.decoded);
-      // CPUID and the control-word loads have no shared form, and another
-      // argument can lead to a start or two that no process has seen.
+      // Another argument can lead to a few starts that no process has seen.
       assert(work(2)<=8n);
       assert.equal(record.retired,previous.retired);assert.equal(record.executionUnits,previous.executionUnits);
       assert.notEqual(roots[0].memory,e.memory);
@@ -76,7 +76,6 @@ for(const name of ['bash','busybox'])test(`packaged ${name}: same Image, fresh h
     } else first=record.actualCompileCalls;
     previous=record;
   }
-  // Every start that one process earns serves the ones after it.
-  assert(later<first,`${later} later translations after ${first}`);
-  assert.equal(previous.actualCompileCalls,0);assert.equal(previous.generatedUnits,'0');
+  // Every module that one process earns serves the ones after it.
+  assert(later<=first/2,`${later} later compilations after ${first}`);
 });

@@ -49,11 +49,19 @@ test('offline installed Sods runs the same Linux ELF through all owners in Node 
     await writeFile(file + '.s', `.global _start
 .text
 _start:
+# Enough returns to earn one translation, which the image's owner counts.
+mov $5000,%ebx
+lap: lea warm(%rip),%r11
+call *%r11
+dec %ebx
+jnz lap
 mov handler_cell(%rip),%r11
 call *%r11
 mov $60,%eax
 mov $37,%edi
 syscall
+warm: inc %r12
+ret
 handler:
 mov $1,%eax
 mov $1,%edi
