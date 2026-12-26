@@ -40,10 +40,9 @@ function expected(count, budget, value) {
 const rows = readFileSync(0, "utf8").trim().split("\n");
 assert(rows.length >= 64); // Exercise both sides of the former 64-instruction seam.
 let checks = 0;
-for (const [index, row] of rows.entries()) {
+for (const row of rows) {
   const [length, encoded] = row.split(" ");
-  const count = index + 2;
-  assert.equal(Number(length), count);
+  const count = Number(length);
   const wasm = Buffer.from(encoded, "hex");
   const module = new WebAssembly.Module(wasm);
   checkCutShape(wasm, count-1);

@@ -3,7 +3,7 @@ import {wasmMemory,wasmNumber} from './startup-observation.ts';
 import assert from "node:assert/strict";
 import test from "node:test";
 import {spawnSync} from "node:child_process";
-import {assemble,compare,guest,halt,startWitness,translate,translator,type Fixture} from "./native-oracle.ts";
+import {assemble,compare,finish,guest,halt,leave,startWitness,translate,translated,translator,warm,type Fixture} from "./native-oracle.ts";
 import {observeGlobals} from "./observe-globals.ts";
 import {openDirect,run} from "../../src/sdk/index.ts";
 
@@ -37,18 +37,19 @@ const segments='ENTRY(_start) PHDRS { c PT_LOAD FLAGS(5); a PT_LOAD FLAGS(6); s 
 test("source faults precede destination checks; a partial 8-byte operand never retires RSP or a partial store",async()=>{
   for(const pop of [false,true])for(const mask of [1,2,3]){
     const a=mask&1?4092:256, s=mask&2?(pop?4092:4100):512;
-    const f=assemble(guest(`lea slot+${a}(%rip),%r12; lea st+${s}(%rip),%rsp
-      mov $0,%eax; cmp $1,%eax; std; jmp *coldptr(%rip)
-      cold: ${pop?"popq":"pushq"} (%r12); mov $1,%r15d; cld; ${exit}`,
-      '.section .a,"aw"\nslot:.fill 4096,1,0x59\n.section .s,"aw"\nst:.fill 4088,1,0xa3\ncoldptr:.quad cold'),segments);
+    const f=assemble(guest(`${warm('cold')}
+      lea slot+${a}(%rip),%r12; lea st+${s}(%rip),%rsp
+      mov $0,%eax; cmp $1,%eax; std; jmp *entry(%rip)
+      cold: ${pop?"popq":"pushq"} (%r12); ${leave} mov $1,%r15d; cld; ${exit}`,
+      '.section .a,"aw"\nslot:.fill 4096,1,0x59\n.section .s,"aw"\nst:.fill 4088,1,0xa3\nentry:.quad cold'),segments);
     const ref=native(f);assert.equal(ref.signal,"SIGSEGV");
     const image=translate(f.elf);
     const e: WebAssembly.Exports=(await WebAssembly.instantiate(observeGlobals(image.bytes,[["sp",4],["fl",16],["after",15],["operand",12]]),{io:{write(){assert.fail();}}})).instance.exports;
     const oldsp=0x100420000n+BigInt(s),address=region+BigInt(a),stack=pop?oldsp:oldsp-8n;
     const all=()=>[region,0x100420000n].map(base=>Buffer.from(new Uint8Array(wasmMemory(e).buffer,wasmNumber(e,'address',base,4096n,4),4096)));
     const before=all(),lookups: [bigint,number][]=[];
-    const resume=image.connect({...e,address(va: bigint,width: bigint,permission: number){assert.equal(width,8n);lookups.push([va,permission]);return wasmNumber(e,'address',va,width,permission);}});
-    assert.equal(startWitness(e,1,0,1),-2);await assert.rejects(resume(),WebAssembly.RuntimeError);
+    const resume=image.connect({...e,address(va: bigint,width: bigint,permission: number){if(va<region||va>=0x100430000n||va===0x100420ff8n)return wasmNumber(e,'address',va,width,permission);assert.equal(width,8n);lookups.push([va,permission]);return wasmNumber(e,'address',va,width,permission);}});
+    await assert.rejects(finish(startWitness(e,1,0,1),resume),WebAssembly.RuntimeError);assert(translated(e,f,'cold'));
     const accesses=pop?[[stack,4],[address,2]]:[[address,4],[stack,2]];
     assert.deepEqual(lookups,mask&(pop?2:1)?accesses.slice(0,1):accesses);
     assert.equal(globalWord(e,'sp'),oldsp);assert.equal(globalWord(e,'operand'),address);assert.equal(globalWord(e,'after'),0n);
@@ -56,14 +57,18 @@ test("source faults precede destination checks; a partial 8-byte operand never r
   }
 });
 
-test("the cold successful pair uses exactly one whole-word lookup per operand and preserves an unrelated jump register",async()=>{
-  const direct=assemble(guest(`lea data+48(%rip),%rsp; lea data+22(%rip),%r13; jmp *pair(%rip)
-    pairbody: lea target(%rip),%rax; pushq (%r13); popq 27(%rsp); jmp *%rax
+test("a compiled pair uses exactly one whole-word lookup per operand and preserves an unrelated jump register",async()=>{
+  // The first laps run on the process's own stack; the last on the data.
+  const f=assemble(guest(`mov %rsp,%rbx; mov $5000,%ebp; lea warmed(%rip),%rax
+    lea -64(%rbx),%rsp; lea -128(%rbx),%r13; jmp *pair(%rip)
+    warmed: lea -64(%rbx),%rsp; lea -128(%rbx),%r13; dec %ebp; jnz pairbody
+    lea target(%rip),%rax; lea data+48(%rip),%rsp; lea data+22(%rip),%r13; jmp *pair(%rip)
+    pairbody: pushq (%r13); popq 27(%rsp); jmp *%rax
     target: ${exit}`,'.data\ndata:.byte '+input.join(",")+'\npair:.quad pairbody'),layout);
-  assert.equal(native(direct).status,37);const image=translate(direct.elf);
+  assert.equal(native(f).status,37);const image=translate(f.elf);
   const e=(await WebAssembly.instantiate(image.bytes,{io:{write(){assert.fail();}}})).instance.exports;
-  const checks: [bigint,bigint,number][]=[],resume=image.connect({...e,address(va: bigint,width: bigint,p: number){checks.push([va,width,p]);return wasmNumber(e,'address',va,width,p);}});
-  assert.equal(startWitness(e,1,0,1),-2);let ret=-2,steps=0;while(ret===-2&&steps++<3)ret=await resume();assert.equal(ret,37);
+  const checks: [bigint,bigint,number][]=[],resume=image.connect({...e,address(va: bigint,width: bigint,p: number){if(va>=region&&va<region+128n)checks.push([va,width,p]);return wasmNumber(e,'address',va,width,p);}});
+  assert.equal(await finish(startWitness(e,1,0,1),resume),37);assert(translated(e,f,'pairbody'));
   assert.deepEqual(checks,[[region+22n,8n,4],[region+40n,8n,2],[region+40n,8n,4],[region+75n,8n,2]]);
   assert.deepEqual(Buffer.from(new Uint8Array(wasmMemory(e).buffer,wasmNumber(e,'address',region+75n,8n,4),8)),input.subarray(22,30));
 });

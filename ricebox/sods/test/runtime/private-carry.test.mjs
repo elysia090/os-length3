@@ -15,29 +15,6 @@ function launch(e) {
   return e.run(1,0,2,0n,0n);
 }
 
-test('a missing or incompatible CMC capability stops before root reads and owner attachment',async()=>{
-  for(const load of [open,openFixed]){
-    const image=(await load(module))(flags.bytes,options);
-    for (const capability of [undefined,()=>0x434d4302]){
-      const e=await instance(image), table=e.__indirect_function_table;
-      assert.equal(e.sods_cmc_contract(),0x434d4301);
-      const slots=table.length, owner=e.sods_owner(), before={...image.work};
-      const fail=()=>assert.fail('read or attached before the compatibility check');
-      assert.throws(()=>image.connect({...e,sods_cmc_contract:capability,
-        sods_root_read:fail, sods_owner:fail, sods_program_connect:fail, sods_learning_enable:fail}),
-        /root origin does not match/);
-      assert.equal(table.length,slots);
-      assert.equal(e.sods_owner(),owner);
-      assert.deepEqual(image.work,before);
-      const resume=image.connect(e);
-      let code=launch(e);
-      for(let i=0;i<8 && code===-2;i++)code=await resume();
-      assert.equal(code,37);
-    }
-    for(let i=0;i<2;i++)assert.equal(await run(image,write),37);
-  }
-});
-
 // The final two passive segments are the actual entry records and source,
 // not a scan for opcode-looking bytes inside the ELF or generated Wasm.
 function entryRecord(image) {
@@ -75,12 +52,16 @@ function entryRecord(image) {
     const input=uleb();
     assert.equal(input,image.admission.inputBytes);
     assert.equal(at+input,end);
-    assert.equal(r.getUint32(0,true),1);
-    assert.equal(r.getUint32(24,true),1);
-    const pc=r.getBigUint64(36,true),frontier=r.getBigUint64(28,true);
-    const n=r.getUint32(45,true);
-    assert.equal(49+n,len);
-    return {pc,frontier,bytes:[...new Uint8Array(r.buffer,r.byteOffset+49,n)]};
+    // Counts, the starts left out, then rows: address, flag, length, record.
+    const rows=[];
+    let row=28+8*r.getUint32(24,true);
+    for(let i=0;i<r.getUint32(0,true);i++){
+      const n=r.getUint32(row+9,true);
+      rows.push([...new Uint8Array(r.buffer,r.byteOffset+row+13,n)]);
+      row+=13+n;
+    }
+    assert.equal(row,len);
+    return rows;
   }
   assert.fail('missing data section');
 }
@@ -99,11 +80,9 @@ async function residentCarryRows(image){
       const size=packet.getUint32(at+4,true);
       at+=8;
       const bytes=new Uint8Array(packet.buffer,packet.byteOffset+at,size);
-      const length=bytes[0]&15;
-      assert.equal(bytes[0]&0xf0,0x40);
-      assert.notEqual(bytes[length+1],41);
-      assert.notDeepEqual([...bytes.subarray(1,1+length)],[0xf5]);
-      if(length===1 && (bytes[1]===0xf8 || bytes[1]===0xf9))rows.push([...bytes]);
+      // A record is a marked length and the instruction's own bytes.
+      assert.equal(bytes[0],0x50|size-1);
+      if(size===2 && [0xf5,0xf8,0xf9].includes(bytes[1]))rows.push(bytes[1]);
       at+=size;
     }
     assert.equal(at,n);
@@ -111,40 +90,31 @@ async function residentCarryRows(image){
   return rows;
 }
 
-test('a leading CLC is static; the first CMC is a frontier and STC remains observable',async()=>{
+test('CLC, CMC and STC travel as their own bytes, from the entry or when first run',async()=>{
   for(const load of [open,openFixed]){
     const image=(await load(module))(flags.bytes,options);
-    const {pc,frontier,bytes}=entryRecord(image);
-    assert.equal(frontier,pc+1n);
-    assert.deepEqual(bytes,[0x41,0xf8,36,0]);
-    assert.deepEqual(await residentCarryRows(image),[[0x41,0xf9,36,1]]);
-  }
-});
-
-test('a CMC entry leaves both CLC and STC resident with their original wire tags',async()=>{
-  const p=await assemble('cmc; clc; cmc; jnc bad; stc; cmc; jc bad; mov $37,%edi; mov $60,%eax; syscall\nbad: ud2',true);
-  assert.equal(p.native.status,37);
-  for(const load of [open,openFixed]){
-    const image=(await load(module))(p.bytes,options);
-    assert.equal(image.entry.starts,0);
-    assert.equal(image.entry.frontier,1);
-    const rows=await residentCarryRows(image);
-    assert.deepEqual(rows,[[0x41,0xf8,36,0],[0x41,0xf9,36,1]]);
-  }
-});
-
-test('entry discovery leaves CMC at an exact scalar frontier, not an encoded exit',async()=>{
-  const p=await assemble('mov $1,%ecx; cmc; mov $37,%edi; mov $60,%eax; syscall',true);
-  assert.equal(p.native.status,37);
-  for(const load of [open,openFixed]){
-    const image=(await load(module))(p.bytes,options);
-    assert.equal(image.entry.starts,1);
-    assert.equal(image.entry.frontier,1);
-    const e=await instance(image);
-    const resume=image.connect(e);
-    let result=launch(e);
-    for(let i=0;i<8 && result===-2;i++)result=await resume();
-    assert.equal(result,37);
+    const flagOnly=rows=>rows.filter(r=>r.length===2 && [0xf5,0xf8,0xf9].includes(r[1]));
+    assert.deepEqual(flagOnly(entryRecord(image)),[[0x51,0xf8],[0x51,0xf5],[0x51,0xf9],[0x51,0xf5]]);
+    // The entry code runs CLC and STC. CMC runs one at a time, and is learned.
+    assert.deepEqual(await residentCarryRows(image),[0xf5,0xf5]);
     for(let i=0;i<2;i++)assert.equal(await run(image,write),37);
+  }
+});
+
+test('a program that starts with CMC reaches the same exit from every owner',async()=>{
+  for(const body of ['cmc; clc; cmc; jnc bad; stc; cmc; jc bad; mov $37,%edi; mov $60,%eax; syscall\nbad: ud2',
+    'mov $1,%ecx; cmc; mov $37,%edi; mov $60,%eax; syscall']){
+    const p=await assemble(body,true);
+    assert.equal(p.native.status,37);
+    for(const load of [open,openFixed]){
+      const image=(await load(module))(p.bytes,options);
+      assert.equal(image.entry.frontier,0);
+      const e=await instance(image);
+      const resume=image.connect(e);
+      let result=launch(e);
+      for(let i=0;i<8 && result===-2;i++)result=await resume();
+      assert.equal(result,37);
+      for(let i=0;i<2;i++)assert.equal(await run(image,write),37);
+    }
   }
 });

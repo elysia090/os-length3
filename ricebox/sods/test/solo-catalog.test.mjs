@@ -40,19 +40,29 @@ test('a first reader resumes intake after a peer publishes and retires', async (
   const guest = await assemble(`
     cmpq $2,(%rsp)
     je skip
+    mov $5000,%ebx
+  own:
     lea first(%rip),%r11
     call *%r11
+    dec %ebx
+    jnz own
   skip:
+    mov $5000,%ebx
+  both:
     lea shared(%rip),%r11
-    jmp *%r11
+    call *%r11
+    dec %ebx
+    jnz both
+    mov $60,%eax
+    syscall
   first:
     mov $17,%r10d
     ret
     .balign 256
   shared:
     mov $37,%edi
-    mov $60,%eax
-    syscall`);
+    xor %r10d,%r10d
+    ret`);
   assert.equal(guest.native.status, 37);
   const image = (await open(compiler))(guest.bytes);
   await image.module();

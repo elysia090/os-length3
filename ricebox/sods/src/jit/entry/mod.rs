@@ -176,12 +176,6 @@ impl Object {
                 continue;
             };
             let record = trie.record_copy(hit.id);
-            if !record.shareable() {
-                // The current owner resolves this exact PC on the scalar path.
-                // Even non-lowered exits would otherwise enter the packet.
-                frontier.insert(pc);
-                continue;
-            }
             graph.insert(pc, record);
             let outgoing = successors(pc, record);
             for next in outgoing.into_iter().flatten() {

@@ -6,6 +6,8 @@ import {open} from '../../src/sdk/index.ts';
 const compiler=await readCompiler();
 export const translate=await open(compiler);
 // Two independently reached indirect targets have identical machine bytes.
+// Each repeats long enough to earn its own region, once in every process. An
+// indirect jump keeps both out of the code proved at launch.
 // The result depends on the owner's argc rather than either target address.
 export const guest=await assemble(`mov (%rsp),%r9
 add $35,%r9
@@ -14,15 +16,18 @@ je other
 lea a(%rip),%r11
 jmp invoke
 other: lea b(%rip),%r11
-invoke: call *%r11
+invoke: mov $5000,%ebx
+jmp *%r11
+a: lea 1(%r9),%edi
+dec %ebx
+jnz a
 mov $60,%eax
 syscall
-a: inc %r9d
-mov %r9d,%edi
-ret
-b: inc %r9d
-mov %r9d,%edi
-ret`);
+b: lea 1(%r9),%edi
+dec %ebx
+jnz b
+mov $60,%eax
+syscall`);
 assert.equal(guest.native.status,37);
 
 export function raw(image: ProgramImage,module: WebAssembly.Module,argc: number) {

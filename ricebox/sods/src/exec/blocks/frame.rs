@@ -605,13 +605,9 @@ pub(super) unsafe extern "C" fn sods_region_effect(
 /// type. Its bound plan, not a reserved guest address or an operand tag,
 /// determines which meaning is valid for this frame.
 /// A stack plan uses the original operand semantics and exact guest faults.
-/// A negotiated short template can stage operands only from its own plan.
 #[unsafe(no_mangle)]
 pub(super) unsafe extern "C" fn sods_region_stack(frame: *mut CallFrame, first: u64, second: u64) -> u32 {
     let frame = unsafe { &mut *frame };
-    if frame.version.template {
-        return u32::from(template::stage(frame, first, second).is_some());
-    }
     if let Some(kernel) = frame.version.kernel {
         let Ok(budget) = u32::try_from(first) else { return 0 };
         if second != 0 {

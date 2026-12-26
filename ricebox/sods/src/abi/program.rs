@@ -28,12 +28,14 @@ thread_local! {
 }
 // The callback is an ordinary typed Wasm table entry. No Rust borrow, memory
 // view, or instruction-local pointer crosses it. Phase 1 is metadata intake,
-// 2 is a real cold bind wait, and 3 is terminal observation/release.
+// 2 waits for a region to be bound, and 3 is terminal observation/release.
 #[derive(Clone, Copy, PartialEq, Eq)]
 struct Flight {
     owner: u64,
     ticket: u64,
     pc: u64,
+    // The start this request prepares. The processor may stand elsewhere.
+    header: u64,
     phase: u32,
     left: u32,
     units: u64,
@@ -111,6 +113,7 @@ pub(super) fn discarding() -> bool {
             owner: c.owner,
             ticket: 0,
             pc: e.cpu.pc,
+            header: e.cpu.pc,
             phase: 3,
             left: 0,
             units: e.work.units,
@@ -143,10 +146,6 @@ pub extern "C" fn sods_program_contract() -> u32 {
 }
 /// Version of the owner-local complement-carry operation. It has no shared
 /// rule or receipt tag. A cooperating Image checks this before reading a root.
-#[unsafe(no_mangle)]
-pub extern "C" fn sods_cmc_contract() -> u32 {
-    0x434d_4301
-}
 /// The generated reader writes only into this private window. Losing the
 /// originally loaded owner, starting work, or a live callback denies the read.
 #[unsafe(no_mangle)]
@@ -577,7 +576,7 @@ fn drive(mut left: u32, connected_address: bool) -> i32 {
             // ABI width, real effects and handoffs bound this call.
             left = u32::MAX;
         }
-        let Some((stop, f, cold)) = CONTEXT.with_borrow_mut(|c| {
+        let Some((stop, f)) = CONTEXT.with_borrow_mut(|c| {
             let e = c.engine.as_mut()?;
             let before = e.work.units;
             e.memory.address_hook(if connected_address {
@@ -594,21 +593,22 @@ fn drive(mut left: u32, connected_address: bool) -> i32 {
                 Stop::PreparationRequested { .. } => e.pending_request(),
                 _ => 0,
             };
-            let phase = match stop {
-                Stop::Catalog => 1,
-                Stop::PreparationRequested { .. } => 2,
-                _ => 3,
+            let (phase, header) = match stop {
+                Stop::Catalog => (1, e.cpu.pc),
+                Stop::PreparationRequested { header, .. } => (2, header),
+                _ => (3, e.cpu.pc),
             };
             let f = Flight {
                 owner: c.owner,
                 ticket,
                 pc: e.cpu.pc,
+                header,
                 phase,
                 left,
                 units: e.work.units,
             };
             c.stop = Some(stop.clone());
-            Some((stop, f, e.cold_pending))
+            Some((stop, f))
         }) else {
             return -1;
         };
@@ -630,7 +630,8 @@ fn drive(mut left: u32, connected_address: bool) -> i32 {
                     return -1;
                 }
             }
-            Stop::PreparationRequested { .. } if !cold => {
+            // Without a connected host nobody can compile the region.
+            Stop::PreparationRequested { .. } if SERVICE_HOOK.get().is_none() => {
                 if !CONTEXT.with_borrow_mut(|c| {
                     matches(c, f) && c.engine.as_mut().unwrap().decline_preparation(f.ticket)
                 }) {
@@ -675,7 +676,7 @@ pub extern "C" fn sods_program_resume() -> i32 {
             && c.engine.as_ref().is_some_and(|e| {
                 e.cpu.pc == f.pc
                     && e.work.units == f.units
-                    && e.entry_version(f.pc)
+                    && e.entry_version(f.header)
                         .is_some_and(|(_, artifact)| artifact == f.ticket)
             })
     });

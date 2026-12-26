@@ -62,8 +62,9 @@ test('public asynchronous run gives a real owner MessagePort turn between commit
 });
 
 
-test('adaptive work grants debit preparation handoffs until a real task turn',async t=>{
-  const body=Array.from({length:4},(_,i)=>`mov target${i}(%rip),%r12; call *%r12`).join('\n');
+test('adaptive work grants debit translation requests until a real task turn',async t=>{
+  const laps=200;
+  const body=Array.from({length:4},(_,i)=>`mov $${laps},%ebx; lap${i}: mov target${i}(%rip),%r12; call *%r12; dec %ebx; jnz lap${i}`).join('\n');
   const functions=Array.from({length:4},(_,i)=>`work${i}: .rept 3000; nop; .endr; ret`).join('\n');
   const pointers=Array.from({length:4},(_,i)=>`target${i}: .quad work${i}`).join('\n');
   const f=await assemble(`${body}\nmov $60,%eax; mov $37,%edi; syscall\n${functions}\n.data\n${pointers}`);
@@ -77,7 +78,7 @@ test('adaptive work grants debit preparation handoffs until a real task turn',as
     if(!e.sods_run_cooperative)return instance;
     const exports={...e,sods_run_cooperative(budget: number){
       assert.ok(Number.isInteger(budget) && budget > 0 && budget <= 0xffff_ffff);
-      if(remaining !== undefined && remaining>0){assert.equal(budget,remaining,'a Hot handoff keeps its residual grant');++continued;}
+      if(remaining !== undefined && remaining>0){assert.equal(budget,remaining,'a translation request keeps its residual grant');++continued;}
       const before=BigInt.asUintN(64,wasmWord(e,'sods_work',10));
       const code=wasmNumber(e,'sods_run_cooperative',budget);
       const used=Number(BigInt.asUintN(64,wasmWord(e,'sods_work',10))-before);
@@ -103,5 +104,5 @@ test('adaptive work grants debit preparation handoffs until a real task turn',as
   assert.ok(turns>=1);assert.ok(runs.filter(r=>r.code===6&&r.used>0).length>=2);
   assert.ok(continued>0 || turns>1,'a residual grant is used or a real task turn intervenes');
   assert.ok(new Set(runs.map(r=>r.budget)).size>1,'the SDK does not apply one fixed work quantum');
-  assert.equal(runs.reduce((n,r)=>n+r.used,0),4*(3000+3)+3);
+  assert.equal(runs.reduce((n,r)=>n+r.used,0),4*(1+laps*(3000+5))+3);
 });

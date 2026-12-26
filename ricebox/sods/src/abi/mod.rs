@@ -169,7 +169,6 @@ pub extern "C" fn sods_work(index: u32) -> u64 {
                 28..=33 => e.entry_code.as_ref().map_or(0,|s| u64::from(s.metrics[index as usize - 28])),
                 34 => e.entry_code.as_ref().map_or(0,|s| s.calls),
                 35 => e.entry_code.as_ref().map_or(0,|s| s.retired),
-                40..=44 => e.linked_work((index - 40) as usize),
 
                 46 => e.prepared_decodes(),
                 47 => e.entry_code.as_ref().map_or(0, |s| s.checked_calls),
@@ -365,10 +364,6 @@ pub extern "C" fn sods_discard() {
 }
 
 #[unsafe(no_mangle)]
-pub extern "C" fn sods_linked_meter() -> u32 {
-    CONTEXT.with_borrow_mut(|c| u32::from(c.engine.as_mut().is_some_and(Engine::track_linked_work)))
-}
-#[unsafe(no_mangle)]
 pub extern "C" fn sods_linked_entries() -> u32 {
     CONTEXT.with_borrow_mut(|c| u32::from(c.engine.as_mut().is_some_and(Engine::linked_entries)))
 }
@@ -440,20 +435,6 @@ pub extern "C" fn sods_private_recipe_retention() -> u32 {
     CONTEXT.with_borrow_mut(|c| {
         u32::from(c.engine.as_mut().is_some_and(Engine::retain_private_recipes))
     })
-}
-
-/// Optional preparation extension, independent of ordinary rules and plans.
-/// No template can enter a root before the adapter opts this owner in.
-#[unsafe(no_mangle)]
-pub extern "C" fn sods_template_contract() -> u32 {
-    crate::jit::template::CONTRACT
-}
-#[unsafe(no_mangle)]
-pub extern "C" fn sods_enable_templates(contract: u32) -> u32 {
-    if contract != crate::jit::template::CONTRACT {
-        return 0;
-    }
-    CONTEXT.with_borrow_mut(|c| u32::from(c.engine.as_mut().is_some_and(Engine::enable_templates)))
 }
 
 #[unsafe(no_mangle)]

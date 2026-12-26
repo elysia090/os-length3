@@ -146,38 +146,6 @@ impl AffineLap {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) struct HandoffCountdown {
-    register: u8,
-    width: Width,
-    compile_threshold: u32,
-    // x86 CMP r32/r64 encodes at most a sign-extended imm32.
-    exit_compare: Option<i32>,
-}
-
-impl HandoffCountdown {
-    pub(super) fn guarded(register: u8, width: Width, exit_compare: Option<i32>) -> Self {
-        // Even the shortest returning lap consumes DEC and JNZ. Use
-        // the resident promotion floor, not a new branch-specific policy.
-        Self { register, width, exit_compare, compile_threshold: (crate::exec::profile::COLD_WORK / 2) as u32 }
-    }
-
-    pub(crate) fn should_compile(self, registers: &[u64; 16]) -> bool {
-        let remaining = registers[self.register as usize] & self.width.mask();
-        let floor = u64::from(self.compile_threshold);
-        // Zero wraps on DEC, but a comparison before DEC can exit immediately.
-        // Compare the unsigned distance to equality at guest width; the
-        // natural stop wins if the decrement reaches zero before the guard.
-        if let Some(imm) = self.exit_compare {
-            let distance = remaining.wrapping_sub(imm as u64) & self.width.mask();
-            if distance <= floor {
-                return false;
-            }
-        }
-        remaining == 0 || remaining > floor
-    }
-}
-
 impl<'a> DecLatch<'a> {
     pub(super) fn recognize(loop_: &RegisterLoop<'a>) -> Option<Self> {
         let (last, body) = loop_.operations.split_last()?;
@@ -240,24 +208,6 @@ impl<'a> DecLatch<'a> {
     pub(in crate::jit) fn for_entry(ops: &'a [Operation]) -> Option<Self> {
         let chain = RegisterLoop::from_operations(ops.first()?.pc, ops)?;
         Self::recognize(&chain)
-    }
-
-    pub(super) fn handoff_minimum(&self) -> Option<HandoffCountdown> {
-        // Keep the old admission floor for existing linked plans. Only a
-        // certified polynomial may extend this to a new register shape.
-        let compile_threshold = if self.independent
-            && let Some(affine) = AffineLap::from_lap(self)
-        {
-            affine.power_policy(self.cost(), self.arithmetic().count() + 1).1
-        } else {
-            newton::handoff_floor(self)?
-        };
-        Some(HandoffCountdown {
-            register: (self.counter - REGS) as u8,
-            width: self.width,
-            compile_threshold,
-            exit_compare: None,
-        })
     }
 
     pub(super) fn demand(&self) -> Option<CountdownDemand> {
@@ -542,49 +492,5 @@ impl<'a> DecLatch<'a> {
         b.u(2); // shared architectural exit, preserving any surplus grant
         b.op(0x0b);
         b.op(0x0b);
-    }
-}
-
-
-#[cfg(test)]
-mod handoff_tests {
-    use super::*;
-
-    #[test]
-    fn countdown_admission_respects_the_guest_counter_width() {
-        let dword = HandoffCountdown { register: 1, width: Width::Dword, compile_threshold: 624, exit_compare: None };
-        let qword = HandoffCountdown { width: Width::Qword, ..dword };
-        let mut regs = [0; 16];
-        for counter in [0, 1, 624, 625, 0x1_0000_0001, 0x1_0000_0270, u64::MAX] {
-            regs[1] = counter;
-            assert_eq!(dword.should_compile(&regs), counter as u32 == 0 || counter as u32 > 624);
-            assert_eq!(qword.should_compile(&regs), counter == 0 || counter > 624);
-        }
-    }
-
-    #[test]
-    fn an_early_comparison_limits_both_first_admission_and_retries() {
-        for width in [Width::Dword, Width::Qword] {
-            let mask = width.mask();
-            for immediate in [0, 3, 10000, -1, i32::MIN, i32::MAX] {
-                let countdown = HandoffCountdown::guarded(1, width, Some(immediate));
-                let floor = u64::from(countdown.compile_threshold);
-                let stop = immediate as u64 & mask;
-                for counter in [
-                    0, 1, floor, floor + 1, stop, stop.wrapping_add(floor),
-                    stop.wrapping_add(floor + 1), 0x1_0000_0003, u64::MAX,
-                ] {
-                    let mut regs = [0; 16];
-                    regs[1] = counter;
-                    let mut c = counter & mask;
-                    let enough = (0..=floor).all(|lap| {
-                        let continues = (lap == 0 || c != 0) && c != stop;
-                        c = c.wrapping_sub(1) & mask;
-                        continues
-                    });
-                    assert_eq!(countdown.should_compile(&regs), enough);
-                }
-            }
-        }
     }
 }

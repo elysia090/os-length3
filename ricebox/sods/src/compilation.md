@@ -376,17 +376,10 @@ separate current executable dependency for each exact PC, even for overlapping
 encodings. Repeated launches alone do not trigger compilation of a
 forward-only root. The bare synchronous entry and external syscall owners do not opt in.
 
-An owned process may also select a bounded prefix after an indirect CALL/JMP.
-An earlier conditional can keep the other arm of a diamond reachable across
-an unconditional jump. A zero-displacement jump alone does not authorize the
-next placement. Both paths use the ordinary Rust lowering and Wasm backend.
-Unreadable or unsupported code inspected during preparation does not fault
-until execution actually reaches it. Publication rechecks all dependencies.
-
 A generated exit materializes full guest state. For compatible loop modules,
 a grant ending at an interior instruction can retain one owner-local cursor.
 The next dispatch must match the exact PC and generation, and all executable
-dependencies must still be valid. An exact continuation of a joined lap takes precedence over its older component entry. Otherwise, a ready entry takes precedence over the cursor. Other cuts use ordinary resident dispatch.
+dependencies must still be valid. A ready entry takes precedence over the cursor. Other cuts use ordinary resident dispatch.
 
 Public work separates `units` (real generated Wasm units), `emitted` (instructions
 in those units), `compiled` (successful host Wasm compilations), and `links`
@@ -502,22 +495,14 @@ insufficient evidence the executing edge keeps its credit and inputs.
 A failed register latch is suppressed until a different failure or
 the next activation.
 
-A taken closing branch can request one new region for an eligible register
-lap. The compiler follows exact direct edges through plans already bound by
-the same owner. It checks the instruction bytes and source versions before
-publishing the replacement at the loop header. The other entry addresses
-remain independently callable.
-
-The joined body keeps state in one Wasm call. A budget cut resumes at the
-exact instruction. For independent ADD/SUB laps with a DEC32 or DEC64 counter, the
-body may apply powers of the lap transformation and execute the final lap
-to recover flags. Guest retirement is charged for the full completed
-prefix, including the direct jumps. Short remaining trips do not justify
-a new compilation; a late reply cannot replace the current execution.
-A single-plan diamond may retain its actual branches and multiple exits.
-An early comparison of a countdown register can bound the initial hot
-work estimate; it does not skip the comparison in the generated loop.
-
+The body of a register lap keeps state in one Wasm call. A budget cut resumes
+at the exact instruction. For independent ADD/SUB laps with a DEC32 or DEC64
+counter, the body may apply powers of the lap transformation and execute the
+final lap to recover flags. Guest retirement is charged for the full completed
+prefix, including the direct jumps. A single-plan diamond may retain its actual
+branches and multiple exits. An early comparison of a countdown register can
+bound the initial hot work estimate; it does not skip the comparison in the
+generated loop.
 
 Hot register-only ADD/SUB loops can read the countdown register when
 only the final DEC writes it. For a one-lap transform `T`, apply `D = T - I`
@@ -584,17 +569,6 @@ canonical decoded rules and source bytes as new rules are learned; exporting a
 delta does not rescan old rules. A generated region also supplies its exact
 instruction/CFG/exit recipe and real compiled WebAssembly.Module. Neither CPU
 state, RAM, mapping handles, function slots nor authorization crosses owners.
-
-An Image can share one parameterized recipe for
-several straight-line prefixes of up to three instructions. The Image, adapter
-and receiving root must negotiate the same optional template contract. A
-reader without it receives no template; ordinary plans stay compatible. The
-template fixes the operations, widths and any final condition. The bounded
-entry directory and exact rule records supply each PC's operands and exits.
-Only the bound owner stages register, address and load values. The generated
-Wasm checks the grant before every read and commits the results and next PC;
-a failed load leaves that instruction to the ordinary resident path. Each
-template counts against the same recipe and byte bounds as a dedicated plan.
 
 A fresh process imports these typed content records once. When it actually
 reaches a cached region entry, Rust checks every recorded instruction byte and

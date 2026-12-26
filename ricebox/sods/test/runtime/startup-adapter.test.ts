@@ -73,9 +73,8 @@ for(const scoped of [false,true]) test('one scope lookup, independent bindings, 
   // provides separate owner records. Only the recorded module is scripted.
   const cached={
     ...learningCache(undefined),
-    module(id: number, capabilities: number) {
+    module(id: number) {
       assert.equal(id,1);
-      assert.equal(capabilities,0);
       lookups++;
       return compiled;
     },

@@ -172,10 +172,7 @@ impl Engine {
         }
         let mut operations: Vec<Operation> = Vec::new();
         let mut dependencies = Vec::new();
-        let mut pc = entry;
-        let mut handoffs = 0;
-        let root = matches!(self.entry_proof, EntryProofState::Offered { .. });
-        let link = root || self.linked.is_some();
+        let EntryProofState::Offered { end } = self.entry_proof else { return false };
         let mut edges = 0u64;
         let mut gaps = 0u64;
         // One bit per possible byte in a 64-instruction x86 prefix. A
@@ -189,57 +186,28 @@ impl Engine {
         // A taken initial back edge delimits a local interval. Visit both
         // arms in PC order, then link backward edges to exact starts. The
         // two-level set picks the next forward PC in constant time.
-        let mut words = 0u16;
-        if root {
-            words = 1;
-            destinations[0] = 1;
-        }
+        let mut words = 1u16;
+        destinations[0] = 1;
         for _ in 0..u64::BITS {
-            if root {
-                if words == 0 {
-                    break;
-                }
-                let i = words.trailing_zeros() as usize;
-                let word = &mut destinations[i];
-                pc = entry + (i as u64 * 64 + u64::from(word.trailing_zeros()));
-                *word &= *word - 1;
-                if *word == 0 {
-                    words &= words - 1;
-                }
+            if words == 0 {
+                break;
             }
-            if let EntryProofState::Offered { end } = self.entry_proof && pc > end {
+            let i = words.trailing_zeros() as usize;
+            let word = &mut destinations[i];
+            let pc = entry + (i as u64 * 64 + u64::from(word.trailing_zeros()));
+            *word &= *word - 1;
+            if *word == 0 {
+                words &= words - 1;
+            }
+            if pc > end {
                 break;
             }
             if pc != entry && self.code.ready(pc, &self.index, &self.memory) {
-                if root {
-                    return false;
-                }
-                let last = operations.last_mut().unwrap();
-                let handoff = Target::Outside(Exit {
-                    pc,
-                    kind: ExitKind::Handoff,
-                });
-                if matches!(last.taken, Target::Outside(e) if e.pc == pc) {
-                    last.taken = handoff;
-                }
-                last.fallthrough = handoff;
-                handoffs = 1;
-                break;
+                return false;
             }
-            let Ok((rule, dependency)) = self.resolve(pc) else {
-                if root {
-                    return false;
-                }
-                break;
-            };
-            if root {
-                if !crate::jit::register_only(rule.instruction) {
-                    return false;
-                }
-            } else if !crate::jit::supported(rule.instruction)
-                && !(self.linked.is_some() && matches!(rule.instruction, Instruction::Return(_)))
-            {
-                break;
+            let Ok((rule, dependency)) = self.resolve(pc) else { return false };
+            if !crate::jit::register_only(rule.instruction) {
+                return false;
             }
             let next = pc.wrapping_add(rule.length as u64);
             let target = match rule.instruction {
@@ -247,27 +215,18 @@ impl Engine {
                 _ => next,
             };
             let position = operations.len() as u32;
-            // Use the same straight fallthrough as the linked Image after a
-            // forward conditional, even if the receipt could not be retained.
-            // A raw root still stops at every unconditional transfer or back
-            // edge and never acquires the linked driver's RET or call policy.
-            let follow = link || (self.shared_fallthrough
-                && matches!(rule.instruction, Instruction::Branch(_, d) if d > 0));
-            if follow && target != next {
+            if target != next {
                 // Leave an enclosing loop to the ordinary region policy.
-                if root && target < entry {
+                if target < entry {
                     return false;
                 }
                 edges |= 1u64 << position;
-                let after = if root { pc } else { next };
-                if target > after && let Some((word, mask)) = bit(target) {
+                if target > pc && let Some((word, mask)) = bit(target) {
                     destinations[word] |= mask;
-                    if root {
-                        words |= 1 << word;
-                    }
+                    words |= 1 << word;
                 }
             }
-            if root && !matches!(rule.instruction, Instruction::Jump(_))
+            if !matches!(rule.instruction, Instruction::Jump(_))
                 && let Some((word, mask)) = bit(next)
             {
                 destinations[word] |= mask;
@@ -299,54 +258,12 @@ impl Engine {
                 }),
             });
             dependencies.push(dependency);
-            if root {
-                continue;
-            }
-            // The next byte after JMP need not be dead: in a diamond
-            // it is the other arm of a preceding conditional. Continue
-            // only on a prior edge. A zero-displacement jump by itself
-            // remains an independent placement and scheduling boundary.
-            let stop = match rule.instruction {
-                Instruction::Jump(_) => {
-                    self.linked.is_none()
-                        || !bit(next).is_some_and(|(word, mask)| destinations[word] & mask != 0)
-                }
-                Instruction::Branch(..) => !follow,
-                Instruction::Return(_) | Instruction::Push(_, _) | Instruction::Pop(_, _) => true,
-                _ => false,
-            };
-            if stop {
-                break;
-            }
-            pc = next;
         }
         if operations.is_empty() {
             return false;
         }
-        if let EntryProofState::Offered { end } = self.entry_proof {
-            let last = operations.last().unwrap();
-            if last.pc != end || !matches!(last.taken, Target::Outside(e) if e.pc == entry) {
-                return false;
-            }
-        }
-        // Do not install an incomplete speculative prefix in front of a
-        // possible closed register chain. Let the real edge prove its extent
-        // instead. A zero-displacement JMP is a placement boundary.
-        if !root && self.linked.is_some()
-            && (operations.len() == u64::BITS as usize
-                || matches!(operations.last().unwrap().rule.instruction,
-                    Instruction::Jump(d) if d > 0))
-            && handoffs == 0
-            && !matches!(operations.last().unwrap().taken, Target::Outside(e)
-                if self.code.ready(e.pc, &self.index, &self.memory))
-            && crate::jit::unfinished_register_chain(&operations, |target| {
-                self.resolve(target).ok().map(|(rule, _)| rule.instruction)
-            })
-            && let Some(link) = self.linked.as_mut()
-        {
-            // A positive JMP inside the observed chain must not acquire
-            // a new speculative entry between the header and the DEC.
-            link.at = None;
+        let last = operations.last().unwrap();
+        if last.pc != end || !matches!(last.taken, Target::Outside(e) if e.pc == entry) {
             return false;
         }
         // Interleaved starts need not be consecutive in byte order.
@@ -363,10 +280,8 @@ impl Engine {
                 }
             }
         }
-        // The linear prefix is strictly PC-ordered. An exact start has its
-        // own checked dependency, not merely an address in another encoding.
-        // An overlapping stream must earn its own exact dependencies.
-        let mut overlaps = 0u64;
+        // The interval is strictly PC-ordered. An exact start has its own
+        // checked dependency, not merely an address in another encoding.
         let has_edges = edges != 0;
         while edges != 0 {
             let i = edges.trailing_zeros() as usize;
@@ -375,133 +290,23 @@ impl Engine {
                 if let Ok(j) = operations.binary_search_by_key(&exit.pc, |op| op.pc) {
                     operations[i].taken = Target::Inside(j as u32);
                 } else if entry < exit.pc && exit.pc < operations.last().unwrap().pc {
-                    overlaps |= 1u64 << i;
+                    return false;
                 }
             }
-        }
-        if overlaps != 0 {
-            if root {
-                return false;
-            }
-            self.join_overlaps(&mut operations, &mut dependencies, overlaps);
         }
         let plan = Plan {
             entry,
             operations,
             dependencies,
-            handoffs, fanout: Vec::new(), tree: false,
+            handoffs: 0, fanout: Vec::new(), tree: false,
         };
-        // The same immutable plan needs the same bytecode even after the
-        // receipt table fills. Admission and prior hits cannot select a body.
-        if !root
-            && self.code.templates_enabled
-            && let Some(shape) = crate::jit::template::Shape::of(&plan)
-        {
-            return self.code.prepare_template(plan, shape);
-        }
-        if root && !plan.ordered_countdown_work(&self.cpu).is_some_and(|work| self.hot.initial_demand(work)) {
+        if !plan.ordered_countdown_work(&self.cpu).is_some_and(|work| self.hot.initial_demand(work)) {
             self.entry_proof = EntryProofState::Unproved {
                 head: entry, end: plan.operations.last().unwrap().pc, epoch: self.memory.code_epoch(),
             };
             return false;
         }
         self.code.prepare_with_cursor(plan, has_edges)
-    }
-    /// Admit an alternate straight stream only if it rejoins an exact
-    /// authorized start inside this prefix. A byte offset is a lookup key,
-    /// never a decode or an authorization. Keep the terminal operation last.
-    #[cold]
-    #[inline(never)]
-    pub(super) fn join_overlaps(
-        &mut self,
-        ops: &mut Vec<Operation>,
-        dependencies: &mut Vec<SpanHandle>,
-        mut edges: u64,
-    ) {
-        const LIMIT: usize = u64::BITS as usize;
-        const UNKNOWN: u8 = u8::MAX;
-        const DECLINED: u8 = LIMIT as u8;
-        let entry = ops[0].pc;
-        let end = ops.last().unwrap().pc;
-        let original = ops.len();
-        // At most 15 bytes per original instruction. Only this cold case
-        // needs the temporary byte index, not an owner or dispatch table.
-        let mut starts = [UNKNOWN; LIMIT * 15];
-        let offset = |pc| (pc - entry) as usize;
-        for (i, op) in ops.iter().enumerate() {
-            starts[offset(op.pc)] = i as u8;
-        }
-        while edges != 0 {
-            let from = edges.trailing_zeros() as usize;
-            edges &= edges - 1;
-            let Target::Outside(exit) = ops[from].taken else { continue };
-            let first = ops.len();
-            let mut pc = exit.pc;
-            while starts[offset(pc)] == UNKNOWN && ops.len() < LIMIT {
-                starts[offset(pc)] = DECLINED;
-                if self.code.ready(pc, &self.index, &self.memory) {
-                    break;
-                }
-                let Ok((rule, dependency)) = self.resolve(pc) else { break };
-                if !crate::jit::supported(rule.instruction)
-                    || matches!(rule.instruction, Instruction::Jump(_) | Instruction::Branch(..)
-                        | Instruction::Push(..) | Instruction::Pop(..))
-                    || u64::from(rule.length) > end - pc
-                {
-                    break;
-                }
-                let inside = Target::Inside(ops.len() as u32 + 1);
-                ops.push(Operation { pc, rule, taken: inside, fallthrough: inside });
-                dependencies.push(dependency);
-                pc += u64::from(rule.length);
-            }
-            let join = starts[offset(pc)];
-            if join >= DECLINED {
-                ops.truncate(first);
-                dependencies.truncate(first);
-                continue;
-            }
-            let target = if first == ops.len() {
-                join
-            } else {
-                let last = ops.last_mut().unwrap();
-                last.taken = Target::Inside(join.into());
-                last.fallthrough = last.taken;
-                for (i, op) in ops.iter().enumerate().skip(first) {
-                    starts[offset(op.pc)] = i as u8;
-                }
-                first as u8
-            };
-            ops[from].taken = Target::Inside(target.into());
-        }
-        if ops.len() == original {
-            return;
-        }
-        // Preserve the ordered plan invariant used at early exits and cuts.
-        // Renumber only indices, never PCs or their aligned span handles.
-        let mut position = [0u8; LIMIT];
-        let mut next = 0;
-        for &i in &starts[..=offset(end)] {
-            if i < DECLINED {
-                position[i as usize] = next;
-                next += 1;
-            }
-        }
-        for op in ops.iter_mut() {
-            for target in [&mut op.taken, &mut op.fallthrough] {
-                if let Target::Inside(i) = target {
-                    *i = position[*i as usize].into();
-                }
-            }
-        }
-        for i in 0..ops.len() {
-            while i != position[i] as usize {
-                let j = position[i] as usize;
-                position.swap(i, j);
-                ops.swap(i, j);
-                dependencies.swap(i, j);
-            }
-        }
     }
     pub(crate) fn observe_learning(&mut self, consume: bool) -> bool {
         if self.memory.is_external() || self.work.units != 0 {
@@ -512,13 +317,6 @@ impl Engine {
     pub(crate) fn retain_private_recipes(&mut self) -> bool {
         self.static_process && self.environment.local() && !self.memory.is_external()
             && self.work.units == 0 && self.catalog.enable_recipe_retention()
-    }
-    pub(crate) fn enable_templates(&mut self) -> bool {
-        if self.work.units != 0 || !self.catalog.is_enabled() || self.code.templates_enabled {
-            return false;
-        }
-        self.code.templates_enabled = true;
-        true
     }
     /// Import only the private preparation channel of this owned Image. Rule
     /// records confer content knowledge, not placement or executable authority.
@@ -563,9 +361,6 @@ impl Engine {
         accepted
     }
     pub(crate) fn export_plan(&self) -> Vec<u8> {
-        if let Some(shape) = self.code.pending_shape() {
-            return shape.receipt();
-        }
         self.code
             .pending_record(&self.index, &self.rules)
             .map(|record| crate::cache::preparation_records::plan_bytes(&record))
@@ -594,7 +389,7 @@ impl Engine {
             return false;
         }
         let Some((artifact, record)) = self.code.learned_plan(pc) else {
-            return self.code.has_templates() && self.restore_template(pc);
+            return false;
         };
         let mut plan = record.plan();
         // A prior owner's byte observations are not present-owner permissions.
@@ -616,7 +411,7 @@ impl Engine {
             }
             plan.dependencies.push(handle);
         }
-        self.code.reuse(plan, artifact)
+        self.code.reuse(plan, record.heads, artifact)
     }
     pub(crate) fn set_catalog_scope(&mut self, image: u64, reader: u64, incarnation: u64) -> bool {
         self.catalog.set_scope(image, reader, incarnation)
@@ -658,9 +453,7 @@ impl Engine {
                 ok
             }
             crate::cache::Imported::Plan(id, offset, bytes) => {
-                let ok = if let Some(shape) = crate::jit::template::Shape::read(&bytes) {
-                    self.code.learn_shape(id, shape)
-                } else if let Some(record) = crate::cache::preparation_records::read_plan(&bytes) {
+                let ok = if let Some(record) = crate::cache::preparation_records::read_plan(&bytes) {
                     if record.entry != self.window.base + u64::from(offset) {
                         false
                     } else {
@@ -860,9 +653,6 @@ impl Engine {
             if self.cold_entry == Some(pc) { self.cold_entry = None; }
         }
         PaidWork::completed(*left - rest).record(left, &mut self.work);
-        if self.compile_entries && entry.frontier.binary_search(&self.cpu.pc).is_ok() {
-            self.cold_entry = Some(self.cpu.pc);
-        }
         if end != 0 || self.work.units >= 64 {
             self.entry_proof = EntryProofState::Off;
             if end != 0 && self.work.units <= 64 && self.cpu.pc >= self.entry
@@ -892,29 +682,17 @@ impl Engine {
     #[cold]
     #[inline(never)]
     pub(super) fn acquire_cold_entry(&mut self, entry: u64) -> bool {
-        let root = matches!(self.entry_proof, EntryProofState::Offered { .. });
-        let before = (self.code.work, self.work.decoded);
+        let before = self.work.decoded;
         let restored = self.restore_entry(entry);
         if self.catalog.request().is_some() {
             return false;
         }
         let prepared = restored || self.prepare_entry(entry);
         if let Some(h) = self.linked.as_mut() {
-            let after = self.code.work;
-            let misses = self.work.decoded - before.1;
-            h.prepared_decodes += misses;
-            if let Some(m) = h.meter.as_mut() {
-                m[0] += after.requests - before.0.requests;
-                m[1] += after.builds - before.0.builds;
-                m[2] += misses;
-                m[3] += after.emitted - before.0.emitted;
-            }
+            h.prepared_decodes += self.work.decoded - before;
         }
-        if root && !matches!(self.entry_proof, EntryProofState::Unproved { .. }) {
+        if !matches!(self.entry_proof, EntryProofState::Unproved { .. }) {
             self.entry_proof = if prepared { EntryProofState::Bound } else { EntryProofState::Off };
-        }
-        if prepared {
-            self.cold_pending = true;
         }
         prepared
     }
@@ -952,9 +730,6 @@ impl Engine {
             if linked && let Some(h) = &mut self.linked && h.at.is_some() {
                 // Only a cut by the caller's budget still owes a resumption.
                 h.at = (*left == 0).then_some(self.cpu.pc);
-                if execution.outside_direct && h.at.is_some() {
-                    self.cold_entry = Some(self.cpu.pc);
-                }
             }
             return Ok(true);
         }
@@ -1094,13 +869,9 @@ impl Engine {
     /// then comes from one real resident operation, not repeated preparation at
     /// the same PC. A zero budget preserves this one-operation choice.
     pub fn decline_preparation(&mut self, request: u64) -> bool {
-        if let Some(declined) = self.decline_handoff(request) {
-            return declined;
-        }
         if !self.code.decline(request) {
             return false;
         }
-        self.cold_pending = false;
         self.resident_once = Some(self.cpu.pc);
         true
     }
@@ -1113,9 +884,6 @@ impl Engine {
     pub(crate) fn retain_preparation(&mut self, request: u64, artifact: u32) -> bool {
         if request == 0 || self.code.request() != request || artifact == 0 {
             return false;
-        }
-        if let Some(shape) = self.code.pending_shape() {
-            return self.code.retain_shape(artifact, shape);
         }
         let Some(record) = self.code.pending_record(&self.index, &self.rules) else {
             return false;
@@ -1131,17 +899,9 @@ impl Engine {
         slot: u32,
         cursor: bool,
     ) -> bool {
-        if !self.validate_handoff_reply(request) {
-            return false;
-        }
         let entry = self.code.pending_entry();
-        let template = self
-            .code
-            .pending_shape()
-            .map(|_| self.code.pending_artifact());
         let trace = self.code.pending_trace();
-        let was_cold = self.cold_pending;
-        self.cold_pending = false;
+
         let current = request != 0 && self.code.request() == request;
         if !self.code.bind(
             request,
@@ -1153,21 +913,11 @@ impl Engine {
             if current {
                 if let Some(pc) = entry {
                     self.code.forget_learned(pc);
-                    if let Some(id) = template
-                        && let Some(offset) = self.relative_pc(pc)
-                    {
-                        self.code.forget_shape(pc);
-                        self.catalog.forget_plan(offset, id);
-                    }
                 }
             }
             return false;
         }
-        if was_cold {
-            if let Some(m) = self.linked.as_mut().and_then(|h| h.meter.as_mut()) {
-                m[4] += 1;
-            }
-        }
+
         if trace {
             for window in &self.recent {
                 if let Some((code, _)) = &window.cached { code.unlink(entry.unwrap()); }

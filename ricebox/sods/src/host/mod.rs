@@ -396,7 +396,7 @@ impl Builder {
             call(self.function("sods_flags")?, body);
             body.push(0x24);
             uint(global_count + 16, body);
-            // A real unprepared cold entry is a resumable -2. A semantic fault
+            // A region waiting to be compiled is a resumable -2. A semantic fault
             // is -1 and traps only after architectural observations are saved.
             body.extend_from_slice(&[
                 0x20, result, 0x41, 0x7f, 0x46, 0x04, 0x40, 0, 0x0b, 0x20, result, 0x0b,

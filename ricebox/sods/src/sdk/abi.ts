@@ -8,7 +8,6 @@ interface ResidentBindings {
 
   // Launch input and root image.
   sods_admission_work(index: number): bigint;
-  sods_cmc_contract?(): number;
   sods_compiler(): number;
   sods_entry_bind(first: number): number;
   sods_entry_packet?(which: number): number;
@@ -85,13 +84,11 @@ interface ResidentBindings {
   sods_catalog_resume_consuming?(image: bigint, reader: bigint): number;
   sods_catalog_scope(image: bigint, reader: bigint): number;
   sods_compile_entries(): number;
-  sods_enable_templates?(contract: number): number;
   sods_entry_artifact(pc: bigint): bigint;
   sods_entry_generation(pc: bigint): bigint;
   sods_learning_enable(consume: number): number;
   sods_learning_export(plan: number): number;
   sods_linked_entries?(): number;
-  sods_linked_meter(): number;
   sods_loop_artifact(): number;
   sods_loop_length(): number;
   sods_loop_pointer(): number;
@@ -104,7 +101,6 @@ interface ResidentBindings {
   sods_region_stack(frame: number, first: bigint, second: bigint): number;
   sods_released_slot(): number;
   sods_retain_preparation?(request: bigint, artifact: number): number;
-  sods_template_contract?(): number;
 
   // External calls, owner memory and acknowledged output.
   sods_ack_abort(owner: bigint, local: bigint): number;

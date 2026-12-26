@@ -13,10 +13,6 @@ use crate::{
 pub type NodeId = u32;
 const NONE: u32 = u32::MAX;
 use crate::support::limits::START_LIMIT;
-// Keep the portable format bounded independently of local observation.
-// An owner-proved linear lap is neither: every live start has its own
-// dependency, and no cold successor is explored to form it.
-pub(crate) const REGION_LIMIT: usize = 128;
 pub(crate) const OBSERVED_LIMIT: usize = 512;
 /// Destinations remembered for one indirect jump beyond its two newest.
 const TABLE: usize = 8;

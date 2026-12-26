@@ -36,8 +36,7 @@ impl Rule {
             | FxState(..) | LoadMxcsr(_) | FlushLine(_)))
     }
 
-    /// Imported rules derive dispatch hints from the checked semantic record,
-    /// never from external flag bits. The private byte format is unchanged.
+    /// The dispatch hints always follow from the instruction.
     pub fn new(instruction: Instruction, length: u8) -> Self {
         Self { instruction, length, flags: instruction.rule_flags() }
     }
@@ -78,7 +77,8 @@ enum Search {
 /// One linear instruction read with a 15-byte architectural bound. Memory
 /// permission faults retain the exact byte address, including second pages.
 pub struct Fetch<'a> {
-    memory: &'a Memory,
+    // None when the bytes were copied out before: there is no more to fetch.
+    memory: Option<&'a Memory>,
     pub(crate) mode: decode::Mode,
     // Bytes available from the owner vs. bytes consumed by the decoder.
     available: usize,
@@ -92,7 +92,7 @@ pub struct Fetch<'a> {
     work: &'a mut Work,
 }
 impl<'a> Fetch<'a> {
-    fn new(memory: &'a Memory, pc: u64, work: &'a mut Work) -> Self {
+    fn new(memory: Option<&'a Memory>, pc: u64, work: &'a mut Work) -> Self {
         Self {
             memory,
             mode: decode::Mode::User,
@@ -130,7 +130,8 @@ impl<'a> Fetch<'a> {
     fn refill(&mut self) -> Result<(), DecodeError> {
         let address = self.pc.checked_add(self.length as u64).ok_or(DecodeError::Unsupported)?;
         let dst = &mut self.bytes[self.length..];
-        let (src, n) = self.memory.fetch_prefix(address, dst).map_err(DecodeError::Fault)?;
+        let memory = self.memory.ok_or(DecodeError::Unsupported)?;
+        let (src, n) = memory.fetch_prefix(address, dst).map_err(DecodeError::Fault)?;
         if n == 0 || n > dst.len() || usize::from(src.offset) + n > crate::mem::PAGE
             || address.checked_add(n as u64 - 1).is_none()
         {
@@ -156,13 +157,30 @@ impl<'a> Fetch<'a> {
 pub(crate) fn decode_for_entry(
     memory: &Memory, pc: u64, work: &mut Work,
 ) -> Result<RuleRecord, DecodeError> {
-    let mut fetch = Fetch::new(memory, pc, work);
+    let mut fetch = Fetch::new(Some(memory), pc, work);
     let (instruction, flags) = decode::decode_fast(&mut fetch)?;
     let length = fetch.consumed();
     fetch.work.decoded += 1;
     Ok(RuleRecord {
         rule: Rule { instruction, length, flags },
         bytes: RuleBytes::from_slice(&fetch.bytes[..usize::from(length)]),
+    })
+}
+
+/// Decode an instruction from exactly its own bytes.
+pub(crate) fn decode_bytes(bytes: &[u8]) -> Option<RuleRecord> {
+    if bytes.len() > 15 {
+        return None;
+    }
+    let mut work = Work::default();
+    let mut fetch = Fetch::new(None, 0, &mut work);
+    fetch.bytes[..bytes.len()].copy_from_slice(bytes);
+    fetch.available = bytes.len();
+    let (instruction, flags) = decode::decode_fast(&mut fetch).ok()?;
+    let length = fetch.consumed();
+    (usize::from(length) == bytes.len()).then_some(RuleRecord {
+        rule: Rule { instruction, length, flags },
+        bytes: RuleBytes::from_slice(bytes),
     })
 }
 
@@ -370,7 +388,7 @@ impl RuleStore {
         pc: u64,
         work: &mut Work,
     ) -> Result<Resolved, DecodeError> {
-        let mut read = Fetch::new(memory, pc, work);
+        let mut read = Fetch::new(Some(memory), pc, work);
         read.mode = self.mode;
         let (row, byte, common) = match self.search(|_| read.byte())? {
             Search::Hit(rule) => {

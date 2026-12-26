@@ -90,7 +90,8 @@ test('only real compilation jobs open per-owner directories and share their comp
  const exit='mov $60,%eax;mov $37,%edi;syscall';
  const data='\n.section .rodata\ntext:.ascii "A"';
  const elf=await assemble(write+'\n'+exit+data);
- const hot=await assemble('lea target(%rip),%r13;call *%r13;'+exit+'\ntarget:\n'+write+'\nret'+data);
+ const hot=await assemble('mov $50000,%ebx;lea target(%rip),%r13;again:call *%r13;dec %ebx;jnz again;'
+  +write+';'+exit+'\ntarget:add %ebx,cell(%rip);xor %edx,%edx;mov $1,%dl;ret\n.data\ncell:.quad 0'+data);
  assert.equal(elf.native.status,37);
  const custom=WebAssembly.Module.customSections,Instance=WebAssembly.Instance,calls=[],dirs=[],roots=[];
  t.mock.method(WebAssembly.Module,'customSections',function(m,name){

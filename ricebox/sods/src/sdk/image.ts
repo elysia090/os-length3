@@ -16,7 +16,7 @@ export type SourceWork = Readonly<Record<'transferred' | 'headers' | 'ranges' | 
 export type EntryWork = Readonly<Record<'starts' | 'fetched' | 'decoded' | 'emitted' | 'edges' | 'codeBytes' | 'frontier', number>>;
 export interface ProgramOrigin {
   input: Bytes; explicit: 0 | 1; bias: bigint;
-  contract?: number; templates?: number; cmc?: number; entry?: EntryWork;
+  contract?: number; cmc?: number; entry?: EntryWork;
 }
 export interface FixedProgram {
   module: WebAssembly.Module;
@@ -65,7 +65,7 @@ export function programImage(
   const work = workTotals();
   const connected = new WeakSet<WebAssembly.Memory>();
   const profile = preparationProfile(origin.contract);
-  const learning = profile === undefined ? undefined : learningCache(makeDirectory, profile, origin.templates);
+  const learning = profile === undefined ? undefined : learningCache(makeDirectory, profile);
   const image = Object.freeze({
     get bytes() { return raw().slice(); },
     work, admission, source, entry: origin.entry, module, connect,
@@ -102,10 +102,10 @@ export function programImage(
 
     async function resume() {
       if (state !== 'ready') throw new Error('process cannot resume');
-      if (exports.sods_loop_request() === 0n) throw new Error('no prepared cold entry');
+      if (exports.sods_loop_request() === 0n) throw new Error('no prepared region');
       state = 'resuming';
       try {
-        if (!await engine.compilePending()) throw new Error('cold entry is no longer current');
+        if (!await engine.compilePending()) throw new Error('prepared region is no longer current');
         return exports.resume();
       } catch (error) {
         // Discard while the terminal hook is still installed.
@@ -224,7 +224,6 @@ export async function startExternalImage(view: UserImage, options: ProcessInput)
 function requireSameProgram(e: ProgramExports,origin: ProgramOrigin){
   const refuse=(): never=>{throw new TypeError('root origin does not match this Image');};
   if(preparationProfile(origin.contract)===undefined || e.sods_program_contract?.()!==origin.contract ||
-     (origin.cmc!==undefined && origin.cmc!==0x434d4301) || e.sods_cmc_contract?.()!==origin.cmc ||
      e.sods_root_explicit?.value!==origin.explicit ||
      e.sods_root_bias?.value!==BigInt.asIntN(64,origin.bias) ||
      e.sods_root_size?.value!==origin.input.length || typeof e.sods_root_read!=='function' ||

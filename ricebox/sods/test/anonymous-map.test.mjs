@@ -90,16 +90,18 @@ test("constant RIP-relative accesses see the anonymous window only after allocat
   assert.notEqual(e.address(A,1n,1),-1); // the image still owns the address a mapping would have used
 });
 
-test("unmodified cold code and host I/O see the two relocated arenas, never their old physical offsets",async()=>{
+test("translated code and host I/O see the two relocated arenas, never their old physical offsets",async()=>{
   const f=assemble(guest(`${query}; ${grow(1)}; ${mmap(1)}; mov %rax,%r13
+    mov $4000,%ebp; warm: call *spin(%rip); dec %ebp; jnz warm
     movb $72,(%r12); movb $65,(%r13); mov $67,%r14d; call *target(%rip); ${put(1,"1(%r13)",1)}
     ${grow(U+1)}; ${mmap(U)}; movb $73,(%r12); movb $74,(%r13); mov $68,%r14d
     call *target(%rip); ${put(1,"1(%r13)",1)}; ${ok}; ud2; ${fail}; ud2
-    late: ${put(1,"(%r12)",1)}; ${put(1,"(%r13)",1)}; mov %r14b,1(%r13); ret`,'.data\ntarget: .quad late'));
+    late: ${put(1,"(%r12)",1)}; ${put(1,"(%r13)",1)}
+    body: mov %r14b,1(%r13); ret`,'.data\ntarget: .quad late\nspin: .quad body'));
   const n=native(f);assert.equal(n.status,37);assert.equal(n.stdout.toString(),"HACIJD");
   const img=translate(f.elf),out=[];
   assert.equal(await run(img,(fd,bytes)=>{assert.equal(fd,1);out.push(Buffer.from(bytes));return bytes.length;}),37);
-  assert.deepEqual(Buffer.concat(out),n.stdout);assert.equal(img.work.compiled,1);assert.equal(img.work.links,1);
+  assert.deepEqual(Buffer.concat(out),n.stdout);assert.ok(img.work.compiled>0);
 });
 
 test("a private RW anonymous page is not an executable cold-translation target",async()=>{

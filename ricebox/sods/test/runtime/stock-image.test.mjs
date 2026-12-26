@@ -76,5 +76,7 @@ for(const name of ['bash','busybox'])test(`packaged ${name}: same Image, fresh h
     } else first=record.actualCompileCalls;
     previous=record;
   }
-  assert(later<=first/20,`${later} later translations after ${first}`);
+  // Every start that one process earns serves the ones after it.
+  assert(later<first,`${later} later translations after ${first}`);
+  assert.equal(previous.actualCompileCalls,0);assert.equal(previous.generatedUnits,'0');
 });

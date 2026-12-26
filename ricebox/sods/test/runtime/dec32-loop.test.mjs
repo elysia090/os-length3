@@ -43,16 +43,9 @@ async function capture(body, counter, {jump='jnz', native=false, linked=true} = 
     owner.linkedEntries();
     assert.equal(owner.run(5).code, 0);
   }
-  // A truncated speculative prefix is not a loop. The linked owner can
-  // wait for an actual backedge rather than installing a partial body.
-  let offer = owner.run(linked ? 1 : 16000);
-  if (linked && offer.code === 0) {
-    assert.equal(owner.work().retired, 6n);
-    assert.equal(owner.work().compiledRetired, 0n);
-    offer = owner.run(16000);
-    assert.equal((owner.work().retired - 5n) % BigInt(ops.length), 0n);
-  }
+  const offer = owner.run(16000);
   assert.equal(offer.code, 6);
+  if (linked) assert.equal((owner.work().retired - 5n) % BigInt(ops.length), 0n);
   const head = elf.symbols.get('head');
   assert.equal(offer.pc, head);
   const offsets = ops.map((_,i) => elf.symbols.get('step' + i) - head);
@@ -166,15 +159,16 @@ test('a linked interior cut reaches the same real header and agrees with Linux',
   const version = owner.entry(elf.symbols.get('head'));
   const end = 5n + 40000n * 6n;
   const grants = [0,1,2,3,4,5,6,8191,8192,8193];
-  let done = 5n, calls = 0n;
-  for (const grant of [...grants, Number(end-5n)-grants.reduce((a,b)=>a+b,0)]) {
+  const start = owner.work().retired;
+  let done = start, calls = 0n;
+  for (const grant of [...grants, Number(end-start)-grants.reduce((a,b)=>a+b,0)]) {
     assert.equal(owner.run(grant).code,0);
     done += BigInt(grant);
     if (grant) calls++;
     const w = owner.work();
     assert.equal(w.retired, done);
     assert.equal(w.units, done);
-    assert.equal(w.compiledRetired, done-5n);
+    assert.equal(w.compiledRetired, done-start);
     assert.equal(w.compiledEntries, calls);
     assert.deepEqual(owner.entry(elf.symbols.get('head')),version);
   }

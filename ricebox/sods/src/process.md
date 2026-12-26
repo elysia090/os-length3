@@ -254,9 +254,10 @@ An independently instantiated root exports `run`, `resume`, `address`, and its
 architectural stop observations `g0` through `g15` and `rflags`. Wasm
 global *indices* are not an API. `Image.connect(root.exports)` attaches transport
 to that exact existing CPU and memory. It returns an async resume function; no
-second process is created. Direct `run` starts once. A genuinely prepared cold
-entry returns `-2`; the connected resume compiles that nonempty unit, validates
-its dependencies for the same owner, and continues that owner's current PC.
+second process is created. Direct `run` starts once. A connected process
+returns `-2` when a region has earned its translation; the connected resume
+compiles it, validates its dependencies for the same owner, and continues that
+owner's current PC. A root without a connection runs to its end untranslated.
 Each suspended request is consumed once. A fault traps after recording state.
 The convenience `run(image, write)` manages this process lifetime itself.
 

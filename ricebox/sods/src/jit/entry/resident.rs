@@ -115,7 +115,7 @@ impl Prefix {
                 if opens_word_copy(memory, pc, record, &mut work) {
                     break (pc, at, None, true);
                 }
-                if record.rule.flags & crate::arch::x86::decode::RULE_SEQ == 0 || !record.shareable() {
+                if record.rule.flags & crate::arch::x86::decode::RULE_SEQ == 0 || !record.rule.can_chain() {
                     break (pc, at, None, !super::lowers(record.rule.instruction));
                 }
                 precise = true;

@@ -13,9 +13,12 @@ function records(n: number,cold=false) {
   const calls=Array.from({length:n},(_,i)=>cold
     ? `lea record+${i*24}(%rip),%rsi; call *fn(%rip); mov %rax,record+${i*24+16}(%rip)`
     : `${clock("record+"+(i*24),"0x100000000")}; mov %rax,record+${i*24+16}(%rip)`).join("\n");
-  return assemble(guest(`${calls}; ${put("record",24*n)}; ${end}
+  // The indirect calls follow a loop that translates what they reach.
+  const heat=cold?'mov $4000,%ebx; heat: lea 2f(%rip),%r14; jmp *body(%rip); 2: dec %ebx; jnz heat':'';
+  return assemble(guest(`${heat}; ${calls}; ${put("record",24*n)}; ${end}
+    warmed: lea 1(%rbx),%edx; jmp *%r14
     later: movabs $0x100000000,%rdi; mov $228,%eax; syscall; ret`,
-    '.data\nrecord:.fill '+24*n+',1,0xa5\nfn:.quad later'));
+    '.data\nrecord:.fill '+24*n+',1,0xa5\nfn:.quad later\nbody:.quad warmed'));
 }
 async function execute(image: ProgramImage,clockSource?: ()=>number){
   const chunks: Buffer[]=[];const status=await run(image,(fd,bytes)=>{assert.equal(fd,1);chunks.push(Buffer.from(bytes));return bytes.length;},
@@ -42,7 +45,7 @@ test("two process-local providers and root/cold revisits use the same compiled i
   const image=translate(records(3,true).elf);const before=image.bytes;let a=0,b=0;
   const [x,y]=await Promise.all([execute(image,()=>1000+ ++a),execute(image,()=>2000+ ++b)]);
   assert.equal(a,3);assert.equal(b,3);for(let i=0;i<3;i++){assert.deepEqual(words(x,i*24),parts(1001+i));assert.deepEqual(words(y,i*24),parts(2001+i));}
-  const built=image.work.compiled;assert.ok(built>0);await execute(image,()=>-2001);
+  const built=image.work.compiled;assert.ok(built>0,'both processes ran translated code');await execute(image,()=>-2001);
   assert.equal(image.work.compiled,built);assert.deepEqual(image.bytes,before);
 });
 

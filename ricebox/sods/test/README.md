@@ -16,13 +16,13 @@ after building the compiler:
 
 ```sh
 make compiler
-SODS_WASM="$PWD/compiler.wasm" node --test test/runtime/cross-plan-loop.test.mjs
+SODS_WASM="$PWD/compiler.wasm" node --test test/runtime/hot-loops.test.mjs
 ```
 
-The [handoff test](runtime/cross-plan-loop.test.mjs) is a small end-to-end
-example: it compares real output with Linux, checks that only the loop
-header is replaced, and rejects a compilation that finishes after its
-request is stale.
+The [hot loop tests](runtime/hot-loops.test.mjs) are a small end-to-end
+example: they compare real output with Linux, cut a translated loop at
+every instruction, and bind a compilation that finishes after its
+process has run on.
 
 ## Instruction cuts, memory and I/O
 

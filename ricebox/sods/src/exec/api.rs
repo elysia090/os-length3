@@ -67,13 +67,9 @@ impl Engine {
             hot: HotLoops::new(base, length),
             terminal: None,
             code: Box::new(Code::new(base, length)),
-            handoff_lap: None,
-            compile_entries: false,
             serviced: false,
-            shared_fallthrough: false,
             entry_proof: EntryProofState::Off,
             linked: None,
-            cold_pending: false,
             static_process: false,
             cold_entry: None,
             resident_once: None,
@@ -132,9 +128,6 @@ impl Engine {
             ..Cpu::default()
         };
         self.cpu.registers[4] = stack.pointer;
-        if matches!(self.handoff_lap, Some(Handoff::Completed { .. })) {
-            self.handoff_lap = None;
-        }
         self.terminal = None;
         self.call_pending = false;
         Ok(())
@@ -233,28 +226,8 @@ impl Engine {
         self.linked.get_or_insert_with(Default::default);
         true
     }
-    pub fn track_linked_work(&mut self) -> bool {
-        if self.work.units != 0 {
-            return false;
-        }
-        let Some(h) = self.linked.as_mut() else {
-            return false;
-        };
-        if h.meter.is_some() {
-            return false;
-        }
-        h.meter = Some([0; 5]);
-        true
-    }
     pub fn prepared_decodes(&self) -> u64 {
         self.linked.as_ref().map_or(0, |h| h.prepared_decodes)
-    }
-    pub fn linked_work(&self, field: usize) -> u64 {
-        self.linked
-            .as_ref()
-            .and_then(|x| x.meter.as_ref()?.get(field))
-            .copied()
-            .unwrap_or(0)
     }
     /// The processor stands somewhere no region led to.
     pub(super) fn relink(&mut self) {
@@ -264,7 +237,6 @@ impl Engine {
         if !self.compile_entries() {
             return false;
         }
-        self.shared_fallthrough = self.catalog.is_enabled();
         self.serviced = false;
         true
     }
@@ -272,7 +244,6 @@ impl Engine {
         if self.work.units != 0 || self.call_pending {
             return false;
         }
-        self.compile_entries = true;
         self.serviced = true;
         true
     }

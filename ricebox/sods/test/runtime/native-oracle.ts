@@ -43,3 +43,28 @@ export async function compare(fixture: Fixture,invocation?: NativeInvocation){
   assert.equal(status,native.status);assert.deepEqual(Buffer.concat(output[0]),native.stdout);assert.deepEqual(Buffer.concat(output[1]),native.stderr);
   return {status,output,image};
 }
+
+/** Repeat the operation at `label` on the process's own stack until it earns
+ *  a region that starts there. The operation ends in `leave`. The caller's own
+ *  jump through `entry` afterwards enters that region.
+ *  RBX, RBP, R12 and R14 belong to the warm-up; it restores no flags. */
+export const warm=(label: string)=>`mov %rsp,%rbx; mov $5000,%ebp; lea 2f(%rip),%r14
+  lea -64(%rbx),%rsp; lea -128(%rbx),%r12; jmp *entry(%rip)
+  2: lea -64(%rbx),%rsp; lea -128(%rbx),%r12; dec %ebp; jnz ${label}
+  lea 3f(%rip),%r14`;
+export const leave='jmp *%r14; 3:';
+/** Compile each region the process asks for, until it stops for good. */
+export async function finish(first: number,resume: ()=>Promise<number>) {
+  assert.equal(first,-2);
+  let status=first;
+  while(status===-2)status=await resume();
+  return status;
+}
+/** Does this owner have a region that starts at the label? */
+export function translated(api: WebAssembly.Exports,fixture: Fixture,label: string) {
+  const row=execFileSync('nm',[fixture.file],{encoding:'utf8'}).split('\n').find(line=>line.endsWith(' '+label));
+  assert(row,'missing symbol '+label);
+  const generation=api.sods_entry_generation;
+  assert(typeof generation==='function');
+  return Reflect.apply(generation,api,[BigInt('0x'+row.split(' ')[0])])!==0n;
+}

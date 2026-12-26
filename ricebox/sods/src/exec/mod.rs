@@ -4,7 +4,6 @@ pub(crate) mod blocks;
 pub(crate) mod interp;
 pub mod profile;
 pub mod rules;
-mod template;
 mod scalar;
 use scalar::{Endpoint, Flow};
 pub(crate) mod stream;
@@ -12,8 +11,6 @@ mod initial_stack;
 pub(crate) mod checked_cut;
 pub use crate::solver::CutRefusal;
 use initial_stack::InitialStack;
-mod handoff;
-use handoff::Handoff;
 mod api;
 mod prepare;
 mod processes;
@@ -137,8 +134,7 @@ pub trait Io {
 #[derive(Default)]
 pub(crate) struct Linked {
     at: Option<u64>,
-    // requests, actual builds, actual cold decodes, emitted instructions, binds.
-    meter: Option<[u64; 5]>,
+
     prepared_decodes: u64,
 }
 
@@ -213,18 +209,15 @@ pub struct Engine {
     pub(crate) hot: HotLoops,
     terminal: Option<Stop>,
     code: Box<Code>,
-    handoff_lap: Option<Handoff>,
-    compile_entries: bool,
     // A host compiles the regions this owner asks for. A synchronous
     // program declines them, so its proved loops stay in the entry code.
     serviced: bool,
-    shared_fallthrough: bool,
     entry_proof: EntryProofState,
-    // Only the source-owning Image enables cold successor acquisition. A
-    // resident CPU or externally owned syscall engine keeps its older mode.
+    // The source-owning Image services this owner's calls itself, so a plan
+    // may close over local memory and resume its own cut.
     linked: Option<Box<Linked>>,
 
-    pub(crate) cold_pending: bool,
+
     pub(crate) static_process: bool,
     cold_entry: Option<u64>,
     resident_once: Option<u64>,
@@ -321,8 +314,8 @@ mod paid_accounting_tests {
             let mut left = grant;
             let reported = crate::exec::blocks::Executed {
                 paid: retired, retired, assisted: 0, last_pc: 0x1000, fault: Some(Stop::Fault(fault)),
-                stack_transfer: false, outside_direct: false, missing: false,
-                closing_handoff: None, review: None,
+                stack_transfer: false, missing: false,
+                review: None,
             };
             assert_eq!(engine.account_compiled(&reported, &mut left, false), Err(Stop::Fault(fault)));
             assert_eq!(left, grant - retired);

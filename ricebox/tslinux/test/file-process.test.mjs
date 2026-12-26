@@ -43,7 +43,7 @@ function native(fixture, input, initial, outputFlags='r+') {
   } finally { rmSync(dir,{recursive:true,force:true}); }
 }
 
-test('the same cold x86 ELF copies regular files on Linux and through the actual TSLinux VFS and descriptor table',async()=>{
+test('one x86 ELF copies regular files on Linux and through the actual TSLinux VFS and descriptor table',async()=>{
   const input=Buffer.from('tslinux comes through the file\n\x00\xff','latin1'), initial=Buffer.alloc(0);
   const result=native(copy,input,initial);
   assert.equal(result.status,37); assert.deepEqual(result.bytes,input);
@@ -54,7 +54,6 @@ test('the same cold x86 ELF copies regular files on Linux and through the actual
     assert.deepEqual(Buffer.from(vfs.readFile('/output')),result.bytes);
     assert.equal(table.get(0).offset,input.length); assert.equal(table.get(1).offset,input.length);
     assert.equal(table.get(0).refs,1,'guest close only retires its own slot');
-    assert.ok(image.work.units>0);
   } finally { table.letGo(); }
 });
 

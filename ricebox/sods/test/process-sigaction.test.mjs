@@ -79,17 +79,19 @@ test("one module gives nested processes independent fresh disposition tables",as
   }
 });
 
-test("a cold fragment uses the same process disposition table, and the warm revisit compiles nothing",async()=>{
-  const f=assemble(guest(`${act(10,"all",0)}; mov $2,%r15d
+test("translated code uses the same process disposition table, and a second owner compiles nothing",async()=>{
+  const f=assemble(guest(`${act(10,"all",0)}; mov $4000,%r15d
     again: call *where(%rip); dec %r15d; jne again; ${act(10,0,"last")}; ${put("last",32)}; ${exit}
     helper: ${act(10,"plain","old")}; ${put("old",32)}; ret`,
     `.data\nwhere:.quad helper\nall:${signed}\nplain:${bare}\nold:.zero 32\nlast:.zero 32`));
   const n=spawnSync(f.file,[],{timeout:1000});assert.ifError(n.error);assert.equal(n.status,37);
-  const image=translate(f.elf),chunks=[],snapshot=[];
-  assert.equal(await run(image,(_fd,b)=>{chunks.push(Buffer.from(b));snapshot.push({...image.work});return b.length;}),37);
-  assert.deepEqual(Buffer.concat(chunks),n.stdout);assert.deepEqual(words(n.stdout),[...A,...B,...B]);
-  assert.ok(snapshot[0].compiled>=1);assert.equal(snapshot[1].compiled,snapshot[0].compiled);
-  assert.equal(snapshot[1].decoded,snapshot[0].decoded);
+  const image=translate(f.elf);
+  assert.deepEqual(words(n.stdout),[...A,...Array(4000).fill(B).flat()]);
+  async function launch(){
+    const chunks=[];assert.equal(await run(image,(_fd,b)=>{chunks.push(Buffer.from(b));return b.length;}),37);
+    assert.deepEqual(Buffer.concat(chunks),n.stdout);return image.work.compiled;
+  }
+  assert.ok(await launch()>0);const settled=await launch();assert.equal(await launch(),settled);
 });
 
 test("signals 32 and 64 retain different records even though their slot numbers share the low five bits",async()=>{

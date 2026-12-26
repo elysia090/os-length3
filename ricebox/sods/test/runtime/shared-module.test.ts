@@ -26,7 +26,7 @@ for(const cancel of [false,true])test('identical emitted code, distinct raw entr
   await admitted.promise;
   if(cancel)a.root.sods_discard();
   gate.resolve();
-  if(cancel)await assert.rejects(p,{message:'cold entry is no longer current'});
+  if(cancel)await assert.rejects(p,{message:'prepared region is no longer current'});
   else assert.equal(await p,37);
   assert.equal(await q,38);
   assert.equal(starts,1);assert.equal(image.work.compiled,1);
@@ -67,7 +67,12 @@ test('separate Images do not share native jobs, even for identical source and se
 
 test('receipt limit neither authorizes a new entry nor repeats an equal retained Module',async t=>{
   const n=1024,write=(name: string)=>'mov $1,%eax;mov $1,%edi;lea '+name+'(%rip),%rsi;mov $5,%edx;syscall';
-  const fixtures=await assemble('lea first(%rip),%r13;call *%r13;ud2\nfirst:xor %r8,%r8;'+write('armed')+';lea b0(%rip),%r13;jmp *%r13\n'+Array.from({length:n},(_,i)=>'b'+i+':inc %r8;lea b'+(i+1)+'(%rip),%r13;jmp *%r13').join('\n')+'\nb1024:cmp $1024,%r8;jne bad;'+write('done')+';mov $37,%edi;mov $60,%eax;syscall;bad:ud2\n.data\narmed:.ascii "ARM!\\n"\ndone:.ascii "DONE\\n"');
+  // Every loop earns a region of its own. The first and the last have distinct
+  // code, and the n between them differ only in their placement.
+  const loop=(label: string,step: string)=>'mov $1500,%ecx;'+label+':'+step+';dec %ecx;jnz '+label+'\n';
+  const fixtures=await assemble('xor %r8,%r8;'+loop('first','xor %r9d,%r9d')+write('armed')+'\n'
+    +Array.from({length:n},(_,i)=>loop('b'+i,'inc %r8')).join('')
+    +loop('b1024','add $3,%r9')+'cmp $1536000,%r8;jne bad;'+write('done')+';mov $37,%edi;mov $60,%eax;syscall;bad:ud2\n.data\narmed:.ascii "ARM!\\n"\ndone:.ascii "DONE\\n"');
   assert.equal(fixtures.native.status,37);assert.equal(fixtures.native.stdout.toString(),'ARM!\nDONE\n');
   const image=(await open(await readCompiler()))(fixtures.bytes);
   const mod=await image.module(),native=WebAssembly.compile,jobs: Buffer[]=[];
@@ -78,11 +83,11 @@ test('receipt limit neither authorizes a new entry nor repeats an equal retained
     assert.equal(exit,37);assert.deepEqual(Buffer.concat(chunks),fixtures.native.stdout);
   };
   await unmodified();
-  assert.equal(image.work.compiled,3);assert.equal(jobs.length,3);assert.equal(image.work.links,1026);
+  assert.equal(image.work.compiled,3);assert.equal(jobs.length,3);assert.equal(image.work.links,1025);
   assert.ok(jobs.every((b,i)=>jobs.slice(0,i).every(p=>!p.equals(b))));
   assert.equal(learningStats(imageLearning(image)).plans,1024);
   await unmodified(); // The final distinct body was not retained.
-  assert.equal(image.work.compiled,4);assert.equal(jobs.length,4);assert.equal(image.work.links,2052);
+  assert.equal(image.work.compiled,4);assert.equal(jobs.length,4);assert.equal(image.work.links,2050);
   assert.deepEqual(jobs[2],jobs[3]);
   const enter=async()=>{
     const chunks: Buffer[]=[];const e=rawOwner(new WebAssembly.Instance(mod,{io:{write(_fd: number,p: number,n: number){chunks.push(Buffer.from(new Uint8Array(e.memory.buffer,p,n)));return n;}}}).exports);
@@ -96,6 +101,9 @@ test('receipt limit neither authorizes a new entry nor repeats an equal retained
   const a=await enter(),b=await enter();assert.equal(jobs.length,4);
   assert.deepEqual(await Promise.all([a.resume(),b.resume()]),[37,37]);
   assert.ok(a.e.memory!==b.e.memory);assert.equal(jobs.length,5);assert.deepEqual(jobs[4],jobs[2]);
-  assert.equal(image.work.links,4104);assert.equal(image.work.compiled,5);
+  assert.equal(image.work.compiled,5);
+  // The root keeps the loops it proved at launch, so its owner binds fewer.
+  const bound=[a,b].map(x=>Number(x.e.sods_work(22)));
+  assert.ok(bound.every(n=>n>0));assert.equal(image.work.links,2050+bound[0]+bound[1]);
   for(const x of [a,b])assert.deepEqual(Buffer.concat(x.chunks),fixtures.native.stdout);
 });

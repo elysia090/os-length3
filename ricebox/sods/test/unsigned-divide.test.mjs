@@ -73,8 +73,9 @@ test("aliased AL/AH, high-byte source without REX, and FS addressing use old sou
   }
 });
 
-test("a cold 64-bit quotient uses the same process and no extra host service",async()=>{
-  const f=assemble(guest(`mov $0,%r14d; call *indirect(%rip); add $2,%r14d; call *indirect(%rip)
+test("a translated 64-bit quotient uses the same process and no extra host service",async()=>{
+  const f=assemble(guest(`mov $5000,%ebx; again: mov $0,%r14d; call *indirect(%rip); add $2,%r14d; call *indirect(%rip)
+    dec %ebx; jnz again
     ${put(32)}; ${ok}; ud2; secondary: movabs $0xf48e06eafc84ca56,%rax; movabs $0x9035a9734f9b2983,%rdx
     add %r14,%rax; movabs $0x9c36926ce3ab8984,%r8; divq %r8
     mov %rax,result(,%r14,8); mov %rdx,result+8(,%r14,8); ret`,'.data\nindirect: .quad secondary\nresult: .zero 32'));
@@ -83,7 +84,7 @@ test("a cold 64-bit quotient uses the same process and no extra host service",as
   assert.deepEqual(Buffer.concat(out),n.stdout);
   const N=0x9035a9734f9b2983f48e06eafc84ca56n,d=0x9c36926ce3ab8984n;
   assert.deepEqual(words(n.stdout),[N/d,N%d,(N+2n)/d,(N+2n)%d]);
-  assert.equal(image.work.compiled,1);assert.equal(image.work.links,1);
+  assert.ok(image.work.compiled>0);assert.equal(image.work.links,image.work.compiled);
 });
 
 test("signed division completes and LOCK is illegal on a division",async()=>{

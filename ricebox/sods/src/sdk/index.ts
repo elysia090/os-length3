@@ -138,7 +138,7 @@ async function openImageCompiler(compilerBytes: CompilerInput, format: 'standalo
 
     // The final passive segment owns the exact source and namespace bytes.
     const origin: ProgramOrigin = {
-      contract: compiler.sods_program_contract?.(), templates: compiler.sods_template_contract?.(),
+      contract: compiler.sods_program_contract?.(),
       explicit, bias, input: wire.subarray(wire.length - admission.inputBytes),
     };
     if (compiler.sods_entry_work) {
@@ -147,7 +147,6 @@ async function openImageCompiler(compilerBytes: CompilerInput, format: 'standalo
         names.map((name, i) => [name, compiler.sods_entry_work!(i) >>> 0]),
       )) as EntryWork;
     }
-    origin.cmc = compiler.sods_cmc_contract?.();
     if (!fixed) return programImage(wire, admission, source, makeDirectory, origin);
 
     const entry = entryObject(compiler);
@@ -251,7 +250,7 @@ function installEntry(owner: EngineExports, table: WebAssembly.Table, base: numb
   }});
 }
 
-// Private recipe retention never consumes catalog updates or templates.
+// Private recipe retention never consumes catalog updates.
 // Keep Rust negotiation at start, and allocate the JS maps on first use.
 function directLearning(e: EngineExports, makeDirectory: DirectoryFactory, profile: PreparationProfile | undefined): PreparationCache | undefined {
   if (profile === undefined) return;
@@ -262,7 +261,7 @@ function directLearning(e: EngineExports, makeDirectory: DirectoryFactory, profi
   const get = () => cache ??= learningCache(makeDirectory, profile);
   return {
     compile(...args) { return get().compile(...args); },
-    module(id, cap) { return get().module(id, cap); },
+    module(id) { return get().module(id); },
     refused() { get().refused(); }
   };
 }

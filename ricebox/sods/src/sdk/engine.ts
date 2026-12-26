@@ -152,14 +152,12 @@ export function instantiate(module: WebAssembly.Module, write: OutputSink, { rea
 /** Attach transport to an already-created root without replacing its CPU/RAM. */
 export function attach(e: EngineExports, {realtimeMilliseconds = Date.now, privateCatalog = false, directSnapshot = false, saved}: EngineOptions = {}, learning?: PreparationCache, onCompiled?: () => void, observeFirst=false) {
   const memory = e.memory;
-  const templates=learning?.templates && e.sods_template_contract?.()===learning.templates
-    && typeof e.sods_enable_templates==='function' ? learning.templates : 0;
   // A direct launch owns both its rules and its retained recipes. Only an
   // Image reader can receive observations from another process.
-  const producerOnly=Boolean(privateCatalog && learning && !templates
+  const producerOnly=Boolean(privateCatalog && learning
     && typeof e.sods_retain_preparation==='function');
   const recipesOnly=producerOnly && typeof e.sods_private_recipe_retention==='function';
-  const catalogOwner=producerOnly ? undefined : learning?.owner!(templates);
+  const catalogOwner=producerOnly ? undefined : learning?.owner!();
   // A sole first reader can pause after its first reply. Once a peer
   // appears it stays active, even if that peer later leaves.
   let intake: 'first' | 'paused' | 'active' = 'active';
@@ -241,7 +239,6 @@ export function attach(e: EngineExports, {realtimeMilliseconds = Date.now, priva
   function restoreLearning(consume=true) {
     if(learning && (recipesOnly ? e.sods_private_recipe_retention!() : e.sods_learning_enable(consume?1:0))!==1)
       throw new Error("learning owner already executing");
-    if(templates && e.sods_enable_templates!(templates)!==1)throw Error('template negotiation');
     if(consume&&catalogOwner&&e.sods_catalog_scope(catalogOwner.imageTag,catalogOwner.readerTag)!==1)
       throw Error('catalog scope already set');
 
@@ -298,7 +295,7 @@ export function attach(e: EngineExports, {realtimeMilliseconds = Date.now, priva
       return pending.then(module => ({module, id: 0}));
     }
     const entry=producerOnly ? undefined : Number(e.sods_catalog_entry());
-    return learning!.compile(receipt,bytes,produce,entry,templates);
+    return learning!.compile(receipt,bytes,produce,entry);
   }
   interface PendingBinding {
     isCurrent(): boolean;
@@ -345,7 +342,7 @@ export function attach(e: EngineExports, {realtimeMilliseconds = Date.now, priva
     const artifact=e.sods_loop_artifact()>>>0;
     if(artifact){
       if(!learning)throw new Error('prepared artifact requires its Image owner');
-      return ready({module:learning.module(artifact,templates),id:0});
+      return ready({module:learning.module(artifact),id:0});
     }
     // Snapshot raw code synchronously in submitPendingModule. The promise
     // completion owns only the compiled result, never a borrowed Wasm view.
@@ -478,9 +475,6 @@ export function attach(e: EngineExports, {realtimeMilliseconds = Date.now, priva
     /** Links the owner resolved for generated transfers. */
     linkResolutions() { return BigInt.asUintN(64, e.sods_work(51)); },
     preparationDecoded(){return typeof e.sods_linked_entries==='function'?e.sods_work(46):undefined;},
-    // Optional author/reviewer meter, not an Image property or publishable authority.
-    trackLinkedWork(){if(e.sods_linked_meter()!==1)throw Error('cold work meter must precede execution');},
-    coldWork(){return Object.fromEntries(['requests','units','decoded','emitted','links'].map((k,i)=>[k,e.sods_work(40+i)]));},
     compileEntries,
     externalCalls() {
       if (e.sods_external_calls() !== 1) throw new Error("execution already started");

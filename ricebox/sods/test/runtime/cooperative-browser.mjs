@@ -1,5 +1,5 @@
-// Observable cooperative Stop using the exact original fragment Worker/guest.
-// This does not replace the original fragment-count/module-shape assertions.
+// Observable cooperative Stop using the browser witness's Worker and guests.
+// The counts are checked there.
 import assert from 'node:assert/strict';
 import {createServer} from 'node:http';
 import {spawn,execFileSync} from 'node:child_process';
@@ -27,7 +27,7 @@ export async function browserCheckpoint(entry,compiler,fixtures) {
     ['/page.mjs',['text/javascript',page]],
     ['/translator.wasm',['application/wasm',compiler]],
     ...Object.entries(fixtures).map(([name,elf])=>['/elf/'+name,['application/octet-stream',elf]]),
-    ['/test/fragment-budget.mjs',['text/javascript',readFileSync(join(here,'fragment-budget.mjs'))]],
+    ['/test/fragment-budget.mjs',['text/javascript',readFileSync(join(here,'../fragment-budget.mjs'))]],
     ...readdirSync(dirname(entry)).filter(name=>name.endsWith('.mjs')).map(name=>['/src/'+name,['text/javascript',readFileSync(join(dirname(entry),name))]])
   ]);
   let child,server,deadline,stderr='';
@@ -54,18 +54,14 @@ export async function browserCheckpoint(entry,compiler,fixtures) {
     deadline=setTimeout(()=>reject(Error('outer transport browser deadline; '+stderr)),18000);
     const value=await result;assert.equal(value.error,undefined,value.stack);assert.equal(value.isolated,true);
     assert.match(value.userAgent,/Chrom(?:e|ium)\//);
-    const {stopped,restarted,large,shapeStop,shapeRestart}=value.fragments;
+    const {stopped,restarted,large}=value.fragments;
     const armed=[1,[65,82,77,33,10]],done=[1,[68,79,78,69,10]];
-    for(const result of [stopped,shapeStop]) {
-      assert.equal(result.kind,'stop');assert.deepEqual(result.writes,[armed]);
-      assert.ok(result.armed>0&&result.observed>=result.armed&&result.observed-result.armed<=64);
-    }
-    for(const result of [restarted,shapeRestart]) {
-      assert.equal(result.kind,'exit');assert.equal(result.status,37);
-      assert.deepEqual(result.writes,[armed,done]);
-    }
+    assert.equal(stopped.kind,'stop');assert.deepEqual(stopped.writes,[armed]);
+    assert.ok(stopped.armed>0&&stopped.observed>=stopped.armed&&stopped.observed<restarted.work.requests);
+    assert.equal(restarted.kind,'exit');assert.equal(restarted.status,37);
+    assert.deepEqual(restarted.writes,[armed,done]);
     assert.equal(large.kind,'exit');assert.equal(large.status,37);assert.deepEqual(large.writes,[]);
-    // Exact original representation/count assertions remain in browser-worker.
+    // The counts are checked in browser-worker.
     // Report the real numbers here; this witness only closes observable Stop.
     return {...value,version};
   }finally{

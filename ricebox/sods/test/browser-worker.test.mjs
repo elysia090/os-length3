@@ -13,7 +13,7 @@ import {createRequire} from 'node:module';
 import {fileURLToPath,pathToFileURL} from 'node:url';
 import {code as transportCode} from './transport-replay.mjs';
 import {randomBytes} from 'node:crypto';
-import {budgetGuest,largeGuest,shapeBudgetGuest} from './fragment-budget.mjs';
+import {budgetGuest,functions,largeGuest} from './fragment-budget.mjs';
 import {packageShell,checkEvents} from './package-shell.mjs';
 const sha=v=>createHash('sha256').update(v).digest('hex');
 const local=f=>readFileSync(new URL(f,import.meta.url));
@@ -66,7 +66,7 @@ async function witness(file,nonce,manifest) {
     if(pkg)bin={[pkg.name]:pkg.elf};
     else {
       bin={stdio:assemble('stdio',requireRandom+checkedCall+stdio+late),illegal:assemble('illegal','ud2\n mov $78,%edi\n '+halt+'\n ud2'),noread:assemble('noread','xor %eax,%eax\n xor %edi,%edi\n xor %esi,%esi\n xor %edx,%edx\n syscall\n mov $73,%edi\n '+halt+'\n ud2'),spin:assemble('spin',spin)};
-      for(const [name,program] of [['burst',budgetGuest],['shapes',shapeBudgetGuest],['large',largeGuest]]) {
+      for(const [name,program] of [['burst',budgetGuest],['large',largeGuest]]) {
         bin[name]=assemble(name,program);
         const out=spawnSync(join(scratch,name),[],{env:{},timeout:2000});
         assert.ifError(out.error);assert.equal(out.status,37);assert.equal(out.stderr.length,0);
@@ -136,17 +136,11 @@ async function witness(file,nonce,manifest) {
       checkEvents(r.writes,pkg.expected);
       console.log(JSON.stringify({...pkg.receipt,chromium:r.status,version,userAgent}));return;
     }
-    const {stopped,restarted,large,shapeStop,shapeRestart}=fragments,armedWrite=[1,[...Buffer.from('ARM!\n')]],done=[1,[...Buffer.from('DONE\n')]];
+    const {stopped,restarted,large}=fragments,armedWrite=[1,[...Buffer.from('ARM!\n')]],done=[1,[...Buffer.from('DONE\n')]];
     assert.equal(stopped.kind,'stop');assert.deepEqual(stopped.writes,[armedWrite]);
-    assert.ok(stopped.armed>0 && stopped.observed>=stopped.armed && stopped.observed-stopped.armed<=64);
+    assert.ok(stopped.armed>0 && stopped.observed>=stopped.armed && stopped.observed<restarted.work.requests,'Stop arrives before the last request');
     assert.equal(restarted.kind,'exit');assert.equal(restarted.status,37);
-    assert.deepEqual(restarted.writes,[armedWrite,done]);assert.ok(restarted.work.compiled>64);
-    assert.equal(shapeStop.kind,'stop');assert.deepEqual(shapeStop.writes,[armedWrite]);
-    assert.ok(shapeStop.armed>0 && shapeStop.observed>=shapeStop.armed && shapeStop.observed-shapeStop.armed<=64);
-    assert.equal(shapeRestart.kind,'exit');assert.equal(shapeRestart.status,37);
-    assert.deepEqual(shapeRestart.writes,[armedWrite,done]);
-    assert.ok(shapeRestart.work.links>=1024);
-    assert.ok(shapeRestart.work.compiled<shapeRestart.work.links/2,'test must exercise reused compiled shapes');
+    assert.deepEqual(restarted.writes,[armedWrite,done]);assert.ok(restarted.work.compiled>=functions);
     assert.equal(large.kind,'exit');assert.equal(large.status,37);assert.deepEqual(large.writes,[]);
     assert.ok(large.sizes.some(n=>n>4096),'large fragment must use the asynchronous compiler');
     assert.deepEqual(bounded,{freshNonce:replayRecipe.fresh,accepted:[5,11,3],fresh:37,retiredReturned:0,staleWaiters:0,lateAccepted:false,
@@ -155,7 +149,7 @@ async function witness(file,nonce,manifest) {
     for(const [i,r]of traces.entries()){
       assert.equal(r.index,i);assert.equal(r.identity?.dedicated,true);assert.equal(r.identity?.elf,sha(bin[r.name]));assert.equal(r.identity?.compiler,sha(compiler));
       if(r.name!=='header')assert.deepEqual(r.imports,onlyWrite);
-      if(r.name==='stdio'){assert.equal(r.kind,'exit');assert.equal(r.status,native.status);assert.deepEqual(r.writes,writes);assert.deepEqual(r.work,{requests:1,units:1,decoded:2,emitted:2,compiled:1,links:1})}
+      if(r.name==='stdio'){assert.equal(r.kind,'exit');assert.equal(r.status,native.status);assert.deepEqual(r.writes,writes);assert.deepEqual(r.work,{requests:0,units:0,decoded:0,emitted:0,compiled:0,links:0})}
       else if(r.name==='spin'){assert.equal(r.kind,'watched-timeout');assert.deepEqual(r.writes,[[2,[84]]])}
       else{assert.equal(r.kind,'rejected');assert.equal(r.stage,r.name==='header'?'translate':'run');assert.equal(r.error,r.name==='header'?'RangeError':'RuntimeError');assert.deepEqual(r.writes,[])}
     }

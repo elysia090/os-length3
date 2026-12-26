@@ -51,7 +51,7 @@ fn needs_last(plan: &Plan, op: &Operation) -> bool {
 impl Dag {
     pub(super) fn recognize(p: &Plan) -> Option<Self> {
         let n = p.operations.len();
-        if n == 0 || n > crate::jit::region::REGION_LIMIT || p.operations[0].pc != p.entry {
+        if n == 0 || p.operations[0].pc != p.entry {
             return None;
         }
         // An internal branch must either join the lap or leave it early.

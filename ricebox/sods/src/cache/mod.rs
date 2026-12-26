@@ -159,10 +159,6 @@ impl Owner {
         }
     }
     #[inline]
-    pub(crate) fn is_enabled(&self) -> bool {
-        self.enabled
-    }
-    #[inline]
     pub(crate) fn publishes_rules(&self) -> bool {
         self.publishing_rules
     }
@@ -238,7 +234,6 @@ impl Owner {
     #[inline(never)]
     pub fn observe(&mut self, offset: u32, rule: u32, record: RuleRecord) {
         if !self.publishing_rules
-            || !record.shareable()
             || self.count == crate::support::limits::ENTRY_LIMIT
             || self.observed.get(offset) == Some(rule)
         {
@@ -267,35 +262,7 @@ impl Owner {
     pub(crate) fn consumes(&self) -> bool {
         self.consuming
     }
-    fn entry_at(&self, offset: u32) -> Option<Entry> {
-        let d = self.directories.get(&(offset >> 8))?;
-        if d.changed[((offset & 255) / 64) as usize] & (1 << (offset % 64)) != 0 {
-            return None;
-        }
-        d.entries[(offset & 255) as usize]
-    }
-    pub(crate) fn plan_at(&self, offset: u32) -> Option<u32> {
-        let id = self.entry_at(offset)?.plan;
-        self.plans.contains(&id).then_some(id)
-    }
-    pub(crate) fn rule_at(&self, offset: u32) -> Option<u32> {
-        self.content.get(&self.entry_at(offset)?.content).copied()
-    }
-    pub(crate) fn forget_plan(&mut self, offset: u32, id: u32) {
-        if let Some(d) = self.directories.get_mut(&(offset >> 8))
-            && let Some(e) = d.entries[(offset & 255) as usize].as_mut()
-            && e.plan == id
-        {
-            e.plan = 0;
-        }
-    }
-    pub(crate) fn next_content(&mut self, offset: u32) -> bool {
-        self.next_request(offset, false)
-    }
     pub fn next(&mut self, offset: u32) -> bool {
-        self.next_request(offset, true)
-    }
-    fn next_request(&mut self, offset: u32, with_plan: bool) -> bool {
         if !self.consuming {
             return false;
         }
@@ -326,8 +293,7 @@ impl Owner {
                 && !self.declined_chunks.contains(&entry.chunk)
             {
                 (2, entry.chunk, 0)
-            } else if with_plan
-                && entry.plan != 0
+            } else if entry.plan != 0
                 && !self.plans.contains(&entry.plan)
                 && !self.declined_plans.contains(&entry.plan)
             {

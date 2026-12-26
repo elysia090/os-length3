@@ -5,10 +5,7 @@ mod byte_copy;
 mod word_loop;
 mod fp_math;
 mod fp_tape;
-mod handoff;
 mod returns;
-pub(crate) use handoff::CompletedReturn;
-mod template;
 mod resident;
 mod frame;
 use frame::*;
@@ -18,7 +15,6 @@ use std::rc::Rc;
 fn release(queue: &mut Vec<u32>, slot: Rc<u32>) {
     if let Ok(slot) = Rc::try_unwrap(slot) { queue.push(slot); }
 }
-use crate::jit::template::Shape;
 use core::cell::Cell;
 use crate::{
     mem::index::{IdImage, RelImage, SpanIndex},
@@ -35,14 +31,11 @@ struct PreparationRequest {
     plan: Plan,
     bytes: Vec<u8>,
     artifact: u32,
-    shape: Option<Shape>,
-    joined_sources: Vec<(u64, (u64, u64))>,
 }
 struct BoundSpan {
     repeats: crate::exec::stream::Index,
     overlap: crate::jit::entry::Overlap,
     heads: Vec<Head>,
-    template: bool,
     function: Rc<u32>,
     artifact: u64,
     plan: Plan,
@@ -50,9 +43,6 @@ struct BoundSpan {
     epochs: Cell<(u64, u64)>,
     kernel: Option<SpanKernel>,
     fp_tape: Option<Box<fp_tape::Tape>>,
-    joined_lap: bool,
-    join_checked_epoch: u64,
-    join_minimum_remaining: Option<crate::jit::HandoffCountdown>,
     pc_ordered: bool,
     cursor: ResumeScope,
 }
@@ -139,7 +129,6 @@ enum Start {
 
 struct Entry {
     revoked: bool,
-    binding: Option<template::Binding>,
     generation: u64,
     version: Option<BoundSpan>,
     // A trace replaces the root only. All original selectors, receipts
@@ -198,9 +187,7 @@ pub struct Executed {
     pub last_pc: u64,
     pub fault: Option<crate::exec::Stop>,
     pub stack_transfer: bool,
-    pub outside_direct: bool,
     pub missing: bool,
-    pub closing_handoff: Option<(u32, u64)>,
     pub(crate) review: Option<(Option<u8>, crate::exec::profile::LoopReturn)>,
 }
 struct Cursor {
@@ -270,8 +257,6 @@ pub struct Code {
     retained_preparations: usize,
     direct_loops: bool,
     resident_entries: bool,
-    pub(crate) templates_enabled: bool,
-    templates: std::collections::BTreeMap<u32, Shape>,
     learned: Vec<Option<(u32, crate::cache::preparation_records::PlanRecord)>>,
 }
 impl Code {
@@ -297,8 +282,6 @@ impl Code {
             retained_preparations: 0,
             direct_loops: false,
             resident_entries: false,
-            templates_enabled: false,
-            templates: Default::default(),
             learned: Vec::new(),
         }
     }
@@ -493,10 +476,7 @@ impl Code {
     }
     #[inline]
     pub(crate) fn has_preparations(&self) -> bool {
-        self.retained_preparations != 0 || !self.templates.is_empty()
-    }
-    pub(crate) fn has_templates(&self) -> bool {
-        !self.templates.is_empty()
+        self.retained_preparations != 0
     }
     pub(crate) fn pending_trace(&self) -> bool {
         self.pending.as_ref().is_some_and(|p| p.trace)
@@ -543,9 +523,8 @@ impl Code {
         let Some(proof) = index.permissions(&plan.dependencies, memory) else { return Err(plan) };
         let Some(request) = next_request() else { return Err(plan) };
         let (slot, cursor, heads) = (*saved.slot, saved.cursor, saved.heads.clone());
-        self.request_reuse(plan, 0, request);
+        self.request_reuse(plan, heads, 0, request);
         let pending = self.pending.as_mut().unwrap();
-        pending.heads = heads;
         pending.permissions = Some(proof);
         Ok((request, slot, cursor))
     }
@@ -557,7 +536,7 @@ impl Code {
         let mut heads = Vec::new();
         let Some(bytes) = plan.compile_for(self.direct_loops, cursor, memory.has_word_pages(), Some(&mut heads))
             else { return false };
-        if !self.request_build(plan, bytes, None) { return false; }
+        if !self.request_build(plan, bytes) { return false; }
         let request = self.pending.as_mut().unwrap();
         request.permissions = Some(proof);
         request.heads = heads;
@@ -572,9 +551,9 @@ impl Code {
         let Some(bytes) = plan.compile_with_loops(self.direct_loops, cursor) else {
             return false;
         };
-        self.request_build(plan, bytes, None)
+        self.request_build(plan, bytes)
     }
-    fn request_build(&mut self, plan: Plan, bytes: Vec<u8>, shape: Option<Shape>) -> bool {
+    fn request_build(&mut self, plan: Plan, bytes: Vec<u8>) -> bool {
         let Some(request) = next_request() else {
             return false;
         };
@@ -590,8 +569,6 @@ impl Code {
             plan,
             bytes,
             artifact: 0,
-            shape,
-            joined_sources: Vec::new(),
         });
         true
     }
@@ -613,7 +590,7 @@ impl Code {
             *slot = Some((artifact, record));
             return true;
         }
-        if self.learned.len() + self.templates.len() >= crate::cache::preparation_records::MAX_PLANS {
+        if self.learned.len() >= crate::cache::preparation_records::MAX_PLANS {
             return false;
         }
         if !self
@@ -650,24 +627,22 @@ impl Code {
         }
         Some(record)
     }
-    pub fn reuse(&mut self, plan: Plan, artifact: u32) -> bool {
+    pub fn reuse(&mut self, plan: Plan, heads: Vec<Head>, artifact: u32) -> bool {
         let Some(request) = next_request() else { return false };
-        self.request_reuse(plan, artifact, request);
+        self.request_reuse(plan, heads, artifact, request);
         true
     }
 
-    fn request_reuse(&mut self, plan: Plan, artifact: u32, request: u64) {
+    fn request_reuse(&mut self, plan: Plan, heads: Vec<Head>, artifact: u32, request: u64) {
         self.work.requests += 1;
         self.pending = Some(PreparationRequest {
-            heads: Vec::new(),
+            heads,
             request,
             permissions: None,
             trace: false,
             plan,
             artifact,
             bytes: Vec::new(),
-            shape: None,
-            joined_sources: Vec::new(),
         });
     }
     pub fn pending_artifact(&self) -> u32 {
@@ -679,14 +654,10 @@ impl Code {
         rules: &crate::exec::rules::RuleStore,
     ) -> Option<crate::cache::preparation_records::PlanRecord> {
         let pending = self.pending.as_ref()?;
-        if !pending.joined_sources.is_empty() {
-            return None;
-        }
         let plan = &pending.plan;
-        // Oversized live laps never enter the receipt store. A future
-        // owner must supply its own complete, connected dependency chain.
+        // A vector lap is proved for its owner's live state. A later owner
+        // has to prove its own.
         if plan.owner_local()
-            || plan.operations.len() > crate::jit::region::REGION_LIMIT
             || plan.operations.len() != plan.dependencies.len()
         {
             return None;
@@ -704,6 +675,9 @@ impl Code {
             entry: plan.entry,
             operations,
             handoffs: plan.handoffs,
+            fanout: plan.fanout.clone(),
+            tree: plan.tree,
+            heads: pending.heads.clone(),
         })
     }
     pub fn bytes(&self) -> &[u8] {
@@ -739,13 +713,7 @@ impl Code {
         let Some(mut p) = self.pending.take() else {
             return false;
         };
-        if p.joined_sources.iter().any(|&(pc, identity)| {
-            self.entry(pc) != Some(identity) || !self.ready(pc, index, memory)
-        }) {
-            return false;
-        }
-        let keep = !p.trace && p.permissions.is_some() && p.shape.is_none() && memory.has_word_pages()
-            && p.joined_sources.is_empty();
+        let keep = !p.trace && p.permissions.is_some() && memory.has_word_pages();
         let permissions = match p.permissions.take() {
             Some(proof) => {
                 if !index.publish(&p.plan.dependencies, memory, &proof) { return false; }
@@ -773,7 +741,6 @@ impl Code {
             self.entries.push(Box::new(Entry {
                 revoked: false,
                 generation: 0,
-                binding: None,
                 version: None,
                 trace: None,
             }));
@@ -808,7 +775,6 @@ impl Code {
             }
             entry.generation = generation;
             entry.revoked = false;
-            entry.binding = template::Binding::capture(&p, index);
         }
         let kernel = p.plan.span_kernel(self.direct_loops);
         let function = Rc::new(function);
@@ -831,7 +797,6 @@ impl Code {
             repeats: Default::default(),
             overlap: Default::default(),
             heads: p.heads,
-            template: p.shape.is_some(),
             function,
             artifact: request,
             cursor: ResumeScope::for_plan(&p.plan, cursor && !overlay, kernel),
@@ -840,9 +805,6 @@ impl Code {
                 Some(SpanKernel::FloatTape(shape)) if shape.floating => Some(Box::new(fp_tape::Tape::new(&p.plan, shape))),
                 _ => None,
             },
-            joined_lap: !p.joined_sources.is_empty(),
-            join_checked_epoch: 0,
-            join_minimum_remaining: None,
             pc_ordered: p.plan.operations.windows(2).all(|w| w[0].pc < w[1].pc),
             plan: p.plan,
             permissions,
@@ -946,14 +908,7 @@ impl Code {
         // A real entry always wins and both routes revalidate every dependency.
         let crate::exec::interp::Core { cpu, memory, index, hot, environment, static_process: single_mapping } = core;
         let Dispatch { direct, cursor } = dispatch;
-        let resume_joined_lap = cursor.as_ref().is_some_and(|c| {
-            self.entries.get(c.entry as usize).is_some_and(|e| {
-                e.generation == c.generation && e.version.as_ref().is_some_and(|v| {
-                    v.joined_lap && v.plan.operations.get(c.operation as usize).is_some_and(|op| op.pc == cpu.pc)
-                })
-            })
-        }) && linked && self.validate(cursor.as_ref().unwrap().entry, index, memory);
-        let (id, scratch) = if let Some(start) = direct.filter(|&(id, _)| !resume_joined_lap && self.validate(id, index, memory)) {
+        let (id, scratch) = if let Some(start) = direct.filter(|&(id, _)| self.validate(id, index, memory)) {
             start
         } else {
             let c = cursor?;
@@ -967,7 +922,7 @@ impl Code {
                 return None;
             }
             let delta = u32::try_from(cpu.pc.checked_sub(plan.entry)?).ok()?;
-            if !resume_joined_lap && !self.validate(c.entry, index, memory) {
+            if !self.validate(c.entry, index, memory) {
                 return None;
             }
             (c.entry, u64::from(delta) << 32 | u64::from(c.operation))
@@ -1065,37 +1020,9 @@ impl Code {
         if paid == frame.chain.paid && retired != 0 {
             frame.last_pc = frame.chain.last;
         }
-        // Last-op exits are O(1). An early taken conditional in an ordered
-        // cold prefix is identified by binary search in its immutable plan.
-        // Don't scan operations, request code on a mere cut, or assume that
-        // the branch's unchosen destination is the actual successor.
-        use crate::{
-            jit::region::{ExitKind, Target},
-            arch::x86::decode::Instruction as I,
-        };
-        let last = v.plan.operations.last();
-        let completed = retired != 0 && last.is_some_and(|op| op.pc == frame.last_pc);
         let ring = matches!(v.cursor, ResumeScope::RegisterRing);
-        let outside_direct = linked
-            && retired != 0
-            && (completed || !ring)
-            && {
-                let selected = if completed {
-                    last
-                } else if v.pc_ordered {
-                    v.plan
-                        .operations
-                        .binary_search_by_key(&frame.last_pc, |op| op.pc)
-                        .ok()
-                        .map(|i| &v.plan.operations[i])
-                } else {
-                    None
-                };
-                selected.is_some_and(|op|matches!(op.rule.instruction,I::Branch(..)|I::Jump(_)) &&
-                [op.taken,op.fallthrough].iter().any(|t|matches!(t,Target::Outside(e) if e.kind==ExitKind::Cold && e.pc==cpu.pc)))
-            };
         let mut resume = None;
-        if id != u32::MAX && v.cursor.allows(linked) && paid == budget && !frame.stack_transfer && !outside_direct
+        if id != u32::MAX && v.cursor.allows(linked) && paid == budget && !frame.stack_transfer
             && frame.fault.is_none() && v.pc_ordered && cpu.pc > v.plan.entry
         {
             let ops = &v.plan.operations;
@@ -1121,19 +1048,10 @@ impl Code {
             }
         }
         let execution = Executed {
-            closing_handoff: (linked && completed && frame.fault.is_none() && !v.joined_lap
-                && (v.join_checked_epoch != self.work.bindings || v.join_minimum_remaining.is_some_and(|countdown| {
-                    countdown.should_compile(&cpu.registers)
-                })) && last.is_some_and(|op| {
-                matches!(op.rule.instruction, I::Branch(5, ..))
-                    && matches!(op.taken, Target::Outside(e) if e.pc == cpu.pc && matches!(e.kind, ExitKind::Handoff | ExitKind::Cold))
-                    && matches!(op.fallthrough, Target::Outside(e) if e.pc != cpu.pc)
-            })).then(|| (id, self.entries[id as usize].generation)),
             review: frame.chain.review,
             missing: frame.chain.missing,
             assisted: frame.chain.assisted,
             stack_transfer: frame.stack_transfer,
-            outside_direct,
             paid,
             retired,
             last_pc: frame.last_pc,

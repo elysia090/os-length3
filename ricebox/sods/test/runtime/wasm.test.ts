@@ -7,7 +7,7 @@ import './vector-countdown.test.ts';
 import './reached-countdown.test.ts';
 import './linux.test.ts';
 import './regions.test.ts';
-import './cross-plan-overlap.test.ts';
+import './hot-loops.test.mjs';
 import './grouped-entry.test.ts';
 import './register-loop/newton.test.ts';
 import './resident-start.test.ts';

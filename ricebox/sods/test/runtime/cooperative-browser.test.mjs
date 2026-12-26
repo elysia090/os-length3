@@ -7,12 +7,12 @@ import {dirname,join,resolve} from 'node:path';
 import {fileURLToPath} from 'node:url';
 import {tmpdir} from 'node:os';
 import {assemble,guest,translator} from './native-oracle.mjs';
-import {budgetGuest,largeGuest,shapeBudgetGuest} from './fragment-budget.mjs';
+import {budgetGuest,largeGuest} from '../fragment-budget.mjs';
 import {browserCheckpoint} from './cooperative-browser.mjs';
 const source=resolve(dirname(fileURLToPath(import.meta.url)),'../..');
-test('actual source and installed Chromium owners Stop on original burst and shape guests, then restart fresh',async t=>{
+test('actual source and installed Chromium owners Stop among translation requests, then restart fresh',async t=>{
   const fixtures={};
-  for(const [name,code] of Object.entries({burst:budgetGuest,shapes:shapeBudgetGuest,large:largeGuest})){
+  for(const [name,code] of Object.entries({burst:budgetGuest,large:largeGuest})){
     const f=assemble(guest(code)),native=spawnSync(f.file,[],{timeout:2000});
     assert.ifError(native.error);assert.equal(native.status,37);assert.equal(native.signal,null);
     assert.equal(native.stdout.toString(),name==='large'?'':'ARM!\nDONE\n');assert.equal(native.stderr.length,0);fixtures[name]=f.elf;

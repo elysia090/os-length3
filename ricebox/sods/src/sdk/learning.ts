@@ -6,7 +6,7 @@ export type DirectoryFactory = () => DirectoryExports;
 type ModuleProducer = (bytes: Bytes) => Promise<WebAssembly.Module>;
 interface PreparedModule { module: WebAssembly.Module; id: number }
 interface Plan {
-  id: number; receipt: Uint8Array; template: boolean; code: number;
+  id: number; receipt: Uint8Array; code: number;
   module: WebAssembly.Module | undefined; promise: Promise<PreparedModule>;
 }
 interface Rule { key: string; bytes: Uint8Array; id: number }
@@ -17,7 +17,7 @@ export type LearningCache = ReturnType<typeof learningCache>;
 // Direct recipes implement only these three methods. Shared Images also
 // supply the directory reader used to consume actual catalog observations.
 export type PreparationCache = Pick<LearningCache, 'compile' | 'module' | 'refused'>
-  & Partial<Pick<LearningCache, 'owner' | 'templates' | 'rememberEntries'>>;
+  & Partial<Pick<LearningCache, 'owner' | 'rememberEntries'>>;
 
 /** Image-private exact content and entry directory. No owner authority is shared. */
 const encoder=new TextEncoder(),ruleFrame=encoder.encode('SDLEARN1');
@@ -197,15 +197,7 @@ export function localModules(module: WebAssembly.Module) {
     cache.compile(cache.reserve(bytes, true), bytes, produce);
 }
 
-// New receipt kinds require explicit agreement by the Image, adapter and
-// each reader. The ordinary rule and plan vocabulary is unchanged.
-export function learningCache(makeDirectory?: DirectoryFactory,planHeader: PreparationProfile='SDLEARN1',extension=0){
- const templates=planHeader==='S20JQ002' && extension===0x53540101 ? extension : 0;
- const available=(p: Plan | undefined,cap: number)=>!p?.template || (templates!==0 && cap===templates);
- const readPlan=(id: number,cap: number)=>{
-   const plan=byId.get(id);
-   return available(plan,cap)?plan:undefined;
- };
+export function learningCache(makeDirectory?: DirectoryFactory,planHeader: PreparationProfile='SDLEARN1'){
  const profile=encoder.encode(planHeader);
  const chunks=new Map<number, Bytes>(),byRule=new Map<string, {rule: number; chunk: number}>(),byRecipe=new Map<string, Plan>(),byId=new Map<number, Plan>();
  let nextChunk=1,nextRule=1,nextPlan=1,retained=0,shared: DirectoryExports | undefined;
@@ -255,19 +247,16 @@ export function learningCache(makeDirectory?: DirectoryFactory,planHeader: Prepa
     const c=byRule.get(key);if(c&&index()!.observe(pc,c.rule,c.chunk)!==1)stats.rejectedRules++;
    }
   },
-  templates,
-  owner(cap=0){
+  owner(){
    const reader=nextReader=nextTag(nextReader);
    // Readers can publish before their peers return from an await. A later
    // release must never restore the first reader's exclusive status.
    const pristine=reader===1n&&!shared&&!byRule.size&&!byRecipe.size;
-   return readerFor(index,id=>chunks.get(id),id=>readPlan(id,cap),imageTag,reader,
+   return readerFor(index,id=>chunks.get(id),id=>byId.get(id),imageTag,reader,
      ()=>pristine&&nextReader===reader);
   },
-  async compile(receipt: Uint8Array,bytes: Bytes,produce: ModuleProducer,relativeEntry?: number,cap=0): Promise<PreparedModule>{
-   const template=receipt?.[8]===5;
-   if(template && (!templates || cap!==templates))throw Error('unnegotiated template');
-   header(receipt,template?5:1,profile);
+  async compile(receipt: Uint8Array,bytes: Bytes,produce: ModuleProducer,relativeEntry?: number): Promise<PreparedModule>{
+   header(receipt,1,profile);
    if(relativeEntry!==undefined&&(!Number.isInteger(relativeEntry)||relativeEntry<0||relativeEntry>0xffffffff))
     throw Error('entry association');
    // A standalone immutable preparation has no entry association. With an
@@ -287,7 +276,7 @@ export function learningCache(makeDirectory?: DirectoryFactory,planHeader: Prepa
     return {module:await native.compile(code,bytes,produce), id:0};
    }
    const shared=Promise.withResolvers<PreparedModule>();
-   const entry: Plan={id:nextPlan++,receipt:receipt.slice(),template,code,module:undefined,promise:shared.promise};
+   const entry: Plan={id:nextPlan++,receipt:receipt.slice(),code,module:undefined,promise:shared.promise};
    byRecipe.set(key,entry);byId.set(entry.id,entry);retained+=charge;stats.bytes=retained;
    native.compile(code,bytes,produce).then(module=>{
     entry.module=module;stats.plans++;
@@ -298,7 +287,7 @@ export function learningCache(makeDirectory?: DirectoryFactory,planHeader: Prepa
    });
    return shared.promise.then(associate);
   },
-  module(id: number,cap=0){const p=readPlan(id,cap);if(!p?.module)throw Error('missing private compiled artifact');return p.module;},
+  module(id: number){const p=byId.get(id);if(!p?.module)throw Error('missing private compiled artifact');return p.module;},
   refused(){stats.importRefusals++;},
   stats(){return{...stats,entries:shared?.stat(0)??0,directories:shared?.stat(1)??0};}
  });

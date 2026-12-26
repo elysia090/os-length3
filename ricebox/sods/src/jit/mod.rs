@@ -20,7 +20,6 @@ pub(crate) mod xmm_loop;
 mod register_block;
 mod shared;
 mod counted;
-pub(crate) use register_block::unfinished_register_chain;
 
 /// The compiled function at Wasm table index `index`, as `F`. Only the Wasm
 /// build installs compiled modules, so elsewhere no index ever reaches here.
@@ -31,10 +30,7 @@ pub(crate) unsafe fn compiled<F: Copy>(index: u32) -> F {
     unreachable!("compiled function {index} outside WebAssembly")
 }
 pub(crate) use register_block::CountdownDemand;
-pub(crate) use register_block::handoff_lap::join as join_handoff_lap;
-pub(crate) use register_block::HandoffCountdown;
 mod scoped_read;
-pub(crate) mod template;
 
 use crate::{
     arch::x86::{ARITHMETIC, CF, OF, PF, SF, ZF},

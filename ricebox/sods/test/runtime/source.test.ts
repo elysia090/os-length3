@@ -91,8 +91,8 @@ test('two distinct MAP_PRIVATE virtual ranges share immutable source, not guest 
   const img=await verify(f);assert.equal(img.source.ranges,2);
   assert.equal(img.source.transferred,64+3*56+img.source.mapped-20);
 });
-test('no caller-owned byte is consulted after admission, even by a new cold entry',async()=>{
-  const f=assemble(guest('lea late(%rip),%rax; call *%rax; mov %r8d,%edi; '+halt,
+test('no caller-owned byte is consulted after admission, even by a later translation',async()=>{
+  const f=assemble(guest('mov $5000,%ebx; again: lea late(%rip),%rax; call *%rax; dec %ebx; jnz again; mov %r8d,%edi; '+halt,
     '.text\nlate: mov $37,%r8d; ret'));
   const n=spawnSync(f.file,[],{timeout:1000});assert.ifError(n.error);assert.equal(n.status,37);
   class WithGetters extends Uint8Array {override get buffer(): ArrayBuffer {throw Error('caller getter')} override subarray(): Uint8Array<ArrayBuffer> {throw Error('caller hook')}}

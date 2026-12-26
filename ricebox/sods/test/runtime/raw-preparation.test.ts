@@ -12,7 +12,7 @@ test('native result is counted even after its only raw owner has already retired
   const pending=a.resume();await ready.promise;a.root.sods_discard();
   assert.equal(a.root.sods_loop_request(),0n);
   for(const i of a.hooks)assert.equal(a.root.__indirect_function_table.get(i),null);
-  release.resolve();await assert.rejects(pending,{message:'cold entry is no longer current'});
+  release.resolve();await assert.rejects(pending,{message:'prepared region is no longer current'});
   assert.equal(calls,1);assert.equal(image.work.compiled,1);assert.equal(image.work.links,0);
   await assert.rejects(a.resume(),{message:'process cannot resume'});
   hook.mock.restore();const b=raw(image,module,1);assert.equal(await b.resume(),37);

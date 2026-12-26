@@ -53,12 +53,6 @@ impl Engine {
         if let Some(stop) = &self.terminal {
             return Err(stop.clone());
         }
-        if *left != 0 && self.handoff_lap.is_some()
-            && !self.entry_code.as_ref().is_some_and(|e| e.has_checked_cut(self.cpu.pc))
-            && let Some(stop) = self.resume_handoff()
-        {
-            return Err(stop);
-        }
         let mut deadline: Option<u32> = None;
         let mut handoff = None;
         let mut declined = None;
@@ -162,14 +156,6 @@ impl Engine {
                         }
                         if restore {
                             handoff = Some(self.cpu.pc);
-                            if let Some((entry, generation)) = execution.closing_handoff {
-                                if *left == 0 {
-                                    self.retain_handoff(entry, generation, execution.last_pc);
-                                } else if let Some(stop) =
-                                    self.prepare_joined_lap_at_exit(entry, generation, execution.last_pc)
-                                { return Err(stop); }
-                                continue;
-                            }
                             if execution.fault.is_some() || !group || execution.paid >= limit
                                 || !self.can_group() || (flags ^ self.cpu.flags) & 512 != 0
                                 || self.relative_pc(self.cpu.pc).is_none()
@@ -413,11 +399,6 @@ impl Engine {
                         break 'slice Some(stop);
                     }
                 }
-                Flow::Indirect if self.compile_entries
-                    && !self.entry_code.as_ref().is_some_and(|entry| entry.has_checked_cut(dest)) =>
-                {
-                    self.cold_entry = Some(dest);
-                }
                 _ => {}
             }
             let pc = self.cpu.pc;
@@ -509,8 +490,7 @@ impl Engine {
 
     /// Would the dispatcher restore known code at this start?
     fn restorable(&self, pc: u64) -> bool {
-        self.code.learned(pc) || self.code.has_templates() && self.relative_pc(pc)
-            .is_some_and(|at| self.code.template_for(pc, self.catalog.plan_at(at)).is_some())
+        self.code.learned(pc)
     }
 
     /// Does the image reserve starts that only its own checked code may cross?

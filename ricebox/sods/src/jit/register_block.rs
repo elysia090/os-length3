@@ -5,11 +5,8 @@ use super::*;
 use crate::jit::region::Operation;
 
 mod dec_jnz;
-pub(crate) mod handoff_lap;
-mod handoff_diamond;
 
 pub(super) use dec_jnz::DecLatch;
-pub(crate) use dec_jnz::HandoffCountdown;
 
 /// The schedule of a proved straight lap is independent of profile history.
 #[derive(Clone, Copy)]
@@ -53,30 +50,6 @@ fn register_arithmetic(step: Instruction) -> bool {
             Operand::Register(_) | Operand::Immediate(_),
         )
     )
-}
-
-// Padding or a standalone forward transfer does not prove arithmetic.
-// Before deferring a prefix made only of transparent operations, check
-// that the actual target can start the same register chain.
-pub(crate) fn unfinished_register_chain(
-    ops: &[Operation],
-    following: impl FnOnce(u64) -> Option<Instruction>,
-) -> bool {
-    let mut arithmetic = false;
-    for op in ops {
-        match op.rule.instruction {
-            Instruction::Jump(d) if d <= 0 => return false,
-            step if preserves_registers_and_flags(step) => {}
-            step if register_arithmetic(step) => arithmetic = true,
-            Instruction::Alu(Alu::Dec, Width::Dword, Operand::Register(_), Operand::Immediate(1))
-                if op.pc == ops.last().unwrap().pc => {}
-            _ => return false,
-        }
-    }
-    arithmetic || ops.last().is_some_and(|op| {
-        matches!(op.rule.instruction, Instruction::Jump(_))
-            && matches!(op.taken, Target::Outside(e) if following(e.pc).is_some_and(register_arithmetic))
-    })
 }
 
 impl Plan {

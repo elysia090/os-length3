@@ -39,8 +39,11 @@ test('actual payload initializer is called once per nonempty PT_LOAD, not per pa
 });
 
 test('generated Wasm is borrowed only for the synchronous native snapshot, then staging may grow and be reused',async t=>{
-  const f=await assemble(`lea handler(%rip),%r11
+  const f=await assemble(`mov $5000,%ebx
+lap: lea handler(%rip),%r11
 call *%r11
+dec %ebx
+jnz lap
 mov $60,%eax
 syscall
 handler: mov $255,%edi
@@ -56,13 +59,14 @@ end: ret`);
   for(const learning of [undefined,cache]){
     const e=residentExports(module,()=>assert.fail('unexpected output'));
     const engine=attach(e,{},learning);engine.start(options);engine.compileEntries();
-    assert.equal(engine.run(2).code,0);assert.equal(engine.run(1).code,6);
+    assert.equal(engine.run(3).code,0);assert.equal(engine.run(45000).code,6);
     const pointer=e.sods_loop_pointer()>>>0,length=e.sods_loop_length()>>>0;
     const owned=engine.pendingModule(),stable=owned.slice();owned.fill(0);
     assert.deepEqual(engine.pendingModule(),stable,'public snapshot remains owned');
+    // The linker keeps the parts of a body it needs; the whole is not copied.
     let copied=0,calls=0,detached=false;
     const slice=Uint8Array.prototype.slice,compile=WebAssembly.compile;
-    const copyHook=t.mock.method(Uint8Array.prototype,'slice',function(this: Uint8Array,start?: number,end?: number){if(this.buffer===e.memory.buffer&&this.byteOffset===pointer&&this.byteLength===length)copied++;return Reflect.apply(slice,this,[start,end]);});
+    const copyHook=t.mock.method(Uint8Array.prototype,'slice',function(this: Uint8Array,start?: number,end?: number){if(this.buffer===e.memory.buffer&&this.byteOffset===pointer&&this.byteLength===length&&start===undefined)copied++;return Reflect.apply(slice,this,[start,end]);});
     const submit = <T>(bytes: BufferSource, native: () => T) => {
       assert(bytes instanceof Uint8Array);
       assert.equal(bytes.buffer,e.memory.buffer);assert.equal(bytes.byteOffset,pointer);assert.equal(bytes.byteLength,length);
@@ -93,20 +97,23 @@ end: ret`);
       copyHook.mock.restore();compileHook.mock.restore();
     }
     assert.equal(copied,0);assert.equal(calls,1);assert.equal(detached,true);
+    const before=engine.work();
     assert.equal(engine.run(4).code,0);assert.equal(engine.register(7),37n);
-    assert.equal(engine.context().pc,f.symbols.get('end'));assert.equal(engine.work().compiledRetired,4n);
-    assert.equal(engine.work().retired,6n);assert.equal(engine.context().rflags&0x8d5n,0n);
+    assert.equal(engine.context().pc,f.symbols.get('end'));assert.equal(engine.work().compiledRetired-before.compiledRetired,4n);
+    assert.equal(engine.work().retired-before.retired,4n);assert.equal(engine.context().rflags&0x8d5n,0n);
     if(completePrefix)assert.deepEqual(engine.context(),completePrefix);else completePrefix=engine.context();
-    assert.equal(engine.run(100).exit,37);assert.equal(await engine.compilePending(),false);
+    assert.equal(engine.run(100000).exit,37);assert.equal(await engine.compilePending(),false);
   }
   const e=residentExports(module,()=>assert.fail('unexpected output'));
   const warm=attach(e,{},cache);warm.start(options);warm.compileEntries();
-  assert.equal(warm.run(2).code,0);assert.equal(warm.run(1).code,6);
+  assert.equal(warm.run(3).code,0);assert.equal(warm.run(1).code,6);
   const compile=t.mock.method(WebAssembly,'compile',()=>assert.fail('warm must reuse actual module'));
   assert.equal(await warm.compilePending(),true);assert.equal(warm.run(4).code,0);assert.equal(warm.work().compiledRetired,4n);
-  assert.deepEqual(warm.context(),completePrefix);assert.equal(warm.work().retired,6n);
-  assert.equal(warm.run(100).exit,37);compile.mock.restore();
+  // The first lap ends where every other does, but for the lap counter.
+  assert(completePrefix);const context=warm.context(),laps=context.gpr[3];assert.equal(laps,5000n);
+  assert.deepEqual({...context,gpr:context.gpr.with(3,completePrefix.gpr[3])},completePrefix);assert.equal(warm.work().retired,7n);
   for(const k of ['decoded','emittedInstructions','regionBuilds'] as const)assert.equal(warm.work()[k],0n,k);
+  assert.equal(warm.run(100000).exit,37);compile.mock.restore();
   assert.equal(warm.resources().compilations,0);
   assert.equal(warm.work().regionBindings,1n);
 });

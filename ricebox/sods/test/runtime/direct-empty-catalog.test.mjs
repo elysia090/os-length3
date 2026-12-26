@@ -8,9 +8,11 @@ const cc=await readFile(process.env.SODS_WASM);
 const body='mov $1,%eax;mov $1,%edi;lea text(%rip),%rsi;mov $1,%edx;syscall';
 const end='mov $60,%eax;mov $37,%edi;syscall\n.section .rodata\ntext:.ascii "A"';
 const args={argv:['sods'],env:[],randomBytes:new Uint8Array(16)};
+// A call repeated until it earns a region. The output follows the loop.
 const indirect=
-    'lea target(%rip),%r13;call *%r13;mov $60,%eax;mov $37,%edi;syscall\n'
-    +'target:\n'+body+'\nret\n.section .rodata\ntext:.ascii "A"';
+    'mov $50000,%ebx;lea target(%rip),%r13;again:call *%r13;dec %ebx;jnz again\n'
+    +body+';mov $60,%eax;mov $37,%edi;syscall\n'
+    +'target:add %ebx,cell(%rip);xor %edx,%edx;mov $1,%dl;ret\n.data\ncell:.quad 0\n.section .rodata\ntext:.ascii "A"';
 async function record(t,source,overrides={}) {
   const fixture=await assemble(source);
   assert.equal(fixture.native.status,37);
@@ -61,7 +63,7 @@ test('a private direct launch with no compiled job never opens the address catal
   assert.equal(trace.includes('compile'),false);
   assert.equal(trace.includes('reserve'),false);
 });
-test('a private direct launch retains and binds its first indirect preparation without self-import', async t => {
+test('a private direct launch retains and binds its first region without self-import', async t => {
   const trace=await record(t,indirect);
   checkPrivate(trace);
   const compile=trace.indexOf('compile'),retain=trace.indexOf('retain_preparation');

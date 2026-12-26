@@ -140,8 +140,7 @@ registers and flags. A partial lap remains ordinary scalar work.
   [Entry dispatch](jit/entry/mod.rs) rechecks the current continuation.
 - The [graph](jit/region.rs) and [emitter](jit/mod.rs) prepare code.
   [Published versions](exec/blocks/mod.rs) require live bindings for
-  this owner. For loops follow [handoff](exec/handoff.rs) and
-  [source versions](exec/blocks/handoff.rs).
+  this owner.
 - [Register effects](ir/op.rs) describe one instruction and a run of
   repeated instructions. [Discovery](jit/entry/register_span.rs)
   builds one tape in instruction address order. A conditional or direct

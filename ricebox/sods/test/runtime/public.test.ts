@@ -129,8 +129,8 @@ test('a rejected launch releases its reader once and leaves the Image reusable',
   let releases = 0;
   state.learning = {
     ...state.learning,
-    owner(cap) {
-      const reader = owner(cap);
+    owner() {
+      const reader = owner();
       return {...reader, release() { releases++; reader.release(); }};
     },
   };

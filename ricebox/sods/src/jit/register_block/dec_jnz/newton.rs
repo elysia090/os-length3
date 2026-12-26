@@ -344,14 +344,6 @@ pub(super) fn emit(latch: &DecLatch<'_>, b: &mut Bytes) -> Option<u32> {
     Some(trips)
 }
 
-pub(super) fn handoff_floor(latch: &DecLatch<'_>) -> Option<u32> {
-    let p = Polynomial::build(latch)?;
-    if let Some(limit) = p.byte_budget {
-        p.bounded_prefix(latch, limit)?;
-    }
-    Some(crate::exec::profile::COLD_WORK.div_ceil(latch.cost() as u64) as u32)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;

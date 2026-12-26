@@ -124,7 +124,6 @@ impl Engine {
     fn switched(&mut self) {
         self.stream = None;
         self.recur = Default::default();
-        self.handoff_lap = None;
         self.cold_entry = None;
         self.resident_once = None;
         if self.entry_proof != EntryProofState::Bound { self.entry_proof = EntryProofState::Off; }

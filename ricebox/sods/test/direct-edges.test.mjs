@@ -22,8 +22,8 @@ dec %ecx; jnz header
 mov %edi,%eax; mov %ecx,%ebx
 ${report16}`;
 
-test('linked direct edges and overlapping starts emit once across multiple grants and owners', async () => {
-  for (const [body, emitted] of [[forward, 10], [overlap, 12]]) {
+test('direct edges and overlapping starts compile once for every later owner', async () => {
+  for (const body of [forward, overlap]) {
     for (const n of [8, 100000]) {
       const f = await assemble(loop(body, n));
       assert.equal(f.native.status, 37);
@@ -41,75 +41,84 @@ test('linked direct edges and overlapping starts emit once across multiple grant
         assert.deepEqual(Buffer.concat(streams[1]), f.native.stderr);
       };
       await launch();
+      await launch();
       const first = {...image.work};
-      assert.equal(first.units, 1);
-      assert.equal(first.compiled, 1);
-      assert.equal(first.emitted, emitted);
+      // Eight laps return nothing on a translation; a long loop does.
+      assert.equal(first.compiled > 0, n > 8);
       await Promise.all([launch(), launch()]);
-      for (const key of ['decoded', 'emitted', 'units', 'compiled']) {
-        assert.equal(image.work[key], first[key], key);
-      }
-      assert.equal(image.work.links, 3);
+      assert.equal(image.work.compiled, first.compiled);
     }
   }
 });
 
-async function enter(engine, f) {
-  engine.load(f.bytes);
-  engine.linkedEntries();
-  assert.equal(engine.run(3).code, 0);
-  assert.equal(engine.run(1).code, 6);
+// Run until the loop earns its region, bind it, and return where it starts.
+async function enter(engine) {
+  let stop;
+  do stop = engine.run(8192); while (stop.code === 0);
+  assert.equal(stop.code, 6);
   assert.ok(WebAssembly.validate(engine.pendingModule()));
   assert.ok(await engine.compilePending());
+  return stop.pc;
+}
+
+// Ignore hot offers in the reference, not instructions or cut points.
+function follow(reference, retired) {
+  while (reference.work().retired < retired) {
+    const at = reference.work().retired;
+    const stop = reference.run(Number(retired - at));
+    assert.ok(stop.code === 0 || stop.code === 6);
+    assert.ok(reference.work().retired > at);
+  }
+}
+
+// Both owners agree at every stop, and the region stays as it was bound.
+async function exactCuts(f) {
+  const generated = instantiate(module, silent), resident = instantiate(module, silent);
+  for (const owner of [generated, resident]) owner.load(f.bytes);
+  const entry = await enter(generated), version = generated.entry(entry);
+  const before = generated.work();
+  follow(resident, before.retired);
+  assert.equal(version.generation, 1n);
+  let retired = before.retired;
+  for (const grant of [0, ...Array(24).fill(1), 8191, 0, 8192, 8193, 1, 2, 3]) {
+    assert.equal(generated.run(grant).code, 0);
+    retired += BigInt(grant);
+    follow(resident, retired);
+    assert.deepEqual(generated.context(), resident.context());
+    assert.deepEqual(generated.entry(entry), version);
+    const work = generated.work();
+    assert.equal(work.retired, retired);
+    assert.equal(work.units, resident.work().units);
+    for (const key of ['decoded', 'fetched', 'regionBuilds', 'emittedInstructions']) {
+      assert.equal(work[key], before[key], key);
+    }
+  }
+  assert.ok(generated.work().compiledRetired - before.compiledRetired > 20000n);
 }
 
 test('an interior cut resumes the same checked version and never retires a prefix twice', async () => {
   for (const body of [forward, overlap, 'add value(%rip),%edi']) {
     const f = await assemble(loop(body, 100000) + '\n.section .rodata\nvalue: .long 3');
-    const generated = instantiate(module, silent), resident = instantiate(module, silent);
-    await enter(generated, f);
-    resident.load(f.bytes);
-    assert.equal(resident.run(3).code, 0);
-    const entry = f.symbols.get('handler'), version = generated.entry(entry);
-    const before = generated.work();
-    assert.equal(version.generation, 1n);
-    let retired = 0n, calls = 0n;
-    for (const grant of [0, ...Array(16).fill(1), 8191, 0, 8192, 8193, 1, 2, 3]) {
-      assert.equal(generated.run(grant).code, 0);
-      retired += BigInt(grant);
-      if (grant) calls++;
-      // Ignore hot offers in the reference, not instructions or cut points.
-      while (resident.work().retired < retired + 3n) {
-        const at = resident.work().retired;
-        const stop = resident.run(Number(retired + 3n - at));
-        assert.ok(stop.code === 0 || stop.code === 6);
-        assert.ok(resident.work().retired > at);
-      }
-      assert.deepEqual(generated.context(), resident.context());
-      assert.deepEqual(generated.entry(entry), version);
-      const work = generated.work();
-      assert.equal(work.retired, retired + 3n);
-      assert.equal(work.units, resident.work().units);
-      assert.equal(work.compiledRetired, retired);
-      assert.equal(work.compiledEntries, calls);
-      for (const key of ['decoded', 'fetched', 'regionBuilds', 'emittedInstructions']) {
-        assert.equal(work[key], before[key], key);
-      }
-    }
+    await exactCuts(f);
   }
 });
 
 test('a new owner at the same addresses discards an old budget cut and its code', async () => {
-  const engine = instantiate(module, silent);
+  const engine = instantiate(module, silent), reference = instantiate(module, silent);
   const a = await assemble(loop(forward, 100000));
   const b = await assemble(loop(forward.replace('$3', '$7'), 100000));
   assert.equal(a.symbols.get('header'), b.symbols.get('header'));
-  await enter(engine, a);
+  engine.load(a.bytes);
+  const header = await enter(engine);
   assert.equal(engine.run(4).code, 0);
-  assert.equal(engine.register(7), 3n);
-  await enter(engine, b);
+  engine.load(b.bytes);
+  assert.equal(engine.entry(header).generation, 0n);
+  reference.load(b.bytes);
   assert.equal(engine.run(4).code, 0);
-  assert.equal(engine.register(7), 7n);
+  assert.equal(await enter(engine), header);
+  assert.equal(engine.run(1000).code, 0);
+  follow(reference, engine.work().retired);
+  assert.deepEqual(engine.context(), reference.context());
 });
 
 test('a permission change requires a fresh binding for the same overlapping starts', async () => {
@@ -135,14 +144,13 @@ dec %ecx; jnz header; ret`);
     return bytes.length;
   });
   engine.load(f.bytes);
-  engine.linkedEntries();
-  const worker = f.symbols.get('worker'), versions = [];
+  const header = f.symbols.get('header'), versions = [];
   let stop;
   for (let i = 0; i < 40; i++) {
     stop = engine.run(8192);
     if (stop.code === 6) {
       assert.ok(await engine.compilePending());
-      if (stop.pc === worker) versions.push(engine.entry(worker));
+      if (stop.pc === header) versions.push(engine.entry(header));
     } else if (stop.code !== 0) break;
   }
   assert.equal(stop.exit, 37);
@@ -180,56 +188,24 @@ test('a taken arm after JMP shares its tail, including at interior grant cuts', 
       assert.deepEqual(Buffer.concat(output), f.native.stdout);
     };
     await launch();
+    await launch();
     const first = {...image.work};
-    assert.equal(first.units, 1);
-    // Both arms plus a single copy of DEC, JNZ and the three report operations.
-    assert.equal(first.emitted, 10);
-    assert.equal(first.compiled, 1);
+    assert.ok(first.compiled > 0);
     await Promise.all([launch(), launch()]);
-    for (const key of ['decoded', 'emitted', 'units', 'compiled']) {
-      assert.equal(image.work[key], first[key], key);
-    }
-    assert.equal(image.work.links, 3);
-
-    const generated = instantiate(module, silent), resident = instantiate(module, silent);
-    for (const owner of [generated, resident]) owner.load(f.bytes);
-    generated.linkedEntries();
-    for (const owner of [generated, resident]) assert.equal(owner.run(4).code, 0);
-    assert.equal(generated.run(1).code, 6);
-    assert.equal(await generated.compilePending(), true);
-    assert.equal(generated.work().emittedInstructions, 10n);
-    const entry = f.symbols.get('header'), version = generated.entry(entry);
-    let calls = 0n;
-    for (const grant of [0, ...Array(24).fill(1), 8191, 0, 8192, 8193]) {
-      assert.equal(generated.run(grant).code, 0);
-      const target = generated.work().retired;
-      assert.equal(target, resident.work().retired + BigInt(grant));
-      while (resident.work().retired < target) {
-        const before = resident.work().retired;
-        const stop = resident.run(Number(target - before));
-        assert.ok(stop.code === 0 || stop.code === 6);
-        assert.ok(resident.work().retired > before);
-      }
-      assert.deepEqual(generated.context(), resident.context());
-      assert.deepEqual(generated.entry(entry), version);
-      if (grant) calls++;
-      assert.equal(generated.work().compiledEntries, calls);
-      assert.equal(generated.work().compiledRetired, target - 4n);
-      assert.equal(generated.work().regionBuilds, 1n);
-    }
+    assert.equal(image.work.compiled, first.compiled);
+    await exactCuts(f);
   }
 });
 
-test('an unconditional jump to the following byte still binds its separate placement', async () => {
-  const f = await assemble(`lea first(%rip),%r11; jmp *%r11
+test('an unconditional jump to the following byte keeps both starts exact', async () => {
+  const f = await assemble(`mov $100000,%ecx; lea first(%rip),%r11; jmp *%r11
 first: mov $36,%edi; jmp next
-next: inc %edi; mov $60,%eax; syscall`);
+next: inc %edi; dec %ecx; jnz first; mov $60,%eax; syscall`);
   assert.equal(f.native.status, 37);
   const image = translate(f.bytes);
   assert.equal(await run(image, silent, options), 37);
-  assert.equal(image.work.units, 2);
-  assert.equal(image.work.links, 2);
-  assert.equal(image.work.emitted, 4);
+  assert.ok(image.work.compiled > 0);
+  await exactCuts(f);
 });
 
 const hosted = (body, n) => `xor %edi,%edi; mov $${n},%ecx

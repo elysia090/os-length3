@@ -32,20 +32,27 @@ test('external syscall uses x86-64 words, post-PC and saved flags; a consumed st
   await assert.rejects(startUserspace((await open(translator))(elf), options), TypeError);
 });
 
-test('a cold SYSCALL is retired once; code and results belong to the requesting instance', async () => {
+test('a translated SYSCALL is retired once; code and results belong to the requesting instance', async () => {
+  const laps = 4000;
   const {elf} = assemble(guest(`
-    lea cold(%rip),%rax; call *%rax; mov %eax,%edi; mov $231,%eax; syscall; ud2
-    cold: mov $39,%eax; syscall; add $1,%eax; ret`));
+    mov $${laps},%ebx; again: lea getpid(%rip),%rax; call *%rax; dec %ebx; jnz again
+    mov %eax,%edi; mov $231,%eax; syscall; ud2
+    getpid: mov $39,%eax; syscall; add $1,%eax; ret`));
   const img = translate(elf);
-  const roots = await Promise.all([startUserspace(img, options),startUserspace(img, options)]);
+  const seen = [0, 0];
+  // Answer one process's calls until it needs code or leaves the loop.
+  const drive = (stop, i) => {
+    while (stop.kind === 'syscall' && stop.number === 39n) { seen[i]++; stop = stop.resume(BigInt(36 + i)); }
+    return stop;
+  };
+  const roots = (await Promise.all([startUserspace(img, options),startUserspace(img, options)])).map(drive);
   assert.ok(roots.every(s => s.kind === 'need-code'));
   const work = roots.map(s=>s.resume());
   await assert.rejects(roots[0].resume(), /consumed|resumed/);
-  const calls = await Promise.all(work);
-  assert.ok(calls.every(s => s.kind === 'syscall' && s.number === 39n));
-  for (const [i,call] of calls.entries()) {
-    let stop = call.resume(BigInt(36 + i));
-    while (stop.kind === 'need-code') stop = await stop.resume();
+  for (const [i,next] of (await Promise.all(work)).entries()) {
+    let stop = drive(next, i);
+    while (stop.kind === 'need-code') stop = drive(await stop.resume(), i);
+    assert.equal(seen[i], laps);
     assert.equal(stop.number, 231n); assert.equal(stop.args[0], BigInt(37 + i));
     assert.deepEqual(stop.exit(37 + i), {kind:'exit',status:37+i});
   }

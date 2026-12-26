@@ -162,11 +162,14 @@ test('two fresh owners of one Image reuse code, but start with their own origina
  assert.ok(saved[1].links>saved[0].links);
 });
 test('a byte-copy entry cannot change the meaning of another compiled stack call',async()=>{
- const code=ordinary.replace('after: mov $1,%eax',`after: lea word_transfer(%rip),%r11
+ const code=ordinary.replace('after: mov $1,%eax',`after: mov $20000,%ebx
+lea word_transfer(%rip),%r11
 jmp *%r11
 word_transfer: lea target(%rip),%r12
 pushq (%r12)
 popq 3333(%r12)
+dec %ebx
+jnz word_transfer
 mov $1,%eax`);
  const elf=await assemble(code),[out,writer]=output(),e=instantiate(module,writer);
  assert.equal(elf.native.status,37);
