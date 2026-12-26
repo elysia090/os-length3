@@ -4,7 +4,7 @@ import test from "node:test";
 import {assemble, guest, halt, startWitness, translate, guestBytes} from "./native-oracle.mjs";
 import {run} from "../src/index.mjs";
 
-const end="mov $37,%edi; "+halt, fields=["Linux","sods","0.0.0","Sods user-space ABI","x86_64","(none)"];
+const end="mov $37,%edi; "+halt, fields=["Linux","sods","5.10.0","Sods user-space ABI","x86_64","(none)"];
 const size=390, record=Buffer.alloc(size);
 fields.forEach((s,i)=>record.write(s,65*i,"ascii"));
 const put=(p,n)=>`mov $1,%eax; mov $1,%edi; lea ${p}(%rip),%rsi; mov $${n},%edx; syscall`;

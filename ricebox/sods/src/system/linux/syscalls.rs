@@ -1168,11 +1168,12 @@ impl LinuxProcessState {
             // Restartable sequences are an optional kernel feature.
             334 => Value(-38),
             63 => {
-                // This identifies the declared virtual userspace, not the host OS.
+                // This identifies the declared virtual userspace, not the host OS. A
+                // C library may refuse to start below the release it was built for.
                 let names: [&[u8]; 6] = [
                     b"Linux",
                     b"sods",
-                    b"0.0.0",
+                    b"5.10.0",
                     b"Sods user-space ABI",
                     b"x86_64",
                     b"(none)",
