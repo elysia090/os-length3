@@ -17,7 +17,7 @@ import {CH, OP, Outbox, PARK, REPLY, rouse, sleep, watch, type Forget, type Run,
 import {CALL_SAMPLE, Kernel, PROFILE, TRACE_SYSCALLS, Task, goesOn, trace, type Image, type Made, type Process, type Pumped} from './process.ts';
 import {INTERRUPT, KEEP_INSTANCES} from './thread-abi.ts';
 import {Exec, Exit, Redirect, utf8} from './flow.ts';
-import {began, canRunApart, mayWait, nodeThreads, steady} from '../../sods/runtime/host.ts';
+import {Worker, began, canRunApart, mayWait, nodeThreads, steady} from '../../sods/runtime/host.ts';
 import type {Saved} from '../../sods/runtime/translation/x87.ts';
 import {REG, type Call, type Filter, type Mem, type Range} from './parts.ts';
 import {execMayRun} from './exec/commit.ts';
