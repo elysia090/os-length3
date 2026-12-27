@@ -182,7 +182,6 @@ static inline int floating_or_complex(U32 type) {
     return type - TY_FLOAT <= TY_LDOUBLE_COMPLEX - TY_FLOAT;
 }
 static inline U32 complex_component(U32 type) { return type - (TY_FLOAT_COMPLEX - TY_FLOAT); }
-static inline int composite_value(U32 type) { return complex_type(type) || agg(type); }
 static inline U32 default_argument_type(U32 type) {
     if (type == TY_FLOAT) return TY_DOUBLE;
     return value_integer(type) ? promote(type) : type;

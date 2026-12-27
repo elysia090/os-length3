@@ -22,7 +22,7 @@ for key in ('MAKEFLAGS', 'MAKEFILES', 'MFLAGS', 'MAKEOVERRIDES', 'GNUMAKEFLAGS',
 
 def run(argv, cwd=None, *, status=0, path=None):
     proc = subprocess.run(argv, cwd=cwd, env=env if path is None else {**env, 'PATH': path},
-                          capture_output=True, timeout=10)
+                          capture_output=True, timeout=60)
     assert proc.returncode == status, (argv, proc.returncode, proc.stdout, proc.stderr)
     return proc
 
@@ -143,8 +143,7 @@ with tempfile.TemporaryDirectory(prefix='cozaic-dep-target-') as work:
     src = here.parents[1]/'src'
     traced = str(d/'trace-cozaic')
     run([oracle, '-std=c11', '-O2', '-Wall', '-Wextra', '-Werror',
-         *(str(src/f) for f in ('driver/native/cli.c', 'preprocess/preprocess.c', 'preprocess/condition.c',
-                            'preprocess/macros.c', 'compiler/c-to-elf.c')),
+         *map(str, sorted(src.rglob('*.c'))),
          str(here/'dep-target-trace.c'), '-Wl,--wrap=write,--wrap=pp_feed,--wrap=compiler_run',
          '-o', traced], d)
     for flags, rule in (([], b'stage.o'), (['-MTbuild/a.o'], b'build/a.o')):

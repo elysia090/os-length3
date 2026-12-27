@@ -14,9 +14,9 @@ and the browser module use the same C implementation to produce that object.
 | [`src/driver/native/link-and-archive.inc`](../src/driver/native/link-and-archive.inc) | Dispatch to an explicitly named GNU archiver or linker. |
 | [`src/preprocess/`](../src/preprocess/) | File requests, source phases, macro bindings and rescan, conditional expressions, dependency identity and source locations. |
 | [`src/lex/`](../src/lex/) | Bounded token spelling and character decoding shared by preprocessing and compilation. |
-| [`src/compiler/`](../src/compiler/) | C parsing, type and binding rules, initializer and statement lowering, ELF construction. The private `.inc` files are included in `c-to-elf.c`. |
-| [`src/compiler/x86-64/`](../src/compiler/x86-64/) | Instruction emission for records, calls, real and complex values, variable arrays, atomics and TLS. |
-| [`src/compiler/elf64/records.inc`](../src/compiler/elf64/records.inc) | ELF64 section and symbol record encodings, bounded section-table writes. Object layout and publication remain in the compiler and host respectively. |
+| [`src/compiler/`](../src/compiler/) | The C language: tokens, names, types, records, constants, declarations, initializers, expressions and statements. It builds one typed tree per function and knows no instruction. `compile.c` runs a translation unit from tokens to object. |
+| [`src/compiler/x86-64/`](../src/compiler/x86-64/) | Everything that knows the machine. See [Code generation](#code-generation). |
+| [`src/compiler/elf/object.c`](../src/compiler/elf/object.c) | Sections, symbols, relocations and the bounded writes of the finished object. |
 | [`runtime/atomic-objects.c`](../runtime/atomic-objects.c) | Target-side support for the generic atomic ABI and taking the address of atomic fence and flag functions. |
 | [`test/browser/`](../test/browser/) | Test-only browser adapters and runners. They are not a second compiler. |
 
@@ -35,12 +35,12 @@ and the browser module use the same C implementation to produce that object.
    coordinates. It expands directly into `compiler_input()`, not into a
    second whole translation-unit buffer. A raw compiler call can start at
    this buffer with already-expanded text.
-3. **Type and emit.** The [compiler ABI](../src/compiler/core.h) accepts the
-   expanded length. The lexer constructs the token table; declaration and
-   body processing resolve the types and bindings needed to emit x86-64
-   instructions. Local call displacements are fixed up once body addresses
-   are known. Symbols, sections and relocations give an ordinary ELF linker
-   the remaining layout information.
+3. **Type, then emit.** The [compiler ABI](../src/compiler/core.h) accepts
+   the expanded length. The lexer constructs the token table. Each function
+   definition is parsed into a tree, translated to x86-64 instructions, and
+   the tree is dropped before the next one. Local call displacements are
+   fixed up once body addresses are known. Symbols, sections and relocations
+   give an ordinary ELF linker the remaining layout information.
 4. **Publish.** A positive return is the length of the current object.
    The raw output buffer is reusable: an early error leaves old bytes,
    and a serialization overflow may write a prefix, but neither returns a
@@ -84,21 +84,52 @@ and the browser module use the same C implementation to produce that object.
 - **Types and byte layout are separate.** LP64 ranks with the same width
   remain distinct C types. Promoted signedness determines comparisons and
   conversion, not the width of an incidental register. Object offsets,
-  alignments and ABI carriers follow the target layout. The emitter keeps
-  one evaluated lvalue for a read-modify-write and emits only the selected
-  side of a short-circuit expression at runtime.
+  alignments and ABI carriers follow the target layout. A tree node states
+  its type and every conversion, so the generator never consults the parser.
 - **Size in memory is not size in the file.** An ordinary writable
   zero-initialized definition with no required initialized bytes can use
   `SHT_NOBITS` (`.bss`), reserving its aligned virtual range without
   serializing zero payload. TLS has separate layout and relocations.
+
+## Code generation
+
+A function passes through three steps. Each is linear in the size of its
+tree, except that ranges and jumps settle by repetition: a pass that changes
+nothing is the last.
+
+1. **Decide where variables live** ([`allocate.c`](../src/compiler/x86-64/allocate.c)).
+   One walk in emission order finds each scalar's live range, the calls in
+   it, and its uses weighted by loop depth. Ranges grow over every backward
+   jump that could carry a value. The heaviest variables choose first: a
+   call-clobbered register if no call falls in the range, a callee-saved one
+   if the weight repays the save, else the frame. A variable whose address is
+   taken, or that is volatile or atomic, stays in memory, because something
+   else can observe it there.
+2. **Emit from pending operands** ([`lower.c`](../src/compiler/x86-64/lower.c),
+   [`operand.c`](../src/compiler/x86-64/operand.c)). Evaluating a node yields
+   an operand, not an instruction: a constant, a register, an address
+   `base + index * scale + offset`, or the object at one. Nothing is loaded
+   until an instruction needs it, and that instruction takes the constant or
+   the memory operand itself. Conditions become flags and branches directly;
+   a 0 or 1 is made only when the value is stored or computed with. Where
+   paths divide, both ways restore the same placement of temporaries.
+   `integer.c`, `real.c`, `complex.c`, `atomic.c` and `call.c` hold the
+   operations on each kind of value; `call.c` owns the System V rules.
+3. **Settle distances** ([`encode.c`](../src/compiler/x86-64/encode.c)).
+   When the body ends, branches to jumps go to the final target, unreached
+   jumps disappear, the rest take their short form where the target is near,
+   and a function that needs no frame loses its prologue. Sizes only shrink,
+   so the repetition ends.
+
+Each step applies to every function. No source pattern, function name or
+library has a path of its own.
 
 ## Host differences and measurement
 
 The CLI owns filesystem reads, flags, dependency files and on-disk
 publication. The Worker owns transfer and instance reuse. Inside the
 common core, Wasm has a fixed-width spelling comparison for bounded spans,
-a delimiter-proven simple-operand parser shortcut and freestanding memory
-helpers. Native wide and large builds change capacities and index widths;
+and freestanding memory helpers. Native wide and large builds change capacities and index widths;
 the Wasm build uses compact tables. These are not different target ABIs
 or a fallback compiler. Parity tests compare the object bytes for matched
 fixtures, not for every accepted C program or input size.

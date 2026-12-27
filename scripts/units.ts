@@ -42,7 +42,7 @@ export const UNITS: Unit[] = [
     holds: ['ricebox/toolchain'], takes: []},
   {name: 'platform', says: 'Provides host clocks, workers, storage and byte transport without guest execution',
     holds: ['ricebox/host'], takes: [], entries: [RICEBOX_PLATFORM_ENTRY]},
-  {name: 'cozaic', says: 'Compiles limited C to Linux x86-64 ELF without a guest or runtime coupling',
+  {name: 'cozaic', says: 'Compiles C to Linux x86-64 ELF objects without a guest or runtime coupling',
     holds: ['ricebox/cozaic'], takes: [], entries: []},
   {name: 'muk', says: 'Starts and waits for a sandboxed OCI bundle on Linux',
     holds: ['ricebox/muk'], takes: ['toolchain'], entries: []},

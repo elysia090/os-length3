@@ -52,4 +52,5 @@ the Wasm module stays compact.
 | How do source bytes become an ELF object? | [Design and source map](docs/design.md) |
 | Which operations and limits are verified? | [C17 coverage and target contract](docs/c17-coverage.md) |
 | How do I rerun the native, Worker, or performance checks? | [Reproduction guide](docs/reproduce.md) |
-| What do the implementation's lower-bound arguments actually prove? | [Scoped work bounds](LOWER-BOUND.md) |
+| Why is it correct to leave work out of the generated code? | [Scoped work bounds](LOWER-BOUND.md) |
+| How fast is the generated code? | [Measured programs](test/perf/generated-code.md) |

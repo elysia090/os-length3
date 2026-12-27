@@ -173,8 +173,12 @@ x=run(str(runner),'-c',limit_root,'-MMD',check=False)
 assert x.returncode==1 and x.stderr==f'{limit_header}:4:1: error: token capacity exceeded\n',x
 assert token_outputs==[sh('token-limit.o'),sh('token-limit.d')]
 r['tokenRecord']={'limit':47999,'capacityReject':x.stderr.strip()}
-r['generatedWords']=json.loads(observed(sys.executable,str(src.parent.parent/'abi'/'words.py'),
-                                       '--objects',str(out),'--compiler',str(runner)))
+# Each driver calls every function of its unit and checks the results.
+drivers=src.parent/'drivers'
+for stem,driver in (('cast_words','cast'),('character_words','character-words'),('enum_words','enum-words'),
+                    ('lp64_transport','lp64')):
+ run(os.getenv('CC','cc'),str(drivers/f'{driver}-driver.c'),stem+'.o','-o','words')
+ run('./words')
 r['diagnostics']=diag;r['retainedOutputs']=True
 r['objects']={'before':first,'after':sh('main.o')}
 (out/'native.json').write_text(json.dumps(r,indent=2)+'\n')

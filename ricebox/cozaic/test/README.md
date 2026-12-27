@@ -8,7 +8,8 @@ Tests are organized by the primary contract they exercise.
 | --- | --- |
 | [`cli/`](cli/) | Native options, diagnostics, output publication and dependency files. |
 | [`preprocess/`](preprocess/) | Source phases, directives, file identity, include search, macros and physical locations. |
-| [`language/`](language/) | Parsing, types, values, effects and selected emitted instruction sequences. |
+| [`language/`](language/) | Parsing, types, values and effects. [`check.py`](language/check.py) needs only a C compiler. |
+| [`random/`](random/) | Generated programs compared with a reference compiler, and the native host with the Wasm module. |
 | [`abi/`](abi/README.md) | Independent GCC linking, ELF inspection, AMD64 calls, numeric facilities, runtime and bootstrap. |
 | [`browser/`](browser/) | Real Chrome Workers, import checks, byte parity and native-oracle replay. |
 | [`fixtures/`](fixtures/) | Shared source inputs and independent drivers. |

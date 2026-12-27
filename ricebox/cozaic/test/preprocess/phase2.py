@@ -9,11 +9,11 @@ import tempfile
 
 
 parser = argparse.ArgumentParser(description=__doc__)
-for name in ('compiler', 'baseline', 'reference-root', 'results'):
+for name in ('compiler', 'reference-root', 'results'):
     parser.add_argument('--' + name, type=Path, required=True)
 args = parser.parse_args()
-compiler, baseline, root, results = (getattr(args, name).resolve() for name in
-                                    ('compiler', 'baseline', 'reference_root', 'results'))
+compiler, root, results = (getattr(args, name).resolve() for name in
+                           ('compiler', 'reference_root', 'results'))
 results.mkdir(parents=True, exist_ok=True)
 env = {key: value for key, value in os.environ.items() if key not in
        ('CPATH', 'C_INCLUDE_PATH', 'DEPENDENCIES_OUTPUT', 'SUNPRO_DEPENDENCIES',
@@ -79,8 +79,8 @@ with tempfile.TemporaryDirectory(prefix='cozaic-phase2-') as scratch:
     for label, newline in [('lf', b'\n'), ('crlf', b'\r\n')]:
         physical = source.replace(b'\n', newline)
         unit.write_bytes(physical)
-        canonical = cli(baseline, pp, work).stdout
-        cli(baseline, obj, work)
+        canonical = cli(compiler, pp, work).stdout
+        cli(compiler, obj, work)
         expected = (work/'unit.o').read_bytes()
         sample = {physical.index(word)+left for word,left in
                   [(b'define', 2), (b'##', 1), (b'\\x41', 3), (b'&&', 1),

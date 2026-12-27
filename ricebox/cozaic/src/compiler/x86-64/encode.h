@@ -34,7 +34,6 @@ enum {
     REL_PC32_LITERAL = 2,
     REF_FUNCTION_ADDRESS = 3,
     REL_PLT32 = 4,
-    REL_GOTPCREL = 9,
     REL_TLSGD = 19,
     REL_TLSLD = 20,
     REL_DTPOFF32 = 21,

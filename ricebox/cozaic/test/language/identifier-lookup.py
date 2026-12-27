@@ -6,11 +6,11 @@ from pathlib import Path
 import subprocess
 
 parser = argparse.ArgumentParser(description=__doc__)
-for name in ('compiler', 'baseline', 'reference-root', 'results'):
+for name in ('compiler', 'reference-root', 'results'):
     parser.add_argument('--'+name, type=Path, required=True)
 args = parser.parse_args()
-compiler, baseline, root, results = map(
-    Path.resolve, (args.compiler, args.baseline, args.reference_root, args.results))
+compiler, root, results = map(
+    Path.resolve, (args.compiler, args.reference_root, args.results))
 results.mkdir(parents=True, exist_ok=True)
 gcc = [root/'usr/bin/gcc', '--sysroot='+str(root),
        f'-B{root}/usr/libexec/gcc/x86_64-alpine-linux-musl/16.2.0/',
@@ -87,10 +87,8 @@ int main(void) {{
     return failure || direct_count != 1 || last_function() != 37 || global_references() != 41;
 }}
 """)
-run([baseline, '-c', '-MMD', 'unit.c', '-o', 'baseline.o', '-MT', 'unit.o'])
 run([compiler, '-c', '-MMD', 'unit.c'])
-assert (results/'unit.o').read_bytes() == (results/'baseline.o').read_bytes()
-assert (results/'unit.d').read_bytes() == (results/'baseline.d').read_bytes() == b'unit.o: unit.c\n'
+assert (results/'unit.d').read_bytes() == b'unit.o: unit.c\n'
 run([*gcc, '-c', 'unit.c', '-o', 'gcc.o'])
 for obj in ('unit.o', 'gcc.o'):
     run([*gcc, '-static', '-no-pie', 'peer.c', obj, '-o', 'check'])

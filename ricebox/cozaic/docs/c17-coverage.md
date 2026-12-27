@@ -9,12 +9,12 @@ for a hosted conformance test.
 | Area | Exercised surface | Oracle |
 | --- | --- | --- |
 | Source and preprocessing | Trigraphs, logical lines and physical coordinates, UCN identifiers, include search, guards, conditional expressions, object and function macros, variadic arguments, stringification, paste and rescanning. | [Source phases](../test/preprocess/source-phases.py), [expansion and includes](../test/preprocess/expansion-and-includes.py), [macro arity](../test/preprocess/macro-arity.py). |
-| Scalar and object semantics | LP64 literals, conversions, enums, short circuit, typed pointers, fixed arrays, brace elision and designations, struct/union layout, anonymous members, bit-fields and flexible member offsets. | [Integer model](../test/language/integer-model.py), [ordinary memory](../test/language/ordinary-memory.py), [object execution](../test/language/object-execution.py). |
+| Scalar and object semantics | LP64 literals, conversions, enums, short circuit, typed pointers, fixed arrays, brace elision and designations, struct/union layout, anonymous members, bit-fields and flexible member offsets. | [Random programs](../test/random/generate.py), [accepted and rejected units](../test/language/check.py), [ordinary memory](../test/language/ordinary-memory.py), [object execution](../test/language/object-execution.py). |
 | Scope, storage and control | Compound literals, block and file declarations, `_Generic`, VLA declarations and scope exit, loops, switch, labels and `goto`. | [Object execution](../test/language/object-execution.py), [declarator depth](../test/language/declarator-depth.py), [block depth](../test/language/block-depth.py). |
 | Calls and object ABI | Direct and indirect calls, register and stack carriers, promoted identifier-list and variadic calls, mixed record arguments and results, narrow return values, relocations and TLS. | [Mixed SysV calls](../test/abi/sysv-calls.py), [call arity](../test/abi/call-arity.py), [ELF inspection](../test/abi/README.md). |
 | Numeric facilities and standard headers | `float`, `double`, 80-bit `long double` and complex types, type-generic math, and scalar and generic atomics. The hosted fixture includes all 29 standard headers with the pinned musl root. | [Numeric facilities](../test/abi/numeric-facilities.py). |
 | Translation limits | One combined program exercises the 22 C17 minimum-translation-limit categories. | [Combined limit witness](../test/language/translation-limits.py). |
-| Real source and build integration | Stock zlib Make compile/archive targets, a selective header rebuild, static/shared outputs and an inih verifier. A native wide build compiles its own five translation units twice. | [Hosted release](../test/abi/hosted-release.py), [native bootstrap](../test/abi/native-bootstrap.py). |
+| Real source and build integration | Stock zlib Make compile/archive targets, a selective header rebuild, static/shared outputs and an inih verifier. A native wide build compiles all of its own translation units twice. | [Hosted release](../test/abi/hosted-release.py), [native bootstrap](../test/abi/native-bootstrap.py). |
 
 ## Target and driver boundaries
 
@@ -68,8 +68,8 @@ The actual constants and guards live in
 [`macros.h`](../src/preprocess/macros.h),
 [`macros.c`](../src/preprocess/macros.c),
 [`core.h`](../src/compiler/core.h),
-[`compile-scratch.h`](../src/compile-scratch.h) and
-[`c-to-elf.c`](../src/compiler/c-to-elf.c). The
+[`base.h`](../src/compiler/base.h) and
+[`compile-scratch.h`](../src/compile-scratch.h). The
 [wide-source check](../test/preprocess/wide-source.py) and
 [SQLite harness](../test/perf/sqlite-amalgamation.py) verify specific
 native size boundaries. A native large result is not a browser result.

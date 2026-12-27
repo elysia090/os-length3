@@ -69,7 +69,8 @@ typedef struct {
     U32 ty, op, a, b, c, value, site;
     U32 next; /* the next argument, or the next statement of a list */
 } Node;
-enum { LIM_AST = COZAIC_LARGE_HOST ? 512 * 1024 : COZAIC_WIDE_HOST ? 128 * 1024 : 48 * 1024 };
+/* Even the shortest statement spends about a token on each node. */
+enum { LIM_AST = LIM_TOKENS };
 extern Node ast[LIM_AST];
 /* Deepest nesting the code generator follows. */
 enum { LIM_TREE_DEPTH = 512 };

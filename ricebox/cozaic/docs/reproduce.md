@@ -15,21 +15,42 @@ explicit binaries. Set `CC` or leave it at its default, `cc`.
 out=$(mktemp -d)
 sh ricebox/cozaic/build.sh "$out/bin"
 python3 ricebox/cozaic/test/preprocess/file-index.py --compiler "$out/bin/cozaic"
-python3 ricebox/cozaic/test/cli/cli.test.py --core ricebox/cozaic/src/compiler/c-to-elf.c
+python3 ricebox/cozaic/test/cli/cli.test.py
+python3 ricebox/cozaic/test/language/check.py --compiler "$out/bin/cozaic"
+python3 ricebox/cozaic/test/random/compare.py --cozaic "$out/bin/cozaic" --count 500
 PYTHONDONTWRITEBYTECODE=1 python3 ricebox/cozaic/test/abi/run.py \
   --cozaic "$out/bin/cozaic" --header --report "$out/abi"
-"${CC:-cc}" -std=c11 -O2 ricebox/cozaic/test/abi/elf-section-headers.c -o "$out/elf-section-headers"
+"${CC:-cc}" -std=c11 -O2 ricebox/cozaic/test/abi/elf-section-headers.c \
+  $(find ricebox/cozaic/src/compiler ricebox/cozaic/src/preprocess -name '*.c' ! -path '*/elf/*') \
+  -o "$out/elf-section-headers"
 "$out/elf-section-headers"
 ```
 
 The hosted file-index check exercises rooted headers, exact dependencies,
-mixed linking and output retention on rejection. The CLI test uses the
+mixed linking and output retention on rejection. The language check runs
+programs under both compilers, and holds the list of units that must compile
+and of those that must be rejected, with the diagnostic. The random programs
+have no undefined behavior, so any difference from the reference compiler
+is a defect; `--first` selects other seeds. The CLI test uses the
 real native driver and preprocessor to force write and rollback failures,
-and links one object from the real compiler. The independent ABI
+and links one object from the real compiler when `--core` names its source or object. The independent ABI
 runner inspects the object structure, executes mixed objects, and
 checks no-op and selective Make rebuilds. The section-header test compares
 serialized bytes with an independent writer at each capacity in its
 fixture. None of these checks times the compiler.
+
+## Native and Wasm hosts
+
+The module must produce the same bytes and the same diagnostics as the CLI.
+Any directory of C files will do:
+
+```sh
+mkdir -p "$out/random"
+for seed in $(seq 1 100); do
+  python3 ricebox/cozaic/test/random/generate.py $seed > "$out/random/$seed.c"
+done
+node ricebox/cozaic/test/random/hosts.cjs "$out/bin/cozaic" "$out/bin/cozaic.wasm" "$out/random"
+```
 
 ## Browser objects
 
@@ -114,7 +135,7 @@ python3 ricebox/cozaic/test/abi/native-bootstrap.py \
   --seed "$out/seed/cozaic" --reference-root "$REFERENCE_ROOT" --results "$out/bootstrap"
 ```
 
-The seed compiles the five native translation units; GNU ld links them
+The seed compiles every native translation unit; GNU ld links them
 into Stage 1. Stage 1 repeats the same build to produce Stage 2. The gate
 requires equal stage objects, depfiles, and executables. Each of the seed,
 Stage 1 and Stage 2 also emits the same atomic runtime object and runs
@@ -126,6 +147,7 @@ browser self-compilation.
 
 | Record | Clock and scope |
 | --- | --- |
+| [Generated code](../test/perf/generated-code.md) | Whole runs of programs whose library Cozaic compiled, next to the same programs built by GCC. |
 | [Native projects](../test/perf/native-projects.md) | Fresh native processes, from source to objects. Use the named upstream versions, target headers and workload coverage. The SQLite harness builds the original amalgamation with the native **large** profile and checks an independent SQL/runtime oracle before timing. |
 | [ELF writer and core](../test/perf/elf.md) | Matched source, native and Chrome compiler processes, with distinct resident and startup-inclusive clocks. Use the revisions, compiler builds and browser tier given with each experiment. |
 | [Preprocessor](../test/perf/preprocessing.md) | Matched preprocessing corpus and output checks, with macro and line-location controls. Distinguishes source work from wall time. |

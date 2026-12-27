@@ -98,7 +98,7 @@ for variant in baseline candidate; do
       set -- "$src/compiler_core.h" "$src/preprocess.h" "$src/c_x86_64_elf.c" \
         "$src/preprocess.c" "$src/pp_condition.c" "$src/pp_macros.c" ;;
     candidate)
-      set -- "$src/compiler/core.h" "$src/preprocess/preprocess.h" "$src/compiler/c-to-elf.c" \
+      set -- "$src/compiler/core.h" "$src/preprocess/preprocess.h" $(find "$src/compiler" -name "*.c") \
         "$src/preprocess/preprocess.c" "$src/preprocess/condition.c" "$src/preprocess/macros.c" ;;
   esac
   core_header=$1 pp_header=$2; shift 2
