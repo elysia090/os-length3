@@ -3,6 +3,7 @@ import {test} from 'node:test';
 import {readFile} from 'node:fs/promises';
 import {openDirect} from '../../src/index.mjs';
 import {assemble} from './support.mjs';
+import {mockRegions} from './region-compiler.mjs';
 
 const cc=await readFile(process.env.SODS_WASM);
 const body='mov $1,%eax;mov $1,%edi;lea text(%rip),%rsi;mov $1,%edx;syscall';
@@ -17,10 +18,10 @@ async function record(t,source,overrides={}) {
   const fixture=await assemble(source);
   assert.equal(fixture.native.status,37);
   const run=await openDirect(cc), trace=[];
-  const Original=WebAssembly.Instance, compile=WebAssembly.compile;
-  t.mock.method(WebAssembly,'compile',function(bytes) {
+  const Original=WebAssembly.Instance;
+  mockRegions(t,bytes=>{
     trace.push('compile');
-    return compile.call(this,bytes);
+    return WebAssembly.compile(bytes);
   });
   t.mock.method(WebAssembly,'Instance',function(...args) {
     const e=new Original(...args).exports;

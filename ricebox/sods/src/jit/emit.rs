@@ -303,11 +303,16 @@ pub(super) fn traffic(i: Instruction) -> Traffic {
     Traffic { input, output, status }
 }
 
+/// Whether a step that has an owner arm also has one of its own.
+pub(super) fn has_arm(i: Instruction) -> bool {
+    string_word(i).is_some() || float::known(i) || extended::known(i)
+}
+
 /// The element and the pointers a page hit of one string step advances.
 pub(super) fn string_word(i: Instruction) -> Option<(crate::arch::x86::decode::StringOp, Width)> {
-    use crate::arch::x86::decode::{Segment, StringOp};
+    use crate::arch::x86::decode::Segment;
     match i {
-        Instruction::String { op: op @ (StringOp::Move | StringOp::Store | StringOp::Load), width, repeat: 0, narrow: false, segment: Segment::Flat } =>
+        Instruction::String { op, width, repeat: 0, narrow: false, segment: Segment::Flat } =>
             Some((op, width)),
         _ => None,
     }
@@ -457,12 +462,12 @@ impl Effect {
             return false;
         }
         if matches!(self, Effect::Step) {
-            let string = string_word(instruction);
-            let hit = lookup.filter(|_| string.is_some() || float::known(instruction));
+            let hit = lookup.filter(|_| has_arm(instruction));
             if let Some(f) = hit {
                 b.0.extend([0x02, 0x40, 0x02, 0x40]); // done, owner
-                match string {
+                match string_word(instruction) {
                     Some((op, w)) => b.string_hit(f, op, w),
+                    None if extended::known(instruction) => b.extended_hit(f, o, plan.entry),
                     None => b.float_hit(f, o, plan.entry),
                 }
                 retired(b);

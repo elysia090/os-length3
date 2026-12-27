@@ -4,6 +4,7 @@ import {readFile} from 'node:fs/promises';
 import {createHash,randomBytes} from 'node:crypto';
 import {spawnSync} from 'node:child_process';
 import {open,run} from '../../src/index.mjs';
+import {mockRegions} from './region-compiler.mjs';
 const pins={bash:'b1579dd0f80f0a7afa772bfe389d73ce1b5c1e4c7e548dd839782f3bac82d95f',busybox:'5b10f1705ad5250b74aa56548d72263db52c9737061db005c8186c8c295e4d63',grants:'49df364dfd43755e1784ff6460f93095f25ec1f3c54d23d6911f5930f4197f23'};
 const paths={bash:process.env.SODS_BASH_ELF,busybox:process.env.SODS_BUSYBOX_ELF,grants:process.env.SODS_INPUT_GRANTS};
 const data={};
@@ -46,18 +47,18 @@ for(const name of ['bash','busybox'])test(`packaged ${name}: same Image, fresh h
     if(imports?.engine)bindings.push({module,memory:imports.engine.memory});
     return result;
   });
-  const compile=t.mock.method(WebAssembly,'compile',WebAssembly.compile);
+  const compile=mockRegions(t);
   let previous,first,later=0;
   for(let owner=0;owner<6;owner++){
     const nonce=randomBytes(12).toString('hex'),argv=name==='bash'?['bash','--noprofile','--norc','-c',command,'sh',nonce]:['busybox','sh','-c',command,'sh',nonce];
     const native=spawnSync(paths[name],argv.slice(1),{argv0:argv[0],env:{},detached:true,timeout:3000});
     assert.ifError(native.error);assert.equal(native.signal,null);assert.equal(native.status,37);
     assert.equal(native.stdout.toString(),`${nonce}\npost:${nonce}\n`);assert.equal(native.stderr.toString(),`err:${nonce}\n`);
-    const output=[[],[]],order=[],calls=compile.mock.callCount(),bound=bindings.length;
+    const output=[[],[]],order=[],calls=compile.callCount(),bound=bindings.length;
     const status=await run(image,(fd,b)=>{assert(fd===1||fd===2);output[fd-1].push(Buffer.from(b));order.push(fd);return b.length;},{argv,env:[],randomBytes:new Uint8Array(16)});
     assert.equal(status,37);assert.deepEqual(Buffer.concat(output[0]),native.stdout);assert.deepEqual(Buffer.concat(output[1]),native.stderr);assert.deepEqual(order,[1,2,1]);
     const e=roots.at(-1),work=i=>BigInt.asUintN(64,e.sods_work(i));
-    const record={owner,retired:String(work(0)),fetched:String(work(1)),decoded:String(work(2)),compiledRetired:String(work(9)),executionUnits:String(work(10)),generatedUnits:String(work(20)),emitted:String(work(24)),bindings:bindings.length-bound,actualCompileCalls:compile.mock.callCount()-calls,publicWork:{...image.work}};
+    const record={owner,retired:String(work(0)),fetched:String(work(1)),decoded:String(work(2)),compiledRetired:String(work(9)),executionUnits:String(work(10)),generatedUnits:String(work(20)),emitted:String(work(24)),bindings:bindings.length-bound,actualCompileCalls:compile.callCount()-calls,publicWork:{...image.work}};
     assert.ok(work(9)>0n);assert.equal(work(26),0n);t.diagnostic(JSON.stringify(record));
     if(owner){
       // A start can still earn its first region in a later process. No

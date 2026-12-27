@@ -2798,3 +2798,42 @@ test('a hot call across a 2 MiB boundary survives remap, callee rewrite and call
     } finally { cpu.discard(); }
   }
 });
+
+test('CR0 keeps generated code from the x87 unit', async () => {
+  for (const scalar of [false, true]) {
+    const cpu = await startMachine(module, {image: longMode(`
+      mov $0x80000,%edi
+      mov $4000,%ebx
+    outer: mov %cr0,%rax
+      xor %edx,%edx
+      cmp $1,%ebx
+      sete %dl
+      shl $3,%edx
+      or %rdx,%rax
+      mov %rax,%cr0
+      mov $8,%ecx
+    inner: mov %rcx,(%rdi)
+    load: fildq (%rdi)
+      fiaddl (%rdi)
+      fistpq 8(%rdi)
+      dec %ecx
+      jnz inner
+      dec %ebx
+      jnz outer
+      hlt
+    `), ramBytes});
+    try {
+      let stop = cpu.run(1 << 16);
+      while (stop.code === STOP.compile || stop.code === STOP.budget) {
+        if (stop.code === STOP.compile) assert(scalar || await cpu.compilePending());
+        stop = cpu.run(1 << 16);
+      }
+      // The last outer lap sets TS, and its first load stops.
+      assert.equal(stop.code, 3);
+      const {gpr} = cpu.context(), {retired, compiledRetired} = cpu.work();
+      assert.deepEqual([gpr[1], gpr[3], gpr[0]! & 8n], [8n, 1n, 8n]);
+      assert.equal(cpu.physical8(0x80008n), 2);
+      assert.equal(scalar ? 0n : 1n, compiledRetired > retired / 2n ? 1n : 0n);
+    } finally { cpu.discard(); }
+  }
+});

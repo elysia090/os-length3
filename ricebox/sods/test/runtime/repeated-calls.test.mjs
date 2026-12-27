@@ -4,6 +4,7 @@ import {readFile} from 'node:fs/promises';
 import {assemble, instantiate} from './support.mjs';
 import {imageState} from '../../src/image.mjs';
 import {open, run} from '../../src/index.mjs';
+import {mockRegions} from './region-compiler.mjs';
 
 const translate = await open(await readFile(process.env.SODS_WASM));
 const options = {argv:['guest'], env:[], randomBytes:new Uint8Array(16)};
@@ -121,9 +122,9 @@ test('a cancelled producer cannot publish into its own retired slots',async t=>{
   for(const p of [a,b])assert.equal(p.run(100000).code,6);
   assert.equal(a.context().pc,b.context().pc);
   assert.deepEqual(a.pendingModule(),b.pendingModule());
-  const real=WebAssembly.compile, gate=Promise.withResolvers();
-  const jobs=t.mock.method(WebAssembly,'compile',async bytes=>{
-    const compiled=await real.call(WebAssembly,bytes);
+  const gate=Promise.withResolvers();
+  const jobs=mockRegions(t,async bytes=>{
+    const compiled=await WebAssembly.compile(bytes);
     await gate.promise;
     return compiled;
   });
@@ -131,7 +132,7 @@ test('a cancelled producer cannot publish into its own retired slots',async t=>{
   a.discard();
   gate.resolve();
   assert.deepEqual(await Promise.all([aa,bb]),[false,true]);
-  assert.equal(jobs.mock.callCount(),1);
+  assert.equal(jobs.callCount(),1);
   assert.equal(a.resources().loopSlots,0);
   assert.equal(b.run(200000).exit,37);
   assert.equal(b.register(10),37n);

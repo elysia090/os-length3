@@ -3,6 +3,7 @@ import {readFile} from 'node:fs/promises';
 import {test} from 'node:test';
 import {createElfRunner} from '../../src/index.mjs';
 import {assemble} from './support.mjs';
+import {interceptRegions} from './region-compiler.mjs';
 
 const wasm = await readFile(process.env.SODS_WASM);
 const prepare = (indirect, start, laps) => `
@@ -44,7 +45,6 @@ async function check(indirect, start, laps, smallGrants, secondPage) {
   const captures = [];
   const modules = [];
   const Instance = WebAssembly.Instance;
-  const compile = WebAssembly.compile;
   WebAssembly.Instance = function (...args) {
     const instance = new Instance(...args);
     const e = instance.exports;
@@ -57,11 +57,11 @@ async function check(indirect, start, laps, smallGrants, secondPage) {
       return e.sods_run_snapshot(Math.min(grant, cuts[cursor++ % cuts.length]), ...args);
     }}};
   };
-  WebAssembly.compile = async function (...args) {
-    const module = await Reflect.apply(compile, this, args);
+  const restore = interceptRegions(async bytes => {
+    const module = await WebAssembly.compile(bytes);
     modules.push(module);
     return module;
-  };
+  });
   try {
     const run = () => launch(fixture.bytes, (fd, bytes) => {
       captures.push([fd, Buffer.from(bytes)]);
@@ -87,7 +87,7 @@ async function check(indirect, start, laps, smallGrants, secondPage) {
     }), 'the real SDK must install the word fold with resumable cuts');
   } finally {
     WebAssembly.Instance = Instance;
-    WebAssembly.compile = compile;
+    restore();
   }
 }
 

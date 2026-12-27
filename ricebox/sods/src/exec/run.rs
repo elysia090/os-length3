@@ -116,7 +116,7 @@ impl Engine {
                 if let Some(start) = self.code.dispatch(pc).filter(|_| !seeking) {
                     let limit = floor.map_or_else(|| self.execution_limit(*left), |end| *left - end);
                     let group = !linked && !self.protected() && self.can_continue();
-                    let limit = if group && self.memory.has_word_pages() { limit.min(self.code.until_sample()) } else { limit };
+                    let limit = if group { limit.min(self.code.until_sample()) } else { limit };
                     // Review completed observations only on a live grant. A cut at
                     // precisely zero remaining work must not discard or starve them.
                     if group
@@ -124,7 +124,7 @@ impl Engine {
                             self.replays.number(), self.replays.reviews(self.work.units))
                     {
                         let header = plan.entry;
-                        let prepared = if self.memory.has_word_pages() && self.code.entry(header).is_some() {
+                        let prepared = if self.code.entry(header).is_some() {
                             self.code.prepare_trace(plan, &self.index, &self.memory)
                         } else { self.offer_observed(plan) };
                         if prepared {

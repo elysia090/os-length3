@@ -29,14 +29,14 @@ const state=(e: Engine)=>({...e.context(),retired:e.work().retired});
 test('same Image reuses real generated code with new dependency bindings and exact finite prefixes',async t=>{
   const f=await assemble(body);assert.equal(f.native.status,37);
   const image=(await open(compiler))(f.bytes),cache=imageLearning(image);
-  const compilation=t.mock.method(WebAssembly,'compile',WebAssembly.compile);
+  const compilation=mockRegions(t);
   const cold=instantiate(await image.module(),()=>assert.fail('I/O'),{},cache);
   cold.start(options);cold.compileEntries();
   const earned=cold.run(45000);assert.equal(earned.code,6);assert.equal(earned.pc,f.symbols.get('handler'));
   const emitted=cold.pendingModule();assert.ok(WebAssembly.validate(emitted));
   assert.equal(await cold.compilePending(),true);assert.equal(cold.run(45000).exit,37);
   assert.ok(cold.work().compiledRetired>4n);
-  const calls=compilation.mock.callCount();
+  const calls=compilation.callCount();
   assert.equal(learningStats(cache).plans,1);assert.ok(learningStats(cache).rules>4);
   for(const budget of [0,1,2,3,4]){
     const fresh=instantiate(await image.module(),()=>assert.fail('I/O'),{},cache);
@@ -56,7 +56,7 @@ test('same Image reuses real generated code with new dependency bindings and exa
     assert.equal(fresh.resources().compilations,0);assert.equal(fresh.work().regionBindings,1n);
     assert.equal(fresh.work().learningRejected,0n);assert.equal(fresh.run(45000).exit,37);
   }
-  assert.equal(compilation.mock.callCount(),calls,'warm owners perform zero real WebAssembly.compile calls');
+  assert.equal(compilation.callCount(),calls,'warm owners perform zero real compilations');
   assert.equal(learningStats(cache).importRefusals,0);
 });
 
@@ -90,15 +90,15 @@ handler_cell: .quad handler`);
     }
     return instantiate();
   });
-  const compile=t.mock.method(WebAssembly,'compile',WebAssembly.compile);
+  const compile=mockRegions(t);
   const launch=async()=>{const chunks: Buffer[]=[];assert.equal(await run(image,(fd,b)=>{assert.equal(fd,1);chunks.push(Buffer.from(b));return b.length;},options),37);assert.deepEqual(Buffer.concat(chunks),f.native.stdout);};
   // The second process reaches the retained regions earlier, so one more
   // start can earn its own. After that no process compiles anything.
-  await launch();await launch();const once={...image.work},calls=compile.mock.callCount();
+  await launch();await launch();const once={...image.work},calls=compile.callCount();
   await Promise.all([launch(),launch()]);await launch();
   assert.ok(once.compiled>0);
   for(const key of ['decoded','compiled'] as const)assert.equal(image.work[key],once[key],key);
-  assert.equal(compile.mock.callCount(),calls);
+  assert.equal(compile.callCount(),calls);
   assert.equal(bindings.length,image.work.links);assert.equal(new Set(bindings.map(b=>b.module)).size,once.compiled);
   assert.equal(new Set(bindings.map(b=>b.memory)).size,5);
   assert.equal(learningStats(imageLearning(image)).importRefusals,0);
@@ -172,7 +172,7 @@ ret
 data:.quad 0x1234567890abcdef`);
   assert.equal(f.native.status,37);assert.equal(f.native.stdout.length,320000);
   const image=(await open(compiler))(f.bytes),cache=imageLearning(image);
-  const compile=t.mock.method(WebAssembly,'compile',WebAssembly.compile);
+  const compile=mockRegions(t);
   let first: ReturnType<Engine['work']> | undefined,calls: number | undefined;
   for(let owner=0;owner<2;owner++){
     const chunks: Buffer[]=[],engine=instantiate(await image.module(),(fd,b)=>{assert.equal(fd,1);chunks.push(Buffer.from(b));return b.length;},{},cache);
@@ -188,8 +188,8 @@ data:.quad 0x1234567890abcdef`);
     // One visit retires fewer than 240,000 instructions, so both ran compiled.
     assert.ok(work.compiledRetired>240000n);
     assert.equal(work.learningRejected,0n);
-    if(owner===0){assert.equal(work.regionBuilds,1n);first=work;calls=compile.mock.callCount();}
-    else {assert(first);assert.equal(work.retired,first.retired);assert.ok(work.decoded<=1n);for(const k of ['regionBuilds','emittedInstructions'] as const)assert.equal(work[k],0n,k);assert.equal(engine.resources().compilations,0);assert.equal(compile.mock.callCount(),calls);}
+    if(owner===0){assert.equal(work.regionBuilds,1n);first=work;calls=compile.callCount();}
+    else {assert(first);assert.equal(work.retired,first.retired);assert.ok(work.decoded<=1n);for(const k of ['regionBuilds','emittedInstructions'] as const)assert.equal(work[k],0n,k);assert.equal(engine.resources().compilations,0);assert.equal(compile.callCount(),calls);}
   }
 });
 
@@ -232,6 +232,7 @@ data:.quad 17`,false,false);
 });
 
 import './register-loop/owner.ts';
+import {mockRegions} from './region-compiler.mjs';
 
 test('a slow host turn cannot fragment a short learned indirect loop', async t => {
   const f = await assemble(`lea first(%rip),%r10

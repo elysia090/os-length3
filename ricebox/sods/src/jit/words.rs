@@ -568,12 +568,13 @@ impl Bytes {
         self.paged(lookup, (w.bits() / 8) as i32, READ, Some(1), Some(w));
     }
 
-    /// One element of MOVS, STOS or LODS. Both pages must hit before
-    /// anything commits. A, B and RESULT keep an outstanding recipe.
+    /// One string element. Both pages must hit before anything commits.
+    /// All but the comparisons keep an outstanding recipe in A, B and RESULT.
     pub(super) fn string_hit(&mut self, lookup: u64, op: crate::arch::x86::decode::StringOp, w: Width) {
         use crate::arch::x86::decode::StringOp::*;
         let bytes = (w.bits() / 8) as i32;
-        let (source, target) = (!matches!(op, Store), !matches!(op, Load));
+        let compares = matches!(op, Compare | Scan);
+        let (source, target) = (!matches!(op, Store | Scan), !matches!(op, Load));
         if source {
             self.local(REGS + 6);
             self.set(LOADED);
@@ -586,9 +587,23 @@ impl Bytes {
             }
             self.local(REGS + 7);
             self.set(LOADED);
-            self.pointer(lookup, bytes, WRITE, Some(1));
-            self.local(if source { CARRY } else { REGS });
-            self.memarg(match w { Width::Byte => 0x3c, Width::Word => 0x3d, Width::Dword => 0x3e, Width::Qword => 0x37 }, 0, 0);
+            if compares {
+                self.read_word(lookup, w);
+                if source { self.local(CARRY); } else { self.value(Operand::Register(Register { index: 0, high: false }), w); }
+                self.op(0x22);
+                self.u(A.into());
+                self.local(LOADED);
+                self.op(0x22);
+                self.u(B.into());
+                self.op(0x7d);
+                self.mask(w);
+                self.set(RESULT);
+                publish_arithmetic(self, Alu::Sub, w, ARITHMETIC);
+            } else {
+                self.pointer(lookup, bytes, WRITE, Some(1));
+                self.local(if source { CARRY } else { REGS });
+                self.memarg(match w { Width::Byte => 0x3c, Width::Word => 0x3d, Width::Dword => 0x3e, Width::Qword => 0x37 }, 0, 0);
+            }
         } else {
             self.local(LOADED);
             self.write(crate::arch::x86::decode::Register { index: 0, high: false }, w);

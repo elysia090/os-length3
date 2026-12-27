@@ -295,13 +295,13 @@ export function attach(e: EngineExports, {realtimeMilliseconds = Date.now, priva
     // submits the original view to the native compiler in this turn.
     const bytes=new Uint8Array(memory.buffer,e.sods_loop_pointer()>>>0,e.sods_loop_length()>>>0);
     // The guest stands still until it has this code, whatever its size, so
-    // a private region compiles in the caller's turn: that skips the queue
-    // of the engine's background compiler and leaves unused functions out.
-    // Keep a promise boundary before callbacks and binding in either case.
+    // it compiles in the caller's turn: that skips the queue of the engine's
+    // background compiler and leaves unused functions out.
+    // Keep a promise boundary before callbacks and binding.
     const privateRegion = !learning;
     const produce = async (source: Bytes) => {
       const body = readLinked(source);
-      const module = await (privateRegion ? new WebAssembly.Module(source) : WebAssembly.compile(source));
+      const module = await new WebAssembly.Module(source);
       if (body) rememberLinked(module, body);
       compilations++;
       onCompiled?.();

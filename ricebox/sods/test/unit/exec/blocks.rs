@@ -365,21 +365,15 @@ fn a_reused_selector_cannot_enter_a_different_block_after_rebinding() {
 }
 
 #[test]
-fn all_trees_but_the_last_cost_no_more_than_the_guest_ran() {
+fn a_tree_waits_until_the_transfers_it_saves_were_as_dear() {
     use super::returns::{FUSED, History};
-    for (grant, sizes) in [(1, [1, 2, 3]), (5_000_000, [512, 7, 128]), (90_000, [40, 512, 1])] {
-        let (mut history, mut ran, mut spent, mut built) = (History::default(), 0, 0, 0);
-        assert!(history.affords()); // the first one is free
-        while built < 6 {
-            if history.affords() {
-                assert!(spent <= ran);
-                let size = sizes[built % 3];
-                history.built(size);
-                spent += size as u64 * FUSED;
-                built += 1;
-            }
-            history.charge(0, grant);
-            ran += u64::from(grant);
-        }
-    }
+    let mut history = History::default();
+    assert!(!history.affords(u64::MAX, 1)); // nothing says what a sample stands for
+    for i in 0..64 { assert_eq!(history.push((1, 2), 10 * i), i == 63); }
+    // One window covers 630 instructions, so each sample is one transfer.
+    history.charge(630, 630);
+    assert!(history.affords(3 * FUSED, 3) && !history.affords(3 * FUSED - 1, 3));
+    // Without further samples each stands for ten.
+    history.charge(0, 9 * 630);
+    assert!(history.affords(3 * FUSED / 10 + 1, 3) && !history.affords(3 * FUSED / 10 - 1, 3));
 }

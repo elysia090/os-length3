@@ -566,7 +566,7 @@ impl Core<'_> {
     }
 
     fn step_mmx(&mut self, op: Mmx, next: u64) -> Result<(), Stop> {
-        self.environment.check_mmx()?;
+        if self.cpu.fpu.barred { return Err(Stop::Unsupported); }
         // Resolve every faultable operand before entering MMX state.
         let update = match op {
             Mmx::Empty => {
@@ -605,7 +605,7 @@ impl Core<'_> {
     }
 
     pub(crate) fn step_x87(&mut self, op: X87, next: u64) -> Result<(), Stop> {
-        self.environment.check_mmx()?;
+        if self.cpu.fpu.barred { return Err(Stop::Unsupported); }
         let mut buffer = [0; 108];
         let (at, n) = match op {
             X87::Memory(_, _, a) => (self.address(a, next), op.transfer()),
@@ -780,7 +780,7 @@ impl Core<'_> {
         let wide = |v: [u8; 8]| u128::from(u64::from_le_bytes(v)).to_le_bytes();
         let n = op.bytes();
         let mmx = op.target() == File::Mmx || op.origin() == File::Mmx && matches!(op.source, Operand::Register(_));
-        if mmx { self.environment.check_mmx()?; }
+        if mmx && self.cpu.fpu.barred { return Err(Stop::Unsupported); }
         let own = match op.target() {
             File::Vector => self.cpu.vectors[usize::from(op.register)],
             File::Mmx => wide(self.mm(op.register)),

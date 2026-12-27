@@ -7,6 +7,7 @@ import {imageState} from '../../src/sdk/image.ts';
 import {attach,residentExports,type Engine} from '../../src/sdk/engine.ts';
 import {learningCache} from '../../src/sdk/learning.ts';
 import {meterLoader,parseMeterIdentity,payloadCalls} from './loader-meter.ts';
+import {interceptRegions,mockRegions} from './region-compiler.mjs';
 
 const compilerPath=process.env.SODS_WASM,meterPath=process.env.SODS_LOADER_METER;
 assert(compilerPath && meterPath,'expected the actual compiler and loader meter identity');
@@ -65,7 +66,7 @@ end: ret`);
     assert.deepEqual(engine.pendingModule(),stable,'public snapshot remains owned');
     // The linker keeps the parts of a body it needs; the whole is not copied.
     let copied=0,calls=0,detached=false;
-    const slice=Uint8Array.prototype.slice,compile=WebAssembly.compile;
+    const slice=Uint8Array.prototype.slice;
     const copyHook=t.mock.method(Uint8Array.prototype,'slice',function(this: Uint8Array,start?: number,end?: number){if(this.buffer===e.memory.buffer&&this.byteOffset===pointer&&this.byteLength===length&&start===undefined)copied++;return Reflect.apply(slice,this,[start,end]);});
     const submit = <T>(bytes: BufferSource, native: () => T) => {
       assert(bytes instanceof Uint8Array);
@@ -78,23 +79,12 @@ end: ret`);
       return result;
     };
     const Module = WebAssembly.Module;
-    const compileHook=t.mock.method(WebAssembly,'compile',function(bytes: BufferSource){
-      assert.ok(learning, 'the shared request uses native async compilation');
-      return submit(bytes, () => Reflect.apply(compile,WebAssembly,[bytes]));
-    });
-    WebAssembly.Module = new Proxy(Module, {
-      construct(target, args) {
-        // The optional directory is constructed from its own custom section.
-        if (args[0] instanceof ArrayBuffer) return Reflect.construct(target, args);
-        assert.equal(learning, undefined, 'the private region uses the constructor');
-        return submit(args[0], () => Reflect.construct(target,args));
-      },
-    });
+    const restore = interceptRegions(bytes => submit(bytes, () => new Module(bytes)));
     try {
       assert.equal(await engine.compilePending(),true);
     } finally {
-      WebAssembly.Module = Module;
-      copyHook.mock.restore();compileHook.mock.restore();
+      restore();
+      copyHook.mock.restore();
     }
     assert.equal(copied,0);assert.equal(calls,1);assert.equal(detached,true);
     const before=engine.work();
@@ -107,13 +97,13 @@ end: ret`);
   const e=residentExports(module,()=>assert.fail('unexpected output'));
   const warm=attach(e,{},cache);warm.start(options);warm.compileEntries();
   assert.equal(warm.run(3).code,0);assert.equal(warm.run(1).code,6);
-  const compile=t.mock.method(WebAssembly,'compile',()=>assert.fail('warm must reuse actual module'));
+  const compile=mockRegions(t,()=>assert.fail('warm must reuse actual module'));
   assert.equal(await warm.compilePending(),true);assert.equal(warm.run(4).code,0);assert.equal(warm.work().compiledRetired,4n);
   // The first lap ends where every other does, but for the lap counter.
   assert(completePrefix);const context=warm.context(),laps=context.gpr[3];assert.equal(laps,5000n);
   assert.deepEqual({...context,gpr:context.gpr.with(3,completePrefix.gpr[3])},completePrefix);assert.equal(warm.work().retired,7n);
   for(const k of ['decoded','emittedInstructions','regionBuilds'] as const)assert.equal(warm.work()[k],0n,k);
-  assert.equal(warm.run(100000).exit,37);compile.mock.restore();
+  assert.equal(warm.run(100000).exit,37);compile.restore();
   assert.equal(warm.resources().compilations,0);
   assert.equal(warm.work().regionBindings,1n);
 });

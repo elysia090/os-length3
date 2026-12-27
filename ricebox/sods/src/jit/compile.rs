@@ -119,7 +119,7 @@ impl Plan {
             imports.stack |= matches!(ins, Instruction::Push(Width::Qword, Operand::Memory(_))
                 | Instruction::Pop(Width::Qword, Operand::Memory(_)));
             strings |= words::repeats(ins).is_some();
-            words |= granted && (read.is_some() || single_word(ins) || string_word(ins).is_some() || float::known(ins) || imports.stack || strings
+            words |= granted && (read.is_some() || single_word(ins) || has_arm(ins) || imports.stack || strings
                 || matches!(ins, Instruction::System(crate::arch::x86::decode::System::Interrupt(_) | crate::arch::x86::decode::System::SwapGs
                     | crate::arch::x86::decode::System::Control(false, 2, _)
                     | crate::arch::x86::decode::System::Control(_, 3, _))));

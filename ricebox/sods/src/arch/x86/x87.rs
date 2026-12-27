@@ -21,10 +21,10 @@ pub enum X87 {
 }
 
 const STACK_FAULT: u16 = 1 << 6;
-const SUMMARY: u16 = 1 << 7;
+pub(crate) const SUMMARY: u16 = 1 << 7;
 const BUSY: u16 = 1 << 15;
 const C0: u16 = 1 << 8;
-const C1: u16 = 1 << 9;
+pub(crate) const C1: u16 = 1 << 9;
 const C2: u16 = 1 << 10;
 const C3: u16 = 1 << 14;
 const CODES: u16 = C0 | C1 | C2 | C3;
@@ -36,11 +36,13 @@ pub struct Fpu {
     pub registers: [[u8; 10]; 8],
     /// A set bit is an occupied physical register.
     pub tags: u8,
+    /// CR0 keeps the unit from use: EM or TS is set.
+    pub barred: bool,
     pub control: u16,
     pub status: u16,
 }
 impl Default for Fpu {
-    fn default() -> Self { Self { registers: [[0; 10]; 8], tags: 0, control: 0x37f, status: 0 } }
+    fn default() -> Self { Self { registers: [[0; 10]; 8], tags: 0, barred: false, control: 0x37f, status: 0 } }
 }
 
 pub(crate) enum Transfer { None, Load(usize), Store }

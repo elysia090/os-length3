@@ -35,8 +35,10 @@ if(typeof DedicatedWorkerGlobalScope!=='undefined' && self instanceof DedicatedW
       await image.module(); // only count region compiles below, not root setup
       const sizes=[],writes=[];
       if(name==='large') {
-        const compile=WebAssembly.compile;
-        WebAssembly.compile=function(bytes){sizes.push(bytes.byteLength);return compile.call(this,bytes);};
+        WebAssembly.Module=new Proxy(WebAssembly.Module,{construct(target,args){
+          if(args[0] instanceof Uint8Array)sizes.push(args[0].byteLength);
+          return Reflect.construct(target,args);
+        }});
       }
       let armed;
       const status=await run(image,(fd,bytes)=>{

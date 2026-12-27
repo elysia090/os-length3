@@ -110,7 +110,7 @@ pub(super) unsafe extern "C" fn sods_region_target(frame: *mut CallFrame, slot: 
             code.owner(entry, f.chain.parked).unwrap_or(code).returns
                 .observe(entry, f.last_pc, pc, active.returns.replay);
         }
-        if code.returns.push((f.last_pc, pc)) { f.chain.ticket = actual; }
+        if code.returns.push((f.last_pc, pc), f.chain.paid) { f.chain.ticket = actual; }
         actual
     } else { f.chain.ticket };
     let Some((owner, (id, selector))) = target else {

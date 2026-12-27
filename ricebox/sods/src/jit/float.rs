@@ -47,9 +47,9 @@ const MXCSR: u32 = core::mem::offset_of!(crate::arch::x86::Cpu, mxcsr) as u32;
 const NEAREST: i32 = 3 << 13;
 const MASKED: i32 = 1 << 12;
 const INEXACT: i32 = 1 << 5;
-const LEAST: f64 = f64::MIN_POSITIVE;
+pub(super) const LEAST: f64 = f64::MIN_POSITIVE;
 
-fn constant(b: &mut Bytes, v: f64) {
+pub(super) fn constant(b: &mut Bytes, v: f64) {
     b.op(0x44);
     b.0.extend(v.to_le_bytes());
 }
@@ -97,7 +97,7 @@ impl Slot {
     }
 }
 
-fn unless(b: &mut Bytes) {
+pub(super) fn unless(b: &mut Bytes) {
     b.op(0x45);
     b.likely(false);
     b.reject();

@@ -3,6 +3,7 @@ import {readFile} from 'node:fs/promises';
 import {test} from 'node:test';
 import {open, run} from '../src/index.mjs';
 import {assemble} from './runtime/support.mjs';
+import {interceptRegions} from './runtime/region-compiler.mjs';
 
 const compiler = await readFile(process.env.SODS_WASM);
 const options = {argv: ['guest'], env: [], randomBytes: new Uint8Array(16)};
@@ -68,15 +69,14 @@ test('a first reader resumes intake after a peer publishes and retires', async (
   await image.module();
   const silent = () => assert.fail('unexpected output');
   const blocked = Promise.withResolvers(), release = Promise.withResolvers();
-  const compile = WebAssembly.compile;
-  let jobs = 0;
+  let jobs = 0, restore;
   try {
-    WebAssembly.compile = function (...args) {
-      const task = Reflect.apply(compile, WebAssembly, args);
+    restore = interceptRegions(bytes => {
+      const task = WebAssembly.compile(bytes);
       if (++jobs !== 1) return task;
       blocked.resolve();
       return release.promise.then(() => task);
-    };
+    });
     const first = run(image, silent, options);
     await Promise.race([blocked.promise, first.then(() => assert.fail('no first preparation'))]);
     assert.equal(await run(image, silent, {...options, argv: ['guest', 'peer']}), 37);
@@ -89,7 +89,7 @@ test('a first reader resumes intake after a peer publishes and retires', async (
       {requests: 3, links: 3, units: 2, compiled: 2, jobs: 2});
   } finally {
     release.resolve();
-    WebAssembly.compile = compile;
+    restore?.();
   }
 });
 

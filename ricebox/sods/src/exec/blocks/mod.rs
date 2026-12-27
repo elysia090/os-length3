@@ -855,7 +855,7 @@ impl Code {
     }
 
     pub(crate) fn prepare_trace(&mut self, plan: Plan, index: &SpanIndex, memory: &Memory) -> bool {
-        if !memory.has_word_pages() || !self.ready(plan.entry, index, memory)
+        if !self.ready(plan.entry, index, memory)
             || self.root(plan.entry).is_none() || plan.span_kernel(self.direct_loops).is_some()
             || !self.prepare_observed(plan, index, memory) { return false; }
         self.pending.as_mut().unwrap().trace = true;
@@ -1062,7 +1062,7 @@ impl Code {
         if frame.chain.ticket == returns::SAMPLE && paid == budget && paid > frame.chain.paid && retired != 0
             && execution.fault.is_none()
         {
-            self.returns.push((execution.last_pc, cpu.pc));
+            self.returns.push((execution.last_pc, cpu.pc), paid);
         }
         let transferred = frame.chain.paid;
         let (checks, resolutions) = (frame.chain.checks, frame.chain.resolutions);

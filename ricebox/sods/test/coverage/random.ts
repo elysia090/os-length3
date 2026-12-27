@@ -27,7 +27,7 @@ const regs = ['rax', 'rbx', 'rdx', 'r9', 'r10', 'r11'];
 const low: Record<string, string> = {rax: 'eax', rbx: 'ebx', rdx: 'edx', r9: 'r9d', r10: 'r10d', r11: 'r11d'};
 function op(idx: string | null): string[] {
   const a = pick(regs), b = pick(regs), k = rnd(200) - 100, c = 8 * rnd(8), l = 'L' + id++;
-  switch (rnd(38)) {
+  switch (rnd(40)) {
     case 0: case 1: return [`add $${k},%${a}`];
     case 2: return [`add %${b},%${a}`];
     case 3: return [`add %${low[b]},%${low[a]}`];
@@ -79,6 +79,26 @@ function op(idx: string | null): string[] {
         [`${pick(['comisd', 'ucomisd'])} ${from},%xmm${x}`, `${pick(['jb', 'je', 'jp', 'ja'])} ${l}`, `add $${rnd(9)},%${b}`, `${l}:`],
         [`addss ${from},%xmm${x}`], [`movsd %xmm${x},${c}(%rdi)`],
       ]);
+    }
+    // The x87 stack, exact and rounded, with all it says about both.
+    case 37: case 38: {
+      const from = () => pick([`doubles+${8 * rnd(doubles.length)}(%rip)`, `${8 * rnd(8)}(%rsi)`, `${8 * rnd(8)}(%rsp)`]);
+      const push = () => `${pick(['fildq', 'fildq', 'fildl', 'filds', 'fldl', 'fldl', 'flds'])} ${from()}`;
+      const word = ['0x37f', '0x37f', '0x27f', '0x77f', '0xb7f', '0xf7f'][rnd(6)]!, set = (w: string) => [`movw $${w},(%rsp)`, 'fldcw (%rsp)'];
+      const lines = [push()];
+      let depth = 1;
+      for (let n = 1 + rnd(5); n--;) {
+        if (depth < 3) { lines.push(push()); depth++; }
+        const i = rnd(depth), name = pick(['add', 'mul', 'sub', 'subr', 'mul']);
+        const form = rnd(5);
+        if (form === 0) lines.push(`fi${name}${pick(['l', 's'])} ${from()}`);
+        else if (form === 1) lines.push(`f${name} %st(${i}),%st`);
+        else if (form === 2) lines.push(`f${name} %st,%st(${i})`);
+        else if (form === 3 && i) { lines.push(`f${name}p %st,%st(${i})`); depth--; }
+        else lines.push(`${pick(['fstl', 'fsts', 'fistl', 'fists'])} ${8 * rnd(8)}(%rdi)`);
+      }
+      const last = Array.from({length: depth}, () => `${pick(['fstpl', 'fstps', 'fistpq', 'fistpl', 'fistps', 'fstpt', 'fstpt', 'fisttpq', 'fisttpl', 'fisttps'])} ${8 * rnd(7)}(%rdi)`);
+      return ['sub $136,%rsp', ...set(word), ...lines, 'fnstsw 64(%rdi)', ...last, 'fnstsw 66(%rdi)', ...set('0x37f'), 'fnclex', 'add $136,%rsp'];
     }
     case 33: return [pick(['stc', 'clc', `add $${k},%${a}`]), pick(['cmc', `rclq $1,${c}(%rsp)`, `rcrl $1,%${low[b]}`]), `adc $0,%${a}`];
     default: return [`push %${a}`, `pop %${b}`];

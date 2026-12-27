@@ -8,6 +8,7 @@ import {openDirect} from '../../src/index.mjs';
 import {openMapped} from '../../userspace.mjs';
 import {assemble,report16} from './support.mjs';
 import {mappedSpace,complete} from './mapped-support.mjs';
+import {mockRegions} from './region-compiler.mjs';
 const compiler=await readFile(process.env.SODS_WASM), runElf=await openDirect(compiler);
 function asm(body,n=6000) {
   return `lea datum(%rip),%rsi
@@ -27,9 +28,8 @@ datum:.long 3`;
 test('reached-read scope: every prefix equals uncached execution; failure, skipped arm, and fresh grant',async t=>{
   const image=await assemble(asm('test $1,%ecx\njz skip\nreadSite: mov (%rsi),%ebx\nskip: add %ebx,%eax'));
   const captured=[];
-  const native=WebAssembly.compile;
-  t.mock.method(WebAssembly,'compile',async(bytes)=>{
-    const m=await native.call(WebAssembly,bytes);
+  mockRegions(t,async bytes=>{
+    const m=await WebAssembly.compile(bytes);
     if(WebAssembly.Module.customSections(m,'sods.scoped-read.v1').length)captured.push(m);
     return m;
   });

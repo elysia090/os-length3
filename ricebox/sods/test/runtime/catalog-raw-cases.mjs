@@ -1,6 +1,7 @@
 import {open,run} from '../../src/index.mjs';
 import {instantiate} from '../../src/engine.mjs';
 import {imageState} from '../../src/image.mjs';
+import {interceptRegions} from './region-compiler.mjs';
 const ok=(v,label)=>{if(!v)throw Error(label);};
 const same=(a,b,label)=>ok(JSON.stringify(a,(_,v)=>typeof v==='bigint'?`${v}n`:v)===JSON.stringify(b,(_,v)=>typeof v==='bigint'?`${v}n`:v),label);
 const opts={argv:['guest'],env:[],randomBytes:new Uint8Array(16)};
@@ -11,8 +12,8 @@ function snapshot(engine){return {...engine.context(),retired:engine.work().reti
 export async function verifyCatalogRaw(compiler,fixtures,cancelTurn=async()=>{}){
  const translate=await open(compiler), results=[];
  let actual=0;
- const original=WebAssembly.compile;
- WebAssembly.compile=function(b){actual++;return original.call(WebAssembly,b);};
+ let hold=module=>module;
+ const restore=interceptRegions(bytes=>{actual++;return WebAssembly.compile(bytes).then(module=>hold(module));});
  try{
   // Every raw caller owns its instance. Only the adapter's exact metadata hook
   // is synchronous; actual code generation is still a genuine public -2.
@@ -85,11 +86,11 @@ export async function verifyCatalogRaw(compiler,fixtures,cancelTurn=async()=>{})
   e=new WebAssembly.Instance(await cancelled.module(),{io:{write(){throw Error('cancelled owner output');}}}).exports;
   const resume=cancelled.connect(e);ok(e.run(...argumentsFor(e))===-2,'cancel at a real request');
   let release,seen;const entered=new Promise(r=>seen=r);
-  WebAssembly.compile=function(b){actual++;const promise=original.call(WebAssembly,b);return promise.then(m=>new Promise(r=>{release=()=>r(m);seen();}));};
+  hold=module=>new Promise(r=>{release=()=>r(module);seen();});
   const pending=resume();await entered;await cancelTurn();e.sods_discard();release();let refused=false;try{await pending;}catch{refused=true;}ok(refused,'late completion refused');ok(e.sods_loop_request()===0n,'retired owner no pending publication');
-  WebAssembly.compile=function(b){actual++;return original.call(WebAssembly,b);};
+  hold=module=>module;
   const restored=await raw(cancelled,[[1,[82,69,65,68,89,10]]]);ok(restored.work.regionBindings===1n,'fresh owner binds normally after prior disposal');
   results.push({case:'discard-late-completion',fresh:37});
   return results;
- }finally{WebAssembly.compile=original;}
+ }finally{restore();}
 }

@@ -80,7 +80,7 @@ impl Board {
         &mut self, cpu: &mut crate::arch::x86::Cpu, memory: &mut crate::mem::Memory,
         index: &mut crate::mem::index::SpanIndex, at: u64, restore: bool,
     ) -> Result<(), Stop> {
-        if self.ram.0.borrow().cr[0] & 12 != 0 { return Err(Stop::Unsupported); }
+        if cpu.fpu.barred { return Err(Stop::Unsupported); }
         cpu.fx_state(memory, index, at, restore, if self.long { 16 } else { 8 })
     }
 
@@ -473,6 +473,7 @@ impl Engine {
                 } else if write {
                     let value = self.cpu.registers[r] & mask;
                     self.board_mut()?.write_control(cr, value)?;
+                    if cr == 0 { self.cpu.fpu.barred = value & 12 != 0; }
                 } else {
                     self.cpu.registers[r] = board.ram.0.borrow().cr[cr as usize] & mask;
                 }
@@ -522,16 +523,5 @@ impl Engine {
     fn return_pair(&mut self, v: u64) {
         self.cpu.registers[0] = u64::from(v as u32);
         self.cpu.registers[2] = v >> 32;
-    }
-}
-
-impl Environment {
-    pub(crate) fn check_mmx(&self) -> Result<(), Stop> {
-        if let Environment::Guest(b) = self
-            && b.ram.0.borrow().cr[0] & 12 != 0
-        {
-            return Err(Stop::Unsupported);
-        }
-        Ok(())
     }
 }

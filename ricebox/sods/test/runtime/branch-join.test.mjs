@@ -45,12 +45,9 @@ tail:
   const launch = image
     ? (_, write, options) => runImage(mode === 'raw' ? image.bytes : image, write, options)
     : await createElfRunner(module);
-  const compile = WebAssembly.compile;
   const Instance = WebAssembly.Instance;
   let owner;
   const regions = [], chunks = [];
-  // Private regions can be built synchronously. Both constructors
-  // consume the same guest-dependent bytes before the next bind.
   const Module = WebAssembly.Module;
   function record(module, bytes) {
     if (Module.imports(module).some(i => i.module === 'engine' && i.name === 'memory')) {
@@ -63,10 +60,6 @@ tail:
       record(module, args[0]);
       return module;
     },
-  });
-  t.mock.method(WebAssembly, 'compile', function(source, ...args) {
-    record(new Module(source), source);
-    return Reflect.apply(compile, WebAssembly, [source, ...args]);
   });
   t.mock.method(WebAssembly, 'Instance', function(...args) {
     const instance = new Instance(...args);

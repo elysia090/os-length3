@@ -13,16 +13,18 @@ const WINDOW: usize = 64;
 // Pay for a bounded collection of graph walks from completed work.
 const PERIOD: u32 = (crate::exec::profile::COLD_WORK as u32) * OBSERVED_LIMIT as u32;
 pub(super) const SAMPLE: u64 = 1;
-/// What one more operation of a tree costs, in instructions the guest could
-/// have run instead: its code is written and compiled again, and starts over
-/// in the engine's slowest tier.
-pub(super) const FUSED: u64 = 32768;
+/// What one more operation of a tree costs, in transfers the guest could
+/// have made instead: its code is written and compiled again, and starts
+/// over in the engine's slowest tier.
+pub(super) const FUSED: u64 = 4096;
 
 pub(super) struct History {
     remaining: u32,
-    // Work the last tree still has to be paid with. Until then samples only
-    // add evidence: all trees but the last cost no more than the guest ran.
-    debt: u64,
+    // All instructions run so far, and those run while samples were taken.
+    // One observed transfer stands for `total / sampled` real ones.
+    total: u64,
+    sampled: std::cell::Cell<u64>,
+    opened: std::cell::Cell<u64>,
     edges: RefCell<Vec<Edge>>,
     // The running request, while this window is the active one.
     pub(super) replay: u32,
@@ -33,7 +35,7 @@ pub(super) struct History {
 
 impl Default for History {
     fn default() -> Self {
-        Self { remaining: PERIOD, debt: 0, edges: RefCell::default(), replay: 0, prior: None, tried: Vec::new(), profile: Default::default() }
+        Self { remaining: PERIOD, total: 0, sampled: Default::default(), opened: Default::default(), edges: RefCell::default(), replay: 0, prior: None, tried: Vec::new(), profile: Default::default() }
     }
 }
 
@@ -47,14 +49,26 @@ impl History {
         // Include progress beyond the last transfer and short calls which
         // return to the owner. A single long body earns at most one review.
         self.remaining = self.remaining.saturating_sub(transferred + (paid - transferred).min(OBSERVED_LIMIT as u32));
-        self.debt = self.debt.saturating_sub(paid.into());
+        self.total += u64::from(paid);
     }
-    /// Whether the guest has run for what the last tree cost.
-    pub(super) fn affords(&self) -> bool { self.debt == 0 }
-    pub(super) fn built(&mut self, operations: usize) { self.debt = operations as u64 * FUSED; }
-    pub(super) fn push(&self, edge: Edge) -> bool {
+    /// Whether transfers seen `samples` times were as dear as this many
+    /// operations. A tree waits until it would have paid for itself, so all
+    /// trees together cost no more than the transfers they could have saved.
+    pub(super) fn affords(&self, samples: u64, operations: usize) -> bool {
+        let price = operations as u128 * u128::from(FUSED * self.sampled.get().max(1));
+        self.sampled.get() != 0 && u128::from(samples) * u128::from(self.total) >= price
+    }
+    /// `paid` instructions of the current run came before this edge.
+    pub(super) fn push(&self, edge: Edge, paid: u32) -> bool {
         let mut edges = self.edges.borrow_mut();
-        if edges.len() < WINDOW { edges.push(edge); }
+        if edges.len() < WINDOW {
+            let now = self.total + u64::from(paid);
+            if edges.is_empty() { self.opened.set(now); }
+            edges.push(edge);
+            if edges.len() == WINDOW {
+                self.sampled.set(self.sampled.get() + now.saturating_sub(self.opened.get()).max(1));
+            }
+        }
         edges.len() == WINDOW
     }
 }
@@ -64,11 +78,11 @@ impl History {
 #[derive(Default)]
 struct Profile(Vec<Heat>);
 
-/// How often one edge left the plan of `entry`, and how much of that an
-/// earlier tree has already used. `before` is the count when the request
-/// `replay` first took the edge.
+/// How often one edge left the plan of `entry`, how much of that an earlier
+/// tree has already used, and the count at the last attempt. `before` is
+/// the count when the request `replay` first took the edge.
 #[derive(Default, Clone, Copy)]
-struct Heat { edge: Edge, entry: u64, count: u32, spent: u32, replay: u32, before: u32 }
+struct Heat { edge: Edge, entry: u64, count: u32, spent: u32, tried: u32, replay: u32, before: u32 }
 
 impl Profile {
     const HOT: u32 = 32;
@@ -91,8 +105,9 @@ impl Profile {
         self.0.get(Self::slot(edge)).filter(|h| h.edge == edge).map_or(0, |h| h.count)
     }
 
-    /// How many of the observed transfers stay inside `plan`.
-    fn kept(&self, plan: &Plan) -> u64 {
+    /// How many of the observed transfers stay inside `plan`, and how many
+    /// of those no earlier tree was built from.
+    fn kept(&self, plan: &Plan) -> (u64, u64) {
         let ops = &plan.operations;
         let edges: std::collections::HashSet<Edge> = ops.iter().flat_map(|op| {
             [op.taken, op.fallthrough].into_iter().filter_map(|edge| match edge {
@@ -100,7 +115,8 @@ impl Profile {
                 _ => None,
             })
         }).collect();
-        edges.into_iter().map(|edge| u64::from(self.count(edge))).sum()
+        edges.into_iter().filter_map(|edge| self.0.get(Self::slot(edge)).filter(|h| h.edge == edge))
+            .fold((0, 0), |(all, fresh), h| (all + u64::from(h.count), fresh + u64::from(h.count - h.spent)))
     }
 
     /// Where each dynamic transfer went most, if at least `least` times.
@@ -113,28 +129,28 @@ impl Profile {
         to
     }
 
-    /// The hottest edge no tree has used yet. A used edge returns only
-    /// with twice the evidence, whether or not the attempt succeeded.
+    /// The hottest edge no tree has used yet. A used or attempted edge
+    /// returns only with twice the evidence.
     /// Evidence of the request `alone` does not wait for a review.
     fn take(&mut self, alone: Option<u32>) -> Option<u64> {
         let heat = self.0.iter_mut().filter(|h| {
             let before = if alone.is_some_and(|replay| replay != h.replay) { h.count }
-                else { alone.map_or(0, |_| h.before.max(h.spent)) };
-            h.count >= Self::HOT.max(2 * h.spent) && h.count - before >= Self::HOT
+                else { alone.map_or(0, |_| h.before.max(h.tried)) };
+            h.count >= Self::HOT.max(2 * h.tried) && h.count - before >= Self::HOT
         }).max_by_key(|h| h.count)?;
-        heat.spent = heat.count;
+        heat.tried = heat.count;
         Some(heat.entry)
     }
 
     /// Keep what trees were built from: those edges still need twice that.
     fn forget(&mut self) {
-        for h in &mut self.0 { (h.count, h.before, h.replay) = (h.spent, h.spent, 0); }
+        for h in &mut self.0 { (h.count, h.before, h.tried, h.replay) = (h.spent, h.spent, h.spent, 0); }
     }
 
     fn spend(&mut self, edges: &[Edge]) {
         for &edge in edges {
             let heat = &mut self.0[Self::slot(edge)];
-            if heat.edge == edge { heat.spent = heat.count; }
+            if heat.edge == edge { (heat.spent, heat.tried) = (heat.count, heat.count); }
         }
     }
 }
@@ -295,7 +311,8 @@ impl Code {
     /// and interrupts, not in loops.
     #[inline]
     pub(crate) fn until_sample(&self) -> u32 {
-        if self.returns.due() { u32::MAX } else { self.returns.remaining }
+        // A lone region has no other to transfer to.
+        if self.returns.due() || self.live_entries < 2 { u32::MAX } else { self.returns.remaining }
     }
 
     #[inline]
@@ -305,10 +322,9 @@ impl Code {
         if !self.returns.due() || self.returns.edges.get_mut().len() < WINDOW { return None; }
         self.returns.remaining = PERIOD;
         let alone = (!review).then_some(replay);
-        while self.returns.affords() && memory.has_word_pages() && let Some(entry) = self.returns.profile.get_mut().take(alone) {
+        while let Some(entry) = self.returns.profile.get_mut().take(alone) {
             if let Some(tree) = self.tree(entry, parked) {
                 self.returns.edges.get_mut().clear();
-                self.returns.built(tree.operations.len());
                 return Some(tree);
             }
         }
@@ -341,11 +357,15 @@ impl Code {
         // entry. The place they arrive at becomes a root of its own.
         let root = find(entry)?;
         let plan = fuse(root, &profile, Profile::HOT / 2, &mut used, find)?;
-        profile.spend(&used);
         // Of two trees with one root, the better one keeps more of the
         // observed transfers inside. Its size says nothing about that.
         let old = self.root(entry).and_then(|id| self.entries[id as usize].trace.as_ref()).filter(|t| !t.retired.get());
-        old.is_none_or(|t| profile.kept(&t.span.plan) < profile.kept(&plan)).then_some(plan)
+        let (all, fresh) = profile.kept(&plan);
+        if old.is_some_and(|t| profile.kept(&t.span.plan).0 >= all) || !self.returns.affords(fresh, plan.operations.len()) {
+            return None;
+        }
+        profile.spend(&used);
+        Some(plan)
     }
 
     #[cold]
@@ -497,7 +517,7 @@ mod tests {
         history.charge(0, 1);
         assert!(history.due());
         let lap = [(1, 2), (2, 3), (1, 2), (2, 4), (1, 2)];
-        for edge in lap.into_iter().chain(lap) { assert!(!history.push(edge)); }
+        for edge in lap.into_iter().chain(lap) { assert!(!history.push(edge, 0)); }
         let mut edges = history.edges.borrow_mut();
         assert_eq!(period(&edges), Some(lap.len()));
         edges[1].0 = 6;
@@ -670,7 +690,9 @@ mod tests {
         let tree = fuse((&plans[0], 0), &profile, 32, &mut used, find).unwrap();
         assert_eq!((&used[..], tree.operations.len()), (&[(2, 3)][..], half as usize + 2));
         // A larger tree with colder edges does not replace it.
-        assert_eq!((profile.kept(&tree), profile.kept(&plans[1])), (400, 0));
+        assert_eq!((profile.kept(&tree), profile.kept(&plans[1])), ((400, 400), (0, 0)));
+        profile.spend(&used);
+        assert_eq!(profile.kept(&tree), (400, 0));
     }
 
     #[test]

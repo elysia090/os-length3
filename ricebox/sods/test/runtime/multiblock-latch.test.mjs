@@ -3,6 +3,7 @@ import {test} from 'node:test';
 import {openDirect} from '../../src/index.mjs';
 import {assemble,module} from './support.mjs';
 import {instructions} from './register-loop/shape.mjs';
+import {mockRegions} from './region-compiler.mjs';
 
 function program(toCounter) {
   return `
@@ -43,11 +44,10 @@ function program(toCounter) {
 
 test('a closed DEC32 lap keeps direct jumps inside one compiled body', async t=>{
  const launch=await openDirect(module);
- const compile=WebAssembly.compile;
  let regions=[];
- t.mock.method(WebAssembly,'compile',function(source,...args){
+ mockRegions(t,source=>{
    regions.push(Buffer.from(source));
-   return Reflect.apply(compile,WebAssembly,[source,...args]);
+   return WebAssembly.compile(source);
  });
  const Instance=WebAssembly.Instance;
  let root;
