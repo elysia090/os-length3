@@ -138,6 +138,10 @@
 .prompt-chip:is([data-state='none'], [data-state='starting']) > .lamp { background: var(--rule); }
 .prompt-chip[data-state='ended'] > .lamp { background: var(--off); }
 .prompt-ps { font-weight: 700; white-space: pre; }
+/* A prompt line too long for the box is cut short: what is written after it keeps its room. */
+.prompt-chip[data-mode='run'] { flex: 0 1 auto; min-width: 0; }
+.prompt-chip[data-mode='run'] > .prompt-ps { min-width: 0; overflow-x: clip; text-overflow: ellipsis; }
+.prompt[data-mode='run'] > .prompt-in { min-width: min(50%, 16ch); }
 /* The pill says what the box does and is pressed to choose it (box-modes.ts): Run on the screen's glass, as above; the
    repo's next issue in ink, its number as an issue's is said; TODO's circle on paper, as Home's TODO box is. Turning
    from one to another its colours cross as its words do. */
