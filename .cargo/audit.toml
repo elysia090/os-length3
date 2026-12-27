@@ -1,0 +1,9 @@
+# Advisories that `cargo audit` (CI: Audit) sets aside, each with why and until
+# when. An entry is a judgment written down, taken away when it no longer holds.
+[advisories]
+ignore = [
+  # zbus before 6.9: a local program can cut the desktop app off from D-Bus
+  # (denial of service). tauri-plugin-opener 2.7.3, the latest, still takes
+  # zbus 5 only. Remove this when it takes zbus 6, and update both.
+  "RUSTSEC-2026-0724",
+]
