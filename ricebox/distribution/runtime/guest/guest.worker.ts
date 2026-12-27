@@ -28,6 +28,8 @@ export interface Start {
   links?: {path: string; target: string}[];
   /** The directory kept in step with the page. */
   mirror?: string;
+  /** The page answers `saved` to each batch of changes, and hears the next one then. */
+  saves?: boolean;
   /** `false`: three pipes in place of a terminal. */
   terminal?: boolean;
   cols?: number;
@@ -43,6 +45,8 @@ export type Posted = Ready | Start
   | {type: 'terminal-resize'; cols: number; rows: number}
   /** So many bytes of output were taken in. */
   | {type: 'drained'; n: number}
+  /** One batch of changes was saved, or refused. */
+  | {type: 'saved'}
   /** A change of the mirrored directory from outside: bytes, a directory, or null for what went. */
   | {type: 'put'; path: string; what: Uint8Array | null | 'dir'};
 
@@ -70,15 +74,29 @@ interface Opened { guest: Guest; root: ReturnType<typeof packedTree>; kept: File
 let opened: Promise<Opened> | null = null;
 let mirror: TreeMirror | null = null;
 
-function report(): void {
+/** Changes the page has not yet said it saved, where it says so. */
+let unsaved = 0, saves = false;
+/** Send what changed. A file is sent whole, and a program may write one a line at a time: what changed meanwhile goes
+ * once the page has saved what it has, or `now`. */
+function report(now = false): void {
+  if (unsaved && !now) return;
   const changes = mirror?.changes();
-  if (changes) post({type: 'changes', ...changes}, changes.files.map(file => file.bytes.buffer as ArrayBuffer));
+  if (!changes) return;
+  if (saves) unsaved++;
+  post({type: 'changes', ...changes}, changes.files.map(file => file.bytes.buffer as ArrayBuffer));
+}
+/** Whether a shell says in `bytes` that the line it ran has ended (OSC 133;D). */
+const ENDED = new TextEncoder().encode('\x1b]133;D');
+function lineEnded(bytes: Uint8Array): boolean {
+  for (let at = bytes.indexOf(ENDED[0]!); at >= 0; at = bytes.indexOf(ENDED[0]!, at + 1))
+    if (ENDED.every((byte, n) => bytes[at + n] === byte)) return true;
+  return false;
 }
 let epoch = 0;
 function show(bytes: Uint8Array, fd = 1): void {
   if (!bytes.length) return;
-  // A page that shows a line has what was written before it.
-  report();
+  // A page that shows a line run as ended has what it wrote.
+  report(lineEnded(bytes));
   // Its own copy where it is a part of a larger one, so it can be handed over.
   if (bytes.byteLength !== bytes.buffer.byteLength) bytes = bytes.slice();
   onItsWay += bytes.length;
@@ -110,7 +128,8 @@ async function open({root: {index, url}, machine}: Ready, saved?: SavedGuest): P
   return {guest, root, kept};
 }
 
-async function start({guest, root: {tree}, kept}: Opened, {box, files = [], dirs = [], links = [], mirror: directory, terminal, cols, rows, drawsInput}: Start) {
+async function start({guest, root: {tree}, kept}: Opened, {box, files = [], dirs = [], links = [], mirror: directory, saves: answers = false, terminal, cols, rows, drawsInput}: Start) {
+  saves = answers;
   if (drawsInput) echo = new OwnEcho();
   /** The tree a path belongs to, and its name there. */
   const place = (path: string): [FileTree, string] =>
@@ -127,14 +146,14 @@ async function start({guest, root: {tree}, kept}: Opened, {box, files = [], dirs
   const words = its ? [box.words[0]!, '--console-socket', socket, ...box.words.slice(1)] : box.words;
   const status = await guest.run({argv: [`${BOX}/muk`, ...words], directory, terminal, socket, cols, rows});
   if (echo) show(echo.rested());
-  report();
+  report(true);
   post({type: 'output-boundary', sentBytes: sent});
   post({type: 'exit', status});
 }
 
 /** Messages after `start` take effect in their order, once the guest is there. */
 let turn = Promise.resolve();
-async function act(message: Exclude<Posted, Ready | Start>): Promise<void> {
+async function act(message: Exclude<Posted, Ready | Start | {type: 'drained' | 'saved'}>): Promise<void> {
   const {guest, root} = await opened!;
   switch (message.type) {
     case 'input': if (message.bytes.length) { echo?.typed(message.bytes, modes); guest.input(message.bytes); } else guest.end(); break;
@@ -156,6 +175,7 @@ self.onmessage = ({data}: MessageEvent<Posted>) => {
     if (onItsWay <= MOST) { room?.(); room = null; }
     return;
   }
+  if (data.type === 'saved') { unsaved--; report(); return; }
   if (data.type === 'ready') {
     if (opened) fail(new Error('A guest is ready already'));
     else (opened = open(data)).catch(fail);

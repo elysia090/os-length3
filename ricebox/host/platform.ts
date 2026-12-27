@@ -82,9 +82,28 @@ function rangeHeader(offset: number, length: number): string {
     throw new RangeError('expected a nonempty byte range');
   return 'bytes=' + offset + '-' + (end - 1);
 }
-export async function range(url: string, offset: number, length: number): Promise<RangeResponse> {
-  const response = await fetch(url, {headers: {Range: rangeHeader(offset, length)}});
-  return {status: response.status, bytes: new Uint8Array(await response.arrayBuffer())};
+/** No byte for `quiet` milliseconds is a failure, not a wait. */
+export async function range(url: string, offset: number, length: number, quiet = 10_000): Promise<RangeResponse> {
+  const headers = {Range: rangeHeader(offset, length)}, stop = new AbortController();
+  const stalled = () => stop.abort(new Error(`${url}: nothing came for ${quiet} ms`));
+  let timer = setTimeout(stalled, quiet);
+  try {
+    const response = await fetch(url, {headers, signal: stop.signal});
+    const parts: Uint8Array[] = [];
+    let got = 0;
+    if (response.body) for (const reader = response.body.getReader();;) {
+      const {done, value} = await reader.read();
+      if (done) break;
+      clearTimeout(timer);
+      timer = setTimeout(stalled, quiet);
+      parts.push(value);
+      got += value.length;
+    }
+    const bytes = new Uint8Array(got);
+    got = 0;
+    for (const part of parts) { bytes.set(part, got); got += part.length; }
+    return {status: response.status, bytes};
+  } finally { clearTimeout(timer); }
 }
 /** One native XHR, with its own response buffer. No response view is cached or shared by this host port. */
 export function rangeNow(url: string, offset: number, length: number): RangeResponse {

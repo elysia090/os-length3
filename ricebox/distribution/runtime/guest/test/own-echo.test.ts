@@ -34,3 +34,13 @@ test('a line that does not come back holds nothing past a rest', () => {
   assert.equal(text(echo.rested()), 'pa');
   assert.equal(text(echo.shown(bytes('pass\r\n'))), 'pass\r\n');
 });
+
+test('a long paste costs by its length', () => {
+  const lines = 40_000, paste = 'a line of the paste\n'.repeat(lines), echo = new OwnEcho(), back = bytes(paste.replaceAll('\n', '\r\n'));
+  const began = performance.now();
+  echo.typed(bytes(paste), usual);
+  let shown = 0;
+  for (let at = 0; at < back.length; at += 4096) shown += echo.shown(back.subarray(at, at + 4096)).length;
+  assert.equal(shown, 0);
+  assert.ok(performance.now() - began < 2000);
+});

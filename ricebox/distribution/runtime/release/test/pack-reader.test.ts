@@ -19,7 +19,7 @@ function packed(files: Uint8Array[]) {
 function reader(files: Uint8Array[], answer?: (at: number, length: number, bytes: Uint8Array) => Ranged) {
   const {pack, index} = packed(files), asked: [number, number][] = [];
   const read = packReader(index, 'https://root.example/', {digest, decode() { throw new Error('a raw file was decoded'); },
-    async range(url, at, length) {
+    again: [0, 0], async range(url, at, length) {
       assert.equal(url, `https://root.example/packs/${pack.name}`);
       asked.push([at, length]);
       return answer?.(at, length, pack.bytes) ?? {status: 206, bytes: pack.bytes.slice(at, at + length)};
@@ -72,4 +72,21 @@ test('a failed read is asked again, not remembered', async () => {
   await assert.rejects(read(index.files[0]!), /answered 503/);
   down = false;
   assert.deepEqual(await read(index.files[0]!), small[0]);
+});
+
+test('a read that fails on its way is asked again; an answer that says no is not', async () => {
+  for (const failure of ['throws', 503, 'cut'] as const) {
+    let failures = 2;
+    const {index, read} = reader(large, (at, length, bytes) => {
+      if (failures-- > 0) {
+        if (failure === 'throws') throw new TypeError('network');
+        return failure === 'cut' ? {status: 206, bytes: bytes.slice(at, at + length - 1)} : {status: failure, bytes: new Uint8Array(0)};
+      }
+      return {status: 206, bytes: bytes.slice(at, at + length)};
+    });
+    assert.deepEqual(await read(index.files[0]!), large[0]);
+  }
+  const {index, read, asked} = reader(large, () => ({status: 404, bytes: new Uint8Array(0)}));
+  await assert.rejects(read(index.files[0]!), /404/);
+  assert.equal(asked.length, 2, 'the table and the file, once each');
 });

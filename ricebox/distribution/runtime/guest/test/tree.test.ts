@@ -71,3 +71,54 @@ test('a directory replaced by a file names what was in it', () => {
   assert.deepEqual(files.map(({path, existed}) => [path, existed]), [['a', false]]);
   assert.deepEqual(removed.sort(), ['a', 'a/b', 'a/b/c']);
 });
+
+test('what is reported is the same however the changes are spread: every name of a file, moves, and changes of kind', () => {
+  const tree = new FileTree();
+  tree.put('a/one', text('1')); tree.put('a/two', text('2')); tree.put('b/three', text('3')); tree.directory('empty');
+  const mirror = new TreeMirror(tree), dir = (path: string) => tree.find(path)!;
+  const said = () => {
+    const c = mirror.changes();
+    return c && {dirs: c.dirs, files: c.files.sort((a, b) => a.path < b.path ? -1 : 1).map(f => `${f.path}=${new TextDecoder().decode(f.bytes)}${f.existed ? '*' : ''}`), removed: c.removed};
+  };
+  tree.link(dir('b'), 'also', dir('a/one'));
+  assert.deepEqual(said(), {dirs: [], files: ['a/one=1*', 'b/also=1'], removed: []});
+  tree.put('a/one', text('changed'));
+  assert.deepEqual(said(), {dirs: [], files: ['a/one=changed*', 'b/also=changed*'], removed: []});
+  // One name goes, wherever it was made first: the other is still followed.
+  tree.remove(dir('b'), 'also', false);
+  assert.deepEqual(said(), {dirs: [], files: ['a/one=changed*'], removed: ['b/also']});
+  tree.put('a/one', text('again'));
+  assert.deepEqual(said(), {dirs: [], files: ['a/one=again*'], removed: []});
+  tree.move(tree.root, 'a', dir('b'), 'moved');
+  assert.deepEqual(said(), {dirs: ['b/moved'], files: ['b/moved/one=again', 'b/moved/two=2'], removed: ['a']});
+  tree.put('b/moved/two', text('deep'));
+  assert.deepEqual(said(), {dirs: [], files: ['b/moved/two=deep*'], removed: []});
+  tree.discard('b/three'); tree.put('b/three/inside', text('x'));
+  assert.deepEqual(said(), {dirs: ['b/three'], files: ['b/three/inside=x'], removed: ['b/three']});
+  // Made and gone between two looks: nothing to say.
+  tree.put('empty/passing', text('x')); tree.discard('empty/passing');
+  assert.equal(said(), null);
+  // A change put in from outside leaves what the guest did beside it to be told.
+  tree.put('b/guest', text('guest'));
+  mirror.put('b/outside', text('outside'));
+  assert.deepEqual(said(), {dirs: [], files: ['b/guest=guest'], removed: []});
+});
+
+test('a change costs what changed, not the whole directory kept', () => {
+  const tree = new FileTree();
+  for (let i = 0; i < 20_000; i++) tree.put(`d${i % 200}/f${i}`, text('x'));
+  const mirror = new TreeMirror(tree);
+  let looked = 0;
+  for (const dir of tree.root.children!.values()) {
+    const entries = dir.children!, each = entries[Symbol.iterator].bind(entries);
+    entries[Symbol.iterator] = () => { looked++; return each(); };
+  }
+  for (let i = 0; i < 200; i++) mirror.put(`d${i}/f${i}`, text('outside'));
+  assert.equal(looked, 0);
+  tree.put('d7/f7', text('guest'));
+  assert.deepEqual(mirror.changes()!.files.map(f => f.path), ['d7/f7']);
+  assert.equal(looked, 0);
+  tree.put('d7/new', text('guest'));
+  assert.deepEqual(mirror.changes()!.files.map(f => f.path), ['d7/new']);
+  assert.ok(looked <= 2);
+});

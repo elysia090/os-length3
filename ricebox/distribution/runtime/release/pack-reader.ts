@@ -9,19 +9,32 @@ export type Digest = (bytes: Uint8Array) => Promise<Uint8Array>;
 /** Reads one file of the packs whole, checked and expanded. */
 export type ReadMember = (file: Packed['files'][number]) => Promise<Uint8Array>;
 
+/** A read that failed on its way is a file error to the program that asked, so it is asked again first, this long
+ * after each failure. An answer that would be the same again is not. */
+const AGAIN = [200, 1000, 3000];
+const passing = (status: number) => status === 408 || status === 429 || status >= 500;
+
 /** A pack no larger than this comes whole with its first file: its other files are likely wanted next. */
 const WHOLE = 128 << 10;
 
-export function packReader(index: Packed, base: string, {range, digest, decode}: {
-  range: ReadRange; digest: Digest; decode(stored: Uint8Array, size: number): Uint8Array;
+export function packReader(index: Packed, base: string, {range, digest, decode, again = AGAIN}: {
+  range: ReadRange; digest: Digest; decode(stored: Uint8Array, size: number): Uint8Array; again?: readonly number[];
 }): ReadMember {
   const entries = entriesOf(index);
   /** Bytes [at, at+length) of a pack, also from a server that ignores ranges. */
   async function part(pack: Packed['packs'][number], at: number, length: number): Promise<Uint8Array> {
-    const url = new URL(`packs/${pack.name}`, base).href, {status, bytes} = await range(url, at, length);
-    if (status !== 206 && status !== 200) throw new Error(`root: ${url} answered ${status}`);
-    if (bytes.length !== (status === 200 ? pack.bytes : length)) throw new Error('root: wrong pack response length');
-    return status === 200 ? bytes.subarray(at, at + length) : bytes;
+    const url = new URL(`packs/${pack.name}`, base).href;
+    for (let failed = 0;; failed++) {
+      const last = failed === again.length;
+      try {
+        const {status, bytes} = await range(url, at, length);
+        const whole = status === 200, answered = whole || status === 206;
+        if (answered && bytes.length === (whole ? pack.bytes : length)) return whole ? bytes.subarray(at, at + length) : bytes;
+        const wrong = new Error(answered ? 'root: wrong pack response length' : `root: ${url} answered ${status}`);
+        if (last || !answered && !passing(status)) return Promise.reject(wrong);
+      } catch (error) { if (last) throw error; }
+      await new Promise(resolve => setTimeout(resolve, again[failed]));
+    }
   }
   const once = <T>(make: (number: number) => Promise<T>) => {
     const made = new Map<number, Promise<T>>();

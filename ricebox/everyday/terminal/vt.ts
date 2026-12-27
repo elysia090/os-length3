@@ -620,6 +620,9 @@ export interface Run { text: string; st: number }
  * not a line's, and is let go of.
  */
 export class LineState {
+  /** A line grows no longer than this: what comes after goes on the next, as on a terminal of that many columns. The
+   * line is read whole each time it grows, and a program may send the cursor any distance. */
+  static readonly LONGEST = 1 << 15;
   readonly styles = new Styles();
   #chars: string[] = [];
   #st: number[] = [];
@@ -681,6 +684,7 @@ export class LineState {
       this.#tail += text;
       this.#tailSt = this.#id;
       this.#x += text.length;
+      if (this.#x >= LineState.LONGEST) this.#over();
       return;
     }
     this.#settle();
@@ -689,14 +693,17 @@ export class LineState {
       while (this.#chars.length < this.#x) { this.#chars.push(' '); this.#st.push(0); }
       this.#chars[this.#x] = ch;
       this.#st[this.#x] = this.#id;
-      this.#x++;
+      if (++this.#x >= LineState.LONGEST) this.#over();
     }
+  }
+  #over() {
+    this.ended(this.runs);
+    this.#chars = []; this.#st = []; this.#tail = ''; this.#x = 0;
   }
 
   #control(c: string) {
     if (c === '\n') {
-      this.ended(this.runs);
-      this.#chars = []; this.#st = []; this.#tail = ''; this.#x = 0;
+      this.#over();
       return;
     }
     this.#settle();
@@ -716,9 +723,9 @@ export class LineState {
       else for (let x = 0; x < (how === 1 ? Math.min(this.#x + 1, this.#chars.length) : this.#chars.length); x++) this.#chars[x] = ' ';
       if (how === 2) { this.#chars = []; this.#st = []; }
       this.#rewrote = true;
-    } else if (final === 'C') this.#x += n;
+    } else if (final === 'C') this.#x = Math.min(this.#x + n, LineState.LONGEST - 1);
     else if (final === 'D') this.#x = Math.max(0, this.#x - n);
-    else if (final === 'G') this.#x = n - 1;
+    else if (final === 'G') this.#x = Math.min(n, LineState.LONGEST) - 1;
   }
 }
 

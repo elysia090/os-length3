@@ -173,3 +173,18 @@ test('a flood of lines is read as a letter at a time reads it, however it comes 
   for (const at of [1, 5, 17, 40, 77]) assert.deepEqual(read([text.slice(0, at), text.slice(at)]), one);
   assert.equal(one.at(-1), 'under way 0:end');
 });
+
+test('a line has a longest length, however it grows or wherever the cursor is sent', () => {
+  for (const move of ['\x1b[999999999C', '\x1b[999999999G']) {
+    let ended = 0;
+    const line = new LineState(rs => { ended += rs.reduce((n, r) => n + r.text.length, 0); });
+    line.write(`${move}x${move}y`);
+    assert.ok(ended + line.text.length <= 2 * LineState.LONGEST);
+  }
+  // A flood without a line end: read whole after each piece, as the Prompt does to find its prompt line.
+  let ended = 0, read = 0;
+  const line = new LineState(rs => { ended += rs.reduce((n, r) => n + r.text.length, 0); });
+  for (let i = 0; i < 10_000; i++) { line.write('.'.repeat(1000)); read += line.text.length; }
+  assert.equal(ended + line.text.length, 10_000_000);
+  assert.ok(read < 10_000 * (LineState.LONGEST + 1000));
+});

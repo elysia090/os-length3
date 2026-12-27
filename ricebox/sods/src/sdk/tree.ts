@@ -23,7 +23,9 @@ export class TreeNode {
   version = 0;
   readonly id: number;
   readonly children: Map<string, TreeNode> | null;
+  /** Where it was put last; no directory once that name went. */
   parent: TreeNode | null = null;
+  name = '';
   target = '';
   #size = 0;
   #data: Uint8Array | null = null;
@@ -100,6 +102,9 @@ export class FileTree {
   readonly root: TreeNode;
   /** Grows with every change, by whichever side. */
   changes = 0;
+  /** Told each name something changed at, before what is there is looked at again. No directory: a file changed that
+   * has other names than the one known. */
+  changed: ((dir: TreeNode | null, name: string) => void) | null = null;
   readonly now: () => number;
   #next = 1;
   constructor(now: () => number = Date.now) {
@@ -113,6 +118,7 @@ export class FileTree {
   touch(node: TreeNode, contents = true) {
     node.version++;
     this.changes++;
+    if (!node.children && node.links) this.changed?.(node.links > 1 ? null : node.parent, node.name);
     node.changed = this.now();
     if (contents) node.modified = node.changed;
   }
@@ -124,8 +130,11 @@ export class FileTree {
     if (this.child(dir, name)) throw new TreeError(ERROR.exists);
     if (!name || name === '.' || name === '..' || name.includes('/') || name.includes('\0')) throw new TreeError(ERROR.invalid);
     dir.children!.set(name, node);
-    if (node.children) { node.parent = dir; node.links = 2; dir.links++; }
+    node.parent = dir;
+    node.name = name;
+    if (node.children) { node.links = 2; dir.links++; }
     this.touch(dir);
+    this.changed?.(dir, name);
     return node;
   }
   link(dir: TreeNode, name: string, node: TreeNode) {
@@ -144,7 +153,9 @@ export class FileTree {
   }
   #drop(dir: TreeNode, name: string, node: TreeNode) {
     dir.children!.delete(name);
-    if (node.children) { dir.links--; node.links = 0; node.parent = null; } else node.links--;
+    if (node.children) { dir.links--; node.links = 0; } else node.links--;
+    if (node.parent === dir && node.name === name) node.parent = null;
+    this.changed?.(dir, name);
     this.touch(dir);
     this.touch(node, false);
   }
@@ -160,7 +171,10 @@ export class FileTree {
     }
     from.children!.delete(name);
     to.children!.set(as, node);
-    if (node.children) { from.links--; to.links++; node.parent = to; }
+    if (node.children) { from.links--; to.links++; }
+    if (node.parent === from && node.name === name) { node.parent = to; node.name = as; }
+    this.changed?.(from, name);
+    this.changed?.(to, as);
     this.touch(from);
     if (to !== from) this.touch(to);
     this.touch(node, false);
