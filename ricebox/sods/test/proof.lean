@@ -280,6 +280,12 @@ example : PageGrant.fills none [1, 1, 1] + PageGrant.fills none [2, 2, 2] = 2 :=
 #print axioms Execution.early_choice
 #print axioms Execution.choose_product
 #print axioms Execution.tower_run
+#print axioms Execution.related_run
+#print axioms Execution.housed_write
+#print axioms Execution.choose_halves
+#print axioms Execution.choose_add
+#print axioms Execution.toggled_below
+#print axioms Execution.toggled_run
 #print axioms Execution.triangle_add
 #print axioms Execution.low_bits_add
 #print axioms Execution.top_byte_add

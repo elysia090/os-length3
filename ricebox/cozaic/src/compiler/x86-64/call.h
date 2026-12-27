@@ -3,6 +3,7 @@
 
 #include "operand.h"
 #include "../symbol.h"
+#include "../tree.h"
 
 /* Functions that a compiler run-time library provides. */
 enum RuntimeSymbol {
@@ -39,6 +40,9 @@ Operand call_runtime(U32 symbol, U32 result, Operand *arguments, U32 count);
 Operand thread_local_address(U32 symbol);
 Operand function_address(U32 symbol);
 
+/* The type in which argument `index` of a call node travels. */
+U32 argument_type(const Node *call, U32 argument, U32 index);
+int arrival_registers(const Fn *f, const Signature *signature, U8 *registers);
 void receive_parameters(const Fn *f, const Signature *signature);
 void leave_with(Operand value); /* move a result to where the caller expects it */
 extern U32 outgoing_bytes;      /* the largest stack argument area of the function */

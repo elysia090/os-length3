@@ -10,19 +10,26 @@
 
 /* One lap is executed on symbols. Every variable is a sum of terms over
  * the values that the variables had when the lap began. If each lap adds
- * the same amount to a variable, or an amount that itself grows evenly or
- * as such a sum does, n laps are one formula (sods/proof/Execution.lean:
- * tower_run, up to its third floor). The tests of the loop then give a number of laps that all
- * of them surely pass. A statement before the loop advances that many, and
- * the loop itself, unchanged, runs what is left (interval_correct). So the
- * formula never has to describe how the loop ends, or arithmetic that
- * wraps around. */
-enum { LIM_PLACES = 16, LIM_TERMS = 6, LIM_GUARDS = 12, LIM_WORK = 4096, NODE_RESERVE = 4096 };
+ * the same amount to a variable, or an amount that is itself such a
+ * variable, and so on up, n laps are one formula over the binomial
+ * coefficients of n (sods/proof/Execution.lean: tower_run). The tests of
+ * the loop then give a number of laps that all of them surely pass. A
+ * statement before the loop advances that many, and the loop itself,
+ * unchanged, runs what is left (interval_correct). So the formula never has
+ * to describe how the loop ends, or arithmetic that wraps around. */
+enum {
+    LIM_PLACES = 16,
+    LIM_TERMS = 12,
+    LIM_FLOORS = 10,
+    LIM_GUARDS = 16,
+    LIM_WORK = 4096,
+    NODE_RESERVE = 4096
+};
 typedef struct {
     U64 factor;
     U32 place; /* one more than the index of a place, or zero */
     U32 node;  /* an unsigned long that no lap changes, or zero for one */
-    U32 pairs; /* the place's value x counts as x (x - 1) / 2 */
+    U32 floor; /* the place's value x counts as binomial(x, floor) */
 } Term;        /* their product */
 typedef struct {
     U64 constant;
@@ -36,11 +43,14 @@ typedef struct {
     U8 written, private; /* private: no pointer can reach it */
     U8 whole;            /* its value was used in a wider type */
     U8 counted;          /* a formula holds only while it does not wrap around */
-    U8 motion;
-    Form now;  /* at this point of the lap */
-    Form step; /* what one lap adds, for STEADY; the value for SET */
+    U8 motion, toggled;
+    U8 lost;     /* nobody has worked out its value: it must be set before it is read */
+    U8 dies;     /* declared inside the loop, so the value ends with the lap */
+    Form now;    /* at this point of the lap */
+    Form step;   /* what one lap adds; the value for SET */
+    Form toggle; /* what one lap adds without carries */
 } Location;
-enum { STILL, STEADY, GROWING, SET };
+enum { UNRESOLVED, STILL, STEADY, GROWING, SET, TOGGLED };
 /* The lap goes on while `left op right`. */
 typedef struct {
     U32 op, type;
@@ -64,10 +74,28 @@ static Location around[LIM_NESTS][LIM_PLACES];
 static U32 nests;
 static int perhaps; /* inside a loop that may run no lap: nothing may fail */
 
-/* x (x - 1) / 2 of a signed number. */
-static U64 pairs_of(U64 x) {
-    const U64 even = x & 1u ? x - 1u : x, odd = x & 1u ? x : x - 1u;
-    return (even >> 1 | (even & 1ull << 63)) * odd;
+/* The number that undoes a multiplication by an odd one: correct to 3 bits
+ * at first, and each step doubles that. */
+static U64 inverse(U64 odd) {
+    U64 x = odd;
+    for (U32 i = 0; i < 5; i++) x *= 2u - odd * x;
+    return x;
+}
+/* 1 * 3 * 5 * ..., so many factors. */
+static U64 odd_product(U32 count) {
+    U64 product = 1;
+    for (U32 i = 0; i < count; i++) product *= 2u * i + 1u;
+    return product;
+}
+/* x (x - 1) ... (x - k + 1) / k! of a signed number, modulo 2^64. The even
+ * factors are halved before they are multiplied, which leaves a coefficient
+ * of x / 2 and divisions by odd numbers only (choose_halves). */
+static U64 binomial(U64 x, U32 k) {
+    if (!k) return 1;
+    if (k & 1u) return binomial(x, k - 1u) * (x - (k - 1u)) * inverse(k);
+    U64 result = binomial(x >> 1 | (x & 1ull << 63), k / 2u) * inverse(odd_product(k / 2u));
+    for (U32 i = 1; i < k; i += 2u) result *= (x - i) | 1u;
+    return result;
 }
 static U32 bits_of(U32 type) { return (U32)object_size(type) * 8u; }
 static int word_type(U32 type) {
@@ -116,6 +144,24 @@ static U32 set(U32 place, U32 value) {
                      add_node(A_ASSIGN, type, '=', place, cast(value, type), 0, type, site), 0);
 }
 
+/* The same of a value that is computed when the program runs. */
+static U32 binomial_tree(U32 x, U32 type, U32 k) {
+    if (!k) return word(1);
+    if (k == 1u) return cast(x, TY_ULONG);
+    if (k & 1u) {
+        const U32 last = binary('-', TY_ULONG, cast(x, TY_ULONG), word(k - 1u));
+        return product(binary('*', TY_ULONG, binomial_tree(x, type, k - 1u), last), inverse(k));
+    }
+    const U32 half = binary(T_SHR, type, cast(x, type), word(1));
+    U32 result = binomial_tree(half, type, k / 2u);
+    for (U32 i = 1; i < k; i += 2u) {
+        const U32 factor = binary('-', TY_ULONG, cast(x, TY_ULONG), word(i));
+        result = binary('*', TY_ULONG, result, binary('|', TY_ULONG, factor, word(1)));
+    }
+    return product(result, inverse(odd_product(k / 2u)));
+}
+static int room_for_nodes(void) { return na + NODE_RESERVE / 2 < LIM_AST; }
+
 /* ---- Forms ---- */
 
 static Form constant_form(U64 value) { return (Form){.constant = value, .exact = 1}; }
@@ -133,7 +179,7 @@ static int add_term(Form *f, Term t) {
     }
     for (U32 i = 0; i < f->count; i++)
         if (f->terms[i].place == t.place && f->terms[i].node == t.node &&
-            f->terms[i].pairs == t.pairs) {
+            f->terms[i].floor == t.floor) {
             f->terms[i].factor += t.factor;
             if (!f->terms[i].factor) f->terms[i] = f->terms[--f->count];
             return 1;
@@ -153,7 +199,7 @@ static int add_scaled(Form *f, const Form *g, U64 factor) {
     return 1;
 }
 static int multiply(Form *f, const Form *g) {
-    if (na + NODE_RESERVE / 2 >= LIM_AST) return 0;
+    if (!room_for_nodes()) return 0;
     Form result = {.exact = f->exact && g->exact};
     if (!add_scaled(&result, f, g->constant)) return 0;
     for (U32 i = 0; i < g->count; i++) {
@@ -163,22 +209,31 @@ static int multiply(Form *f, const Form *g) {
         if (!add_term(&result, alone)) return 0;
         for (U32 j = 0; j < f->count; j++) {
             const Term *o = f->terms + j;
-            Term t = {s->factor * o->factor, s->place | o->place,
-                      s->node && o->node ? binary('*', TY_ULONG, s->node, o->node)
-                                         : s->node | o->node,
-                      s->pairs | o->pairs};
-            if (s->place && o->place) {
-                /* x x = 2 (x (x - 1) / 2) + x */
-                if (s->place != o->place || t.pairs || !add_term(&result, t)) return 0;
-                t.place = s->place;
-                t.factor *= 2u;
-                t.pairs = 1;
+            if (s->place && o->place && s->place != o->place) return 0;
+            const U32 a = s->floor, b = o->floor, top = a + b;
+            const U32 node =
+                s->node && o->node ? binary('*', TY_ULONG, s->node, o->node) : s->node | o->node;
+            /* binomial(x, a) binomial(x, b) in single coefficients. */
+            if (top >= LIM_FLOORS) return 0;
+            for (U32 both = 0; both <= a && both <= b; both++) {
+                const U64 ways = binomial(top - both, a) * binomial(a, both);
+                if (!add_term(&result, (Term){s->factor * o->factor * ways, s->place | o->place,
+                                              node, top - both}))
+                    return 0;
             }
-            if (!add_term(&result, t)) return 0;
         }
     }
     *f = result;
     return 1;
+}
+static Form place_form(U32 place, U32 floor) {
+    return (Form){.count = 1, .exact = 1, .terms = {{1, place + 1u, 0, floor}}};
+}
+/* f += g times the factor and node of a term. */
+static int add_product(Form *f, Form g, const Term *t) {
+    Form factor = {.exact = 1};
+    return add_term(&factor, (Term){t->factor, 0, t->node, 0}) && multiply(&g, &factor) &&
+           add_scaled(f, &g, 1);
 }
 /* A value moves to another type. Bits above a type are not known unless
  * the form is exact, so only an exact one can be widened. */
@@ -322,6 +377,7 @@ static int scan_statements(U32 list, int nested) {
                 (local->flags | local->qualifiers) & (LOCAL_DYNAMIC | QUAL_VOLATILE | QUAL_ATOMIC))
                 return 0;
             if (!scan(entry->node) || !note_place(variable(n->value), 1)) return 0;
+            find_place(variable(n->value))->dies = 1;
             break;
         }
         case S_IF: {
@@ -411,17 +467,50 @@ static int harmless(U32 id) {
     default: return 0;
     }
 }
-static Location *used_place(U32 id) { return perhaps && !harmless(id) ? 0 : find_place(id); }
+static Location *used_place(U32 id) {
+    Location *place = perhaps && !harmless(id) ? 0 : find_place(id);
+    return place && !place->toggled && !place->lost ? place : 0;
+}
+static void set_place(Location *place, const Form *value) {
+    place->now = *value;
+    place->lost = 0;
+}
+static U32 without_casts(U32 id);
 static int evaluate(U32 id, Form *f);
 static int evaluate_as(U32 id, U32 type, Form *f) {
     return evaluate(id, f) && convert(f, value_type(id), type);
 }
-static int evaluate_assignment(const Node *n, Form *f) {
+/* s ^= form, or s = s ^ form: the variable must have no other use. */
+static int evaluate_toggle(const Node *n) {
+    U32 other = n->b;
+    if (n->op == '=') {
+        const Node *right = ast + n->b;
+        while (right->kind == A_CAST && word_type(right->ty)) right = ast + right->a;
+        if (right->kind != A_BINARY || right->op != '^') return 0;
+        const int first = same_tree(without_casts(right->a), n->a);
+        if (!first && !same_tree(without_casts(right->b), n->a)) return 0;
+        other = first ? right->b : right->a;
+    } else if (n->op != T_XOR_EQ)
+        return 0;
     Location *place = used_place(n->a);
-    if (!place) return 0;
+    if (nests || !place || !word_type(n->ty) || object_size(value_type(other)) > object_size(n->ty))
+        return 0;
+    const Form old = place->now;
+    if (old.count != 1u || old.constant || old.terms[0].place != (U32)(place - places) + 1u ||
+        old.terms[0].factor != 1u || old.terms[0].floor != 1u || old.terms[0].node)
+        return 0;
+    if (!evaluate_as(other, n->ty, &place->toggle) || place->toggled) return 0;
+    place->toggled = 1;
+    return 1;
+}
+static int evaluate_assignment(const Node *n, Form *f) {
+    Location *place = find_place(n->a);
+    if (!place || place->toggled || (perhaps && !harmless(n->a))) return 0;
     if (n->op == '=') {
         if (!evaluate_as(n->b, n->ty, f)) return 0;
-    } else {
+    } else if (place->lost)
+        return 0;
+    else {
         const int pointer = pointer_type(n->ty);
         const U32 type = pointer ? TY_ULONG : n->value;
         U32 op;
@@ -441,7 +530,8 @@ static int evaluate_assignment(const Node *n, Form *f) {
         if (!convert(f, n->ty, type) || !combine(op, type, f, &right) || !convert(f, type, n->ty))
             return 0;
     }
-    place->now = *f;
+    if (place->toggled) return 0;
+    set_place(place, f);
     return 1;
 }
 static int evaluate(U32 id, Form *f) {
@@ -573,6 +663,7 @@ static int evaluate_effect(U32 id) {
     Form f;
     if (n->kind == A_BINARY && n->op == ',') return evaluate_effect(n->a) && evaluate_effect(n->b);
     if (n->kind == A_CAST && n->ty == TY_VOID) return evaluate_effect(n->a);
+    if (n->kind == A_ASSIGN && evaluate_toggle(n)) return 1;
     if (!transfers || !moving_store(n)) return evaluate(id, &f);
     /* The one store of the loop, to a place that moves. */
     if (transfer.size) return 0;
@@ -598,7 +689,7 @@ static int evaluate_statements(U32 list) {
             const Local *local = locals + n->value;
             Form f;
             if (!evaluate_as(initializers[n->a - 1u].node, local->ty, &f)) return 0;
-            find_place(variable(n->value))->now = f;
+            set_place(find_place(variable(n->value)), &f);
             break;
         }
         case S_IF: {
@@ -626,15 +717,110 @@ static int evaluate_statements(U32 list) {
 }
 static int classify(void);
 static int advance_of(const Form *f, U64 *step);
-static U32 pairs_tree(U32 x, U32 type), form_tree(const Form *f);
+static U32 form_tree(const Form *f);
+/* After m laps a variable is the sum of climb[..][k] binomial(m, k), over
+ * the values before the first; a SET one after m + 1 laps. */
+static Form climb[LIM_PLACES][LIM_FLOORS];
+static U32 floors[LIM_PLACES];
 static U32 places_in(const Form *f) {
     U32 set = 0;
     for (U32 i = 0; i < f->count; i++)
         if (f->terms[i].place) set |= 1u << (f->terms[i].place - 1u);
     return set;
 }
-/* A form over the start of an inner lap, over the start of the outer lap. */
-static int substitute(Form *f, const Form *g, const Location *outer, U32 bits) {
+/* A binomial coefficient is one of the numbers themselves, not of numbers
+ * that differ from them by 2^64. So a lap has to pass `form < 2^bits`. */
+static int same_form(const Form *a, const Form *b) {
+    if (a->count != b->count || a->constant != b->constant) return 0;
+    for (U32 i = 0; i < a->count; i++) {
+        const Term *x = a->terms + i, *y = b->terms + i;
+        if (x->factor != y->factor || x->place != y->place || x->node != y->node ||
+            x->floor != y->floor)
+            return 0;
+    }
+    return 1;
+}
+static int bounded(Form form, U32 bits) {
+    if (constant(&form)) return form.constant >> bits == 0;
+    for (U32 i = 0; i < nguards; i++)
+        if (guards[i].op == '<' && guards[i].type == TY_ULONG && constant(&guards[i].right) &&
+            guards[i].right.constant == 1ull << bits && same_form(&guards[i].left, &form))
+            return 1;
+    if (nguards == LIM_GUARDS) return 0;
+    guards[nguards++] = (Guard){'<', TY_ULONG, form, constant_form(1ull << bits)};
+    return 1;
+}
+static int narrow_place(U32 i) {
+    return bits_of(places[i].type) < 64u && !signed_word(places[i].type);
+}
+/* n = a x + b, where no lap changes b. */
+typedef struct {
+    U64 a;
+    U32 x; /* one more than the index of a place, or zero */
+    Form b;
+} Line;
+static int find_line(Line *line, const Form *n) {
+    enum { FACTOR_BITS = 20, PLACE_BITS = 40, FIXED_BITS = 60, COUNT_BITS = 62 };
+    *line = (Line){.b = {.constant = n->constant, .exact = 1}};
+    if (!n->exact) return 0;
+    for (U32 i = 0; i < n->count; i++) {
+        const Term *t = n->terms + i;
+        if (!t->place) {
+            if (!add_term(&line->b, *t)) return 0;
+        } else if (line->x || t->node || t->floor != 1u)
+            return 0;
+        else {
+            line->a = t->factor;
+            line->x = t->place;
+        }
+    }
+    if ((line->a + (1ull << FACTOR_BITS)) >> (FACTOR_BITS + 1)) return 0;
+    if (constant(&line->b)) {
+        if ((line->b.constant + (1ull << FIXED_BITS)) >> (FIXED_BITS + 1)) return 0;
+    } else {
+        Form moved = line->b;
+        moved.constant += 1ull << FIXED_BITS;
+        if (!bounded(moved, FIXED_BITS + 1)) return 0;
+    }
+    if (!line->x) return 1;
+    if (bits_of(places[line->x - 1u].type) == 64u &&
+        !bounded(place_form(line->x - 1u, 1), PLACE_BITS))
+        return 0;
+    /* A small number that only grows from a small one. */
+    if (narrow_place(line->x - 1u) && constant(&line->b) && !(line->b.constant >> FIXED_BITS) &&
+        !(line->a >> (FACTOR_BITS + 1)))
+        return 1;
+    return bounded(*n, COUNT_BITS);
+}
+/* binomial(a x + b, k) is the sum of binomial(a x, j) binomial(b, k - j)
+ * (choose_add), and binomial(a x, j) a sum of binomial(x, i) whose factors
+ * are its differences at zero. */
+static int binomial_form(Form *f, const Line *n, U32 k) {
+    *f = constant_form(0);
+    if (k >= LIM_FLOORS) return 0;
+    for (U32 j = 0; j <= k; j++) {
+        Form part = constant_form(!j), rest = constant_form(binomial(n->b.constant, k - j));
+        for (U32 i = 1; i <= j && n->x; i++) {
+            U64 factor = 0;
+            for (U32 s = 0; s <= i; s++) {
+                const U64 t = binomial(i, s) * binomial(n->a * s, j);
+                factor += (i - s) & 1u ? 0ull - t : t;
+            }
+            if (!add_term(&part, (Term){factor, n->x, 0, i})) return 0;
+        }
+        if (!part.count && !part.constant) continue;
+        if (!constant(&n->b) && j < k) {
+            rest = constant_form(0);
+            const U32 tree = binomial_tree(form_tree(&n->b), TY_LONG, k - j);
+            if (!add_term(&rest, (Term){1, 0, tree, 0})) return 0;
+        }
+        if (!multiply(&part, &rest) || !add_scaled(f, &part, 1)) return 0;
+    }
+    return 1;
+}
+/* A form over the start of an inner lap, over the start of the outer lap.
+ * The places whose own numbers it takes are noted in `whole`. */
+static int substitute(Form *f, const Form *g, const Location *outer, U32 bits, U32 *whole) {
     *f = constant_form(g->constant);
     for (U32 i = 0; i < g->count; i++) {
         const Term *t = g->terms + i;
@@ -642,61 +828,17 @@ static int substitute(Form *f, const Form *g, const Location *outer, U32 bits) {
             if (!add_term(f, *t)) return 0;
             continue;
         }
-        Form value = outer[t->place - 1u].now, factor = {.exact = 1};
-        const U32 own = bits_of(outer[t->place - 1u].type);
-        if (t->pairs || (!value.exact && own < bits)) return 0;
-        if (!add_term(&factor, (Term){t->factor, 0, t->node, 0}) || !multiply(&value, &factor) ||
-            !add_scaled(f, &value, 1))
+        const Location *from = outer + t->place - 1u;
+        Form value = from->now;
+        if (t->floor > 1u) {
+            Line line;
+            if (!find_line(&line, &from->now) || !binomial_form(&value, &line, t->floor)) return 0;
+            *whole |= places_in(&from->now);
+        } else if (!value.exact && bits_of(from->type) < bits)
             return 0;
+        if (!add_product(f, value, t)) return 0;
     }
     return 1;
-}
-/* The formula of pairs needs the numbers themselves, not numbers that differ
- * from them by 2^64. So a lap has to pass `form < 2^bits`. */
-static int bounded(Form form, U32 bits) {
-    if (nguards == LIM_GUARDS) return 0;
-    guards[nguards++] = (Guard){'<', TY_ULONG, form, constant_form(1ull << bits)};
-    return 1;
-}
-/* n (n - 1) / 2 for a count n = a x + b, where no lap changes b:
- * a a pairs(x) + (pairs(a) + a b) x + pairs(b). */
-static int pairs_form(Form *f, const Form *n) {
-    enum { FACTOR_BITS = 20, PLACE_BITS = 40, FIXED_BITS = 60, COUNT_BITS = 62 };
-    Form b = {.constant = n->constant, .exact = 1};
-    Term x = {0};
-    for (U32 i = 0; i < n->count; i++)
-        if (!n->terms[i].place)
-            (void)add_term(&b, n->terms[i]);
-        else if (x.place || n->terms[i].node || n->terms[i].pairs)
-            return 0;
-        else
-            x = n->terms[i];
-    const U64 a = x.factor;
-    if ((a + (1ull << FACTOR_BITS)) >> (FACTOR_BITS + 1)) return 0;
-    *f = (Form){.exact = 1};
-    if (constant(&b)) {
-        if ((b.constant + (1ull << FIXED_BITS)) >> (FIXED_BITS + 1)) return 0;
-        f->constant = pairs_of(b.constant);
-    } else {
-        Form moved = b;
-        moved.constant += 1ull << FIXED_BITS;
-        if (!bounded(moved, FIXED_BITS + 1) ||
-            !add_term(f, (Term){1, 0, pairs_tree(form_tree(&b), TY_LONG), 0}))
-            return 0;
-    }
-    if (!x.place) return 1;
-    Form place = {.exact = 1}, line = b;
-    x.factor = 1;
-    (void)add_term(&place, x);
-    if (bits_of(places[x.place - 1u].type) == 64u && !bounded(place, PLACE_BITS)) return 0;
-    if (!bounded(*n, COUNT_BITS)) return 0;
-    const Form scale = constant_form(a);
-    if (!multiply(&line, &scale)) return 0;
-    line.constant += pairs_of(a);
-    if (!multiply(&line, &place) || !add_scaled(f, &line, 1)) return 0;
-    x.factor = a * a;
-    x.pairs = 1;
-    return add_term(f, x);
 }
 /* An inner loop that counts to a bound which its own laps leave alone: its
  * laps are a formula too, and the bound may move from one outer lap to the
@@ -707,15 +849,18 @@ static int evaluate_counted(const Node *n, const Location *outer) {
     const U32 before = nguards, moved = transfer.size;
     const int unsure = perhaps;
     for (U32 i = 0; i < nplaces; i++) {
-        places[i].now = (Form){.exact = 1};
+        if (places[i].toggled) return 0;
+        places[i].now = place_form(i, 1);
         places[i].whole = places[i].counted = 0;
-        (void)add_term(&places[i].now, (Term){1, i + 1u, 0, 0});
     }
     if (!evaluate_guard(n->a, 1) || nguards != before + 1u) return 0;
     perhaps = 1;
     if (!evaluate_statements(n->b) || !evaluate_statements(n->c)) return 0;
     perhaps = unsure;
-    if (nguards != before + 1u || transfer.size != moved || !classify()) return 0;
+    if (nguards == before || transfer.size != moved || !classify()) return 0;
+    Guard bounds[LIM_GUARDS];
+    const U32 nbounds = nguards - before - 1u;
+    for (U32 i = 0; i < nbounds; i++) bounds[i] = guards[before + 1u + i];
     nguards = before;
     Guard g = guards[before];
     if (g.op == '>' || g.op == T_GE) {
@@ -732,56 +877,77 @@ static int evaluate_counted(const Node *n, const Location *outer) {
     if (moving->count != 1u || !g.left.exact || !g.right.exact) return 0;
     const U32 counter = moving->terms[0].place - 1u;
     for (U32 i = 0; i < nplaces; i++) {
-        const int moves =
-            inner[i].motion == GROWING ||
-            (inner[i].motion == STEADY && (inner[i].step.count || inner[i].step.constant));
-        if (inner[i].motion == SET) return 0;
+        const int moves = floors[i] > 1u;
+        if (inner[i].motion == TOGGLED) return 0;
+        if (inner[i].motion == SET) continue;
         if (i != counter && moves && (inner[i].whole || inner[i].counted)) return 0;
         /* A wide use of a value needs all of it. */
         if (inner[i].whole && !outer[i].now.exact) return 0;
-        if (inner[i].counted) return 0;
     }
     Form low, high;
-    if (!substitute(&low, &g.left, outer, 64) || !substitute(&high, &g.right, outer, 64)) return 0;
+    U32 whole = 0;
+    if (!substitute(&low, &g.left, outer, 64, &whole) ||
+        !substitute(&high, &g.right, outer, 64, &whole))
+        return 0;
     if (!low.exact || !high.exact) return 0;
     /* The count is a distance only while the bound is not behind. */
     if (!constant(&low) || low.constant || signed_word(g.type))
         guards[nguards++] = (Guard){.op = T_LE, .type = g.type, .left = low, .right = high};
     if (nguards > before && settled(guards + before) == ALWAYS) nguards = before;
-    Form laps = high, pairs;
+    Form laps = high;
     if (!add_scaled(&laps, &low, ~0ull)) return 0;
     if (g.op == T_LE) laps.constant++;
+    /* What loops further in ask of every lap here holds in all of them if it
+     * holds in the first and past the last, where nothing wraps around. */
+    for (U32 i = 0; i < nbounds; i++) {
+        enum { STEP_BITS = 20, LAP_BITS = 40 };
+        const Guard *b = bounds + i;
+        U64 step;
+        Form first, past = laps;
+        if (b->op != '<' || b->type != TY_ULONG || !constant(&b->right) || !b->right.constant ||
+            b->right.constant & (b->right.constant - 1u) || b->right.constant >> 63 ||
+            !advance_of(&b->left, &step) || step >> STEP_BITS ||
+            !substitute(&first, &b->left, outer, 64, &whole))
+            return 0;
+        U32 bits = 0;
+        while (b->right.constant >> bits != 1u) bits++;
+        if (!bounded(first, bits)) return 0;
+        if (!step) continue;
+        const Form scale = constant_form(step);
+        if (!bounded(laps, LAP_BITS) || !multiply(&past, &scale) || !add_scaled(&past, &first, 1) ||
+            !bounded(past, bits))
+            return 0;
+    }
+    Line line;
+    int lined = 0;
     for (U32 i = 0; i < nplaces; i++) {
         const Location *p = inner + i;
         const U32 bits = bits_of(p->type);
-        Form change, *now = after + i;
+        Form *now = after + i;
         *now = outer[i].now;
-        if (!p->written || (!p->step.count && !p->step.constant)) continue;
-        if (!substitute(&change, &p->step, outer, bits) || !multiply(&change, &laps)) return 0;
-        for (U32 t = 0; t < p->step.count; t++) {
-            const Term *term = p->step.terms + t;
-            if (!term->place) continue;
-            Form growth = inner[term->place - 1u].step;
-            Form factor = {.exact = 1};
-            if (constant(&growth) && !growth.constant) continue;
-            if (!add_term(&factor, (Term){term->factor, 0, term->node, 0}) ||
-                !multiply(&growth, &factor) || !pairs_form(&pairs, &laps) ||
-                !multiply(&growth, &pairs) || !add_scaled(&change, &growth, 1))
+        for (U32 k = 1; k < floors[i] && inner[i].motion != SET; k++) {
+            Form change, count = laps;
+            if (k > 1u && !lined++ && !find_line(&line, &laps)) return 0;
+            if (!substitute(&change, &climb[i][k], outer, bits, &whole) ||
+                (k > 1u && !binomial_form(&count, &line, k)) || !multiply(&change, &count) ||
+                !add_scaled(now, &change, 1))
                 return 0;
         }
-        if (!add_scaled(now, &change, 1)) return 0;
+        /* Unless the loop runs no lap, which is not known. */
+        if (floors[i] < 2u || inner[i].motion == SET) continue;
         /* The counter ends at the bound; of the others only the bits count. */
         now->exact = bits == 64u || i == counter;
         if (constant(now))
             *now = constant_form(extended(now->constant, bits, signed_word(p->type)));
     }
-    U32 whole = 0;
     for (U32 i = 0; i < nplaces; i++)
-        if (inner[i].whole) whole |= places_in(&outer[i].now);
+        if (inner[i].whole && inner[i].motion != SET) whole |= places_in(&outer[i].now);
     whole |= places_in(&low) | places_in(&high);
     for (U32 i = 0; i < nplaces; i++) {
+        const int lost = inner[i].motion == SET || inner[i].lost;
         places[i] = outer[i];
         places[i].now = after[i];
+        places[i].lost |= (U8)lost;
         places[i].whole |= whole >> i & 1u;
     }
     return 1;
@@ -815,51 +981,112 @@ static int evaluate_loop(const Node *n) {
 /* ---- Many laps ---- */
 
 static Location *place_of_term(const Term *t) { return places + t->place - 1u; }
-/* Find how each variable moves from lap to lap. */
-static int classify(void) {
-    for (U32 i = 0; i < nplaces; i++) {
-        Location *p = places + i;
-        const Term self = {~0ull, i + 1u, 0, 0};
-        p->step = p->now;
-        p->motion = STILL;
-        if (!p->written) continue;
-        int keeps = 0;
-        for (U32 t = 0; t < p->now.count; t++) keeps |= p->now.terms[t].place == i + 1u;
-        if (!keeps) {
-            p->motion = SET;
+/* The coefficients of a form's value at lap m, once those of every place in
+ * it are known. */
+static int climb_of(const Form *f, Form *to, U32 *count) {
+    to[0] = constant_form(f->constant);
+    *count = 1;
+    for (U32 i = 0; i < f->count; i++) {
+        const Term *t = f->terms + i;
+        U64 now[LIM_FLOORS] = {0};
+        const U32 q = t->place - 1u;
+        const U32 more = !t->place ? 1u : t->floor == 1u ? floors[q] : t->floor + 1u;
+        if (more > LIM_FLOORS - 1u) return 0;
+        for (; *count < more; ++*count) to[*count] = constant_form(0);
+        if (!t->place) {
+            if (!add_term(to, *t)) return 0;
             continue;
         }
-        if (!add_term(&p->step, self)) return 0;
-        /* Of the numbers that change these bits alike, the one that is
-         * right as long as the variable does not wrap around. */
-        if (constant(&p->step)) p->step.constant = extended(p->step.constant, bits_of(p->type), 1);
-        p->motion = fixed(&p->step) ? STEADY : GROWING;
+        if (t->floor == 1u) {
+            for (U32 k = 0; k < more; k++)
+                if (!add_product(to + k, climb[q][k], t)) return 0;
+            continue;
+        }
+        /* A lap moves the place by c, and binomial(x, k) by the sum of
+         * binomial(c, m) binomial(x, k - m), again with choose_add. */
+        if (places[q].motion > STEADY || !constant(&places[q].step)) return 0;
+        const U64 c = places[q].step.constant;
+        places[q].counted |= c != 0;
+        now[t->floor] = 1;
+        for (U32 k = 0; k < more; k++) {
+            for (U32 low = 0; low <= t->floor; low++)
+                if (!add_term(to + k, (Term){now[low] * t->factor, low ? q + 1u : 0, t->node, low}))
+                    return 0;
+            for (U32 low = 0; low <= t->floor; low++) {
+                U64 next = 0;
+                for (U32 m = 1; low + m <= t->floor; m++) next += binomial(c, m) * now[low + m];
+                now[low] = next;
+            }
+        }
     }
-    for (U32 i = 0; i < nplaces; i++) {
-        const Location *p = places + i;
-        if (p->motion == STILL) continue;
-        for (U32 t = 0; t < p->step.count; t++) {
-            const Term *term = p->step.terms + t;
-            if (!term->place) continue;
-            Location *q = place_of_term(term);
-            if (q->motion != STEADY) return 0;
-            if (!term->pairs) continue;
-            if (p->motion != GROWING || !constant(&q->step)) return 0;
-            q->counted = 1;
+    while (*count > 1u && constant(to + *count - 1u) && !to[*count - 1u].constant) --*count;
+    return 1;
+}
+/* Find how each variable moves from lap to lap, those it reads first. */
+static U32 resolved[LIM_PLACES];
+static int resolve(Location *p, U32 i) {
+    const U32 reads = places_in(&p->step) | (p->toggled ? places_in(&p->toggle) : 0);
+    for (U32 q = 0; q < nplaces; q++)
+        if (reads >> q & 1u && (q == i || places[q].motion == UNRESOLVED)) return 0;
+    for (U32 q = 0; q < nplaces; q++)
+        if (reads >> q & 1u && places[q].motion > GROWING) return -1;
+    int keeps = 0;
+    floors[i] = 1;
+    if (p->dies && !nests) {
+        p->motion = SET;
+        return 1;
+    }
+    for (U32 t = 0; t < p->now.count; t++) keeps |= p->now.terms[t].place == i + 1u;
+    U32 count;
+    climb[i][0] = place_form(i, 1);
+    if (p->toggled)
+        p->motion = TOGGLED;
+    else if (!p->written)
+        p->motion = STILL;
+    else if (!keeps) {
+        p->motion = SET;
+        if (!nests && !climb_of(&p->step, climb[i], floors + i)) return -1;
+    } else {
+        Form steps[LIM_FLOORS];
+        p->motion = fixed(&p->step) ? STEADY : GROWING;
+        if (!climb_of(&p->step, steps, &count)) return -1;
+        if (count > 1u || steps[0].count || steps[0].constant) {
+            for (U32 k = 0; k < count; k++) climb[i][k + 1u] = steps[k];
+            floors[i] = count + 1u;
         }
     }
     return 1;
 }
-/* x (x - 1) / 2, also when the product would wrap. */
-static U32 pairs_tree(U32 x, U32 type) {
-    const U32 half = binary(T_SHR, type, cast(x, type), word(1));
-    return binary('*', TY_ULONG, cast(half, TY_ULONG),
-                  binary('|', TY_ULONG, binary('-', TY_ULONG, x, word(1)), word(1)));
+static int classify(void) {
+    U32 done = 0;
+    for (U32 i = 0; i < nplaces; i++) {
+        Location *p = places + i;
+        p->step = p->now;
+        p->motion = UNRESOLVED;
+        for (U32 t = 0; t < p->now.count; t++)
+            if (p->now.terms[t].place == i + 1u && p->now.terms[t].floor == 1u &&
+                !p->now.terms[t].node) {
+                if (!add_term(&p->step, (Term){~0ull, i + 1u, 0, 1})) return 0;
+                break;
+            }
+        /* Of the numbers that change these bits alike, the one that is
+         * right as long as the variable does not wrap around. */
+        if (constant(&p->step)) p->step.constant = extended(p->step.constant, bits_of(p->type), 1);
+    }
+    for (U32 before = ~0u; done != before;) {
+        before = done;
+        for (U32 i = 0; i < nplaces; i++) {
+            if (places[i].motion != UNRESOLVED) continue;
+            const int outcome = resolve(places + i, i);
+            if (outcome < 0) return 0;
+            if (outcome) resolved[done++] = i;
+        }
+    }
+    return done == nplaces;
 }
 static U32 place_tree(const Term *t) {
     const Location *p = place_of_term(t);
-    const U32 x = cast(p->node, TY_ULONG);
-    return t->pairs ? pairs_tree(x, signed_word(p->type) ? TY_LONG : TY_ULONG) : x;
+    return binomial_tree(p->node, signed_word(p->type) ? TY_LONG : TY_ULONG, t->floor);
 }
 static U32 term_tree(const Term *t, U32 value) {
     U32 n = t->node;
@@ -884,7 +1111,7 @@ static int advance_of(const Form *f, U64 *step) {
         const Location *p = place_of_term(t);
         if (p->motion == STILL) continue;
         if (p->motion != STEADY) return 0;
-        if (!constant(&p->step) || t->node || t->pairs) return 0;
+        if (!constant(&p->step) || t->node || t->floor != 1u) return 0;
         *step += t->factor * p->step.constant;
     }
     return 1;
@@ -967,66 +1194,90 @@ static void append(List *list, U32 id) {
         list->first = id;
     list->last = id;
 }
+/* binomial(n, k) of a count that is a variable, each computed once. */
+typedef struct {
+    U32 count, computed[LIM_FLOORS];
+} Counts;
+static U32 count_tree(List *list, Counts *counts, U32 k) {
+    if (!k) return word(1);
+    if (k == 1u) return variable(counts->count);
+    if (!counts->computed[k]) {
+        U32 value;
+        if (k & 1u)
+            value = product(binary('*', TY_ULONG, count_tree(list, counts, k - 1u),
+                                   binary('-', TY_ULONG, variable(counts->count), word(k - 1u))),
+                            inverse(k));
+        else
+            value = binomial_tree(variable(counts->count), TY_ULONG, k);
+        counts->computed[k] = add_local(TY_ULONG, 0, 0, pos);
+        append(list, set(variable(counts->computed[k]), value));
+    }
+    return variable(counts->computed[k]);
+}
+/* The exclusive or of all numbers below n (toggled_below). */
+static U32 toggled_below(U32 n) {
+    const U32 odd = product(binary('&', TY_ULONG, n, word(1)), ~0ull);
+    return binary('|', TY_ULONG, binary('&', TY_ULONG, odd, binary('-', TY_ULONG, n, word(1))),
+                  binary('&', TY_ULONG, binary(T_SHR, TY_ULONG, n, word(1)), word(1)));
+}
+/* The exclusive or of first, first + step, ..., so many numbers. */
+static U32 toggled_run(List *list, U32 first, U64 step, U32 laps) {
+    const U32 start = variable(add_local(TY_ULONG, 0, 0, pos));
+    if (step >> 63) { /* the same numbers from the other end */
+        first = sum(first, product(binary('-', TY_ULONG, variable(laps), word(1)), step));
+        step = 0ull - step;
+    }
+    append(list, set(start, first));
+    const U32 odd = product(binary('&', TY_ULONG, variable(laps), word(1)), ~0ull);
+    if (!step) return binary('&', TY_ULONG, start, odd);
+    if (step & (step - 1u)) return 0;
+    U32 shift = 0;
+    while (step >> shift != 1u) shift++;
+    const U32 below = variable(add_local(TY_ULONG, 0, 0, pos));
+    append(list, set(below, binary(T_SHR, TY_ULONG, start, word(shift))));
+    const U32 above = variable(add_local(TY_ULONG, 0, 0, pos));
+    append(list, set(above, sum(below, variable(laps))));
+    const U32 high = binary('^', TY_ULONG, toggled_below(above), toggled_below(below));
+    if (!shift) return high;
+    return binary('^', TY_ULONG, binary(T_SHL, TY_ULONG, high, word(shift)),
+                  binary('&', TY_ULONG, binary('&', TY_ULONG, start, word(step - 1u)), odd));
+}
 /* The variables after n laps, from those before them. Whatever reads a
- * steady variable comes before the change of that variable. */
-static void append_updates(List *list, U32 laps) {
-    U32 pairs = 0, triples = 0;
-    for (U32 i = 0; i < nplaces; i++) {
+ * variable comes before the change of that variable. */
+static int append_updates(List *list, U32 laps) {
+    Counts all = {.count = laps}, but_one = {0};
+    for (U32 at = nplaces; at-- > 0;) {
+        const U32 i = resolved[at];
         const Location *p = places + i;
-        if (p->motion != GROWING && p->motion != SET) continue;
-        U32 value = p->step.constant ? word(p->step.constant) : 0, still = 0;
-        for (U32 t = 0; t < p->step.count; t++)
-            if (!p->step.terms[t].place) value = sum(value, term_tree(p->step.terms + t, 0));
-        if (p->motion == GROWING) {
-            if (!pairs) {
-                pairs = variable(add_local(TY_ULONG, 0, 0, pos));
-                append(list, set(pairs, pairs_tree(variable(laps), TY_ULONG)));
-            }
-            if (value) value = binary('*', TY_ULONG, variable(laps), value);
-            still = cast(p->node, TY_ULONG);
+        U32 value = 0;
+        if (!room_for_nodes() || nlocals + 32u >= LIM_LOCALS) return 0;
+        if (p->motion == TOGGLED) {
+            U64 step;
+            if (!advance_of(&p->toggle, &step)) return 0;
+            step = extended(step, bits_of(p->type), 1);
+            const U32 run = toggled_run(list, form_tree(&p->toggle), step, laps);
+            if (!run) return 0;
+            append(list, set(p->node, binary('^', TY_ULONG, cast(p->node, TY_ULONG), run)));
+            continue;
         }
-        for (U32 t = 0; t < p->step.count; t++) {
-            const Term *term = p->step.terms + t;
-            if (!term->place) continue;
-            const Location *q = place_of_term(term);
-            if (term->pairs) {
-                /* The place moves by c, so its pairs grow by c x + c (c - 1) / 2
-                 * and that by c c. */
-                const U64 c = q->step.constant;
-                const U32 x = cast(q->node, TY_ULONG);
-                if (!triples) { /* 3 is a unit: 3 triples = (n - 2) pairs */
-                    triples = variable(add_local(TY_ULONG, 0, 0, pos));
-                    append(list, set(triples,
-                                     product(binary('*', TY_ULONG, pairs,
-                                                    binary('-', TY_ULONG, variable(laps), word(2))),
-                                             0xaaaaaaaaaaaaaaabull)));
-                }
-                U32 total = binary('*', TY_ULONG, variable(laps), place_tree(term));
-                total =
-                    sum(total, binary('*', TY_ULONG, pairs, sum(product(x, c), word(pairs_of(c)))));
-                total = sum(total, product(triples, c * c));
-                value = sum(value, term_tree(term, total));
-                continue;
-            }
-            const U32 start = cast(q->node, TY_ULONG), step = form_tree(&q->step);
-            const U32 total =
-                p->motion == GROWING
-                    ? sum(binary('*', TY_ULONG, variable(laps), start),
-                          binary('*', TY_ULONG, pairs, step))
-                    : sum(start, binary('*', TY_ULONG,
-                                        binary('-', TY_ULONG, variable(laps), word(1)), step));
-            value = sum(value, term_tree(term, total));
+        if (p->dies || (p->motion != SET && floors[i] < 2u)) continue;
+        if (p->motion == SET && floors[i] > 1u && !but_one.count) {
+            but_one.count = add_local(TY_ULONG, 0, 0, pos);
+            append(list,
+                   set(variable(but_one.count), binary('-', TY_ULONG, variable(laps), word(1))));
         }
-        append(list, set(p->node, sum(still, value ? value : word(0))));
+        for (U32 k = 0; k < floors[i]; k++) {
+            const Form *f = &climb[i][k];
+            if (!f->count && !f->constant) continue;
+            if (!room_for_nodes()) return 0;
+            const U32 count = k ? count_tree(list, p->motion == SET ? &but_one : &all, k) : 0;
+            value = sum(value, !k            ? form_tree(f)
+                               : constant(f) ? product(count, f->constant)
+                                             : binary('*', TY_ULONG, count, form_tree(f)));
+        }
+        append(list, set(p->node, value ? value : word(0)));
     }
-    for (U32 i = 0; i < nplaces; i++) {
-        const Location *p = places + i;
-        if (p->motion != STEADY || (!p->step.count && !p->step.constant)) continue;
-        const U32 change = constant(&p->step)
-                               ? product(variable(laps), p->step.constant)
-                               : binary('*', TY_ULONG, variable(laps), form_tree(&p->step));
-        append(list, set(p->node, sum(cast(p->node, TY_ULONG), change)));
-    }
+    return 1;
 }
 /* The words of all laps in one instruction. A copy whose target lies in
  * the source ahead of the reads would read what it wrote. */
@@ -1079,13 +1330,12 @@ static int examine(const Node *loop, int with_transfer) {
         if (!writes_memory || memory > 2u) return 0;
     } else if (!separate_places())
         return 0;
-    for (U32 i = 0; i < nplaces; i++) {
-        places[i].now = (Form){.exact = 1};
-        if (!add_term(&places[i].now, (Term){1, i + 1u, 0, 0})) return 0;
-    }
+    for (U32 i = 0; i < nplaces; i++) { places[i].now = place_form(i, 1); }
     if (loop->kind == S_WHILE && loop->a && !evaluate_guard(loop->a, 1)) return 0;
     if (!evaluate_statements(loop->b) || !evaluate_statements(loop->c)) return 0;
     if (loop->kind == S_DO && loop->a && !evaluate_guard(loop->a, 1)) return 0;
+    for (U32 i = 0; i < nplaces; i++)
+        if (places[i].lost && !places[i].dies) return 0;
     return nguards && classify() && (!with_transfer || transfer.size);
 }
 /* The statement that advances the loop, or zero. The tests are asked in
@@ -1103,12 +1353,13 @@ static U32 advance_loop(const Node *loop, int with_transfer) {
     if (!moves) return 0;
     for (U32 i = 0; i < nplaces; i++) {
         U32 laps;
+        if (places[i].dies) continue;
         if (!laps_before_wrap(places + i, &laps)) return 0;
         if (laps) limits[count++] = laps;
     }
     const U32 laps = add_local(TY_ULONG, 0, 0, pos);
     List updates = {0};
-    append_updates(&updates, laps);
+    if (!append_updates(&updates, laps)) return 0;
     U32 inner = with_transfer ? transfer_statement(updates, laps) : updates.first;
     if (!inner) return 0;
     for (U32 i = count; i-- > 1u;) {

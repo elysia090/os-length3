@@ -27,11 +27,10 @@ enum {
 };
 typedef struct {
     U32 ty, qualifiers, alignment, site, flags;
-    U32 begin, end;             /* first and last statement that refer to it */
-    U32 calls_begin, calls_end; /* calls made before either */
-    U32 weight;                 /* references, weighted by loop depth */
-    U32 reg, next_occupant;     /* register home, and who else lives there */
-    U32 home, area;             /* frame offsets of the object and of an aligned backing store */
+    U32 first_mention, last_mention, stretches; /* where it is used and alive */
+    U32 weight;                                 /* references, each as often as it may run */
+    U32 reg;                                    /* register home */
+    U32 home, area; /* frame offsets of the object and of an aligned backing store */
 } Local;
 enum { LIM_LOCALS = COZAIC_LARGE_HOST ? 16384 : 4096 };
 

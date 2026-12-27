@@ -841,6 +841,46 @@ theorem early_choice {S V : Type} (cond : S → Bool) (yes no : S → V) (use : 
       use (if cond s then yes s else no s) s := by
   cases cond s <;> rfl
 
+/-! ### Where a value lives
+
+Code that keeps variables in registers runs on another state than the one
+the program describes. What matters is a relation between the two at every
+point of the code: the places of the live values agree, by whatever name.
+Nothing is asked of a place whose value nobody reads again, so another value
+may move in, and one variable may live in several places in turn.
+-/
+
+/-- Point i of the code runs f i on one side and g i on the other. -/
+def path {S : Type u} (f : Nat → S → S) : Nat → S → S
+  | 0, s => s
+  | n+1, s => f n (path f n s)
+
+theorem related_run {S T : Type u} {R : Nat → S → T → Prop} {f : Nat → S → S} {g : Nat → T → T}
+    (keep : ∀ i s t, R i s t → R (i+1) (f i s) (g i t)) (n : Nat) {s : S} {t : T} (h : R 0 s t) :
+    R n (path f n s) (path g n t) := by
+  induction n with
+  | zero => exact h
+  | succ n ih => exact keep n _ _ ih
+
+/-- The words that `live` holds stand where `home` says. -/
+def Housed {X P V : Type} (live : X → Prop) (home : X → P) (s : X → V) (t : P → V) : Prop :=
+  ∀ x, live x → t (home x) = s x
+
+/-- Writing x keeps every other live value if none of them has the same
+    home. A value that is not live afterwards may lose its home to x. -/
+theorem housed_write {X P V : Type} [DecidableEq X] [DecidableEq P] {live after : X → Prop}
+    {home home' : X → P} {s : X → V} {t : P → V} (h : Housed live home s t) (x : X) (v : V)
+    (stays : ∀ y, after y → y ≠ x → live y ∧ home' y = home y ∧ home y ≠ home' x) :
+    Housed after home' (fun y => if y = x then v else s y)
+      (fun p => if p = home' x then v else t p) := by
+  intro y hy
+  by_cases e : y = x
+  · subst e; simp
+  · have ⟨lives, same, apart⟩ := stays y hy e
+    show (if home' y = home' x then v else t (home' y)) = if y = x then v else s y
+    rw [same, ite_eq_right apart, ite_eq_right e]
+    exact h y lives
+
 /-! ## 2d. Laps of every degree
 
 A word that gains a fixed amount in each lap is a polynomial of degree one
@@ -934,6 +974,173 @@ theorem tower_run (top : Nat) (x : Nat → Int) (above : ∀ k, top < k → x k 
   | succ n ih =>
     show laps _ n x k + laps _ n x (k+1) = _
     rw [ih, ih, ← extra (n+1) k, raised_succ, extra n k]
+
+/-! ### Coefficients modulo a power of two
+
+A machine word holds a product modulo 2^w, and that no longer tells the
+quotient by an even number. choose_halves leaves odd divisors only, which
+have an inverse: half of the factors of n(n-1)...(n-2m+1) are even, and
+halving them gives the factors of a coefficient of n/2. choose_add takes the
+coefficient of a sum apart, so that a trip count that is itself a sum, or
+moves from lap to lap, needs no new formula.
+-/
+
+theorem choose_above (n k : Nat) (lt : n < k) : choose n k = 0 := by
+  induction n generalizing k with
+  | zero => cases k with
+    | zero => omega
+    | succ k => rfl
+  | succ n ih => cases k with
+    | zero => omega
+    | succ k => show choose n k + choose n (k+1) = 0; rw [ih k (by omega), ih (k+1) (by omega)]
+
+/-- 1 * 3 * ... * (2m-1). -/
+def odds : Nat → Nat
+  | 0 => 1
+  | m+1 => odds m * (2*m + 1)
+
+/-- The odd ones of the 2m factors that count down from 2h + b. -/
+def oddFactors (h b : Nat) : Nat → Nat
+  | 0 => 1
+  | m+1 => oddFactors h b m * (2*(h-m) + 2*b - 1)
+
+theorem choose_halves (h b m : Nat) (bit : b < 2) :
+    odds m * choose (2*h+b) (2*m) = choose h m * oddFactors h b m := by
+  induction m with
+  | zero => rw [choose_zero, choose_zero]; rfl
+  | succ m ih =>
+    by_cases le : h ≤ m
+    · rw [choose_above (2*h+b) (2*(m+1)) (by omega), choose_above h (m+1) (by omega),
+        Nat.mul_zero, Nat.zero_mul]
+    · have first := choose_product (2*h+b) (2*m)
+      have second := choose_product (2*h+b) (2*m+1)
+      have half := choose_product h m
+      have even_odd : (2*h+b - (2*m+1)) * (2*h+b - 2*m) = 2 * (h-m) * (2*(h-m) + 2*b - 1) := by
+        obtain ⟨d, rfl⟩ : ∃ d, h = m + (d + 1) := ⟨h - m - 1, by omega⟩
+        rw [show m + (d+1) - m = d + 1 by omega]
+        cases b with
+        | zero =>
+          rw [show 2*(m+(d+1))+0 - (2*m+1) = 2*(d+1) + 2*0 - 1 by omega,
+            show 2*(m+(d+1))+0 - 2*m = 2*(d+1) by omega, Nat.mul_comm]
+        | succ b =>
+          have : b = 0 := by omega
+          subst this
+          rw [show 2*(m+(d+1))+(0+1) - (2*m+1) = 2*(d+1) by omega,
+            show 2*(m+(d+1))+(0+1) - 2*m = 2*(d+1) + 2*(0+1) - 1 by omega]
+      show odds m * (2*m+1) * choose (2*h+b) (2*m+1+1) =
+        choose h (m+1) * (oddFactors h b m * (2*(h-m) + 2*b - 1))
+      apply Nat.eq_of_mul_eq_mul_left (show 0 < 2*m+1+1 by omega)
+      calc (2*m+1+1) * (odds m * (2*m+1) * choose (2*h+b) (2*m+1+1))
+          = odds m * (2*m+1) * ((2*m+1+1) * choose (2*h+b) (2*m+1+1)) := by ac_rfl
+        _ = odds m * (2*h+b - (2*m+1)) * ((2*m+1) * choose (2*h+b) (2*m+1)) := by
+            rw [second]; ac_rfl
+        _ = ((2*h+b - (2*m+1)) * (2*h+b - 2*m)) * (odds m * choose (2*h+b) (2*m)) := by
+            rw [first]; ac_rfl
+        _ = 2 * ((h-m) * choose h m) * (oddFactors h b m * (2*(h-m) + 2*b - 1)) := by
+            rw [even_odd, ih]; ac_rfl
+        _ = (2*m+1+1) * (choose h (m+1) * (oddFactors h b m * (2*(h-m) + 2*b - 1))) := by
+            rw [← half, show 2*m+1+1 = 2*(m+1) by omega]; ac_rfl
+
+/-- f 0 * g k + f 1 * g (k-1) + ... + f k * g 0. -/
+def crossed (f g : Nat → Nat) : Nat → Nat
+  | 0 => f 0 * g 0
+  | k+1 => f 0 * g (k+1) + crossed (fun i => f (i+1)) g k
+
+theorem crossed_add (f f' g : Nat → Nat) (k : Nat) :
+    crossed (fun i => f i + f' i) g k = crossed f g k + crossed f' g k := by
+  induction k generalizing f f' with
+  | zero => exact Nat.add_mul _ _ _
+  | succ k ih =>
+    show (f 0 + f' 0) * g (k+1) + crossed (fun i => f (i+1) + f' (i+1)) g k = _
+    rw [ih (fun i => f (i+1)) (fun i => f' (i+1)), Nat.add_mul]
+    show _ = (f 0 * g (k+1) + _) + (f' 0 * g (k+1) + _)
+    omega
+
+theorem choose_add (m n k : Nat) : choose (m+n) k = crossed (choose m) (choose n) k := by
+  induction m generalizing k with
+  | zero =>
+    have none : ∀ j, crossed (fun i => choose 0 (i+1)) (choose n) j = 0 := by
+      have zero : ∀ (f : Nat → Nat), (∀ i, f i = 0) → ∀ j, crossed f (choose n) j = 0 := by
+        intro f h j
+        induction j generalizing f with
+        | zero => show f 0 * _ = 0; rw [h, Nat.zero_mul]
+        | succ j ih => show f 0 * _ + _ = 0; rw [h, Nat.zero_mul, ih _ (fun i => h (i+1))]
+      exact zero _ (fun _ => rfl)
+    cases k with
+    | zero => rw [choose_zero]; show 1 = 1 * choose n 0; rw [choose_zero]
+    | succ k =>
+      show choose (0+n) (k+1) = 1 * choose n (k+1) + _
+      rw [none, Nat.zero_add, Nat.one_mul]; rfl
+  | succ m ih =>
+    cases k with
+    | zero => rw [choose_zero]; show 1 = 1 * choose n 0; rw [choose_zero]
+    | succ k =>
+      rw [show m + 1 + n = (m + n) + 1 by omega]
+      show choose (m+n) k + choose (m+n) (k+1) = 1 * choose n (k+1) +
+        crossed (fun i => choose m i + choose m (i+1)) (choose n) k
+      rw [crossed_add (choose m) (fun i => choose m (i+1)), ih k, ih (k+1)]
+      show _ + (choose m 0 * choose n (k+1) + _) = _
+      rw [choose_zero]
+      show crossed (choose m) (choose n) k + _ = _
+      omega
+
+/-! ### Exclusive or of consecutive numbers
+
+Four consecutive numbers from a multiple of four on cancel, so the exclusive
+or of all numbers below n is known from the last two bits of n, and that of
+the numbers from a up to b is the one below b against the one below a.
+-/
+
+def toggled : Nat → Nat
+  | 0 => 0
+  | n+1 => toggled n ^^^ n
+
+theorem even_xor_one (a : Nat) : (2*a) ^^^ 1 = 2*a + 1 := by
+  apply Nat.eq_of_testBit_eq
+  intro i
+  cases i with
+  | zero => simp
+  | succ i =>
+    rw [Nat.testBit_xor, Nat.testBit_succ, Nat.testBit_succ, Nat.testBit_succ,
+      show 2*a/2 = a by omega, show (2*a+1)/2 = a by omega, show 1/2 = 0 by omega]
+    simp
+
+theorem toggled_below (k : Nat) :
+    toggled (4*k) = 0 ∧ toggled (4*k+1) = 4*k ∧ toggled (4*k+2) = 1 ∧ toggled (4*k+3) = 4*k+3 := by
+  have lap : ∀ k, toggled (4*k) = 0 →
+      toggled (4*k+1) = 4*k ∧ toggled (4*k+2) = 1 ∧ toggled (4*k+3) = 4*k+3 := by
+    intro k zero
+    have one : toggled (4*k+1) = 4*k := by
+      show toggled (4*k) ^^^ (4*k) = _; rw [zero, Nat.zero_xor]
+    have two : toggled (4*k+2) = 1 := by
+      show toggled (4*k+1) ^^^ (4*k+1) = _
+      have e := even_xor_one (2*k)
+      rw [show 2*(2*k) = 4*k by omega] at e
+      rw [one, ← e, ← Nat.xor_assoc, Nat.xor_self, Nat.zero_xor]
+    refine ⟨one, two, ?_⟩
+    show toggled (4*k+2) ^^^ (4*k+2) = _
+    have e := even_xor_one (2*k+1)
+    rw [show 2*(2*k+1) = 4*k+2 by omega] at e
+    rw [two, Nat.xor_comm, e]
+  have zero : toggled (4*k) = 0 := by
+    induction k with
+    | zero => rfl
+    | succ k ih =>
+      show toggled (4*k+3) ^^^ (4*k+3) = 0
+      rw [(lap k ih).2.2, Nat.xor_self]
+  exact ⟨zero, lap k zero⟩
+
+/-- The numbers a, a+1, ..., a+n-1. -/
+def toggledRun (a : Nat) : Nat → Nat
+  | 0 => 0
+  | n+1 => toggledRun a n ^^^ (a+n)
+
+theorem toggled_run (a n : Nat) : toggledRun a n = toggled (a+n) ^^^ toggled a := by
+  induction n with
+  | zero => exact (Nat.xor_self _).symm
+  | succ n ih =>
+    show toggledRun a n ^^^ (a+n) = (toggled (a+n) ^^^ (a+n)) ^^^ toggled a
+    rw [ih, Nat.xor_assoc, Nat.xor_assoc, Nat.xor_comm (toggled a)]
 
 /-! ## 3. Choosing the interval length
 

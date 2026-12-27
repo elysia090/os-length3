@@ -27,14 +27,22 @@ void begin_known(void) {
     for (U32 i = 0; i < LIM_STATES; i++) state_used[i] = 0;
 }
 void known_new_label(U32 label) { state_of[label] = NOT_REACHED; }
+/* The registers of a set, one at a time. */
+static U32 next_register(U32 *set) {
+    const U32 reg = (U32)__builtin_ctz(*set);
+    *set &= *set - 1u;
+    return reg;
+}
 static int names(const Place *place, U32 reg) {
     return place->direct ? place->reg == reg
                          : place->memory.base == reg || place->memory.index == reg;
 }
 static void forget_register(U32 reg) {
-    for (U32 r = 0; r < 16u; r++)
-        if (now.facts >> r & 1u && (r == reg || names(&now.fact[r].place, reg)))
-            now.facts &= ~(1u << r);
+    now.facts &= ~(1u << reg);
+    for (U32 set = now.facts; set;) {
+        const U32 r = next_register(&set);
+        if (names(&now.fact[r].place, reg)) now.facts &= ~(1u << r);
+    }
     if (now.truth_reg == reg) now.truth_reg = NO_REGISTER;
 }
 static int same_address(const Memory *a, const Memory *b) {
@@ -55,10 +63,12 @@ static int overlap(const Memory *a, U32 a_width, const Memory *b, U32 b_width) {
     return !a->private && !b->private;
 }
 static void forget_memory(const Memory *memory, U32 width) {
-    for (U32 r = 0; r < 16u; r++)
-        if (now.facts >> r & 1u && !now.fact[r].place.direct &&
+    for (U32 set = now.facts; set;) {
+        const U32 r = next_register(&set);
+        if (!now.fact[r].place.direct &&
             overlap(&now.fact[r].place.memory, now.fact[r].width, memory, width))
             now.facts &= ~(1u << r);
+    }
 }
 static void write_place(const Place *place, U32 width) {
     if (place->direct)
@@ -69,7 +79,7 @@ static void write_place(const Place *place, U32 width) {
 void known_call(void) {
     now.truth_reg = NO_REGISTER;
     for (U32 r = 0; r < 16u; r++) {
-        const int preserved = r == RBX || r >= R12;
+        const int preserved = r == RBX || r == RBP || r >= R12;
         if (!preserved) forget_register(r);
         if (now.facts >> r & 1u && !now.fact[r].place.direct && !now.fact[r].place.memory.private)
             now.facts &= ~(1u << r);
@@ -192,7 +202,7 @@ void known_instruction(U32 opcode, U32 field, const Place *place) {
 }
 
 static void learn(U32 reg, const Place *place, U32 width, U32 extended, int low_only) {
-    if (reg >= 16u || reg == RSP || reg == RBP || names(place, reg)) return;
+    if (reg >= 16u || reg == RSP || names(place, reg)) return;
     now.fact[reg] = (Fact){*place, (U8)width, (U8)extended, (U8)low_only};
     now.facts |= 1u << reg;
 }
@@ -218,9 +228,10 @@ U32 known_register(const Place *place, U32 width, int sign, U32 to_width, U32 wa
     const U32 extended = extension(width, sign, to_width);
     U32 found = NO_REGISTER;
     int whole = 0;
-    for (U32 r = 0; r < 16u; r++) {
+    for (U32 set = now.facts; set;) {
+        const U32 r = next_register(&set);
         const Fact *f = now.fact + r;
-        if (!(now.facts >> r & 1u) || f->width != width || !same_place(&f->place, place)) continue;
+        if (f->width != width || !same_place(&f->place, place)) continue;
         if (f->low_only) {
             if (whole) continue;
             found = r;
@@ -245,9 +256,10 @@ static int same_fact(const Fact *a, const Fact *b) {
 }
 static void meet(State *into, const State *other) {
     into->facts &= other->facts;
-    for (U32 r = 0; r < 16u; r++)
-        if (into->facts >> r & 1u && !same_fact(into->fact + r, other->fact + r))
-            into->facts &= ~(1u << r);
+    for (U32 set = into->facts; set;) {
+        const U32 r = next_register(&set);
+        if (!same_fact(into->fact + r, other->fact + r)) into->facts &= ~(1u << r);
+    }
     if (into->truth_reg != other->truth_reg || into->truth_width != other->truth_width ||
         into->truth != other->truth)
         into->truth_reg = NO_REGISTER;

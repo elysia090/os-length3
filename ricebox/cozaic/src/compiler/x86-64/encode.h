@@ -98,6 +98,7 @@ void alu_place_reg(enum Alu op, U32 width, Place place, U32 reg);
 void alu_reg_place(enum Alu op, U32 width, U32 reg, Place place);
 void alu_place_imm(enum Alu op, U32 width, Place place, I32 imm);
 void push_reg(U32 reg);
+void pop_reg(U32 reg);
 void move_reg(U32 to, U32 from, U32 width);
 void move_imm(U32 reg, U64 value);
 void load_place(U32 reg, Place place, U32 width, int sign, U32 to_width);

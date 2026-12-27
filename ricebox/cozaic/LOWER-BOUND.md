@@ -77,11 +77,14 @@ names what may observe a value, and that condition is what the code checks.
 If the address of an automatic scalar is never taken and it is neither
 volatile nor atomic, only the function's own instructions read it. A store
 to its frame slot and the load that follows then change no observation, and
-a register can carry the value for its whole live range. The range must
-include every backward jump from inside it: on the next lap the old value is
-read again. Widening ranges over such regions until none changes covers any
-nesting of loops and backward `goto`. A register that calls may destroy is
-safe exactly when no call lies in the widened range.
+a register can carry the value wherever it is alive: on every path from a
+definition to a read of it, and nowhere else. Following each read backwards
+through the blocks finds these places for any nesting of loops and `goto`, at
+the cost of one visit per block and variable alive there. Two uses with no
+value in common need not share a register. This is `related_run` with
+`housed_write` of the [sods proof](../sods/proof/Execution.lean). A register
+that calls may destroy is safe exactly when no call lies where the value is
+alive.
 
 With `k` registers and more than `k` variables live at one point, some
 variable stays in memory there. Choosing by weighted uses is a heuristic, not
@@ -132,11 +135,23 @@ gained `C(n,1)`, `C(n,2)`, `C(n,3)`, ... times the values above. This is
 `tower_run` of the [sods proof](../sods/proof/Execution.lean), and it does not
 mention a machine. An inner loop that runs `x` laps in outer lap `x` adds
 `x(x-1)/2`, which stands on the second floor, so the sum over the outer loop
-stands on the third. The compiler stops there.
+stands on the third, and every further loop adds a floor. A count `ax + b`
+stays in this form, because `C(m+n,k)` is a sum of products of coefficients of
+`m` and of `n` (`choose_add`).
 
-Halves need care: `x(x-1)/2` modulo `2^64` depends on one more bit of `x` than
-the 64 at hand. Such a formula is used only while tests before the loop show
-that its numbers are the true ones.
+Division needs care. An odd divisor has an inverse modulo `2^64`, an even one
+has none. `(2m-1)!! C(n,2m)` is `C(n/2,m)`, rounded down, times the odd ones of
+the `2m` factors `n, n-1, ...` (`choose_halves`), so no even divisor is left.
+But a coefficient modulo `2^64` depends on more bits of `n` than the 64 at hand.
+Such a formula is used only while tests before the loop show that its numbers
+are the true ones.
+
+An exclusive or is no sum, but four consecutive numbers from a multiple of four
+on cancel in it. The numbers below `n` therefore reduce to `0`, `n-1`, `1` or
+`n` by the last two bits of `n` (`toggled_below`), and a run of numbers to two
+such prefixes (`toggled_run`). A distance `2^k` keeps the low `k` bits fixed and
+leaves consecutive numbers above them. Other distances carry between the two
+parts and keep their laps.
 
 Only the count needs care. For the test `x < b` and `d > 0`, all of the laps
 `0 .. (b-1-x)/d` pass, by the distance alone and without wrapping around. With

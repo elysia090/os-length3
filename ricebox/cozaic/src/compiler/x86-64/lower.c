@@ -320,6 +320,9 @@ static Operand choice(U32 id, U32 want) {
     const U32 other = make_label(), done = make_label();
     unpin();
     const int into_variable = variable_register(want) && !by_address && (want >= REF_XMM) == vector;
+    /* One register is made free before control divides, so that the result
+     * never displaces a value on one of the two ways only. */
+    if (type != TY_VOID && !into_variable) release_ref(fresh(vector, want));
     const TemporaryState state = divide(n->calls);
     U8 dirty = 0;
     U32 reg = want;
@@ -430,21 +433,41 @@ static Operand place(U32 id) {
     default: return value(id, NO_REGISTER);
     }
 }
-/* i + constant as an index is a constant displacement: the sum of a
- * signed index may not overflow. */
-static U32 split_index(U32 id, U64 *constant) {
-    const Node *n = ast + id;
-    *constant = 0;
-    if (n->kind != A_BINARY || (n->op != '+' && n->op != '-') || !constant_node(n->b) ||
-        unsigned_integer(n->value) || !value_integer(n->value))
-        return id;
-    const Node *left = ast + n->a;
-    if (left->ty != n->value &&
-        !(value_integer(left->ty) && object_bytes(left->ty) <= object_bytes(n->value)))
-        return id;
-    const U64 k = atom_value(ast + n->b);
-    *constant = n->op == '+' ? k : 0ull - k;
-    return n->a;
+/* An index i * factor + constant, taken apart: signed arithmetic may not
+ * overflow, so it can be done after widening as well as before. */
+typedef struct {
+    U32 index;
+    U64 stride, constant; /* both in bytes */
+} Index;
+static Index split_index(U32 id, U64 stride) {
+    Index at = {id, stride, 0};
+    for (;;) {
+        const Node *n = ast + at.index;
+        if (n->kind == A_CAST && plain_integer(n->ty) && !unsigned_integer(n->ty) &&
+            object_bytes(n->ty) == 8u && value_type(n->a) == TY_INT) {
+            at.index = n->a;
+            continue;
+        }
+        const int factor = n->op == '*' || n->op == T_SHL;
+        if (n->kind != A_BINARY || (n->op != '+' && n->op != '-' && !factor) ||
+            unsigned_integer(n->value) || !value_integer(n->value))
+            return at;
+        const int swapped = constant_node(n->a) && (n->op == '+' || n->op == '*');
+        const U32 other = swapped ? n->b : n->a, fixed = swapped ? n->a : n->b;
+        if (!constant_node(fixed)) return at;
+        const Node *left = ast + other;
+        if (left->ty != n->value &&
+            !(value_integer(left->ty) && object_bytes(left->ty) <= object_bytes(n->value)))
+            return at;
+        const U64 k = atom_value(ast + fixed);
+        if (!factor)
+            at.constant += at.stride * (n->op == '+' ? k : 0ull - k);
+        else if (n->op == '*' ? k - 1u < 64u : k < 6u)
+            at.stride *= n->op == '*' ? k : 1ull << k;
+        else
+            return at;
+        at.index = other;
+    }
 }
 static Operand scaled_index(U32 id, U64 stride, U32 pointer, U32 *scale) {
     Operand index = value_as(id, TY_LONG, NO_REGISTER);
@@ -461,19 +484,18 @@ static Operand scaled_index(U32 id, U64 stride, U32 pointer, U32 *scale) {
                : integer_operation('*', TY_LONG, index, immediate(stride, TY_LONG), NO_REGISTER);
 }
 static Operand pointer_sum(const Node *n) {
-    const U64 stride = element_size(n);
-    U64 constant = 0;
+    const U64 size = element_size(n);
+    Index at = {n->b, size, 0};
     Operand base = value(n->a, NO_REGISTER);
-    U32 index = n->b, scale;
-    if (stride && constant_node(index)) {
-        constant = atom_value(ast + index);
-        index = 0;
-    } else if (stride)
-        index = split_index(index, &constant);
-    if (n->op == '-') constant = 0ull - constant;
-    if (index) keep(&base, index);
-    if (index) {
-        Operand scaled = scaled_index(index, stride, n->ty, &scale);
+    U32 scale;
+    if (size && constant_node(n->b))
+        at = (Index){0, 0, atom_value(ast + n->b) * size};
+    else if (size)
+        at = split_index(n->b, size);
+    if (n->op == '-') at.constant = 0ull - at.constant;
+    if (at.index) keep(&base, at.index);
+    if (at.index) {
+        Operand scaled = scaled_index(at.index, at.stride, n->ty, &scale);
         if (n->op == '-') scaled = integer_unary('-', TY_LONG, scaled, NO_REGISTER);
         unpin();
         load(&scaled, NO_REGISTER);
@@ -486,7 +508,7 @@ static Operand pointer_sum(const Node *n) {
         unpin();
         address_to_reference(&base);
     }
-    offset_address(&base, constant * stride);
+    offset_address(&base, at.constant);
     base.type = n->ty;
     return base;
 }
@@ -787,7 +809,6 @@ static Operand call_expression(const Node *n) {
     static Operand waiting[WAITING];
     static U32 nwaiting;
     const Signature *signature = signatures + n->c - SIGNATURE_BASE;
-    const U16 *parameters = signature_params(signature);
     const U32 base = nwaiting, count = n->op;
     Callee callee = {.kind = CALL_FUNCTION, .symbol = n->value};
     if (base + count > WAITING) {
@@ -805,9 +826,7 @@ static Operand call_expression(const Node *n) {
     U32 i = 0;
     for (U32 arg = n->b; arg; arg = ast[arg].next, i++) {
         static const U8 usual[] = {RDI, RSI, RDX, RCX, R8, R9};
-        const U32 type = i < signature->count && signature->style != SIG_UNPROTOTYPED
-                             ? parameters[i]
-                             : default_argument_type(value_type(arg));
+        const U32 type = argument_type(n, arg, i);
         nwaiting = base + i;
         Operand o = value_as(arg, type, i < 6u ? usual[i] : (U32)NO_REGISTER);
         for (U32 later = ast[arg].next; later; later = ast[later].next)
@@ -1031,6 +1050,8 @@ static Operand compute(U32 id, U32 want) {
 }
 static Operand value(U32 id, U32 want) {
     if (errmsg) return immediate(0, TY_INT);
+    /* The variable that a conversion ends in may be of the other bank. */
+    if (variable_register(want) && (want >= REF_XMM) != vector_type(ast[id].ty)) want = NO_REGISTER;
     Operand o = compute(id, want);
     if (o.kind == O_REG || o.kind == O_IMM || o.kind == O_ADDRESS) {
         /* Arrays and functions have become pointers. */
@@ -1217,6 +1238,7 @@ static void loop(const Node *n) {
     bind_label(again);
     statements(n->c);
     bind_label(test);
+    begin_statement(n->site);
     if (endless)
         jump(top);
     else
@@ -1334,6 +1356,7 @@ static void statement(U32 id) {
     if (!reachable && n->kind != S_LABEL && n->kind != S_IF && n->kind != S_WHILE &&
         n->kind != S_DO && n->kind != S_SWITCH)
         return;
+    begin_statement(n->site);
     switch (n->kind) {
     case S_EXPRESSION: effect(n->a); break;
     case S_INITIALIZE: initialize(n->value, n->a); break;
@@ -1373,8 +1396,7 @@ static void statement(U32 id) {
 static void statements(U32 first) {
     for (U32 id = first; id && !errmsg; id = ast[id].next) statement(id);
 }
-/* The first slots of the frame, in the order in which they are pushed.
- * Returns their size. */
+/* Returns the size of what it pushed, in the first slots of a frame. */
 static U32 save_registers(void) {
     U32 bytes = 0;
     for (U32 reg = 0; reg < 16u; reg++) {
@@ -1386,50 +1408,74 @@ static U32 save_registers(void) {
 }
 static void restore_registers(void) {
     U32 offset = 0;
-    for (U32 reg = 0; reg < 16u; reg++) {
+    for (U32 i = 0; i < 16u; i++) {
+        const U32 reg = frame_pointer ? i : 15u - i;
         if (!(shape.saved >> reg & 1u)) continue;
-        const Operand slot = frame_object(offset -= 8u, TY_ULONG);
-        load_place(reg, place_of(&slot), 8, 0, 8);
+        if (frame_pointer) {
+            const Operand slot = frame_object(offset -= 8u, TY_ULONG);
+            load_place(reg, place_of(&slot), 8, 0, 8);
+        } else
+            pop_reg(reg);
     }
+}
+/* Moves the stack pointer by a distance that is known only later. The
+ * short form is for less than 128 bytes. */
+typedef struct {
+    U32 near, far, at;
+} StackMove;
+static StackMove move_stack(U32 field) {
+    StackMove m = {.near = optional_bytes(4), .at = code.n + 3u};
+    op_place_imm(0x83 | WIDE, field, direct(RSP), 0, 1);
+    m.far = optional_bytes(7);
+    op_place_imm(0x81 | WIDE, field, direct(RSP), 128, 4);
+    return m;
+}
+static void settle_move(StackMove m, U32 distance) {
+    if (!distance || distance > 127u) drop_optional(m.near);
+    if (distance <= 127u) drop_optional(m.far);
+    code.p[m.at] = (U8)distance;
+    write32(code.p + m.at + 4u, distance);
 }
 void generate_function(Fn *f, U32 body) {
     const Signature *signature =
         signatures + (f->entry_signature ? f->entry_signature : f->signature) - SIGNATURE_BASE;
     pos = f->name;
-    allocate_locals(body, f->nparam);
+    U8 arrivals[LIM_ARGS + 1u];
+    const int from_stack = arrival_registers(f, signature, arrivals);
+    allocate_locals(body, f->nparam, arrivals, from_stack);
     if (errmsg) return;
     begin_text(nlabels);
     const U32 start = f->start = code.n;
     epilogue = make_label();
     ncontrols = outgoing_bytes = 0;
-    frame_used = 0;
     return_type = f->ty;
-    const U32 enter = optional_bytes(4);
-    op_bytes("\x55\x48\x89\xe5", 4); /* push rbp; mov rbp, rsp */
-    const U32 pushed = save_registers(), reserve = optional_bytes(7), size = code.n + 3u;
-    op_place_imm(0x81 | WIDE, 5, direct(RSP), 128, 4);
+    if (frame_pointer) op_bytes("\x55\x48\x89\xe5", 4); /* push rbp; mov rbp, rsp */
+    const U32 pushed = save_registers();
+    const StackMove reserve = move_stack(5);
     begin_temporaries();
+    begin_statement(0);
     receive_parameters(f, signature);
     begin_temporaries();
     statements(body);
     if (reachable && main_name(f->name)) move_imm(RAX, 0);
     bind_label(epilogue);
-    restore_registers();
-    const U32 leave = optional_bytes(1);
-    op_bytes("\xc9\xc3", 2); /* leave; ret */
+    if (frame_pointer) {
+        restore_registers();
+        op_bytes("\xc9\xc3", 2); /* leave; ret */
+        settle_move(reserve, (U32)layout_align(frame_limit + outgoing_bytes, 16) - pushed);
+    } else {
+        /* The return address and the saved registers count toward the
+         * alignment that a call or an aligned object needs. */
+        const U32 above = pushed + 8u;
+        const U32 below =
+            frame_limit || shape.calls ? (U32)layout_align(frame_limit + above, 16) - above : 0;
+        settle_move(reserve, below);
+        settle_move(move_stack(0), below);
+        restore_registers();
+        op_bytes("\xc3", 1);
+        if (outgoing_bytes > shape.arguments) fail(f->name, "stack arguments overlap the frame");
+    }
     if (errmsg) return;
-    /* A function without calls may use 128 bytes below the stack
-     * pointer, and needs no frame at all when it stores nothing. */
-    const U32 frame = (U32)layout_align(frame_limit + outgoing_bytes, 16);
-    write32(code.p + size, frame - pushed);
-    if (!shape.calls && !shape.dynamic && !outgoing_bytes && frame <= 128u) {
-        drop_optional(reserve);
-        if (!frame && !frame_used) {
-            drop_optional(enter);
-            drop_optional(leave);
-        }
-    } else if (frame == pushed)
-        drop_optional(reserve);
     finish_text(start);
     f->code_end = code.n;
 }

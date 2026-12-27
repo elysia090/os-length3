@@ -101,12 +101,14 @@ C loop as they do for a lap of machine code.
   once (`slice_run`), behind a first copy of the loop's test, so nothing runs
   that the loop would not have run.
 - [`laps.c`](../src/compiler/laps.c) executes one lap on symbols. If each
-  variable gains a fixed amount, or an amount that grows evenly or as such a
-  sum does, it puts a statement before the loop that advances many laps by a
-  formula (`tower_run`, up to its third floor), also for a variable in memory at
-  a fixed place (`cells_run`). An inner loop of known count is more of the lap
-  (`composed_run`). One whose count follows the outer lap is a formula too, so
-  a triangle of loops closes as a whole. Words
+  variable gains a fixed amount, or an amount that is itself such a variable,
+  and so on up, it puts a statement before the loop that advances many laps by a
+  formula (`tower_run`), also for a variable in memory at a fixed place
+  (`cells_run`). Only the size of a table limits the degree. An inner loop of
+  known count is more of the lap (`composed_run`). One whose count follows the
+  outer lap is a formula too, so a nest of loops closes as a whole
+  (`choose_add`). An exclusive or of evenly spaced numbers closes if their
+  distance is zero or a power of two (`toggled_run`). Words
   stored or copied one after another become one string instruction. The loop
   stays as it was and runs what is left, so its end, its other exits and wrapped
   arithmetic need no case of their own.
@@ -118,13 +120,19 @@ tree, except that ranges and jumps settle by repetition: a pass that changes
 nothing is the last.
 
 1. **Decide where variables live** ([`allocate.c`](../src/compiler/x86-64/allocate.c)).
-   One walk in emission order finds each scalar's live range, the calls in
-   it, and its uses weighted by loop depth. Ranges grow over every backward
-   jump that could carry a value. The heaviest variables choose first: a
-   call-clobbered register if no call falls in the range, a callee-saved one
-   if the weight repays the save, else the frame. A variable whose address is
-   taken, or that is volatile or atomic, stays in memory, because something
-   else can observe it there.
+   One walk in emission order notes every mention of a scalar, with an
+   estimate of how often it runs: eight times as often inside a loop, half as
+   often on one side of a choice. [`ranges.c`](../src/compiler/x86-64/ranges.c)
+   follows each read back to the definitions that reach it, which gives the
+   exact places where the value is alive (`related_run`, `housed_write`). Uses
+   that share no value become separate variables. Those with the most uses per
+   place choose first: a call-clobbered register if no call falls in the range,
+   else a preserved one, else the frame. A variable may put out lighter ones,
+   and a preserved register is saved only if its variables together repay that.
+   A variable whose address is taken, or that is volatile or atomic, stays in
+   memory, because something else can observe it there. Objects are addressed
+   from the stack pointer, so `rbp` holds variables too, unless the stack
+   pointer moves in the body or the caller's stack must be found.
 2. **Emit from pending operands** ([`lower.c`](../src/compiler/x86-64/lower.c),
    [`operand.c`](../src/compiler/x86-64/operand.c)). Evaluating a node yields
    an operand, not an instruction: a constant, a register, an address

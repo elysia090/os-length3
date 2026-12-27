@@ -418,6 +418,10 @@ void push_reg(U32 reg) {
     if (reg >= R8) put(&code, 0x41);
     put(&code, 0x50u | (reg & 7u));
 }
+void pop_reg(U32 reg) {
+    if (reg >= R8) put(&code, 0x41);
+    put(&code, 0x58u | (reg & 7u));
+}
 void move_reg(U32 to, U32 from, U32 width) {
     op_place(width == 8u ? 0x89 | WIDE : 0x89, from, direct(to));
 }

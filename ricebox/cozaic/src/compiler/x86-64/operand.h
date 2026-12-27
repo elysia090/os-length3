@@ -46,8 +46,8 @@ enum { XMM_TEMPORARIES = 0xff };
 void begin_temporaries(void);
 void end_expression(void);
 U32 frame_space(U64 size, U32 alignment);
-extern int frame_used;              /* something was addressed from the frame pointer */
-extern U32 frame_size, frame_limit; /* bytes below the frame pointer: now, and at most */
+extern int frame_pointer;           /* whether rbp marks the frame */
+extern U32 frame_size, frame_limit; /* bytes of the frame: now, and at most */
 
 /* Temporaries. `want` is a preferred register or NO_REGISTER. */
 Ref claim(int vector, U32 reg);  /* this register, for writing */

@@ -112,6 +112,12 @@ static void pass_on_stack(Operand argument, const AbiArgument *where) {
     }
     store(stack_object(RSP, where->offset, argument.type), argument);
 }
+U32 argument_type(const Node *call, U32 argument, U32 index) {
+    const Signature *signature = signatures + call->c - SIGNATURE_BASE;
+    return index < signature->count && signature->style != SIG_UNPROTOTYPED
+               ? signature_params(signature)[index]
+               : default_argument_type(value_type(argument));
+}
 static void emit_call(const Callee *callee, Operand *pointer) {
     if (callee->kind == CALL_POINTER) {
         op_place(0xff, 2, place_of(pointer));
@@ -292,6 +298,7 @@ static void receive(Local *local, U32 carrier, const AbiArgument *arg) {
         return;
     }
     const U32 from = argument_registers[arg->first_gp];
+    if (local->reg == from && width >= 4u) return;
     if (home) {
         load_place(local->reg, direct(from), width, signed_narrow(type), 4);
         if (width >= 4u) learn_copy(local->reg, from, width);
@@ -318,18 +325,34 @@ static void save_variadic_registers(void) {
     }
     bind_label(none);
 }
-void receive_parameters(const Fn *f, const Signature *signature) {
+/* Where the parameters are when the function begins. */
+static const U16 *place_parameters(const Fn *f, const Signature *signature, AbiArgument *where) {
     const AbiType result = classify_abi(f->ty);
     const U16 *carriers = f->entry_signature ? signature_params(signature) : 0;
     named = (AbiArguments){.gp_used = (U32)(result.lane[0] == ABI_MEMORY), .stack_alignment = 16};
-    if (named.gp_used) {
+    for (U32 i = 0; i < f->nparam && !errmsg; i++)
+        where[i] = assign_argument(&named, carriers ? carriers[i] : locals[i].ty);
+    return carriers;
+}
+/* Returns whether the caller's stack holds some of them. */
+int arrival_registers(const Fn *f, const Signature *signature, U8 *registers) {
+    AbiArgument where[LIM_ARGS + 1u];
+    (void)place_parameters(f, signature, where);
+    for (U32 i = 0; i < f->nparam && !errmsg; i++)
+        registers[i] =
+            !where[i].on_stack && !object_type(locals[i].ty) && !vector_type(locals[i].ty)
+                ? argument_registers[where[i].first_gp]
+                : NO_HOME;
+    return named.stack_bytes || signature->style == SIG_VARIADIC;
+}
+void receive_parameters(const Fn *f, const Signature *signature) {
+    AbiArgument where[LIM_ARGS + 1u];
+    const U16 *carriers = place_parameters(f, signature, where);
+    if (classify_abi(f->ty).lane[0] == ABI_MEMORY) {
         return_buffer = frame_space(8, 8);
         const Operand slot = frame_object(return_buffer, TY_ULONG);
         store_place(place_of(&slot), RDI, 8);
     }
-    AbiArgument where[LIM_ARGS + 1u];
-    for (U32 i = 0; i < f->nparam && !errmsg; i++)
-        where[i] = assign_argument(&named, carriers ? carriers[i] : locals[i].ty);
     if (errmsg) return;
     if (signature->style == SIG_VARIADIC) save_variadic_registers();
     /* Registers first: reading the stack may need a temporary. */

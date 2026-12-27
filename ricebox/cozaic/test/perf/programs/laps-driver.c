@@ -7,6 +7,8 @@ typedef unsigned u;
 U sum(U);
 U affine(U, U);
 u nested(u);
+U powers(U);
+U deep(U);
 U count(U);
 U cell(U *, U);
 U slice(U, U, U);
@@ -36,9 +38,10 @@ int main(void) {
         U n = k ? 1UL << 26 : 1UL << 22;
         U x = 0;
         T("sum", n, sum(n))
-        T("affine", n, affine(n, x + 3)) T("nested", k ? 16384 : 4096, nested(k ? 16384 : 4096))
-            T("count", n, count(n * 3)) T("cell", n, (x = 0, cell(&x, n)))
-                T("slice", n, slice(n, 99, 7))
+        T("affine", n, affine(n, x + 3))
+        T("nested", k ? 16384 : 4096, nested(k ? 16384 : 4096)) T("powers", n, powers(n))
+            T("deep", k ? 200 : 100, deep(k ? 200 : 100)) T("count", n, count(n * 3))
+                T("cell", n, (x = 0, cell(&x, n))) T("slice", n, slice(n, 99, 7))
     }
     U n = 1 << 22;
     T("fill", n * 8, (fill((char *)buf, n * 8), 0))

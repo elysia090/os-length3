@@ -1236,8 +1236,15 @@ static void line_change(const File *file,LineCursor *at){
         at->remaining=origin_counts[file->origin_first+ ++at->block];
 }
 static U32 count_lines(const U8 *start,U32 n){
-    U32 lines=0;
-    for(U32 i=0;i<n;i++)lines+=(start[i]=='\n');
+    const uint64_t each=UINT64_C(0x0101010101010101),low=each*127u;
+    U32 lines=0,i=0;
+    for(;n-i>=sizeof each;i+=(U32)sizeof each){
+        /* The top bit of every byte that is a newline, then their sum. */
+        const uint64_t other=source_word(start+i)^each*'\n';
+        const uint64_t hits=~(((other&low)+low)|other|low)>>7;
+        lines+=(U32)(hits*each>>56);
+    }
+    for(;i<n;i++)lines+=(start[i]=='\n');
     return lines;
 }
 static void walk_lines(const File *file,U32 size,LineCursor *at,U32 goal,int physical_goal){

@@ -15,7 +15,7 @@ static U32 pinned;     /* one bit per register of both banks */
 static U32 frame_floor;
 static U32 turn; /* which register that holds something known goes next */
 U32 frame_size, frame_limit;
-int frame_used;
+int frame_pointer;
 
 void begin_temporaries(void) {
     for (U32 i = 0; i < 32; i++) holder[i] = 0;
@@ -24,16 +24,19 @@ void begin_temporaries(void) {
     frame_floor = frame_size;
     frame_limit = frame_size;
 }
-/* Offsets are relative to the frame pointer and grow downwards. */
+/* With a frame pointer the objects lie below it, else above the stack
+ * pointer, which then never moves in the body. */
 U32 frame_space(U64 size, U32 alignment) {
     const U32 limit = COZAIC_WIDE_HOST && hosted_language ? 256u * 1024u : 32768u;
     if (size > limit || layout_align(frame_size + size, alignment) > limit) {
         fail(tok[pos].offset, "automatic array frame exceeds capacity");
         return 0;
     }
-    frame_size = (U32)layout_align(frame_size + size, alignment);
+    const U32 start = (U32)layout_align(frame_size, alignment);
+    frame_size =
+        frame_pointer ? (U32)layout_align(frame_size + size, alignment) : start + (U32)size;
     if (frame_size > frame_limit) frame_limit = frame_size;
-    return 0u - frame_size;
+    return frame_pointer ? 0u - frame_size : start;
 }
 void end_expression(void) {
     unpin();
@@ -74,12 +77,12 @@ static U32 free_register(int vector, U32 want) {
     return useful;
 }
 static void spill(Temporary *t) {
-    if (!t->slot) t->slot = frame_space(8, 8);
+    if (!t->slot) t->slot = frame_space(8, 8) + 1u; /* never zero */
     if (!t->empty) {
         if (t->vector)
-            xmm_store(frame_place(t->slot), t->reg, 8);
+            xmm_store(frame_place(t->slot - 1u), t->reg, 8);
         else
-            store_place(frame_place(t->slot), t->reg, 8);
+            store_place(frame_place(t->slot - 1u), t->reg, 8);
     }
     holder[bank_slot(t)] = 0;
     t->reg = NO_REGISTER;
@@ -168,9 +171,9 @@ U32 physical(Ref ref) {
         if (reg == NO_REGISTER) reg = make_room(t->vector);
         if (!t->empty) {
             if (t->vector)
-                xmm_load(reg, frame_place(t->slot), 8);
+                xmm_load(reg, frame_place(t->slot - 1u), 8);
             else
-                load_place(reg, frame_place(t->slot), 8, 0, 8);
+                load_place(reg, frame_place(t->slot - 1u), 8, 0, 8);
         }
         occupy(t, reg);
     }
@@ -236,9 +239,9 @@ void restore_temporaries(const TemporaryState *state) {
         if (t->reg == NO_REGISTER) {
             if (!t->empty) {
                 if (t->vector)
-                    xmm_load(reg, frame_place(t->slot), 8);
+                    xmm_load(reg, frame_place(t->slot - 1u), 8);
                 else
-                    load_place(reg, frame_place(t->slot), 8, 0, 8);
+                    load_place(reg, frame_place(t->slot - 1u), 8, 0, 8);
             }
             occupy(t, reg);
         } else
@@ -290,8 +293,7 @@ Place place_of(const Operand *o) {
                 .disp = o->disp,
                 .private = (U8)(o->private || o->reference == REL_REX_GOTPCRELX)};
     if (o->base == REF_FRAME) {
-        m.base = RBP;
-        frame_used = 1;
+        m.base = frame_pointer ? RBP : RSP;
     } else if (o->base != NO_REF)
         m.base = (U8)physical(o->base);
     if (o->index != NO_REF) m.index = (U8)physical(o->index);

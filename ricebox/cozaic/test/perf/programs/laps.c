@@ -18,6 +18,19 @@ u nested(u n) {
         for (u j = 0; j < i; j++) s += j;
     return s;
 }
+U powers(U n) {
+    U s = 0;
+    for (U i = 0; i < n; i++) s += i * i * i * i;
+    return s;
+}
+U deep(U n) {
+    U s = 0;
+    for (U i = 0; i < n; i++)
+        for (U j = 0; j < i; j++)
+            for (U k = 0; k < j; k++)
+                for (U l = 0; l < k; l++) s += l;
+    return s;
+}
 U count(U n) {
     U c = 0;
     while (n >= 3) {
