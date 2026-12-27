@@ -20,6 +20,7 @@ import {Core, type Answer, type Send} from './abi.ts';
 import {MemoryFS, WASI, type Changes, type Entry} from './wasi.ts';
 import {completed, forget, recordFor, recorded, validJournal} from './prompt-receipts.ts';
 import {asked, finished, whole, commit as commitDisk} from './indexeddb.ts';
+import {carryLegacyVolume} from './legacy-carry.ts';
 import {ASKED, DATA, GENERATION, META, NAME, NODES, READ, TOO_BIG, VERSION, stand} from './kept.ts';
 
 const scope = self as unknown as {postMessage(m: unknown): void; onmessage: ((e: MessageEvent) => void) | null};
@@ -88,43 +89,7 @@ let database: Promise<IDBDatabase | null> | undefined;
  */
 const lazily = typeof SharedArrayBuffer === 'function' && (self as {crossOriginIsolated?: boolean}).crossOriginIsolated !== false;
 
-/** The name this was kept under while the product was named root3 (kept.ts NAME is its name now). */
-const BEFORE = 'root3-core';
-
-/**
- * What this browser kept under the name before, carried into `db` and let go there, once: a page of this build opens
- * on the files, the repos and the device a page before it left, not on nothing. One tab carries at a time, and the
- * one after it finds nothing left to carry. A browser that cannot list what it keeps, or one kept as an older page
- * kept it (kept.ts VERSION), is left as it is.
- */
-async function carry(db: IDBDatabase): Promise<void> {
-  const listed = async () => !!(await indexedDB.databases?.())?.some((d) => d.name === BEFORE);
-  if (!await listed()) return;
-  const carried = async () => {
-    if (!await listed()) return;
-    const old = await asked(indexedDB.open(BEFORE));
-    try {
-      if (old.version !== VERSION) return;
-      for (const store of [NODES, DATA]) {
-        for (let after: string | null = null; ;) {
-          const some = await asked(old.transaction(store).objectStore(store).getAll(after === null ? null : IDBKeyRange.lowerBound(after, true), 64)) as {path: string}[];
-          if (!some.length) break;
-          const tx = db.transaction(store, 'readwrite');
-          for (const one of some) tx.objectStore(store).put(one);
-          await finished(tx);
-          after = some[some.length - 1].path;
-        }
-      }
-      const meta = old.transaction(META).objectStore(META);
-      const [keys, values] = await Promise.all([asked(meta.getAllKeys()), asked(meta.getAll())]);
-      const tx = db.transaction(META, 'readwrite');
-      keys.forEach((k, i) => tx.objectStore(META).put(values[i], k));
-      await finished(tx);
-    } finally { old.close(); }
-    await asked(indexedDB.deleteDatabase(BEFORE));
-  };
-  await (navigator.locks ? navigator.locks.request(`${NAME}:carry`, carried) : carried());
-}
+const volume = {nodes: NODES, data: DATA, meta: META, generation: GENERATION};
 
 function open(): Promise<IDBDatabase | null> {
   database ??= new Promise<IDBDatabase>((resolve, reject) => {
@@ -156,7 +121,8 @@ function open(): Promise<IDBDatabase | null> {
     r.onerror = () => reject(r.error);
   }).then(async (db) => {
     // Not carried (a browser out of room, say): what was kept before stays where it was, for the next page to carry.
-    await carry(db).catch((e) => console.warn('why: what an earlier build kept was not carried over', e));
+    await carryLegacyVolume(db, volume, indexedDB, navigator.locks,
+      () => channel.postMessage({changed: true, from: tab})).catch((e) => console.warn('why: what an earlier build kept was not carried over', e));
     return db;
   }).catch((e) => {
     // A temporary refusal is not a durable store. Retry on the next call, unless
@@ -207,7 +173,7 @@ async function readAll(db: IDBDatabase): Promise<{entries: Entry[]; generation: 
 let keeping: Promise<void> = Promise.resolve();
 
 async function keep(db: IDBDatabase, changes: Changes, g: number, receipt?: {key: IDBValidKey; value: Answer}) {
-  const done = commitDisk(db, {nodes: NODES, data: DATA, meta: META, generation: GENERATION}, changes, g - 1, receipt);
+  const done = commitDisk(db, volume, changes, g - 1, receipt);
   keeping = done.then(() => {}, () => {});
   await done;
 }

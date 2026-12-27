@@ -5,7 +5,8 @@ import cases from './cases.json' with {type: 'json'};
 import {validName as validDotfile} from '../home/dotfiles.ts';
 import {closeText, issueText, nextIssueName, numberOf, parseIssue, reopenText} from './issues.ts';
 import {counts, lineOps} from './linediff.ts';
-import {isGitName, validName} from './repos.ts';
+import {isGitName} from '../api/repo-view.ts';
+import {validName} from './repos.ts';
 import {kindOf} from './text.ts';
 
 // The same cases the core crate's tests read: the app and why must agree.

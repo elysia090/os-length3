@@ -212,6 +212,10 @@ pub(crate) fn start_ticks(pid: u32) -> Option<u64> {
 pub struct Recorded(std::path::PathBuf, Running);
 
 impl Recorded {
+    /// Does this owner still have any preparation to do before its shell can start?
+    #[cfg(target_os = "linux")]
+    pub(super) fn is_preparing(&self) -> bool { self.1.preparing }
+
     /// Prepared: from here on its shell runs.
     pub fn ready(&mut self) -> std::io::Result<()> {
         self.1.preparing = false;
@@ -233,16 +237,23 @@ pub fn record(data: &Path, repo: &str, network: bool, root: &Path) -> std::io::R
 }
 
 fn record_as(data: &Path, pid: u32, repo: &str, network: bool, root: &Path) -> std::io::Result<Recorded> {
+    record_initial(data, pid, repo, network, root, || false)
+}
+
+/// Publish ready directly only if the caller can prove there is nothing to prepare
+/// under the same lock that pins this installed root. Other callers start preparing.
+pub(super) fn record_initial(data: &Path, pid: u32, repo: &str, network: bool, root: &Path, ready_now: impl FnOnce() -> bool) -> std::io::Result<Recorded> {
     let dir = records(data);
     crate::fs::write::private_dir(&dir)?;
     let start_ticks = start_ticks(pid).ok_or_else(|| std::io::Error::new(std::io::ErrorKind::NotFound, format!("/proc/{pid}/stat")))?;
     let started = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis() as u64);
-    let _still = crate::fs::lock::lock(data)?;
+    let still = crate::fs::lock::lock(data)?;
     let Some(digest) = root.parent().filter(|d| d.join("installed.json").is_file()).and_then(|d| d.file_name()) else {
         return Err(std::io::Error::new(std::io::ErrorKind::NotFound,
             crate::tr!("Its root was freed as it started; start it again", "始めるあいだに root が空けられました。もう一度始めてください")));
     };
-    let r = Running { repo: repo.into(), pid, network, root: Some(digest.to_string_lossy().into_owned()), preparing: true, started, start_ticks };
+    let preparing = !(still.exclusive && ready_now());
+    let r = Running { repo: repo.into(), pid, network, root: Some(digest.to_string_lossy().into_owned()), preparing, started, start_ticks };
     let path = dir.join(format!("{pid}.json"));
     write(&path, &r)?;
     Ok(Recorded(path, r))

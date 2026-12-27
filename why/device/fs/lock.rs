@@ -9,6 +9,9 @@ use std::path::Path;
 /// Held until dropped: closing its file lets go, and the next `lock` of the same data goes on.
 pub struct Lock {
     _file: File,
+    // WASI has a single core instance and cannot take file locks.
+    #[cfg(not(target_os = "wasi"))]
+    pub(crate) exclusive: bool,
 }
 
 /// The lock of the OS's data at `data`, waited for while another holds it.
@@ -23,7 +26,11 @@ pub fn lock(data: &Path) -> io::Result<Lock> {
     // The browser's core is one instance at a time, and has no locks to take.
     match file.lock() {
         Err(e) if e.kind() != io::ErrorKind::Unsupported => Err(e),
-        _ => Ok(Lock { _file: file }),
+        _result => Ok(Lock {
+            _file: file,
+            #[cfg(not(target_os = "wasi"))]
+            exclusive: _result.is_ok(),
+        }),
     }
 }
 
