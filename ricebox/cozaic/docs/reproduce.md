@@ -19,6 +19,8 @@ python3 ricebox/cozaic/test/cli/cli.test.py
 python3 ricebox/cozaic/test/language/check.py --compiler "$out/bin/cozaic"
 python3 ricebox/cozaic/test/random/compare.py --cozaic "$out/bin/cozaic" --count 500
 python3 ricebox/cozaic/test/random/compare.py --cozaic "$out/bin/cozaic" --generator loops.py --count 500
+python3 ricebox/cozaic/test/random/compare.py --cozaic "$out/bin/cozaic" --generator nests.py --count 200
+python3 ricebox/cozaic/test/random/compare.py --cozaic "$out/bin/cozaic" --generator memory.py --count 200
 PYTHONDONTWRITEBYTECODE=1 python3 ricebox/cozaic/test/abi/run.py \
   --cozaic "$out/bin/cozaic" --header --report "$out/abi"
 "${CC:-cc}" -std=c11 -O2 ricebox/cozaic/test/abi/elf-section-headers.c \

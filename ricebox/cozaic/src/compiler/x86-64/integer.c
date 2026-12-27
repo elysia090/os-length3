@@ -43,7 +43,7 @@ static void combine(enum Alu alu, U32 width, U32 reg, Operand *right) {
         alu_place_imm(alu, width, direct(reg), (I32)right->bits);
     else {
         if (!register_or_memory(right)) load(right, NO_REGISTER);
-        alu_reg_place(alu, width, reg, place_of(right));
+        alu_reg_place(alu, width, reg, source_place(right));
     }
 }
 static Operand add_registers(U32 type, Operand left, Operand right, U32 want) {
@@ -117,7 +117,7 @@ static Operand multiply(U32 type, Operand left, Operand right, U32 want) {
     }
     own_result(&left, &right, want);
     if (!register_or_memory(&right)) load(&right, NO_REGISTER);
-    op_place(0x0faf | wide, written(left.base), place_of(&right));
+    op_place(0x0faf | wide, written(left.base), source_place(&right));
     release(&right);
     left.dirty = left.small = 0;
     return left;
@@ -234,14 +234,19 @@ enum Condition compare_integers(U32 op, U32 type, Operand left, Operand right) {
         right = swapped;
         op = mirrored(op);
     }
+    if (right.kind == O_IMM && !right.bits && (op == T_EQ || op == T_NE)) {
+        left.type = type;
+        const enum Condition truth = test_value(&left);
+        return op == T_NE ? truth : truth ^ 1u;
+    }
     if (small_immediate(&right, width)) {
         if (!register_or_memory(&left)) load(&left, NO_REGISTER);
-        alu_place_imm(ALU_CMP, width, place_of(&left), (I32)right.bits);
+        alu_place_imm(ALU_CMP, width, source_place(&left), (I32)right.bits);
     } else {
         load(&left, NO_REGISTER);
         if (!register_or_memory(&right)) load(&right, NO_REGISTER);
         const U32 reg = physical(left.base);
-        alu_reg_place(ALU_CMP, width, reg, place_of(&right));
+        alu_reg_place(ALU_CMP, width, reg, source_place(&right));
     }
     release(&left);
     release(&right);

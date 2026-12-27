@@ -1,4 +1,5 @@
 #include "call.h"
+#include "known.h"
 #include "allocate.h"
 #include "real.h"
 #include "../scope.h"
@@ -117,6 +118,7 @@ static void emit_call(const Callee *callee, Operand *pointer) {
         release(pointer);
         return;
     }
+    known_call();
     put(&code, 0xe8);
     if (callee->kind == CALL_RUNTIME) {
         runtime_called = 1;
@@ -290,10 +292,14 @@ static void receive(Local *local, U32 carrier, const AbiArgument *arg) {
         return;
     }
     const U32 from = argument_registers[arg->first_gp];
-    if (home)
+    if (home) {
         load_place(local->reg, direct(from), width, signed_narrow(type), 4);
-    else
-        store_place(place_of(&object), from, width);
+        if (width >= 4u) learn_copy(local->reg, from, width);
+    } else {
+        const Place at = place_of(&object);
+        store_place(at, from, width);
+        learn_store(from, &at, width);
+    }
 }
 static void save_variadic_registers(void) {
     register_save_area = frame_space(SAVED_SSE_END, 16);

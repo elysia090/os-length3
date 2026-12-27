@@ -1,6 +1,7 @@
 #include "atomic.h"
 #include "call.h"
 #include "integer.h"
+#include "known.h"
 #include "lower.h"
 
 enum { SEQUENTIALLY_CONSISTENT = 5 };
@@ -48,7 +49,9 @@ Operand atomic_load(Operand object) {
     const U32 type = object.type;
     if (atomic_lock_free(type)) {
         object.type = bits_type(type);
+        object.flags |= QUAL_ATOMIC;
         own(&object, NO_REGISTER);
+        forget_known(); /* later reads must not come from before this one */
         object = from_bits(object, type);
         object.dirty = object_bytes(type) < 4u;
         return object;
@@ -129,7 +132,7 @@ Operand atomic_update(U32 op, U32 common, Operand object, Operand right, int pre
                          !vector_type(common) && !object_type(common);
     if (integers && atomic_lock_free(type) && (op == '+' || op == '-')) {
         const U32 width = object_bytes(type);
-        convert_integer(&right, bits_type(type));
+        convert_integer(&right, bits_type(type), NO_REGISTER);
         if (op == '-') right = integer_unary('-', right.type, right, NO_REGISTER);
         own(&right, NO_REGISTER);
         Operand delta = immediate(0, TY_INT);
@@ -163,7 +166,6 @@ Operand atomic_update(U32 op, U32 common, Operand object, Operand right, int pre
         operate(op, common, convert(before, common, NO_REGISTER), right, NO_REGISTER);
     store(after, convert(value, type, NO_REGISTER));
     Operand equal = atomic_compare(dereferenced(address, type, 0), before, after);
-    test_value(&equal);
-    jump_if(CC_E, retry);
+    jump_if(test_value(&equal) ^ 1u, retry);
     return previous ? before : after;
 }

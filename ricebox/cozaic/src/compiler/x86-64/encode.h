@@ -65,6 +65,7 @@ void align(Buf *b, U32 alignment);
 /* A memory operand: base + index * scale + disp, or a symbol + disp. */
 typedef struct {
     U8 base, index, scale, reference;
+    U8 private; /* no pointer leads here */
     U32 symbol;
     I32 disp;
 } Memory;
@@ -96,6 +97,7 @@ enum Alu { ALU_ADD, ALU_OR, ALU_ADC, ALU_SBB, ALU_AND, ALU_SUB, ALU_XOR, ALU_CMP
 void alu_place_reg(enum Alu op, U32 width, Place place, U32 reg);
 void alu_reg_place(enum Alu op, U32 width, U32 reg, Place place);
 void alu_place_imm(enum Alu op, U32 width, Place place, I32 imm);
+void push_reg(U32 reg);
 void move_reg(U32 to, U32 from, U32 width);
 void move_imm(U32 reg, U64 value);
 void load_place(U32 reg, Place place, U32 width, int sign, U32 to_width);

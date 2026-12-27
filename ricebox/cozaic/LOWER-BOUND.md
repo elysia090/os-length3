@@ -95,6 +95,17 @@ of its own there. It may stay pending only while nothing between can change
 it, so a value that a later operand's evaluation could alter is loaded first,
 and a call moves pending values that it could destroy to the frame.
 
+### What a register holds is not read again
+
+After a load or a store, a register and a place are equal until one of them is
+written. A load from that place then changes nothing, and neither does an
+extension already made or a test whose answer the flags still give. The claims
+are followed through straight code, and a claim survives a join exactly when all
+paths into it make it. A write through a pointer ends every claim about memory
+that it could reach; a private scalar is out of its reach. This is
+`justified_run`: a step may be replaced by one that agrees with it wherever the
+claims before it hold.
+
 ### A condition needs no value
 
 A branch observes one bit, which the comparison leaves in the flags. The
@@ -115,9 +126,17 @@ at most as many passes as there are jumps.
 
 Let every lap before the first failing test add `d` to `x`. After `n` such
 laps `x` has gained `nd`, and a sum that gains `ax + b` has gained
-`n(ax + b) + ad n(n-1)/2`, in the ring of the variable's width. These are
-`affine_run` and `counted_run` of the
-[sods proof](../sods/proof/Execution.lean), and they do not mention a machine.
+`n(ax + b) + ad n(n-1)/2`, in the ring of the variable's width. In general, if
+each value gains the one above it in a tower, then after `n` laps the lowest has
+gained `C(n,1)`, `C(n,2)`, `C(n,3)`, ... times the values above. This is
+`tower_run` of the [sods proof](../sods/proof/Execution.lean), and it does not
+mention a machine. An inner loop that runs `x` laps in outer lap `x` adds
+`x(x-1)/2`, which stands on the second floor, so the sum over the outer loop
+stands on the third. The compiler stops there.
+
+Halves need care: `x(x-1)/2` modulo `2^64` depends on one more bit of `x` than
+the 64 at hand. Such a formula is used only while tests before the loop show
+that its numbers are the true ones.
 
 Only the count needs care. For the test `x < b` and `d > 0`, all of the laps
 `0 .. (b-1-x)/d` pass, by the distance alone and without wrapping around. With

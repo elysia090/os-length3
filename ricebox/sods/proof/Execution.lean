@@ -723,6 +723,218 @@ theorem top_byte_tests (x : Nat) (hx : x < 256) :
   have := hx
   refine ⟨?_, ?_, ?_⟩ <;> omega
 
+/-! ## 2c. What a state already holds
+
+A claim about the state lets a step be replaced by a cheaper one that does
+the same wherever the claim holds. claimed_run used this for the laps of a
+loop. Here it covers straight code, whose claims change from step to step,
+and places where paths meet.
+
+* justified_run: a list of steps may be replaced one by one, each under the
+  claims that the steps before it leave behind.
+* meet_run: where two paths meet, what both of them claim still holds.
+* held_load, held_after_store, held_after_other: when a register is a copy
+  of a cell, when it becomes one, and which stores leave it one.
+* truth_of_result: a result and the flag it left behind answer the same
+  question, so no test is needed.
+* early_choice: a value without effects may be computed before it is known
+  to be wanted.
+-/
+
+/-- Steps in order, the first one first. -/
+def runAll {S : Type u} : List (S → S) → S → S
+  | [], s => s
+  | f :: fs, s => runAll fs (f s)
+
+theorem runAll_append {S : Type u} (fs gs : List (S → S)) (s : S) :
+    runAll (fs ++ gs) s = runAll gs (runAll fs s) := by
+  induction fs generalizing s with
+  | nil => rfl
+  | cons f fs ih => exact ih (f s)
+
+/-- `Justified P fs gs Q`: from any state where P holds, each step of gs does
+    what the step of fs in its place does, and Q holds at the end. -/
+inductive Justified {S : Type u} : (S → Prop) → List (S → S) → List (S → S) → (S → Prop) → Prop
+  | done {P : S → Prop} : Justified P [] [] P
+  | step {P Q R : S → Prop} {f g : S → S} {fs gs : List (S → S)}
+      (same : ∀ s, P s → f s = g s) (leaves : ∀ s, P s → Q (f s))
+      (rest : Justified Q fs gs R) : Justified P (f :: fs) (g :: gs) R
+
+theorem justified_run {S : Type u} {P Q : S → Prop} {fs gs : List (S → S)}
+    (h : Justified P fs gs Q) (s : S) (hs : P s) :
+    runAll fs s = runAll gs s ∧ Q (runAll fs s) := by
+  induction h generalizing s with
+  | done => exact ⟨rfl, hs⟩
+  | step same leaves _ ih =>
+    obtain ⟨equal, holds⟩ := ih _ (leaves s hs)
+    refine ⟨?_, holds⟩
+    simp only [runAll]
+    rw [← same s hs]
+    exact equal
+
+/-- Two arms that end in claims P and Q leave whatever follows from both. -/
+theorem meet_run {S : Type u} {P Q R : S → Prop} (cond : S → Bool) (yes no : S → S)
+    (hyes : ∀ s, cond s = true → P (yes s)) (hno : ∀ s, cond s = false → Q (no s))
+    (left : ∀ s, P s → R s) (right : ∀ s, Q s → R s) (s : S) :
+    R (if cond s then yes s else no s) := by
+  cases c : cond s with
+  | true => exact left _ (hyes s c)
+  | false => exact right _ (hno s c)
+
+namespace Machine
+
+/-- Named registers beside a memory. -/
+abbrev Words (N A V : Type) := Machine (N → V) A V
+
+variable {N A V : Type}
+
+def setReg [DecidableEq N] (r : N) (v : V) (s : Words N A V) : Words N A V :=
+  ⟨fun q => if q = r then v else s.regs q, s.mem⟩
+
+def setMem [DecidableEq A] (a : A) (v : V) (s : Words N A V) : Words N A V :=
+  ⟨s.regs, fun b => if b = a then v else s.mem b⟩
+
+/-- Loading a cell into the register that already holds it does nothing. -/
+theorem held_load [DecidableEq N] (r : N) (a : A) (s : Words N A V) (h : s.regs r = s.mem a) :
+    setReg r (s.mem a) s = s := by
+  refine Machine.ext' (funext fun q => ?_) rfl
+  show (if q = r then s.mem a else s.regs q) = s.regs q
+  by_cases e : q = r
+  · rw [ite_eq_left e, e, h]
+  · rw [ite_eq_right e]
+
+/-- After a store the stored register is a copy of the cell. -/
+theorem held_after_store [DecidableEq A] (r : N) (a : A) (s : Words N A V) :
+    (setMem a (s.regs r) s).regs r = (setMem a (s.regs r) s).mem a := by
+  show s.regs r = if a = a then s.regs r else s.mem a
+  rw [ite_eq_left rfl]
+
+/-- It stays one while nothing writes the register or that cell. -/
+theorem held_after_other [DecidableEq N] [DecidableEq A] (r q : N) (a b : A) (v w : V) (s : Words N A V)
+    (h : s.regs r = s.mem a) (hq : r ≠ q) (hb : a ≠ b) :
+    (setMem b w (setReg q v s)).regs r = (setMem b w (setReg q v s)).mem a := by
+  show (if r = q then v else s.regs r) = if a = b then w else s.mem a
+  rw [ite_eq_right hq, ite_eq_right hb, h]
+
+/-- Copying a register to another and back changes the register once. -/
+theorem held_copy [DecidableEq N] (r q : N) (s : Words N A V) (h : r ≠ q) :
+    setReg r ((setReg q (s.regs r) s).regs q) (setReg q (s.regs r) s) =
+      setReg q (s.regs r) s := by
+  refine Machine.ext' (funext fun p => ?_) rfl
+  show (if p = r then (if q = q then s.regs r else s.regs q) else
+    (if p = q then s.regs r else s.regs p)) = if p = q then s.regs r else s.regs p
+  by_cases e : p = r
+  · rw [ite_eq_left e, ite_eq_left rfl, e, ite_eq_right h]
+  · rw [ite_eq_right e]
+
+end Machine
+
+/-- An operation that sets a flag from its own result answers the test of
+    that result, until either is written. -/
+theorem truth_of_result {S V : Type} (value : S → V) (flag : S → Bool) (zero : V → Bool)
+    (s : S) (h : flag s = zero (value s)) {T : Type} (yes no : T) :
+    (if zero (value s) then yes else no) = if flag s then yes else no := by rw [h]
+
+/-- Computing both values first and choosing afterwards. -/
+theorem early_choice {S V : Type} (cond : S → Bool) (yes no : S → V) (use : V → S → S) (s : S) :
+    (if cond s then use (yes s) s else use (no s) s) =
+      use (if cond s then yes s else no s) s := by
+  cases cond s <;> rfl
+
+/-! ## 2d. Laps of every degree
+
+A word that gains a fixed amount in each lap is a polynomial of degree one
+in the lap, one that gains such a word is of degree two, and so on up.
+counted_run stops at two, which leaves the outer loop of a nest: its lap
+adds to a sum what the inner loop computed, a triangular number, and that
+makes a third floor. tower_run has no top.
+-/
+
+/-- Binomial coefficients. -/
+def choose : Nat → Nat → Nat
+  | _, 0 => 1
+  | 0, _+1 => 0
+  | n+1, k+1 => choose n k + choose n (k+1)
+
+theorem choose_zero (n : Nat) : choose n 0 = 1 := by cases n <;> rfl
+
+theorem choose_one (n : Nat) : choose n 1 = n := by
+  induction n with
+  | zero => rfl
+  | succ n ih => show choose n 0 + choose n 1 = n + 1; rw [choose_zero, ih, Nat.add_comm]
+
+/-- The falling product that a program computes instead of the sum. -/
+theorem choose_product (n k : Nat) : (k + 1) * choose n (k+1) = (n - k) * choose n k := by
+  induction n generalizing k with
+  | zero =>
+    show (k + 1) * 0 = (0 - k) * choose 0 k
+    rw [Nat.zero_sub, Nat.mul_zero, Nat.zero_mul]
+  | succ n ih =>
+    cases k with
+    | zero => rw [choose_zero, choose_one, Nat.mul_one, Nat.zero_add, Nat.one_mul, Nat.sub_zero]
+    | succ k =>
+      show (k + 1 + 1) * (choose n (k+1) + choose n (k+2)) =
+        (n + 1 - (k + 1)) * (choose n k + choose n (k+1))
+      rw [Nat.add_sub_add_right, Nat.mul_add, Nat.mul_add, ← ih k, ih (k+1)]
+      by_cases le : k + 1 ≤ n
+      · have split : n - k = (n - (k + 1)) + 1 := by omega
+        rw [split, Nat.add_mul (n - (k+1)) 1, Nat.add_mul (k+1) 1]
+        omega
+      · have none : ∀ (m j : Nat), m < j → choose m j = 0 := by
+          intro m
+          induction m with
+          | zero => intro j lt; cases j with
+            | zero => omega
+            | succ j => rfl
+          | succ m ihm => intro j lt; cases j with
+            | zero => omega
+            | succ j => show choose m j + choose m (j+1) = 0; rw [ihm j (by omega), ihm (j+1) (by omega)]
+        have gone : n - k = 0 := by omega
+        rw [none n (k+1) (by omega), gone]
+        simp only [Nat.mul_zero]
+
+/-- The k-th word of a tower after n laps: a sum over the floors above. -/
+def raised (x : Nat → Int) (n : Nat) : Nat → Nat → Int
+  | 0, _ => 0
+  | d+1, k => raised x n d k + choose n d * x (k + d)
+
+theorem raised_zero (x : Nat → Int) (d k : Nat) : raised x 0 (d+1) k = x k := by
+  induction d with
+  | zero => show 0 + ((choose 0 0 : Nat) : Int) * x (k + 0) = x k; simp [choose]
+  | succ d ih =>
+    show raised x 0 (d+1) k + ((choose 0 (d+1) : Nat) : Int) * x (k + (d+1)) = x k
+    rw [ih]; simp [choose]
+
+theorem raised_succ (x : Nat → Int) (n d k : Nat) :
+    raised x (n+1) (d+1) k = raised x n (d+1) k + raised x n d (k+1) := by
+  induction d with
+  | zero =>
+    show 0 + ((choose (n+1) 0 : Nat) : Int) * x (k + 0) =
+      0 + ((choose n 0 : Nat) : Int) * x (k + 0) + 0
+    rw [choose_zero, choose_zero, Int.add_zero]
+  | succ d ih =>
+    show raised x (n+1) (d+1) k + ((choose n d + choose n (d+1) : Nat) : Int) * x (k + (d+1)) =
+      (raised x n (d+1) k + ((choose n (d+1) : Nat) : Int) * x (k + (d+1))) +
+        (raised x n d (k+1) + ((choose n d : Nat) : Int) * x (k + 1 + d))
+    rw [ih, show k + 1 + d = k + (d + 1) by omega, Int.natCast_add, Int.add_mul]
+    omega
+
+/-- In a lap each word gains the word on the floor above it. If there is
+    nothing above floor `top`, then after n laps the word on floor k is
+    x k + n * x (k+1) + n(n-1)/2 * x (k+2) + ..., as far as the top. Any ring
+    map, such as the residue modulo 2^w, preserves the equation. -/
+theorem tower_run (top : Nat) (x : Nat → Int) (above : ∀ k, top < k → x k = 0) (n k : Nat) :
+    laps (fun (y : Nat → Int) k => y k + y (k+1)) n x k = raised x n (top+1) k := by
+  have extra : ∀ m j, raised x m (top+2) j = raised x m (top+1) j := by
+    intro m j
+    show raised x m (top+1) j + ((choose m (top+1) : Nat) : Int) * x (j + (top+1)) = _
+    rw [above _ (by omega), Int.mul_zero, Int.add_zero]
+  induction n generalizing k with
+  | zero => rw [raised_zero]; rfl
+  | succ n ih =>
+    show laps _ n x k + laps _ n x (k+1) = _
+    rw [ih, ih, ← extra (n+1) k, raised_succ, extra n k]
+
 /-! ## 3. Choosing the interval length
 
 If the condition first holds at position i, it never holds in the first k steps

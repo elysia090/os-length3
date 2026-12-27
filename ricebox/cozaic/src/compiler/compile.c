@@ -45,7 +45,8 @@ U32 compiler_run(U32 n) {
         if (!fn[i].definition) continue;
         const U32 body = function_tree(fn + i);
         /* External inline calls use the linked definition. */
-        if (!errmsg && fn[i].definition != FN_INLINE_DEF) generate_function(fn + i, advance_laps(hoist_slices(body)));
+        if (!errmsg && fn[i].definition != FN_INLINE_DEF)
+            generate_function(fn + i, advance_laps(hoist_slices(body)));
     }
     for (U32 i = 0; i < nf && !errmsg; i++)
         if (fn[i].internal && fn[i].used && !fn[i].definition)
@@ -81,6 +82,13 @@ void *memcpy(void *dst, const void *src, __SIZE_TYPE__ n) {
     U8 *p = dst;
     const U8 *q = src;
     for (__SIZE_TYPE__ i = 0; i < n; i++) p[i] = q[i];
+    return dst;
+}
+void *memmove(void *dst, const void *src, __SIZE_TYPE__ n) {
+    if ((__SIZE_TYPE__)dst - (__SIZE_TYPE__)src >= n) return memcpy(dst, src, n);
+    U8 *p = dst;
+    const U8 *q = src;
+    while (n--) p[n] = q[n];
     return dst;
 }
 #endif

@@ -270,6 +270,16 @@ example : PageGrant.fills none [1, 1, 1] + PageGrant.fills none [2, 2, 2] = 2 :=
 #print axioms Execution.symbolic_run
 #print axioms Execution.affine_run
 #print axioms Execution.counted_run
+#print axioms Execution.justified_run
+#print axioms Execution.meet_run
+#print axioms Execution.Machine.held_load
+#print axioms Execution.Machine.held_after_store
+#print axioms Execution.Machine.held_after_other
+#print axioms Execution.Machine.held_copy
+#print axioms Execution.truth_of_result
+#print axioms Execution.early_choice
+#print axioms Execution.choose_product
+#print axioms Execution.tower_run
 #print axioms Execution.triangle_add
 #print axioms Execution.low_bits_add
 #print axioms Execution.top_byte_add
@@ -280,6 +290,9 @@ example : PageGrant.fills none [1, 1, 1] + PageGrant.fills none [2, 2, 2] = 2 :=
 example : (Execution.laps (fun m : Execution.Machine Nat Nat Nat =>
     ⟨m.regs + 1, fun a => if a = 0 then m.mem 0 + 3 else m.mem a⟩) 3 ⟨0, fun a => a⟩).mem 1 = 1 := by decide
 example : Execution.laps (Execution.laps (· + 5) 2) 3 0 = Execution.laps (· + 5) 6 0 := by decide
+-- A tower of four floors after five laps: 1 + 5*2 + 10*3 + 10*4.
+example : Execution.laps (fun (y : Nat → Int) k => y k + y (k+1)) 5
+    (fun k => if k < 4 then k + 1 else 0) 0 = 81 := by decide
 #print axioms Execution.target_correct
 #print axioms Execution.Formula.execute_eq
 #print axioms PolynomialRoots.first_root

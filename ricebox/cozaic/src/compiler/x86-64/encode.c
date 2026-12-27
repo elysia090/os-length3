@@ -1,4 +1,5 @@
 #include "encode.h"
+#include "known.h"
 #include "../statement.h"
 #include "../token.h"
 
@@ -81,14 +82,18 @@ U32 make_label(void) {
         return 0;
     }
     label_used[++nlabels_used] = 0;
+    known_new_label(nlabels_used);
     return nlabels_used;
 }
 /* Code after a jump runs only if something reaches a label there. */
 void bind_label(U32 label) {
+    known_at_label(label, reachable);
     label_at[label] = code.n;
     if (label_used[label]) reachable = 1;
 }
 void bind_backward_label(U32 label) {
+    known_at_unknown_label(label);
+    forget_known();
     label_at[label] = code.n;
     reachable = 1;
 }
@@ -103,18 +108,21 @@ static U32 fixup(enum FixupKind kind, U32 label, U32 start) {
 }
 void jump(U32 label) {
     if (!reachable) return;
+    known_at_jump(label);
     fixup(FIX_JUMP, label, code.n);
     put(&code, 0xe9);
     le32(&code, 0);
     reachable = 0;
 }
 void jump_if(enum Condition cc, U32 label) {
+    known_at_jump(label);
     fixup(FIX_BRANCH, label, code.n);
     put(&code, 0x0f);
     put(&code, 0x80u + cc);
     le32(&code, 0);
 }
 static void distance_field(U32 label, U32 addend) {
+    known_at_unknown_label(label);
     fixup(FIX_FIELD, label, code.n);
     le32(&code, addend);
 }
@@ -146,7 +154,11 @@ void begin_text(U32 labels) {
         fail(0, "module exceeds output capacity");
     }
     nlabels_used = labels;
-    for (U32 i = 0; i <= labels; i++) label_used[i] = 0;
+    for (U32 i = 0; i <= labels; i++) {
+        label_used[i] = 0;
+        known_new_label(i);
+    }
+    begin_known();
     nfixups = npool = 0;
     first_relocation = nr;
     last_call = local_tail;
@@ -308,6 +320,7 @@ void finish_text(U32 start) {
     }
 }
 void op_bytes(const char *bytes, U32 count) {
+    forget_known();
     for (U32 i = 0; i < count; i++) put(&code, (U8)bytes[i]);
 }
 static void operand(U32 field, const Place *place, U32 imm_bytes) {
@@ -343,6 +356,7 @@ static void operand(U32 field, const Place *place, U32 imm_bytes) {
         le32(&code, disp);
 }
 static void instruction(U32 opcode, U32 field, Place place, U32 imm_bytes) {
+    known_instruction(opcode, field, &place);
     const Memory *m = &place.memory;
     U32 rex = (opcode & WIDE ? 8u : 0u) | (field & 8u ? 4u : 0u);
     if (place.direct)
@@ -400,6 +414,10 @@ void alu_place_imm(enum Alu op, U32 width, Place place, I32 imm) {
     else
         op_place_imm(form, op, place, (U32)imm, width == 2u ? 2u : 4u);
 }
+void push_reg(U32 reg) {
+    if (reg >= R8) put(&code, 0x41);
+    put(&code, 0x50u | (reg & 7u));
+}
 void move_reg(U32 to, U32 from, U32 width) {
     op_place(width == 8u ? 0x89 | WIDE : 0x89, from, direct(to));
 }
@@ -410,6 +428,7 @@ void move_imm(U32 reg, U64 value) {
         op_place_imm(0xc7 | WIDE, 0, direct(reg), (U32)value, 4);
     else {
         const int wide = value >> 32 != 0;
+        known_instruction(0x8b, reg, 0); /* changes the register alone, like a load */
         if (wide || reg >= R8) put(&code, 0x40u | (wide ? 8u : 0u) | (reg >= R8));
         put(&code, 0xb8u | (reg & 7u));
         if (wide)

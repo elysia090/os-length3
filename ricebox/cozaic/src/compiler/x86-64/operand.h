@@ -24,8 +24,9 @@ enum OperandKind {
 };
 typedef struct {
     U8 kind, scale, reference;
-    U8 dirty; /* the upper half of a 32-bit register value is unknown */
-    U8 small; /* a 32-bit register value below 2^31 with a clear upper half */
+    U8 dirty;   /* the upper half of a 32-bit register value is unknown */
+    U8 private; /* no pointer leads to the object */
+    U8 small;   /* a 32-bit register value below 2^31 with a clear upper half */
     U16 base, index;
     U32 type, symbol;
     U32 flags; /* QUAL_VOLATILE, QUAL_ATOMIC of the object */
@@ -68,8 +69,6 @@ static inline int variable_register(U32 reg) {
     return reg < REF_TEMPORARY && !(reg < REF_XMM ? gp_temporaries >> reg & 1u : reg < 24u);
 }
 
-void mark_empty(Ref ref); /* its value is not needed any more, only its register */
-
 /* Paths that meet again must agree on the temporaries around them. */
 typedef struct {
     U32 count;
@@ -85,6 +84,7 @@ Operand frame_object(U32 offset, U32 type);
 Operand temporary_object(U32 type);
 Operand component(const Operand *o, U32 offset, U32 type); /* a part of an object, borrowed */
 Place place_of(const Operand *o);
+Place source_place(const Operand *o); /* the same to read it, wherever it is known */
 int uses(const Operand *o, Ref ref);
 int uses_temporary(const Operand *o);
 void load(Operand *o, U32 want);        /* into some register, maybe a variable's */
@@ -103,9 +103,10 @@ void store(Operand place, Operand value);           /* releases both */
 void store_and_keep(Operand place, Operand *value); /* value ends in a register */
 Operand duplicate(const Operand *o);                /* an independent copy of its registers */
 void offset_address(Operand *o, U64 delta);
-void test_value(Operand *o); /* set the flags from an integer or pointer */
+/* Set the flags from an integer or pointer. Returns when it is not zero. */
+enum Condition test_value(Operand *o);
 Operand flag_value(enum Condition cc, U32 type, U32 want); /* zero or one from the flags */
-void convert_integer(Operand *o, U32 to);
+void convert_integer(Operand *o, U32 to, U32 want);
 void canonical_at(Operand *o, U32 reg);
 void canonical(Operand *o); /* extend a narrow register value to its type */
 

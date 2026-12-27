@@ -101,10 +101,12 @@ C loop as they do for a lap of machine code.
   once (`slice_run`), behind a first copy of the loop's test, so nothing runs
   that the loop would not have run.
 - [`laps.c`](../src/compiler/laps.c) executes one lap on symbols. If each
-  variable gains a fixed amount, or an amount that itself grows evenly, it puts
-  a statement before the loop that advances many laps by a formula
-  (`affine_run`, `counted_run`), also for a variable in memory at a fixed place
-  (`cells_run`) and through inner loops of known count (`composed_run`). Words
+  variable gains a fixed amount, or an amount that grows evenly or as such a
+  sum does, it puts a statement before the loop that advances many laps by a
+  formula (`tower_run`, up to its third floor), also for a variable in memory at
+  a fixed place (`cells_run`). An inner loop of known count is more of the lap
+  (`composed_run`). One whose count follows the outer lap is a formula too, so
+  a triangle of loops closes as a whole. Words
   stored or copied one after another become one string instruction. The loop
   stays as it was and runs what is left, so its end, its other exits and wrapped
   arithmetic need no case of their own.
@@ -128,7 +130,13 @@ nothing is the last.
    an operand, not an instruction: a constant, a register, an address
    `base + index * scale + offset`, or the object at one. Nothing is loaded
    until an instruction needs it, and that instruction takes the constant or
-   the memory operand itself. Conditions become flags and branches directly;
+   the memory operand itself. [`known.c`](../src/compiler/x86-64/known.c)
+   follows every instruction and notes which register still equals which
+   place, and what the flags say about a result. A load, extension, copy or
+   test that such a claim makes idle is not emitted (`justified_run`); where
+   paths meet, the claims common to all of them remain (`meet_run`). A choice
+   between two cheap values without effects computes both (`early_choice`).
+   Conditions become flags and branches directly;
    a 0 or 1 is made only when the value is stored or computed with. Where
    paths divide, both ways restore the same placement of temporaries.
    `integer.c`, `real.c`, `complex.c`, `atomic.c` and `call.c` hold the

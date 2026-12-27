@@ -45,7 +45,7 @@ Operand convert(Operand o, U32 to, U32 want) {
     if (floating_type(from))
         return floating_type(to) ? real_to_real(o, to, want) : real_to_integer(o, to, want);
     if (floating_type(to)) return integer_to_real(o, to, want);
-    convert_integer(&o, to);
+    convert_integer(&o, to, want);
     return o;
 }
 static Operand value_as(U32 id, U32 to, U32 want) { return convert(value(id, want), to, want); }
@@ -108,8 +108,7 @@ static Test compare(const Node *n) {
                     NO_REGISTER),
             convert(right, complex_type(right.type) ? common : complex_component(common),
                     NO_REGISTER));
-        test_value(&result);
-        return (Test){CC_NE, 0};
+        return (Test){test_value(&result), 0};
     }
     if (floating_type(common)) {
         left = convert(left, common, NO_REGISTER);
@@ -167,8 +166,7 @@ static Test test_operand(Operand o) {
     if (complex_type(o.type)) o = complex_conversion(o, TY_BOOL);
     if (floating_type(o.type)) return test_real(o);
     unpin();
-    test_value(&o);
-    return (Test){CC_NE, 0};
+    return (Test){test_value(&o), 0};
 }
 static Test condition(U32 id) {
     const Node *n = ast + id;
@@ -257,35 +255,98 @@ static Operand logical_value(U32 id, U32 want) {
     bind_label(done);
     return in_register(result, TY_INT);
 }
+/* Whether a value can be computed before it is known to be wanted: no
+ * effect, no memory, at most `steps` instructions. */
+static int spare(U32 id, U32 steps) {
+    const Node *n = ast + id;
+    if (!plain_integer(n->ty)) return 0;
+    switch (n->kind) {
+    case A_CONST: return 1;
+    case A_VAR: return locals[n->value].reg != NO_HOME;
+    case A_CAST: return n->ty != TY_BOOL && spare(n->a, steps);
+    case A_BINARY:
+        return steps && plain_integer(n->value) &&
+               (n->op == '+' || n->op == '-' || n->op == '&' || n->op == '|' || n->op == '^') &&
+               spare(n->a, 0) && spare(n->b, 0);
+    default: return 0;
+    }
+}
+/* Whether evaluating an integer changes nothing. */
+static int silent(U32 id, U32 depth) {
+    const Node *n = ast + id;
+    if (depth > 6u || !plain_integer(value_type(id))) return 0;
+    switch (n->kind) {
+    case A_CONST:
+    case A_VAR:
+    case A_DATA: return 1;
+    case A_MEMBER: return ast[n->a].kind == A_DEREF && silent(ast[n->a].a, depth + 1u);
+    case A_DEREF:
+    case A_CAST:
+    case A_UNARY: return silent(n->a, depth + 1u);
+    case A_BINARY:
+    case A_POINTER_OP:
+        return n->op != T_LOG_AND && n->op != T_LOG_OR && silent(n->a, depth + 1u) &&
+               silent(n->b, depth + 1u);
+    default: return 0;
+    }
+}
+/* Two cheap values need no branch that could be guessed wrong. */
+static Operand select(const Node *n, U32 want) {
+    const U32 type = n->ty;
+    Operand yes = value_as(n->b, type, NO_REGISTER);
+    unpin();
+    own(&yes, variable_register(want) ? (U32)NO_REGISTER : want);
+    canonical(&yes);
+    Operand no = value_as(n->c, type, NO_REGISTER);
+    unpin();
+    load(&no, NO_REGISTER);
+    canonical(&no);
+    const Test test = condition(n->a);
+    unpin();
+    const U32 to = written(yes.base);
+    op_place((0x0f40u + (test.cc ^ 1u)) | (register_width(type) == 8u ? WIDE : 0u), to,
+             place_of(&no));
+    release(&no);
+    yes.small = 0;
+    return yes;
+}
 /* Records and long doubles are chosen by address. */
 static Operand choice(U32 id, U32 want) {
     const Node *n = ast + id;
     const U32 type = n->ty;
     if (constant_node(n->a)) return value_as(atom_value(ast + n->a) ? n->b : n->c, type, want);
+    if (spare(n->b, 1) && spare(n->c, 1) && silent(n->a, 0)) return select(n, want);
     const int by_address = object_type(type), vector = vector_type(type);
     const U32 other = make_label(), done = make_label();
     unpin();
-    Ref result = NO_REF;
-    if (type != TY_VOID)
-        result = variable_register(want) && !by_address && (want >= REF_XMM) == vector
-                     ? want
-                     : fresh(vector, want);
+    const int into_variable = variable_register(want) && !by_address && (want >= REF_XMM) == vector;
     const TemporaryState state = divide(n->calls);
     U8 dirty = 0;
+    U32 reg = want;
+    Operand o = nothing();
     branch(n->a, 0, other, &state);
     for (U32 arm = 0; arm < 2; arm++) {
         const U32 chosen = arm ? n->c : n->b;
         if (type == TY_VOID)
             effect(chosen);
         else {
-            mark_empty(result);
-            Operand o = value_as(chosen, type, want);
+            o = value_as(chosen, type, reg);
             if (by_address) o = address_of_object(o, TY_ULONG);
             unpin();
             dirty |= o.kind == O_REG && o.dirty;
-            load_into(result, &o);
+            if (into_variable)
+                load_into(want, &o);
+            else if (!arm)
+                own(&o, reg);
         }
         restore_temporaries(&state);
+        if (type != TY_VOID && !into_variable) {
+            /* The second arm ends in the register that the first one chose. */
+            unpin();
+            if (arm) own_at(&o, reg);
+            reg = physical(o.base);
+            if (!arm) release(&o);
+        }
         if (!arm) {
             jump(done);
             bind_label(other);
@@ -293,10 +354,11 @@ static Operand choice(U32 id, U32 want) {
     }
     bind_label(done);
     if (type == TY_VOID) return nothing();
-    if (by_address) return dereferenced(in_register(result, TY_ULONG), type, 0);
-    Operand o = in_register(result, type);
+    if (by_address) return dereferenced(o, type, 0);
+    if (into_variable) o = in_register(want, type);
     o.dirty = dirty;
-    if (variable_register(result)) canonical(&o);
+    o.small = 0;
+    if (into_variable) canonical(&o);
     return o;
 }
 
@@ -327,6 +389,8 @@ static Operand local_object(U32 id, U32 flags) {
     else {
         o = frame_object(local->home, local->ty);
         o.flags = flags;
+        o.private =
+            !(local->flags & LOCAL_ADDRESSED) && !object_type(local->ty) && !array_type(local->ty);
     }
     return o;
 }
@@ -628,7 +692,7 @@ static Operand update(U32 op, U32 left, U32 common, Operand right, int used, int
             own(&before, NO_REGISTER);
         }
         if (op != T_SHL && op != T_SHR && object_bytes(type) < object_bytes(right.type))
-            convert_integer(&right, type);
+            convert_integer(&right, type, NO_REGISTER);
         modify_integer(op, &object, right);
         if (used && !previous) return object;
         release(&object);
@@ -805,6 +869,32 @@ static Operand atomic_expression(const Node *n) {
     atomic_store(object, o);
     return nothing();
 }
+/* Whether evaluating a node leaves a variable's register alone, as far
+ * as a short look can tell. */
+static int spares(U32 id, U32 reg) {
+    for (U32 step = 0; step < 8u; step++) {
+        const Node *n = ast + id;
+        switch (n->kind) {
+        case A_CONST:
+        case A_REAL:
+        case A_DATA: return 1;
+        case A_VAR: return locals[n->value].reg != reg;
+        case A_BINARY:
+        case A_POINTER_OP:
+            if (n->op == ',' || n->op == T_LOG_AND || n->op == T_LOG_OR) return 0;
+            if (!constant_node(n->b)) {
+                const Node *right = ast + n->b;
+                if (right->kind != A_VAR || locals[right->value].reg == reg) return 0;
+            } /* fall through */
+        case A_DEREF:
+        case A_MEMBER:
+        case A_CAST:
+        case A_UNARY: id = n->a; break;
+        default: return 0;
+        }
+    }
+    return 0;
+}
 static Operand binary(const Node *n, U32 want) {
     const U32 op = n->op, common = n->value;
     const int shift = op == T_SHL || op == T_SHR;
@@ -812,7 +902,7 @@ static Operand binary(const Node *n, U32 want) {
     const int mixed = complex_type(common);
     const U32 real = mixed ? complex_component(common) : common;
     /* The right operand may still read the variable that will be replaced. */
-    const U32 early = variable_register(want) && !constant_node(n->b) ? (U32)NO_REGISTER : want;
+    const U32 early = variable_register(want) && !spares(n->b, want) ? (U32)NO_REGISTER : want;
     Operand left = value_as(n->a, mixed && !complex_type(left_type) ? real : common, early);
     keep(&left, n->b);
     const Operand right = value_as(n->b,
@@ -1154,10 +1244,14 @@ static void search_cases(const Case *row, U32 count, Operand selector, U32 fallb
     if (count >= TABLE_CASES && range / TABLE_DENSITY < count) {
         const U32 table = make_label();
         unpin();
-        const Ref index = fresh(0, NO_REGISTER), start = fresh(0, NO_REGISTER);
+        /* No other test reads the selector on this path, but its variable
+         * may be read again. */
+        const U32 own = physical(selector.base);
+        const Ref index = variable_register(own) ? fresh(0, NO_REGISTER) : own;
+        const Ref start = fresh(0, NO_REGISTER);
         Operand first = immediate(0ull - row[0].value, type);
         const U32 i = written(index), t = written(start), width = register_width(type);
-        move_reg(i, physical(selector.base), width);
+        if (i != own) move_reg(i, own, width);
         if (row[0].value) {
             if (sign_extended_32(first.bits) || width == 4u)
                 alu_place_imm(ALU_ADD, width, direct(i), (I32)(U32)first.bits);
@@ -1279,15 +1373,23 @@ static void statement(U32 id) {
 static void statements(U32 first) {
     for (U32 id = first; id && !errmsg; id = ast[id].next) statement(id);
 }
-static void saved_registers(int restore) {
+/* The first slots of the frame, in the order in which they are pushed.
+ * Returns their size. */
+static U32 save_registers(void) {
+    U32 bytes = 0;
+    for (U32 reg = 0; reg < 16u; reg++) {
+        if (!(shape.saved >> reg & 1u)) continue;
+        push_reg(reg);
+        bytes += 8u;
+    }
+    return bytes;
+}
+static void restore_registers(void) {
     U32 offset = 0;
     for (U32 reg = 0; reg < 16u; reg++) {
         if (!(shape.saved >> reg & 1u)) continue;
         const Operand slot = frame_object(offset -= 8u, TY_ULONG);
-        if (restore)
-            load_place(reg, place_of(&slot), 8, 0, 8);
-        else
-            store_place(place_of(&slot), reg, 8);
+        load_place(reg, place_of(&slot), 8, 0, 8);
     }
 }
 void generate_function(Fn *f, U32 body) {
@@ -1304,30 +1406,29 @@ void generate_function(Fn *f, U32 body) {
     return_type = f->ty;
     const U32 enter = optional_bytes(4);
     op_bytes("\x55\x48\x89\xe5", 4); /* push rbp; mov rbp, rsp */
-    const U32 reserve = optional_bytes(7), size = code.n + 3u;
+    const U32 pushed = save_registers(), reserve = optional_bytes(7), size = code.n + 3u;
     op_place_imm(0x81 | WIDE, 5, direct(RSP), 128, 4);
-    saved_registers(0);
     begin_temporaries();
     receive_parameters(f, signature);
     begin_temporaries();
     statements(body);
     if (reachable && main_name(f->name)) move_imm(RAX, 0);
     bind_label(epilogue);
-    saved_registers(1);
+    restore_registers();
     const U32 leave = optional_bytes(1);
     op_bytes("\xc9\xc3", 2); /* leave; ret */
     if (errmsg) return;
     /* A function without calls may use 128 bytes below the stack
      * pointer, and needs no frame at all when it stores nothing. */
     const U32 frame = (U32)layout_align(frame_limit + outgoing_bytes, 16);
-    write32(code.p + size, frame);
+    write32(code.p + size, frame - pushed);
     if (!shape.calls && !shape.dynamic && !outgoing_bytes && frame <= 128u) {
         drop_optional(reserve);
         if (!frame && !frame_used) {
             drop_optional(enter);
             drop_optional(leave);
         }
-    } else if (!frame)
+    } else if (frame == pushed)
         drop_optional(reserve);
     finish_text(start);
     f->code_end = code.n;

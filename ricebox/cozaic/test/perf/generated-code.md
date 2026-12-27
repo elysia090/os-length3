@@ -6,15 +6,15 @@ output. The same sources are also built with GCC at `-O0`, `-O1` and `-O2`.
 
 | Library and work of one run | Cozaic | GCC `-O0` | GCC `-O1` | GCC `-O2` |
 | --- | ---: | ---: | ---: | ---: |
-| zlib 1.3.1: compress and restore 2 MB, 8 times | 666 ms | 1,124 ms | 553 ms | 541 ms |
-| Lua 5.4.7: calls, sort, strings, floating point | 246 ms | 323 ms | 209 ms | 193 ms |
-| SQLite 3.46.0: 200,000 rows, index, joins, update | 815 ms | 894 ms | 661 ms | 622 ms |
+| zlib 1.3.1: compress and restore 2 MB, 8 times | 614 ms | 1,071 ms | 605 ms | 581 ms |
+| Lua 5.4.7: calls, sort, strings, floating point | 243 ms | 332 ms | 207 ms | 188 ms |
+| SQLite 3.46.0: 200,000 rows, index, joins, update | 800 ms | 962 ms | 674 ms | 631 ms |
 
 | Library | Text, Cozaic | Text, `-O1` | Compile, Cozaic | Compile, `-O1` |
 | --- | ---: | ---: | ---: | ---: |
-| zlib, 15 units | 93,758 B | 76,901 B | 66 ms | 1,115 ms |
-| Lua, 32 units | 210,954 B | 202,034 B | 175 ms | 3,308 ms |
-| SQLite, 1 unit | 729,633 B | 762,531 B | 108 ms | 9,578 ms |
+| zlib, 15 units | 91,374 B | 76,901 B | 82 ms | 1,182 ms |
+| Lua, 32 units | 198,149 B | 202,034 B | 184 ms | 3,059 ms |
+| SQLite, 1 unit | 695,940 B | 762,531 B | 148 ms | 9,727 ms |
 
 Each time is the fastest of seven rounds (five for SQLite) in which the
 programs took turns, on a shared 4-CPU virtual machine at 2.1 GHz. Compile
@@ -29,16 +29,15 @@ three. The first six do 67,108,864 laps (`nested`: 134,209,536 inner laps).
 | Loop | Cozaic | GCC `-O1` | GCC `-O2` |
 | --- | ---: | ---: | ---: |
 | `sum`, `affine`, `count`, `cell` | under 0.001 ms | 10 to 28 ms | 5 to 21 ms |
-| `nested`, a triangle | 0.018 ms | 47.8 ms | 51.8 ms |
-| `slice`, with a division no lap changes | 17.7 ms | 20.8 ms | 20.7 ms |
-| `fill`, 32 MiB of bytes | 1.7 ms | 7.6 ms | 1.9 ms |
-| `copy`, 32 MiB of words | 2.8 ms | 5.4 ms | 3.0 ms |
-| `total`, reads 32 MiB | 2.6 ms | 3.3 ms | 3.2 ms |
+| `nested`, a triangle | under 0.001 ms | 47.8 ms | 51.8 ms |
+| `slice`, with a division no lap changes | 19.5 ms | 20.8 ms | 20.7 ms |
+| `fill`, 32 MiB of bytes | 2.4 ms | 7.6 ms | 1.9 ms |
+| `copy`, 32 MiB of words | 3.2 ms | 5.4 ms | 3.0 ms |
+| `total`, reads 32 MiB | 2.9 ms | 3.3 ms | 3.2 ms |
 
-At a sixteenth of the laps, the first row stays under 0.001 ms. `nested` keeps
-one lap for each lap of its outer loop, and `slice` all of its laps, because an
-exclusive or is no sum. Such loops are rare in the three libraries above: the
-passes change sixteen loops there, fourteen of them copies or fills,
+At a sixteenth of the laps, the first two rows stay under 0.001 ms. `slice`
+keeps all of its laps, because an exclusive or is no sum. Such loops are rare in the three libraries above: the
+passes change fifteen loops there, fourteen of them copies or fills,
 and the times of the libraries do not move.
 
 ```sh
@@ -48,9 +47,18 @@ cc -O1 ricebox/cozaic/test/perf/programs/laps-driver.c "$out/laps.o" -o "$out/la
 
 ## Libraries against `-O1`
 
-The rest of the distance to `-O1` is mostly variables that do not fit in the
-registers of a large function, and address arithmetic repeated within one
-statement: Cozaic has no pass that shares common subexpressions.
+Callgrind counts the instructions of one shorter run:
+
+| Library | Cozaic before `known.c` | Cozaic | GCC `-O1` |
+| --- | ---: | ---: | ---: |
+| zlib | 487.8 M | 457.4 M | 427.6 M |
+| Lua | 312.3 M | 296.8 M | 251.4 M |
+
+Time follows less closely: a load that a register makes idle was often cheap.
+The rest of the distance is mostly variables that do not fit in the registers of
+a large function, and
+expressions that two statements share: registers are reused only while they
+happen to hold a value, and nothing is kept for a later use.
 
 ```sh
 COZAIC_NATIVE_PROFILE=large sh ricebox/cozaic/build.sh "$out/large"

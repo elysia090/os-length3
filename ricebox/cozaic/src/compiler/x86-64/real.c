@@ -152,10 +152,12 @@ Operand integer_to_real(Operand value, U32 to, U32 want) {
     const int large = object_bytes(value.type) == 8u && !signed_narrow(value.type);
     unpin();
     /* A 32-bit unsigned value is exact as a 64-bit signed one. */
-    convert_integer(&value, to == TY_LDOUBLE || object_bytes(value.type) == 8u ||
-                                    (object_bytes(value.type) == 4u && !signed_narrow(value.type))
-                                ? TY_LONG
-                                : TY_INT);
+    convert_integer(&value,
+                    to == TY_LDOUBLE || object_bytes(value.type) == 8u ||
+                            (object_bytes(value.type) == 4u && !signed_narrow(value.type))
+                        ? TY_LONG
+                        : TY_INT,
+                    NO_REGISTER);
     unpin();
     if (to == TY_LDOUBLE) {
         load(&value, NO_REGISTER);
@@ -243,7 +245,7 @@ Operand real_to_integer(Operand value, U32 to, U32 want) {
         pop_truncated(&word);
         alu_reg_place(ALU_XOR, 8, reg, place_of(&word));
         Operand o = in_register(result, TY_LONG);
-        convert_integer(&o, to);
+        convert_integer(&o, to, want);
         return o;
     }
     const U32 convert = 0x0f2c | scalar_prefix(from);
@@ -254,7 +256,7 @@ Operand real_to_integer(Operand value, U32 to, U32 want) {
         const Ref result = fresh(0, want);
         op_place(convert | (wide ? WIDE : 0u), written(result), place);
         Operand o = in_register(result, wide ? TY_LONG : TY_INT);
-        convert_integer(&o, to);
+        convert_integer(&o, to, want);
         return o;
     }
     own(&value, NO_REGISTER);

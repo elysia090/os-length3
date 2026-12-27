@@ -1,4 +1,5 @@
 #include "operand.h"
+#include "known.h"
 #include "../source.h"
 #include "../token.h"
 
@@ -12,12 +13,14 @@ static U32 ntemporaries, age;
 static U16 holder[32]; /* temporary in each register, plus one */
 static U32 pinned;     /* one bit per register of both banks */
 static U32 frame_floor;
+static U32 turn; /* which register that holds something known goes next */
 U32 frame_size, frame_limit;
 int frame_used;
 
 void begin_temporaries(void) {
     for (U32 i = 0; i < 32; i++) holder[i] = 0;
     ntemporaries = age = pinned = 0;
+    turn = 0;
     frame_floor = frame_size;
     frame_limit = frame_size;
 }
@@ -42,7 +45,8 @@ void end_expression(void) {
 }
 static U32 bank_slot(const Temporary *t) { return t->reg + (t->vector ? 16u : 0u); }
 static Place frame_place(U32 offset) {
-    const Operand o = frame_object(offset, TY_ULONG);
+    Operand o = frame_object(offset, TY_ULONG);
+    o.private = 1;
     return place_of(&o);
 }
 void unpin(void) { pinned = 0; }
@@ -57,11 +61,17 @@ static U32 free_register(int vector, U32 want) {
     /* Later argument and result registers first: rax, rcx and rdx are
      * the ones that shifts and divisions ask for. */
     static const U8 order[] = {RSI, RDI, R8, R9, RCX, RDX, RAX};
+    U32 useful = NO_REGISTER, seen = 0;
     for (U32 i = 0; i < (vector ? 8u : sizeof order); i++) {
         const U32 reg = vector ? 7u - i : order[i];
-        if (set >> reg & 1u && !holder[bank + reg] && !(pinned >> (bank + reg) & 1u)) return reg;
+        if (!(set >> reg & 1u) || holder[bank + reg] || pinned >> (bank + reg) & 1u) continue;
+        if (vector || !holds_known(reg)) return reg;
+        /* One that holds something known is taken last, each in turn. */
+        if (useful == NO_REGISTER || seen <= turn) useful = reg;
+        ++seen;
     }
-    return NO_REGISTER;
+    if (useful != NO_REGISTER) turn = turn + 1u < seen ? turn + 1u : 0;
+    return useful;
 }
 static void spill(Temporary *t) {
     if (!t->slot) t->slot = frame_space(8, 8);
@@ -277,7 +287,8 @@ Place place_of(const Operand *o) {
                 .scale = o->scale,
                 .reference = o->reference,
                 .symbol = o->symbol,
-                .disp = o->disp};
+                .disp = o->disp,
+                .private = (U8)(o->private || o->reference == REL_REX_GOTPCRELX)};
     if (o->base == REF_FRAME) {
         m.base = RBP;
         frame_used = 1;
@@ -286,6 +297,18 @@ Place place_of(const Operand *o) {
     if (o->index != NO_REF) m.index = (U8)physical(o->index);
     return (Place){.memory = m};
 }
+static int observed(const Operand *o) { return (o->flags & (QUAL_VOLATILE | QUAL_ATOMIC)) != 0; }
+Place source_place(const Operand *o) {
+    const Place place = place_of(o);
+    if (o->kind != O_MEMORY || observed(o) || object_type(o->type) || vector_type(o->type))
+        return place;
+    int low_only;
+    const U32 known = known_register(&place, object_bytes(o->type), signed_narrow(o->type), 4,
+                                     NO_REGISTER, &low_only);
+    if (known == NO_REGISTER) return place;
+    pinned |= 1u << known;
+    return direct(known);
+}
 /* Free the operand's registers for the result of the instruction that
  * reads it. The place keeps naming them. */
 static Place consume(Operand *o) {
@@ -293,15 +316,52 @@ static Place consume(Operand *o) {
     release(o);
     return place;
 }
+/* Give a register what loading the place would give. An observed load
+ * always happens. */
+static void load_known(U32 reg, Place from, U32 width, int sign, U32 to_width, int observe) {
+    int low_only = 0;
+    const U32 known =
+        observe ? (U32)NO_REGISTER : known_register(&from, width, sign, to_width, reg, &low_only);
+    if (known == NO_REGISTER)
+        load_place(reg, from, width, sign, to_width);
+    else if (low_only)
+        load_place(reg, direct(known), width, sign, to_width);
+    else if (known != reg)
+        move_reg(reg, known, 8);
+    if (!observe) learn_load(reg, &from, width, sign, to_width);
+}
+/* The same for a new temporary, which may be the register that already
+ * holds it. With `dirty`, only its low bytes need to. */
+static Ref load_fresh(Place from, U32 width, int sign, U32 to_width, U32 want, int observe,
+                      U8 *dirty) {
+    int low_only = 0;
+    const U32 known =
+        observe ? (U32)NO_REGISTER : known_register(&from, width, sign, to_width, want, &low_only);
+    if (known < REF_XMM && gp_temporaries >> known & 1u && !holder[known] &&
+        !(pinned >> known & 1u) && (dirty || !low_only)) {
+        const Ref ref = fresh(0, known);
+        (void)written(ref);
+        if (dirty) *dirty = (U8)low_only;
+        return ref;
+    }
+    const Ref ref = fresh(0, want);
+    load_known(written(ref), from, width, sign, to_width, observe);
+    return ref;
+}
 /* Bring the value of a consumed operand into a general register. */
 static void fill(U32 reg, const Operand *o, Place from) {
     const U32 width = register_width(o->type);
     if (o->kind == O_IMM)
         move_imm(reg, width == 8u ? o->bits : (U32)o->bits);
     else if (o->kind == O_REG) {
-        if (from.reg != reg) move_reg(reg, from.reg, width);
+        if (from.reg == reg) return;
+        move_reg(reg, from.reg, width);
+        if (variable_register(reg)) learn_copy(reg, from.reg, width);
     } else if (o->kind == O_MEMORY)
-        load_place(reg, from, object_bytes(o->type), signed_narrow(o->type), 4);
+        load_known(reg, from, object_bytes(o->type), signed_narrow(o->type), 4, observed(o));
+    else if (from.memory.index == NO_REGISTER && from.memory.base != NO_REGISTER &&
+             !from.memory.disp && from.memory.reference == REF_NONE)
+        move_reg(reg, from.memory.base, 8);
     else if (from.memory.base == reg && from.memory.index == NO_REGISTER &&
              from.memory.reference == REF_NONE)
         alu_place_imm(ALU_ADD, 8, direct(reg), from.memory.disp);
@@ -334,10 +394,24 @@ void own(Operand *o, U32 want) {
     /* Choose the result after the operand's own registers are free. */
     const Operand source = *o;
     const Place from = o->kind == O_IMM ? direct(0) : consume(o);
+    if (source.kind == O_MEMORY) {
+        U8 dirty = 0;
+        const Ref ref = load_fresh(from, object_bytes(type), signed_narrow(type), 4, want,
+                                   observed(&source), &dirty);
+        *o = in_register(ref, type);
+        o->dirty = dirty;
+        return;
+    }
+    if (source.kind == O_REG) {
+        const U32 width = register_width(type);
+        U8 dirty = 0;
+        *o = in_register(load_fresh(from, width, 0, width, want, 0, &dirty), type);
+        o->dirty = dirty || (source.dirty && object_bytes(type) < 4u);
+        return;
+    }
     const Ref ref = fresh(0, want);
     fill(written(ref), &source, from);
     *o = in_register(ref, type);
-    o->dirty = source.kind == O_REG && source.dirty && object_bytes(type) < 4u;
 }
 void own_at(Operand *o, U32 reg) {
     const int vector = vector_type(o->type);
@@ -411,7 +485,17 @@ void canonical(Operand *o) {
     load_place(written(ref), from, width, signed_narrow(type), 4);
     *o = in_register(ref, type);
 }
-void convert_integer(Operand *o, U32 to) {
+/* Consume an operand into a wider register. */
+static Ref extend(Operand *o, U32 width, int sign, U32 to_width, U32 want) {
+    const int observe = observed(o);
+    const Place from = consume(o);
+    if (variable_register(want) && want < REF_XMM) {
+        load_known(want, from, width, sign, to_width, observe);
+        return want;
+    }
+    return load_fresh(from, width, sign, to_width, want, observe, 0);
+}
+void convert_integer(Operand *o, U32 to, U32 want) {
     unpin();
     const U32 from = o->type, narrow = object_bytes(from), wide = object_bytes(to);
     if (from == to) return;
@@ -420,8 +504,7 @@ void convert_integer(Operand *o, U32 to) {
             *o = immediate(integer_bits(o->bits, from) != 0, to);
             return;
         }
-        test_value(o);
-        *o = flag_value(CC_NE, to, NO_REGISTER);
+        *o = flag_value(test_value(o), to, want);
         return;
     }
     if (o->kind == O_IMM) {
@@ -433,10 +516,7 @@ void convert_integer(Operand *o, U32 to) {
         return;
     }
     if (o->kind == O_MEMORY && wide > narrow) {
-        const Place place = consume(o);
-        const Ref ref = fresh(0, NO_REGISTER);
-        load_place(written(ref), place, narrow, signed_narrow(from), wide);
-        *o = in_register(ref, to);
+        *o = in_register(extend(o, narrow, signed_narrow(from), wide, want), to);
         o->dirty = wide < 4u && signed_narrow(from) && !signed_narrow(to);
         o->small = narrow < 4u && !signed_narrow(from);
         return;
@@ -449,10 +529,7 @@ void convert_integer(Operand *o, U32 to) {
     if (wide > narrow) {
         const int same = narrow == 4u && o->small && !o->dirty;
         if (wide == 8u && !same && (signed_narrow(from) || (narrow == 4u && o->dirty))) {
-            const Place place = consume(o);
-            const Ref ref = fresh(0, NO_REGISTER);
-            load_place(written(ref), place, narrow, signed_narrow(from), 8);
-            *o = in_register(ref, to);
+            *o = in_register(extend(o, narrow, signed_narrow(from), 8, want), to);
         } else
             canonical(o);
         o->type = to;
@@ -463,7 +540,7 @@ void convert_integer(Operand *o, U32 to) {
     if (wide < narrow || (wide < 4u && signed_narrow(from) != signed_narrow(to))) o->dirty = 1;
 }
 Operand flag_value(enum Condition cc, U32 type, U32 want) {
-    const Ref ref = fresh(0, want);
+    const Ref ref = variable_register(want) && want < REF_XMM ? want : fresh(0, want);
     const U32 reg = written(ref);
     op_place((0x0f90u + cc) | BYTE_PLACE, 0, direct(reg));
     load_place(reg, direct(reg), 1, 0, 4);
@@ -471,10 +548,15 @@ Operand flag_value(enum Condition cc, U32 type, U32 want) {
     o.small = 1;
     return o;
 }
-void test_value(Operand *o) {
+enum Condition test_value(Operand *o) {
     const U32 width = object_bytes(o->type);
     if (o->kind != O_MEMORY) load(o, NO_REGISTER);
-    alu_place_imm(ALU_CMP, width, consume(o), 0);
+    const Place from = source_place(o);
+    release(o);
+    const U32 truth = from.direct ? known_truth(from.reg, width) : (U32)NO_CONDITION;
+    if (truth != NO_CONDITION) return truth;
+    alu_place_imm(ALU_CMP, width, from, 0);
+    return CC_NE;
 }
 
 void store(Operand to, Operand value) {
@@ -508,8 +590,11 @@ void store_and_keep(Operand to, Operand *value) {
     const U32 reg = physical(value->base);
     if (vector_type(to.type))
         xmm_store(place_of(&to), reg, width);
-    else
-        store_place(place_of(&to), reg, width);
+    else {
+        const Place at = place_of(&to);
+        store_place(at, reg, width);
+        if (!observed(&to)) learn_store(reg, &at, width);
+    }
     release(&to);
 }
 static Ref copy_ref(Ref ref) {
@@ -529,9 +614,6 @@ Operand duplicate(const Operand *o) {
     if (o->kind >= O_REG) copy.base = (U16)copy_ref(o->base);
     if (o->kind >= O_ADDRESS) copy.index = (U16)copy_ref(o->index);
     return copy;
-}
-void mark_empty(Ref ref) {
-    if (temporary(ref)) temporaries[ref - REF_TEMPORARY].empty = 1;
 }
 /* Move an address by any distance, keeping within a signed field. */
 void offset_address(Operand *o, U64 delta) {

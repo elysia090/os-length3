@@ -969,6 +969,13 @@ ordinary laps alone. Three kinds of loop then fit on the tape:
   work is a coordinate too, and the grant ends at a lap found by
   searching the closed form of the work paid.
 
+Neither the degree nor the laps are essential. `tower_run` gives the state
+after \(n\) laps when each word gains the one above it, for a tower of any
+height: \(\sum_j \binom{n}{j} x_{k+j}\). `justified_run` replaces the steps of
+straight code one by one, each under the claims that the steps before it
+leave, and `meet_run` keeps at a join what every path claims. Cozaic uses both
+to compile C (`ricebox/cozaic/src/compiler`).
+
 Generated code uses the same map alone: an inner loop whose count follows
 no law closes all but its last lap in place, and the last one runs as it
 is, for its flags.
@@ -1168,7 +1175,7 @@ statement to look for and its scope.
 | `PolynomialRoots.Compact.leaves_bound`, `storage_linear`, `height_linear`, `degree_work` | A compressed root set has at most d classes, 2d−1 nodes and height d−1. |
 | `PolynomialRoots.CosetDiff.insertCoset_partition`, `collapse_length_le`, `firstMatchCollapsed_eq` | Punctured cosets partition several guards exactly, with at most K+1 distinct truth patterns. |
 | `PolynomialRoots.LinearBridge.observability_finite`, `unipotent_admitted` | A linear transition with \((A^s-I)^d\) vanishing on the observation gives polynomial guards. |
-| `Execution.cells_run`, `cells_frame`, `slice_run`, `composed_run`, `control_run`, `held_run`, `claimed_run`, `rewritten_run`, `kept_part`, `symbolic_run`, `affine_run`, `counted_run`, `triangle_add`, `low_bits_add`, `top_byte_add`, `top_byte_tests` | Laps on fixed cells, an invariant slice computed once, \(s\) laps as one, steps that fix the control state, a conditional step with its choice fixed, cells that move with a period under claimed bits, laps that leave flags to the two ordinary laps after them, a register left stale, an inner loop as one affine map, or as a map of its trip count, and a byte held in the top of a word. |
+| `Execution.cells_run`, `cells_frame`, `slice_run`, `composed_run`, `control_run`, `held_run`, `claimed_run`, `rewritten_run`, `kept_part`, `symbolic_run`, `affine_run`, `counted_run`, `tower_run`, `justified_run`, `meet_run`, `triangle_add`, `low_bits_add`, `top_byte_add`, `top_byte_tests` | Laps on fixed cells, an invariant slice computed once, \(s\) laps as one, steps that fix the control state, a conditional step with its choice fixed, cells that move with a period under claimed bits, laps that leave flags to the two ordinary laps after them, a register left stale, an inner loop as one affine map, or as a map of its trip count, sums of any degree, straight code whose steps are replaced under the claims that hold there and at joins, and a byte held in the top of a word. |
 | `PolynomialRoots.Budget.charged_nodes_upper`, `BitCost.total_little_o_linear` | Tree charges and the sublinear bit bound under the specified stage, width and multiplication hypotheses. |
 
 The cost theorem takes explicit stage bounds as inputs. The derivation
