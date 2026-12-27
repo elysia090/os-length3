@@ -76,6 +76,8 @@ static void gnu_attribute(GnuAttributes *attr, enum GnuAttributeContext context)
         attr->flags = (attr->flags & ~GNU_VISIBILITY_MASK) | previous;
     } else if (ATTRIBUTE("noinline"))
         attr->flags |= GNU_NOINLINE;
+    else if (ATTRIBUTE("returns_twice"))
+        attr->flags |= GNU_RETURNS_TWICE;
     else if (ATTRIBUTE("malloc"))
         attr->flags |= GNU_MALLOC;
     else if (ATTRIBUTE("alloc_size")) {

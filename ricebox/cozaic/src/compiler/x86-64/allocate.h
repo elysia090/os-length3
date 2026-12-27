@@ -10,6 +10,7 @@ typedef struct {
     U32 saved;     /* callee-saved registers holding variables, one bit each */
     U32 arguments; /* bytes of stack arguments that a call needs at most */
     int dynamic;   /* the stack pointer moves inside the body */
+    int twice;     /* a call may return again when later code has run */
 } FunctionShape;
 extern FunctionShape shape;
 

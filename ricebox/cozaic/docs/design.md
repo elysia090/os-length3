@@ -150,6 +150,8 @@ nothing is the last.
    place choose first: a call-clobbered register if no call falls in the range,
    else a preserved one, else the frame. A variable may put out lighter ones,
    and a preserved register is saved only if its variables together repay that.
+   Values in the frame that are never alive together share a place there, except
+   where a call such as `setjmp` may return a second time.
    A variable whose address is taken, or that is volatile or atomic, stays in
    memory, because something else can observe it there. Objects are addressed
    from the stack pointer, so `rbp` holds variables too, unless the stack

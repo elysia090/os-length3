@@ -6,7 +6,7 @@
 /* The low two flag bits keep a symbol's explicitly selected visibility.
  * Untouched declarations preserve ordinary linkage and layout. */
 enum { VISIBILITY_UNSPECIFIED, VISIBILITY_DEFAULT, VISIBILITY_HIDDEN };
-enum { GNU_VISIBILITY_MASK = 3u, GNU_MALLOC = 4u, GNU_NOINLINE = 8u, GNU_PACKED = 16u };
+enum { GNU_VISIBILITY_MASK = 3u, GNU_MALLOC = 4u, GNU_NOINLINE = 8u, GNU_PACKED = 16u, GNU_RETURNS_TWICE = 32u };
 enum GnuAttributeContext { GNU_DECLARATION, GNU_RECORD };
 typedef struct {
     U8 flags, size_arg, count_arg;
@@ -25,7 +25,7 @@ static inline U8 gnu_visibility(const GnuAttributes *attr) {
     return attr->flags & GNU_VISIBILITY_MASK;
 }
 static inline int gnu_function_hints(const GnuAttributes *attr) {
-    return (attr->flags & (GNU_MALLOC | GNU_NOINLINE)) || attr->size_arg;
+    return (attr->flags & (GNU_MALLOC | GNU_NOINLINE | GNU_RETURNS_TWICE)) || attr->size_arg;
 }
 static inline int gnu_declaration_attributes(const GnuAttributes *attr) {
     return gnu_visibility(attr) || gnu_function_hints(attr);

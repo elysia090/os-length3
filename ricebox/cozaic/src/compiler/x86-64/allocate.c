@@ -120,6 +120,7 @@ static int walk(U32 id, U32 depth) {
     case A_COMPOUND: calls = walk_initializers(n->a, depth); break;
     case A_INDIRECT_CALL: calls = walk(n->value, depth); /* fall through */
     case A_CALL:
+        if (n->kind == A_CALL && fn[n->value].returns_twice) shape.twice = 1;
         for (U32 arg = n->b; arg; arg = ast[arg].next) calls |= walk(arg, depth);
         break;
     case A_ATOMIC:
@@ -519,6 +520,41 @@ static void place_in_frame(Local *local) {
     }
     local->home = frame_space(size, alignment);
 }
+/* Values that are never alive together share a place in the frame, as they
+ * share a register. Those used most choose first, because places near the
+ * marker have shorter addresses. A second return finds the values of the
+ * first one, so nothing may have taken their place. */
+static void place_values(U32 parameters) {
+    static U16 order[LIM_LOCALS];
+    U32 homes[LIVING], count = 0, nhomes = 0;
+    for (U32 i = parameters; i < nlocals; i++)
+        if (locals[i].reg == NO_HOME && locals[i].stretches) order[count++] = (U16)i;
+    for (U32 gap = count / 2u; gap; gap /= 2u)
+        for (U32 i = gap; i < count; i++) {
+            const U16 row = order[i];
+            U32 j = i;
+            for (; j >= gap && locals[order[j - gap]].weight < locals[row].weight; j -= gap)
+                order[j] = order[j - gap];
+            order[j] = row;
+        }
+    for (U32 row = 0; row < LIVING; row++) /* the registers are settled */
+        for (U32 w = 0; w <= position / WORD; w++) taken[row][w] = 0;
+    for (U32 i = 0; i < count; i++) {
+        Local *local = locals + order[i];
+        U32 home = 0;
+        while (home < nhomes && (shape.twice || !available(home, local))) ++home;
+        if (home == nhomes) {
+            const U32 place = frame_space(8, 8);
+            if (nhomes == LIVING) {
+                local->home = place;
+                continue;
+            }
+            homes[nhomes++] = place;
+        }
+        local->home = homes[home];
+        occupy(home, local);
+    }
+}
 void allocate_locals(U32 statements, U32 parameters, const U8 *arrivals, int framed) {
     shape = (FunctionShape){0};
     for (U32 row = 0; row < ROWS; row++) /* what the last function used */
@@ -543,10 +579,12 @@ void allocate_locals(U32 statements, U32 parameters, const U8 *arrivals, int fra
     save_registers_that_pay();
     frame_size = frame_pointer ? 0 : (U32)layout_align(shape.arguments, 16);
     for (U32 set = frame_pointer ? shape.saved : 0; set; set &= set - 1u) (void)frame_space(8, 8);
-    for (U32 i = 0; i < nlocals; i++) {
-        locals[i].home = 0;
-        /* A parameter's frame home may be its argument slot. */
-        if (locals[i].reg == NO_HOME && i >= parameters) place_in_frame(locals + i);
-    }
+    for (U32 i = 0; i < nlocals; i++) locals[i].home = 0;
+    /* A parameter's frame home may be its argument slot. */
+    place_values(parameters);
+    for (U32 i = parameters; i < nlocals; i++)
+        if (locals[i].reg == NO_HOME && !locals[i].stretches &&
+            (locals[i].weight || !register_candidate(locals + i)))
+            place_in_frame(locals + i);
     for (U32 i = 0; i < nruntime_extents; i++) runtime_extents[i].home = frame_space(8, 8);
 }

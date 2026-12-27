@@ -733,6 +733,18 @@ int function_symbol(U32 name, U32 type, int internal, int file_scope) {
     if (!f->first_file_decl) f->first_file_decl = name;
     return i;
 }
+/* C headers need not mark these, so compilers know them by name. */
+static int returns_twice_by_name(U32 name) {
+    static const char *const names[] = {"setjmp",      "_setjmp", "sigsetjmp",
+                                        "__sigsetjmp", "vfork",   "getcontext"};
+    for (U32 i = 0; i < sizeof names / sizeof *names; i++) {
+        U32 length = 0;
+        while (names[i][length]) ++length;
+        if (tok[name].len == length && word_equal(source + tok[name].offset, names[i], length))
+            return 1;
+    }
+    return 0;
+}
 static void function_decl(U32 name, U32 type, const DeclFormals *parameters, int local, U32 *nlocal,
                           U32 declarator_at, U32 result_base, int inlined, int external,
                           U8 visibility) {
@@ -957,6 +969,9 @@ U32 declarations(void) {
                               ext, visibility);
                 const int index = errmsg ? -1 : findfn(name);
                 if (index >= 0 && attributes.flags & GNU_NOINLINE) fn[index].noinline = 1;
+                if (index >= 0 &&
+                    (attributes.flags & GNU_RETURNS_TWICE || returns_twice_by_name(name)))
+                    fn[index].returns_twice = 1;
             } else if (spec.noreturn_specifier) {
                 fail(tok[start].offset, "_Noreturn requires a function declaration");
             } else if (spec.inline_specifier || (local && main_name(name))) {
