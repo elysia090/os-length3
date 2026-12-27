@@ -21,7 +21,6 @@ translate a program with Sods independently of Why.
 | `ricebox/everyday/` | What a person sees: stylesheet values, one guest window, and the terminal. Why's device and service adapters stay in Why. |
 | `ricebox/prompt/` | Which shell to start when no command was asked for, and the first program of the system console. |
 | `ricebox/host/` | What a page and Node offer under different names, for the parts that run in both. |
-| `ricebox/baremetal/`, `ricebox/wasmcpu/` | Experiments: Ricebox programs without a kernel under them, and a circuit that executes WebAssembly. No release contains them. |
 | `ricebox/toolchain/` | Shared build support for the freestanding C components. It is not a runtime package. |
 | `docs/` | Shared contracts and the reasoning behind them. Put component setup and API details beside their implementation. |
 

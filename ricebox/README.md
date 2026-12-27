@@ -33,13 +33,6 @@ it takes from the others.
 | [`toolchain/`](toolchain/) | Headers and the build script of the freestanding C programs | |
 | [`host/`](host/platform.ts) | What a page and Node offer under different names | |
 
-Two folders are experiments. Neither is part of a release or of a root:
-
-| Folder | What it shows so far |
-| --- | --- |
-| [`baremetal/`](baremetal/) | An x86-64 machine started by UEFI firmware, with no kernel under it, that runs the Cozaic compiler. Checked in QEMU, not on a physical computer. |
-| [`wasmcpu/`](wasmcpu/) | A circuit that executes regions of WebAssembly. Bounded parts of Cozaic and Sods run on it in simulation, which says nothing about a board's clock. |
-
 [`docs/STRUCTURE.md`](../docs/STRUCTURE.md) says who may depend on whom, and
 [`docs/runtime-foundation.md`](../docs/runtime-foundation.md) what happens
 when a program of a root runs.

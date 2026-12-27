@@ -47,10 +47,6 @@ export const UNITS: Unit[] = [
   {name: 'sods', says: 'Compiles x86-64 to WebAssembly and runs Linux programs and whole machines with it',
     holds: ['ricebox/sods'], takes: ['toolchain'],
     entries: SODS_ENTRIES},
-  {name: 'baremetal', says: 'Starts a freestanding x86-64 platform through UEFI without a host kernel',
-    holds: ['ricebox/baremetal'], takes: []},
-  {name: 'wasmcpu', says: 'Checks and schedules WebAssembly regions for hardware execution',
-    holds: ['ricebox/wasmcpu'], takes: []},
   {name: 'ricebox', says: 'Assembles and verifies a pinned Linux distribution, and loads and runs it for an embedding host',
     holds: ['ricebox/distribution'], takes: ['platform', 'toolchain', 'muk', 'sods', 'you', 'otter']},
   {name: 'prompt', says: 'Defines default shell arguments and supervises the controlling terminal and command inside an authenticated Linux guest',
@@ -79,7 +75,7 @@ export const UNITS: Unit[] = [
 ];
 
 /** Reusable components that may not depend on the Why product. */
-export const RICEBOX_UNITS = ['platform', 'toolchain', 'cozaic', 'muk', 'sods', 'baremetal', 'wasmcpu', 'ricebox', 'prompt', 'everyday', 'starter', 'you', 'otter', 'cowboy'];
+export const RICEBOX_UNITS = ['platform', 'toolchain', 'cozaic', 'muk', 'sods', 'ricebox', 'prompt', 'everyday', 'starter', 'you', 'otter', 'cowboy'];
 
 /** What is no unit's: the tests, the scripts that build and check (the root's own among them), what is made, and notes. */
 export const NOT_UNITS = ['scripts', 'why/test', 'ricebox/sods/test', 'ricebox/muk/test', 'ricebox/sods/examples', 'ricebox/otter/test', 'ricebox/cowboy/test', 'ricebox/cowboy/target',
