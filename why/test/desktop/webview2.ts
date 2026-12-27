@@ -45,6 +45,28 @@ function diskText() {
   catch (err) { if ((err as NodeJS.ErrnoException).code === 'ENOENT') return null; throw err; }
 }
 
+/** How the app's own scripts load for each of its Workers, and in a Worker that a Worker makes. */
+async function workerFacts(page: Page) {
+  const load = async () => {
+    const own = (performance.getEntriesByType('resource') as PerformanceResourceTiming[])
+      .filter(e => e.name.startsWith(location.origin + '/')).map(e => ({name: e.name, status: e.responseStatus}));
+    const nested = own.find(e => /\/cpu-[\w-]+\.js$/.test(e.name))?.name;
+    const tried = async (what: () => Promise<unknown>) => { try { return await what(); } catch (err) { return String(err); } };
+    const start = (url: string) => new Promise(answer => {
+      const w = new Worker(url, {type: 'module'});
+      const end = (said: unknown) => { w.terminate(); answer(said); };
+      w.onerror = e => end({error: e.constructor.name, message: e.message ?? null});
+      w.onmessage = () => end('message');
+      setTimeout(() => end('no error in 5 s'), 5000);
+    });
+    const fetched = await tried(async () => { const r = await fetch(nested!); return {status: r.status, headers: [...r.headers], bytes: (await r.text()).length}; });
+    return {isolated: crossOriginIsolated, own, nested, fetched, started: await tried(() => start(nested!)),
+      startedFromBlob: await tried(async () => start(URL.createObjectURL(new Blob(['import ' + JSON.stringify(nested)], {type: 'text/javascript'}))))};
+  };
+  return Promise.all(page.workers().map(async w => ({url: w.url(),
+    facts: await Promise.race([w.evaluate(load).catch(String), new Promise(r => setTimeout(() => r('no answer in 20 s'), 20_000))])})));
+}
+
 async function stockWindow(name: string, check: (app: App) => Promise<void>) {
   const profile = join(dir, name);
   const launch = join(evidence, name + '-launch.json');
@@ -110,6 +132,7 @@ async function stockWindow(name: string, check: (app: App) => Promise<void>) {
     assert.equal(child.exitCode, 0, name + ': desktop exit code');
   } catch (err) {
     await page?.screenshot({path: join(evidence, name + '.png'), timeout: 4000}).catch(() => {});
+    if (page) facts.workers = await workerFacts(page).catch(String);
     throw err;
   } finally {
     if (!closed && child.pid && child.exitCode === null) {
