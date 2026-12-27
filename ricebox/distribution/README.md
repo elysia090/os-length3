@@ -55,6 +55,8 @@ are not installed by this package.
 | `runtime/root.ts` | Release loading, the Workers that run it, and cache policy |
 | `runtime/guest/guest.worker.ts`, `runtime/guest/machine.ts` | One machine in its Worker: boot, a box at a time, terminal and control line |
 | `runtime/guest/tree.ts`, `runtime/guest/box.ts` | The root and what a session keeps, as the machine mounts them; the box's configuration |
+| `runtime/console/` | The system console: a machine without a root, its page's end and its Worker |
+| `runtime/program/` | One static program without a machine, on files its caller lends |
 | `runtime/release/pack-reader.ts`, `runtime/release/download.ts` | Range reads, downloads and integrity |
 | `runtime/release/cache.ts`, `runtime/release/check.worker.ts` | Browser cache storage and off-thread integrity checks |
 | `runtime/release/directory-tree.ts` | Directory listing projection |
@@ -62,6 +64,10 @@ are not installed by this package.
 | `build/` | Package assembly, source builds, the machine and artifact production |
 | `deployment/` | Local readers, asset collection and running a program in Node |
 | `integrations/vite.ts` | Composition and asset emission through Vite hooks |
+| `starter/` | The first page of an installed package: one terminal on the machine |
+| `packages/`, `pins/` | The recipe of each package, and the sources and advisories they are pinned to |
+| `etc/`, `usr/` | Files of the root that are ours |
+| `maintenance/` | Looking for updates and advisories, by hand |
 | `verification/` | Release parity, and the same programs here and in the machine |
 
 `format/` has no execution, sods, host-API or product dependency. Producers,
@@ -187,11 +193,13 @@ Both may access the network and remain separate from runtime and composition.
 
 ### One program without a kernel
 
-`runtime/packed-file.ts` runs one static program of a release by itself, with
-the descriptors its caller lends, on [TSLinux](../tslinux/)'s file services.
-It uses the release's compiler and decoder, checks every byte it reads against
-the index, and refuses a program whose permissions do not allow it. It has no
-terminal, processes or kernel. This check builds a small release and runs its
+`runtime/program/packed-file.ts` runs one static program of a release by
+itself, on the descriptors its caller lends. It uses the release's compiler
+and decoder, checks every byte it reads against the index, and refuses a
+program whose permissions do not allow it. The program can read, write,
+position, duplicate and close those descriptors and end. There is no terminal,
+process or kernel, so any other system call ends the run with an error that
+names it. This check builds a small release and runs its
 program natively, in Node and in a Chromium Worker:
 
 ```sh

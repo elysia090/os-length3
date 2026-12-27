@@ -21,10 +21,11 @@ permissions wherever it runs.
 Nothing outside the kernel answers a guest's system call. If the machine
 fails, the session ends with that error; no other engine or kernel takes over.
 
-`ricebox/tslinux/` is separate. It gives one static program that Sods runs
-without a kernel the files its caller lends it
-([packed files](../ricebox/distribution/runtime/packed-file.ts)). It has no
-processes, sockets or terminals of its own, and no page starts a shell in it.
+One thing runs without a kernel: a single static program of a release, on
+files its caller lends it
+([`runtime/program/`](../ricebox/distribution/runtime/program/packed-file.ts)).
+It is given the calls that read and write those files, and any other call ends
+it with an error that names the call. No page starts a shell that way.
 
 `scripts/units.ts` and `scripts/runtime-boundaries.ts` check who may import
 whom. They say nothing about compatibility or speed.

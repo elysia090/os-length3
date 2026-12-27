@@ -44,6 +44,15 @@ test('mapped data uses exactly the scalar and syscall ranges, including Worker c
   assert(result.stdout instanceof Uint8Array && result.stderr instanceof Uint8Array);
   assert.equal(result.status,37);assert.deepEqual(Buffer.from(result.stdout),fixture.native.stdout);assert.deepEqual(Buffer.from(result.stderr),fixture.native.stderr);
 });
+test('wherever a mapped program is cut, it does what it does natively',async()=>{
+  const fixture=await assemble(callable),cpu=await openMapped(compiler);let cuts=0;
+  for(const budget of [1,2,3,7]) {
+    const {space,entry,stack}=mappedSpace(fixture.bytes),result=await complete(cpu(space,{entry,stack,budget}));
+    assert.equal(result.status,fixture.native.status);cuts+=result.slices;
+    assert.deepEqual(Buffer.concat(result.streams[0]),fixture.native.stdout);assert.deepEqual(Buffer.concat(result.streams[1]),fixture.native.stderr);
+  }
+  assert.ok(cuts>10);
+});
 test('mapped finite stops expose copies and consume context transitions once',async()=>{
   const fixture=await assemble(`mov $7,%r8d
 inc %r8d

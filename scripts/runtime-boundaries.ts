@@ -3,19 +3,18 @@
 import {readdirSync, readFileSync} from 'node:fs';
 import {posix} from 'node:path';
 import {references} from './imports.ts';
-import {RICEBOX_PLATFORM_ENTRY, SODS_MACHINE_ENTRY, SODS_TREE_ENTRY, SODS_USERSPACE_ENTRY, SODS_USERSPACE_SOURCE,
-  SODS_USERSPACE_TYPES, STAGED_WORKER_CLIENT, TSLINUX_FILES_ENTRY, TSLINUX_FILE_COMMANDS_ENTRY} from './units.ts';
+import {RICEBOX_PLATFORM_ENTRY, SODS_MACHINE_ENTRY, SODS_TREE_ENTRY, SODS_USERSPACE_SOURCE, SODS_USERSPACE_TYPES,
+  STAGED_WORKER_CLIENT} from './units.ts';
 
-export const ROOTS = ['ricebox/distribution/verification', 'ricebox/distribution/host/node', 'ricebox/distribution/build', 'ricebox/distribution/deployment', 'ricebox/distribution/integrations', 'ricebox/distribution/format', 'ricebox/distribution/runtime', 'ricebox/sods/src/sdk', 'ricebox/tslinux', 'ricebox/cowboy/host', 'ricebox/host'];
+export const ROOTS = ['ricebox/distribution/verification', 'ricebox/distribution/host/node', 'ricebox/distribution/build', 'ricebox/distribution/deployment', 'ricebox/distribution/integrations', 'ricebox/distribution/format', 'ricebox/distribution/runtime', 'ricebox/sods/src/sdk', 'ricebox/cowboy/host', 'ricebox/host'];
 const indexedDb = 'why/api/indexeddb.ts';
-const packedFile = 'ricebox/distribution/runtime/packed-file.ts';
+/** One program run without a machine: nothing else of the runtime takes it, and it alone starts Sods without a kernel. */
+const program = 'ricebox/distribution/runtime/program', packedFile = program + '/packed-file.ts';
 // The public types that the host API implements and re-exports.
 const sodsTypes = new Set([SODS_USERSPACE_TYPES, ...['acknowledged-output', 'mapped', 'write-ticket'].map(name => `ricebox/sods/src/${name}.d.mts`)]);
-const fileProcess = 'ricebox/tslinux/file-process.ts';
 const inside = (path: string, root: string) => path.startsWith(root + '/');
 /** A root's programs run from Node: what the page's Worker is made of, in this process. */
 const nodeGuest = 'ricebox/distribution/deployment/guest.ts', nodeRun = 'ricebox/distribution/deployment/run.ts';
-const usesPlatform = new Set(['ricebox/tslinux', 'ricebox/distribution/runtime']);
 /** Who starts a machine, or gives one its files or its devices. */
 const machine = new Set([SODS_MACHINE_ENTRY, SODS_TREE_ENTRY]);
 const usesMachine = new Set(['ricebox/distribution/runtime', 'ricebox/distribution/verification', 'ricebox/cowboy/host']);
@@ -60,20 +59,16 @@ export function allowed(from: string, specifier: string): boolean {
   if (from === SODS_USERSPACE_SOURCE)
     return target === SODS_USERSPACE_TYPES ||
       ['contracts','image','index','mapped'].some(name => target === 'ricebox/sods/src/sdk/' + name + '.ts');
-  if (target === SODS_USERSPACE_SOURCE) return from === TSLINUX_FILE_COMMANDS_ENTRY;
-  if (sodsTypes.has(target)) return from === fileProcess && target === SODS_USERSPACE_TYPES || inside(from, 'ricebox/sods/src/sdk');
-  if (target === SODS_USERSPACE_ENTRY && (from === TSLINUX_FILE_COMMANDS_ENTRY || from === fileProcess)) return false;
+  if (target === SODS_USERSPACE_SOURCE) return from === packedFile;
+  if (sodsTypes.has(target)) return inside(from, program) && target === SODS_USERSPACE_TYPES || inside(from, 'ricebox/sods/src/sdk');
   const owner = ROOTS.find(root => inside(from, root));
   if (!owner || target.includes('/test/') || /\.(test|spec)\./.test(target)) return false;
-  if (target === packedFile && owner === 'ricebox/distribution/runtime') return false;
-  if (target === TSLINUX_FILES_ENTRY) return from === packedFile;
-  if (target === TSLINUX_FILE_COMMANDS_ENTRY) return from === packedFile;
-  if (target === RICEBOX_PLATFORM_ENTRY) return usesPlatform.has(owner) || owner === 'ricebox/host';
+  if (inside(target, program) && !inside(from, program)) return false;
+  if (target === RICEBOX_PLATFORM_ENTRY) return owner === 'ricebox/distribution/runtime' || owner === 'ricebox/host';
   if (inside(target, owner)) return true;
   if (from === nodeGuest && inside(target, 'ricebox/distribution/runtime')) return true;
   if (from === nodeRun && target === 'ricebox/distribution/build/machine.ts') return true;
   if (machine.has(target)) return usesMachine.has(owner) || from === nodeGuest || from === nodeRun;
-  if (owner === 'ricebox/tslinux') return target === SODS_USERSPACE_ENTRY;
   if (owner === 'ricebox/distribution/verification') return ['ricebox/distribution/format','ricebox/distribution/deployment','ricebox/distribution/host/node','ricebox/distribution/runtime'].some(root => inside(target,root)) || target === 'ricebox/distribution/build/machine.ts';
   if (owner === 'ricebox/distribution/integrations') return inside(target, 'ricebox/distribution/build') || inside(target, 'ricebox/distribution/deployment');
   if (owner === 'ricebox/distribution/host/node') return inside(target, 'ricebox/distribution/format');

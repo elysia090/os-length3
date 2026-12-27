@@ -10,7 +10,7 @@ Choose the [owner of OS effects](src/ownership.md) at launch.
 | Input | Who handles Linux calls? | Entry |
 |---|---|---|
 | Supported static ELF64 or static PIE | The embedded process | `createElfRunner` or `runImage` |
-| Delegated userspace | TSLinux or another explicit OS | `sods/userspace` |
+| Delegated userspace | The caller | `sods/userspace` |
 | x86-64 bzImage or vmlinux | The guest kernel | `startMachine` |
 
 A grant pays for the work actually performed. Memory authority, fault

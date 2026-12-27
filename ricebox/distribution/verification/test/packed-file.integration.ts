@@ -1,4 +1,4 @@
-// One program of a release run by itself (../../runtime/packed-file.ts), from a release as it is built: in Node, in a
+// One program of a release run by itself (../../runtime/program/packed-file.ts), from a release as it is built: in Node, in a
 // Worker of a browser, and with each thing it is given damaged. The machine's kernel is not used and is a stand-in.
 //   CHROMIUM_PATH names a browser other than Playwright's own.
 import assert from 'node:assert/strict';
@@ -14,8 +14,7 @@ import {build} from 'esbuild';
 import {chromium} from '@playwright/test';
 import {openDistribution, visitDistributionAssets} from '../../deployment/local.ts';
 import {entriesOf, LINE} from '../../format/pack.ts';
-import {preparePackedFile, type PackedFileRequest} from '../../runtime/packed-file.ts';
-import {Description, FdTable, File} from '../../../tslinux/files.ts';
+import {Description, FdTable, File, O, preparePackedFile, type PackedFileRequest} from '../../runtime/program/packed-file.ts';
 import {standIn} from '../../test/fixtures/distribution.ts';
 
 const here = (path: string) => fileURLToPath(new URL(path, import.meta.url));
@@ -56,10 +55,9 @@ function request(t: {after(run: () => void): void}, change: Partial<PackedFileRe
 test('it runs as natively, any number of times, from its own bytes and two parts of the machine', async t => {
   const {request: asked, file, table, ranges, blobs} = request(t), run = await preparePackedFile(asked);
   for (let i = 0; i < 2; i++) {
-    const fds = new FdTable(), stdout = new File(), stderr = new File();
-    fds.install(new Description('file', {node: stdout, flags: 1}), {fd: 1});
-    fds.install(new Description('file', {node: stderr, flags: 1}), {fd: 2});
-    try { assert.equal(await run(fds, {argv: [program, argument]}), native.status); } finally { fds.letGo(); }
+    const stdout = new File(), stderr = new File();
+    const fds = new FdTable().set(1, new Description(stdout, O.WRONLY)).set(2, new Description(stderr, O.WRONLY));
+    assert.equal(await run(fds, {argv: [program, argument]}), native.status);
     assert.deepEqual(Buffer.from(stdout.bytes()), native.stdout);
     assert.deepEqual(Buffer.from(stderr.bytes()), native.stderr);
   }
@@ -74,7 +72,7 @@ test('what is not the release is refused before a byte of the program is asked f
   for (const [change, reason] of [
     [{index: wrong}, /not the index/],
     [{program: '/usr/bin/none'}, /not one file/],
-    [{program: '/usr/bin/data'}, (error: NodeJS.ErrnoException) => Number.isInteger(error.errno)],
+    [{program: '/usr/bin/data'}, {errno: 13}],
     [{maxBytes: 64}, /outside the size/],
     [{read: async (asset: {path: string}) => { const bytes = readFileSync(join(out, asset.path)); bytes[bytes.length - 1]! ^= 1; return bytes; }}, /not the compiler/],
   ] as const) {

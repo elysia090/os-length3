@@ -1,11 +1,11 @@
 name: Sods
 
 # The Sods package as another project installs it: the compiler and its SDK, built from this tree, checked against
-# native Linux, packed, and run from the tarball. Its kernel-less file services are
-# ricebox/tslinux's.
+# native Linux, packed, and run from the tarball. What runs one program of a release without a kernel
+# (ricebox/distribution/runtime/program) is checked with it.
 on:
   pull_request:
-    paths: ['ricebox/sods/**', 'ricebox/tslinux/**', 'ricebox/host/**', '.github/workflows/sods.yml']
+    paths: ['ricebox/sods/**', 'ricebox/distribution/runtime/program/**', 'ricebox/host/**', '.github/workflows/sods.yml']
   workflow_dispatch:
 
 permissions:

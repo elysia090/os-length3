@@ -60,7 +60,7 @@ test('built npm package contains builder dependencies and imports public JS with
     const pkg=JSON.parse(readFileSync(join(out,'package.json'),'utf8'));
     assert.equal(pkg.private,true);
     assert.deepEqual(pkg.exports['./packed-file'],{
-      types: './ricebox/distribution/runtime/packed-file.ts', import: './ricebox/distribution/runtime/packed-file.js',
+      types: './ricebox/distribution/runtime/program/packed-file.ts', import: './ricebox/distribution/runtime/program/packed-file.js',
     });
     assert.ok(!existsSync(join(out,'ricebox/sods/runtime')));
     assert.equal(pkg.version,'0.0.1');

@@ -8,7 +8,7 @@ import {assemble,guest} from './elf-fixture.mjs';
 const compiler=readFileSync(new URL(import.meta.resolve('sods/compiler.wasm')));
 if(process.env.SODS_WASM)assert(compiler.equals(readFileSync(process.env.SODS_WASM)),"the package has another compiler");
 const compile=await open(compiler),externalCompile=await openUserspace(compiler);
-const seed=assemble(readFileSync(new URL('../../tslinux/test/launch-entropy.S',import.meta.url),'utf8')).elf;
+const seed=assemble(readFileSync(new URL('launch-entropy.S',import.meta.url),'utf8')).elf;
 const vectors=assemble(guest(`
   mov 16(%rsp),%rsi; mov $1,%eax; mov $1,%edi; mov $1,%edx; syscall
   mov 32(%rsp),%rsi; mov $1,%eax; mov $1,%edi; mov $1,%edx; syscall

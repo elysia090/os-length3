@@ -12,12 +12,16 @@ translate a program with Sods independently of Why.
 | `why/ssh/` | Why’s local SSH policy and host adapter. Guest networking is a separate component in `ricebox/cowboy/`. |
 | `why/shipto/` | Why's Remote clients and synchronization adapters. The hosted service in `why/shipto/remote/` shares SSH scope values and release pins with the product. The clients and service do not import each other’s implementations. |
 | `ricebox/distribution/` | The neutral distribution: package recipes, native archive, web layers, and their execution and delivery adapters. See the [distribution guide](../ricebox/distribution/README.md). |
-| `ricebox/sods/` | The translator and its ABI, the guest Linux services, and porting interfaces. See the [public entry points and target table](../ricebox/sods/README.md). |
+| `ricebox/sods/` | The translator and its ABI, the machine's devices, and the build of the Linux it boots. See the [public entry points and target table](../ricebox/sods/README.md). |
 | `ricebox/cozaic/` | A limited-C compiler boundary, targeting Linux x86-64 ELF from a native or browser host; it does not execute the artifact. |
 | `ricebox/muk/` | The native Linux OCI runner. Its external interface is an OCI bundle and a process, not a library or a root distribution. |
 | `ricebox/you/` | Directory history and tree search commands. |
 | `ricebox/otter/` | Guest command help, pinned package acquisition and independent host workload measurement. Catalogs and profiling do not own distribution assembly or execution. |
-| `ricebox/cowboy/`, `ricebox/everyday/` | Guest networking and independent theme-value processing. Why's device and service adapters stay in Why. |
+| `ricebox/cowboy/` | Guest networking and the relay protocol. Who may use a relay is the product's decision. |
+| `ricebox/everyday/` | What a person sees: stylesheet values, one guest window, and the terminal. Why's device and service adapters stay in Why. |
+| `ricebox/prompt/` | Which shell to start when no command was asked for, and the first program of the system console. |
+| `ricebox/host/` | What a page and Node offer under different names, for the parts that run in both. |
+| `ricebox/baremetal/`, `ricebox/wasmcpu/` | Experiments: Ricebox programs without a kernel under them, and a circuit that executes WebAssembly. No release contains them. |
 | `ricebox/toolchain/` | Shared build support for the freestanding C components. It is not a runtime package. |
 | `docs/` | Shared contracts and the reasoning behind them. Put component setup and API details beside their implementation. |
 
@@ -31,15 +35,15 @@ Ricebox's build tools and formats; Why's runtime does not import them.
 ## Dependency direction
 
 ```text
-Why ──► Ricebox distribution, guest networking, theme values
-        Ricebox distribution ──► Sods or Muk, selected commands
-        Sods / Muk / You / Otter ──► shared freestanding C tools (where used)
-        Cowboy ──► Sods host-facing types
+Why ──► distribution, cowboy, everyday, prompt
+        distribution ──► sods, muk, everyday (its starter page), the commands
+        cowboy ──► sods, its host-facing types
+        muk, you, otter ──► toolchain
 ```
 
 - Muk and Sods share a Linux ABI contract; neither imports the other's
-  implementation. A host can run Muk on Linux or run its program against
-  the Linux services provided by Sods.
+  implementation. A host runs Muk on its own Linux, or on the one that a
+  Sods machine boots.
 - The distribution's [terminal helper](../ricebox/distribution/terminal/)
   receives a terminal descriptor and attaches to it. Muk creates the terminal
   and gives the other end to its caller. The helper starts no process.

@@ -24,12 +24,12 @@ async function buildPackage(out: string, bundled: boolean) {
     entry, display, assets, 'ricebox/distribution/integrations/vite.ts', 'ricebox/distribution/build/prepare.ts',
     'ricebox/distribution/starter/stage.ts', 'ricebox/distribution/starter/shell.ts',
     // One static program run without a machine, which no other entry reaches.
-    'ricebox/distribution/runtime/packed-file.ts',
+    'ricebox/distribution/runtime/program/packed-file.ts',
     // CLI roots invoked by prepare.ts and assemble.sh, not static imports.
     'ricebox/distribution/build/distribution.ts', 'ricebox/distribution/build/package-database.ts',
     'ricebox/distribution/build/script-interpreters.ts',
   ], path => {
-    if (path !== 'ricebox/host/platform.ts' && (!/^ricebox\/(distribution\/(?:runtime|format|build|deployment|integrations|starter|host\/node)|sods\/src\/sdk|tslinux|everyday\/(?:surface|terminal))\//.test(path) || !path.endsWith('.ts') || /\/(?:test|verification|site|demos?|examples?|playground)\/|\.(?:test|spec)\.ts$/.test(path))) {
+    if (path !== 'ricebox/host/platform.ts' && (!/^ricebox\/(distribution\/(?:runtime|format|build|deployment|integrations|starter|host\/node)|sods\/src\/sdk|everyday\/(?:surface|terminal))\//.test(path) || !path.endsWith('.ts') || /\/(?:test|verification|site|demos?|examples?|playground)\/|\.(?:test|spec)\.ts$/.test(path))) {
       throw new Error(`Unexpected dependency outside ricebox and sods: ${path}`);
     }
   });
@@ -51,7 +51,7 @@ async function buildPackage(out: string, bundled: boolean) {
     description: 'The product-independent ricebox distribution loader',
     exports: {
       '.': {types: './' + entry, import: './' + entry.replace(/\.ts$/, '.js')},
-      './packed-file': {types: './ricebox/distribution/runtime/packed-file.ts', import: './ricebox/distribution/runtime/packed-file.js'},
+      './packed-file': {types: './ricebox/distribution/runtime/program/packed-file.ts', import: './ricebox/distribution/runtime/program/packed-file.js'},
       './everyday': {types: './' + display, import: './' + display.replace(/\.ts$/, '.js')},
       './assets': {types: './' + assets, import: './' + assets.replace(/\.ts$/, '.js')},
       './vite': {types: './ricebox/distribution/integrations/vite.ts', import: './ricebox/distribution/integrations/vite.js'},

@@ -5,7 +5,7 @@ empty :=
 space := $(empty) $(empty)
 ABS_BUILD = $(if $(filter /%,$(firstword $(BUILD))),$(BUILD),$(CURDIR)/$(BUILD))
 WASM_TARGET = $(subst $(space),\$(space),$(BUILD))/sods.wasm
-NATIVE_TESTS = $(filter-out test/browser-worker.test.mjs,$(sort $(wildcard test/*.test.mjs test/*.test.ts))) ../tslinux/test/file-process.test.mjs ../tslinux/test/launch-input.test.mjs ../tslinux/test/mapped-task-stop.test.mjs test/runtime/devices.test.ts test/runtime/verified-cut.test.ts test/runtime/saved-machine.test.ts test/runtime/prepared-machine.test.ts
+NATIVE_TESTS = $(filter-out test/browser-worker.test.mjs,$(sort $(wildcard test/*.test.mjs test/*.test.ts))) ../distribution/runtime/program/test/process.integration.ts test/runtime/devices.test.ts test/runtime/verified-cut.test.ts test/runtime/saved-machine.test.ts test/runtime/prepared-machine.test.ts
 
 .DEFAULT_GOAL := compiler
 .PHONY: check-proof diagnose-debian check-debian check-debian-direct
@@ -30,7 +30,7 @@ check-debian-direct: compiler
 	@test -n "$(DEBIAN_INPUTS)" || { echo 'Set DEBIAN_INPUTS to the prepared boot directory' >&2; exit 2; }
 	SODS_WASM="$(CURDIR)/compiler.wasm" python3 test/debian/reference.py "$(DEBIAN_INPUTS)" "$(DEBIAN_SERIAL)" --direct
 
-.PHONY: compiler check check-files-package clean package package-check
+.PHONY: compiler check clean package package-check
 # The public package names compiler.wasm. Materialize the same completed Rust
 # bytes for running directly from the source tree; neither case looks for an
 # alternate compiler. Never leave a partially copied compiler visible.
@@ -87,32 +87,7 @@ check-mapped-compiler-abi: package
 	@test -n "$(PREVIOUS_SODS_WASM)" || { echo "Set PREVIOUS_SODS_WASM to the pinned prior compiler (see the pinned digest in test/package/install.test.ts)" >&2; exit 1; }
 	SODS_PREVIOUS_COMPILER="$$(realpath "$(PREVIOUS_SODS_WASM)")" SODS_PACKAGE_DIR="$$(cd "$(BUILD)" && pwd -P)" $(NODE) --test test/package/install.test.ts
 
-# Requires the unmodified executable from the pinned Ricebox root and an
-# installed Chromium. Fails on missing inputs; never substitutes a fixture.
-check-files-package: $(WASM_TARGET)
-	SODS_WASM="$$(cd "$(BUILD)" && pwd -P)/sods.wasm" $(NODE) ../tslinux/test/packaged-files.mjs "$(BUSYBOX_ELF)"
-
-.PHONY: check-executable-lifetime
-check-executable-lifetime: $(WASM_TARGET)
-	SODS_WASM="$<" timeout --kill-after=2s 120s $(NODE) ../tslinux/test/executable-lifetime.mjs "$(JQ_ELF)" "$(MUSL_CC)" "$(MUSL_LIBC)"
-
-.PHONY: check-process-abi
-check-process-abi: $(WASM_TARGET)
-	SODS_WASM="$<" timeout --kill-after=2s 120s $(NODE) ../tslinux/test/process-abi.mjs "$(MUSL_CC)" "$(BASH_ELF)"
-
-.PHONY: check-granted-libraries
-check-granted-libraries: $(WASM_TARGET)
-	SODS_WASM="$<" $(NODE) ../tslinux/test/granted-libraries.mjs "$(LIBC_PROFILE)" "$(DYNAMIC_ROOT)"
-
-.PHONY: check-process-image
-check-process-image: $(WASM_TARGET) package
-	SODS_WASM="$<" $(NODE) ../tslinux/test/process-image.mjs "$(JQ_ELF)"
-	SODS_PACKAGE_DIR="$$(cd "$(BUILD)" && pwd -P)" $(NODE) test/package/regular-file-execution.ts "$(JQ_ELF)" static-image
-
-.PHONY: check-original-tls check-mapped-fp
-check-original-tls: $(WASM_TARGET)
-	SODS_WASM="$<" $(NODE) ../tslinux/test/original-tls.mjs jq "$(JQ_ELF)"
-	SODS_WASM="$<" $(NODE) ../tslinux/test/original-tls.mjs rg "$(RG_ELF)"
+.PHONY: check-mapped-fp
 check-mapped-fp: $(WASM_TARGET)
 	SODS_WASM="$<" $(NODE) test/mapped-fp-oracle.mjs
 
@@ -130,7 +105,7 @@ check-runtime-package:
 
 RUNTIME_TARGETS = stock-check stock-image-check namespace-check shell-check \
 	transport-check browser-check cooperative-check origin-test-fixture \
-	package-acknowledged-check check-process-image-package
+	package-acknowledged-check
 .PHONY: $(RUNTIME_TARGETS)
 $(RUNTIME_TARGETS):
 	$(MAKE) -f src/build/compiler.mk $@ BUILD="$(ABS_BUILD)"

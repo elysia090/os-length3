@@ -55,14 +55,6 @@ package package-from-compiler: sdk-source
 package-check: package
 	SODS_PACKAGE_DIR="$(BUILD)" "$(NODE)" --test "$(ROOT)test/package/install.test.ts"
 
-.PHONY: check-files-package
-check-files-package: package
-	SODS_PACKAGE_DIR="$(BUILD)" "$(NODE)" "$(ROOT)test/package/regular-file-execution.ts" "$(BUSYBOX_ELF)"
-
-.PHONY: check-process-image-package
-check-process-image-package: package
-	SODS_PACKAGE_DIR="$(BUILD)" "$(NODE)" "$(ROOT)test/package/regular-file-execution.ts" "$(JQ_ELF)" static-image
-
 .PHONY: stock-image-check
 stock-image-check: build test-fixtures
 	"$(NODE)" "$(ROOT)test/runtime/build-meter.mjs" "$(CARGO)" "$(BUILD)"

@@ -3,7 +3,7 @@ import {test} from 'node:test';
 import {existsSync} from 'node:fs';
 import {CORE_INPUTS} from '../why/build/core-wasm.ts';
 import {references} from './imports.ts';
-import {RICEBOX_PLATFORM_ENTRY, RICEBOX_UNITS, SODS_ENTRIES, SODS_MACHINE_ENTRY, SODS_USERSPACE_ENTRY, TSLINUX_FILES_ENTRY, TSLINUX_FILE_COMMANDS_ENTRY,
+import {RICEBOX_PLATFORM_ENTRY, RICEBOX_UNITS, SODS_ENTRIES, SODS_MACHINE_ENTRY, SODS_USERSPACE_ENTRY,
   UNITS, check, dependencyViolations, entryViolations, reaches, unitOf} from './units.ts';
 
 test('every file of code is one unit\'s, or a test, a script or something made (scripts/units.ts)', () => {
@@ -130,19 +130,17 @@ test('the table is one: each name once, each path held by one unit, each unit ta
   for (const u of UNITS) for (const t of u.takes) assert.ok(names.includes(t), `${u.name} takes ${t}`);
   // A unit's folder is its own; the longest path decides where one unit holds part of another's folder (the hosted Remote inside Why).
   assert.equal(unitOf(SODS_MACHINE_ENTRY)?.name, 'sods');
-  assert.equal(unitOf('ricebox/tslinux/kernel/fs.ts')?.name, 'tslinux');
   assert.equal(unitOf('ricebox/distribution/build/package-database.ts')?.name, 'ricebox');
 });
 
-test('platform hosts can be used by Ricebox and TSLinux without reaching back', () => {
+test('platform hosts can be used by Ricebox without reaching back', () => {
   const root = 'ricebox/distribution/runtime/root.ts';
   assert.equal(unitOf(RICEBOX_PLATFORM_ENTRY)?.name, 'platform');
   assert.deepEqual(UNITS.find(unit => unit.name === 'platform')?.entries, [RICEBOX_PLATFORM_ENTRY]);
-  assert.deepEqual(dependencyViolations([[root, "import '../../host/platform.ts'"], [TSLINUX_FILES_ENTRY, "import '../host/platform.ts'"]]), []);
-  assert.deepEqual(entryViolations([[TSLINUX_FILES_ENTRY, "import '../sods/src/sdk/mapped.ts'"]]),
-    [[TSLINUX_FILES_ENTRY, 'ricebox/sods/src/sdk/mapped.ts']]);
-  assert.deepEqual(dependencyViolations([[RICEBOX_PLATFORM_ENTRY, "import '../tslinux/files.ts'"]]),
-    [['platform', 'tslinux', RICEBOX_PLATFORM_ENTRY]]);
+  assert.deepEqual(dependencyViolations([[root, "import '../../host/platform.ts'"]]), []);
+  assert.deepEqual(entryViolations([[root, "import '../../sods/src/sdk/mapped.ts'"]]), [[root, 'ricebox/sods/src/sdk/mapped.ts']]);
+  assert.deepEqual(dependencyViolations([[RICEBOX_PLATFORM_ENTRY, "import '../distribution/runtime/root.ts'"]]),
+    [['platform', 'ricebox', RICEBOX_PLATFORM_ENTRY]]);
 });
 
 test('Ricebox can be used without the Why product', () => {
@@ -165,21 +163,6 @@ test('ownership sees side-effect imports, Worker entry points and unresolved mod
     [['remote', '<computed or escaped module reference>', server]]);
   assert.deepEqual(references("new Worker(new URL(import.meta.url), {workerData});"), []);
   assert.deepEqual(references('`waiting for the new Worker`'), []);
-});
-
-test('the file services of a kernel-less program are taken by the one host that offers them, and Sods takes none', () => {
-  const unit = UNITS.find(u => u.name === 'tslinux')!;
-  assert.deepEqual(unit.entries, [TSLINUX_FILES_ENTRY, TSLINUX_FILE_COMMANDS_ENTRY]);
-  assert.deepEqual(unit.takes, ['platform', 'sods']);
-  const packed = 'ricebox/distribution/runtime/packed-file.ts';
-  assert.deepEqual(entryViolations([[packed, "import '../../tslinux/files.ts'; import '../../tslinux/file-commands.ts';"]]), []);
-  assert.deepEqual(entryViolations([[TSLINUX_FILE_COMMANDS_ENTRY, "import '../sods/src/sdk/userspace.ts';"]]), []);
-  assert.deepEqual(entryViolations([[TSLINUX_FILE_COMMANDS_ENTRY, "import '../sods/src/sdk/image.ts';"]]),
-    [[TSLINUX_FILE_COMMANDS_ENTRY, 'ricebox/sods/src/sdk/image.ts']]);
-  assert.deepEqual(entryViolations([[packed, "import '../../tslinux/kernel/fs.ts';"]]), [[packed, 'ricebox/tslinux/kernel/fs.ts']]);
-  assert.deepEqual(dependencyViolations([[SODS_MACHINE_ENTRY, "import '../../../tslinux/files.ts';"]]), [['sods', 'tslinux', SODS_MACHINE_ENTRY]]);
-  assert.deepEqual(dependencyViolations([[TSLINUX_FILES_ENTRY, "import '../distribution/format/mount.ts';"]]),
-    [['tslinux', 'ricebox', TSLINUX_FILES_ENTRY]]);
 });
 
 test('the system overlay takes the machine through its entry; Prompt owns its guest supervisor', () => {

@@ -1,6 +1,5 @@
 // A page's part in running one program of a release: it only fetches what is asked for.
-import {preparePackedFile} from '../../../runtime/packed-file.ts';
-import {Description, FdTable, File} from '../../../../tslinux/files.ts';
+import {Description, FdTable, File, O, preparePackedFile} from '../../../runtime/program/packed-file.ts';
 
 const get = async (path: string, range?: string) => {
   const answer = await fetch(new URL(path, location.origin + '/release/'), {headers: range ? {Range: range} : {}});
@@ -11,11 +10,10 @@ self.onmessage = async ({data: {program, argument}}: MessageEvent<{program: stri
   const fds = new FdTable(), out = [new File(), new File()] as const;
   try {
     const about = JSON.parse(new TextDecoder().decode(await get('webroot.json')));
-    out.forEach((node, i) => fds.install(new Description('file', {node, flags: 1}), {fd: i + 1}));
+    out.forEach((node, i) => fds.set(i + 1, new Description(node, O.WRONLY)));
     const run = await preparePackedFile({about, index: await get(about.index.path), program, read: asset => get(asset.path),
       range: (pack, at, length) => get(`packs/${pack}`, `bytes=${at}-${at + length - 1}`)});
     const argv = [program, argument];
     self.postMessage({status: [await run(fds, {argv}), await run(fds, {argv})], out: out.map(file => [...file.bytes()])});
   } catch (error) { self.postMessage({failure: String(error)}); }
-  finally { fds.letGo(); }
 };

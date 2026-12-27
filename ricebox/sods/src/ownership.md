@@ -12,8 +12,9 @@ the fault. A partial string operation can consume units without retiring.
 | Delegated | ELF or explicit external memory grants | A pending call and its ticket are returned to the external OS. Only its matching reply resumes the task. |
 | Guest | Kernel handoff, guest physical pages and CPU-controlled translation | Enter the guest handler using architectural state. No process service or callback can satisfy a guest syscall. |
 
-[TSLinux](../../tslinux/README.md) is an external OS. It owns Linux policy,
-the VFS, signals, task scheduling and any virtual address grants it supplies.
+An external OS owns Linux policy, files, signals, scheduling and any virtual
+address grants it supplies. The smallest is [the distribution's](../../distribution/runtime/program/process.ts):
+one program, on files its caller lends.
 Sods owns instruction semantics, guest flags, accesses and retirement. In
 a machine, guest Linux owns OS policy, while Sods implements the CPU and
 board. A boot loader can prepare RAM and registers once. It cannot decode
