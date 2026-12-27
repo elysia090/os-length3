@@ -165,7 +165,7 @@ static void data_section(Buf *b, Section *s, U32 section) {
 static void literal_data(Buf *b, Section *s) {
     for (U32 i = literal_head; i != NO_TYPE && !errmsg;) {
         Tok *t = tok + i;
-        const U32 next = t->value;
+        const U32 next = t->value == NO_TYPE ? NO_TYPE : t->value & ~LITERAL_LISTED;
         U32 end;
         const enum StringEncoding encoding = string_sequence(i, &end);
         align(b, object_alignment(string_element(encoding)));

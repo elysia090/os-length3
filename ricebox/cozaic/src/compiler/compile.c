@@ -15,11 +15,23 @@
 #include "statement.h"
 #include "laps.h"
 #include "slices.h"
+#include "inline.h"
 
 U32 compiler_set_tls_model(U32 model) {
     if (model > COZAIC_TLS_LOCAL_EXEC) return 0;
     tls_model = model;
     return 1;
+}
+static void translate(Fn *f, int may_wait) {
+    const U32 objects = nd;
+    const U32 body = inline_calls(function_tree(f));
+    if (may_wait && remember_body(f, body, nd != objects)) {
+        f->waiting = 1;
+        return;
+    }
+    /* External inline calls use the linked definition. */
+    if (!errmsg && f->definition != FN_INLINE_DEF)
+        generate_function(f, advance_laps(hoist_slices(body)));
 }
 U32 compiler_run(U32 n) {
     errmsg = 0;
@@ -36,17 +48,29 @@ U32 compiler_run(U32 n) {
     lex();
     if (errmsg) return 0;
     literal_head = NO_TYPE;
-    const U32 nlocal = declarations();
+    U32 nlocal = declarations();
     if (errmsg) return 0;
     code = (Buf){0, hosted_language ? LIM_CODE : COZAIC_COMPACT_CODE_BYTES, cozaic_scratch.code};
     nr = 0;
     local_tail = LIM_RELOC;
+    begin_inlining();
+    for (U32 i = 0; i < nf && !errmsg; i++)
+        if (fn[i].definition) translate(fn + i, 1);
+    /* What still names a waiting function needs it, and may in turn name
+     * another one. */
+    for (int more = 1; more && !errmsg;) {
+        more = 0;
+        for (U32 i = 0; i < nf && !errmsg; i++) {
+            if (!fn[i].waiting || !fn[i].used) continue;
+            fn[i].waiting = 0;
+            translate(fn + i, 0);
+            more = 1;
+        }
+    }
     for (U32 i = 0; i < nf && !errmsg; i++) {
-        if (!fn[i].definition) continue;
-        const U32 body = function_tree(fn + i);
-        /* External inline calls use the linked definition. */
-        if (!errmsg && fn[i].definition != FN_INLINE_DEF)
-            generate_function(fn + i, advance_laps(hoist_slices(body)));
+        if (!fn[i].waiting) continue;
+        fn[i].definition = 0;
+        --nlocal;
     }
     for (U32 i = 0; i < nf && !errmsg; i++)
         if (fn[i].internal && fn[i].used && !fn[i].definition)

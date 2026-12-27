@@ -38,7 +38,8 @@ and the browser module use the same C implementation to produce that object.
 3. **Type, then emit.** The [compiler ABI](../src/compiler/core.h) accepts
    the expanded length. The lexer constructs the token table. Each function
    definition is parsed into a tree, translated to x86-64 instructions, and
-   the tree is dropped before the next one. Local call displacements are
+   the tree is dropped before the next one, except for a body that calls may
+   take over ([Calls on the tree](#calls-on-the-tree)). Local call displacements are
    fixed up once body addresses are known. Symbols, sections and relocations
    give an ordinary ELF linker the remaining layout information.
 4. **Publish.** A positive return is the length of the current object.
@@ -90,6 +91,26 @@ and the browser module use the same C implementation to produce that object.
   zero-initialized definition with no required initialized bytes can use
   `SHT_NOBITS` (`.bss`), reserving its aligned virtual range without
   serializing zero payload. TLS has separate layout and relocations.
+
+## Calls on the tree
+
+[`inline.c`](../src/compiler/inline.c) puts the bodies of local functions in
+place of calls to them, on variables of their own.
+
+- A short body without loops is one expression, so it can stand wherever the
+  call stood. It is repeated at every call. The limit on its size weighs the
+  call it saves against the instruction cache.
+- A longer body that is named only once moves to that call as statements, if
+  the call is always reached by its statement. The function itself then waits,
+  and is translated only if something still names it.
+- Effects keep their order from left to right, and two bodies in one expression
+  never mix: what a body computes after an effect is held in its own variable.
+- `noinline`, variadic functions, record parameters and results, and variables
+  of run-time size keep the call. Functions that another unit could replace do
+  too.
+
+Afterwards, what a statement always does before the rest of it becomes a
+statement of its own, because registers are chosen by the statement.
 
 ## Loops on the tree
 

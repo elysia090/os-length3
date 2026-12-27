@@ -955,6 +955,8 @@ U32 declarations(void) {
                 function_decl(name, ty, &params, local, &nlocal,
                               nprototype_extents == prior ? 0 : head, base, spec.inline_specifier,
                               ext, visibility);
+                const int index = errmsg ? -1 : findfn(name);
+                if (index >= 0 && attributes.flags & GNU_NOINLINE) fn[index].noinline = 1;
             } else if (spec.noreturn_specifier) {
                 fail(tok[start].offset, "_Noreturn requires a function declaration");
             } else if (spec.inline_specifier || (local && main_name(name))) {

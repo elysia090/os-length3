@@ -42,7 +42,7 @@ typedef struct {
     TokenIndex declarator_at;
     U16 result_base, entry_signature, formal_scope;
     U8 nparam, definition, used, internal, inline_declared;
-    U8 external_definition : 1, visibility : 2;
+    U8 external_definition : 1, visibility : 2, noinline : 1, waiting : 1;
 } Fn;
 enum { DATA_DECLARED, DATA_TENTATIVE, DATA_DEFINED, DATA_LOCAL_ZERO, DATA_LOCAL_VALUE };
 typedef struct {
