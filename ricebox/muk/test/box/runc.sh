@@ -687,6 +687,7 @@ bundle waits <<JSON
   "uidMappings": [{"containerID": 0, "hostID": $(id -u), "size": 1}], "gidMappings": [{"containerID": 0, "hostID": $(id -g), "size": 1}]}}
 JSON
 started() { # started: muk is running the waits bundle; its pid is $m, its box's $kid (the probe, which has said all it says)
+  : > "$t/waits.muk" # what the box before it said is not taken for this one's
   (cd "$t/waits" && exec "$muk" run $lends -b . w) > "$t/waits.muk" 2> "$t/waits.err" &
   m=$!
   i=0
