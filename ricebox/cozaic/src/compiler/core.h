@@ -29,7 +29,7 @@
 #define COZAIC_HOSTED_INPUT_SIZE "384 KiB"
 #define COZAIC_HOSTED_OUTPUT_CAP COZAIC_OUTPUT_CAP
 #else
-#define COZAIC_HOSTED_INPUT_CAP COZAIC_INPUT_CAP
+#define COZAIC_HOSTED_INPUT_CAP  COZAIC_INPUT_CAP
 #define COZAIC_HOSTED_INPUT_SIZE "128 KiB"
 #define COZAIC_HOSTED_OUTPUT_CAP COZAIC_OUTPUT_CAP
 #endif
@@ -40,8 +40,10 @@ unsigned compiler_run(unsigned n);
 unsigned compiler_run_hosted(unsigned n);
 
 enum CozaicTlsModel {
-    COZAIC_TLS_GLOBAL_DYNAMIC, COZAIC_TLS_LOCAL_DYNAMIC,
-    COZAIC_TLS_INITIAL_EXEC, COZAIC_TLS_LOCAL_EXEC
+    COZAIC_TLS_GLOBAL_DYNAMIC,
+    COZAIC_TLS_LOCAL_DYNAMIC,
+    COZAIC_TLS_INITIAL_EXEC,
+    COZAIC_TLS_LOCAL_EXEC
 };
 /* The default is global-dynamic. A successful setting lasts until replaced. */
 unsigned compiler_set_tls_model(unsigned model);

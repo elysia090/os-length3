@@ -30,8 +30,9 @@ shutil.copytree(project/'runtime', work/'runtime')
 shutil.copytree(root/'usr/include', work/'sysroot/usr/include', symlinks=True)
 
 env = {'LC_ALL': 'C', 'SOURCE_DATE_EPOCH': '0', 'PATH': ''}
-sources = ('src/driver/native/cli.c', 'src/preprocess/preprocess.c', 'src/preprocess/condition.c',
-           'src/preprocess/macros.c', 'src/compiler/c-to-elf.c')
+sources = ['src/driver/native/cli.c'] + sorted(
+    str(path.relative_to(project)) for folder in ('src/preprocess', 'src/compiler')
+    for path in (project/folder).rglob('*.c'))
 target = '--target=x86_64-linux-musl'
 
 
