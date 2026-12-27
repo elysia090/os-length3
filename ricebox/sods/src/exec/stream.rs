@@ -36,7 +36,7 @@ impl Engine {
     #[inline(never)]
     pub(super) fn run_stream(&mut self, left: &mut u32) -> Option<()> {
         let (head, tail) = self.stream.take()?;
-        if self.cpu.pc != head || tail - head > 15 * CAPACITY as u64 || !self.can_continue() {
+        if self.cpu.pc != head || tail - head > (crate::arch::x86::fetch::MAX_INSTRUCTION * CAPACITY) as u64 || !self.can_continue() {
             return None;
         }
         let epoch = self.memory.fetch_epoch(head);

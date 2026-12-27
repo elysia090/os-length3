@@ -5,7 +5,7 @@ use crate::{
     support::inline_storage::InlineBuf,
     cache::preparation_records::{RuleBytes, RuleRecord},
     mem::Memory,
-    arch::x86::decode::{self, Instruction},
+    arch::x86::{decode::{self, Instruction}, fetch::MAX_INSTRUCTION},
 };
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Rule {
@@ -85,8 +85,8 @@ pub struct Fetch<'a> {
     // A bit marks the start of each owner-supplied contiguous prefix.
     starts: u16,
     pc: u64,
-    bytes: [u8; 15],
-    sources: [ByteSource; 15],
+    bytes: [u8; MAX_INSTRUCTION],
+    sources: [ByteSource; MAX_INSTRUCTION],
     length: usize,
     cursor: usize,
     work: &'a mut Work,
@@ -99,12 +99,12 @@ impl<'a> Fetch<'a> {
             available: 0,
             starts: 0,
             pc,
-            bytes: [0; 15],
+            bytes: [0; MAX_INSTRUCTION],
             sources: [ByteSource {
                 frame: 0,
                 offset: 0,
                 mapping: 0,
-            }; 15],
+            }; MAX_INSTRUCTION],
             length: 0,
             cursor: 0,
             work,
@@ -112,7 +112,7 @@ impl<'a> Fetch<'a> {
     }
     #[inline]
     pub fn byte(&mut self) -> Result<u8, DecodeError> {
-        if self.cursor == 15 {
+        if self.cursor == MAX_INSTRUCTION {
             return Err(DecodeError::TooLong);
         }
         if self.cursor == self.length {
@@ -169,7 +169,7 @@ pub(crate) fn decode_for_entry(
 
 /// Decode an instruction from exactly its own bytes.
 pub(crate) fn decode_bytes(bytes: &[u8]) -> Option<RuleRecord> {
-    if bytes.len() > 15 {
+    if bytes.len() > MAX_INSTRUCTION {
         return None;
     }
     let mut work = Work::default();
@@ -202,7 +202,7 @@ impl EntryDecode {
 
 pub struct Resolved {
     pub id: u32,
-    pub sources: [ByteSource; 15],
+    pub sources: [ByteSource; MAX_INSTRUCTION],
     pub length: u8,
     // Placement needs only sources[0] and length on a single prefix.
     // The public resolve method expands every consumed byte.

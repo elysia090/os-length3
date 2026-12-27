@@ -10,8 +10,18 @@ use std::{
     cell::Cell,
     collections::{BTreeMap, BTreeSet},
 };
-pub(crate) const TRANSFER: usize = 4096;
-const PLAN_LIMIT: usize = 65536;
+mod wire;
+pub(crate) use wire::TRANSFER;
+
+// An SDLEARN1 frame carries a kind and count. Each record adds an
+// offset (or rule id) and its byte length before the variable content.
+const RULE_TAG: &[u8; 8] = b"SDLEARN1";
+const RULE_COUNT: usize = RULE_TAG.len() + size_of::<u8>();
+const RULE_HEADER: usize = RULE_COUNT + size_of::<u32>();
+const RECORD_HEADER: usize = 2 * size_of::<u32>();
+const MAX_CHUNK_RULES: usize = 256; // Per transfer, independent of directory slots.
+const MAX_PLAN_BYTES: usize = 64 * 1024; // One receipt can span multiple transfers.
+
 #[derive(Clone, Copy)]
 struct Entry {
     content: u32,
@@ -19,8 +29,8 @@ struct Entry {
     plan: u32,
 }
 struct Directory {
-    entries: Box<[Option<Entry>; 256]>,
-    changed: [u64; 4],
+    entries: Box<[Option<Entry>; wire::SLOTS]>,
+    changed: [u64; wire::WORDS],
     version: u64,
 }
 /// Decode a whole, private response before changing the directory or its cursor.
@@ -33,43 +43,44 @@ fn accept_section(
     bytes: &[u8],
     total: usize,
 ) -> Option<()> {
-    if total != bytes.len() || bytes.len() < 31 || bytes.get(..8)? != b"SDDIR002" {
+    if total != bytes.len() || bytes.len() < wire::HEADER || !bytes.starts_with(wire::TAG) {
         return None;
     }
     let word = |b: &[u8]| b.try_into().ok().map(u32::from_le_bytes);
     let wide = |b: &[u8]| b.try_into().ok().map(u64::from_le_bytes);
-    if word(&bytes[8..12])? != key {
+    if word(&bytes[wire::KEY..wire::BASE])? != key {
         return None;
     }
-    let base = wide(&bytes[12..20])?;
-    let through = wide(&bytes[20..28])?;
-    let snapshot = match bytes[28] {
+    let base = wide(&bytes[wire::BASE..wire::THROUGH])?;
+    let through = wide(&bytes[wire::THROUGH..wire::SNAPSHOT])?;
+    let snapshot = match bytes[wire::SNAPSHOT] {
         0 => false,
         1 => true,
         _ => return None,
     };
-    let count = u16::from_le_bytes(bytes[29..31].try_into().ok()?) as usize;
+    let count = u16::from_le_bytes(bytes[wire::COUNT..wire::HEADER].try_into().ok()?) as usize;
     let old = sections.get(&key);
     if base != old.map_or(0, |s| s.version)
         || through < base
         || (old.is_some() && through == base)
         || (!snapshot && old.is_none())
-        || count > 256
-        || bytes.len() != 31 + 13 * count
+        || count > wire::SLOTS
+        || bytes.len() != wire::HEADER + wire::ROW * count
         || (through == 0 && count != 0)
     {
         return None;
     }
-    let mut seen = [0u64; 4];
+    let mut seen = [0u64; wire::WORDS];
     let mut rows = Vec::with_capacity(count);
-    for row in bytes[31..].chunks_exact(13) {
+    for row in bytes[wire::HEADER..].chunks_exact(wire::ROW) {
         let at = row[0] as usize;
-        let mark = 1u64 << (at % 64);
-        if seen[at / 64] & mark != 0 {
+        let (group, mark) = wire::position(row[0]);
+        if seen[group] & mark != 0 {
             return None;
         }
-        seen[at / 64] |= mark;
-        let (content, chunk, plan) = (word(&row[1..5])?, word(&row[5..9])?, word(&row[9..13])?);
+        seen[group] |= mark;
+        let mut fields = row[1..].chunks_exact(size_of::<u32>());
+        let (content, chunk, plan) = (word(fields.next()?)?, word(fields.next()?)?, word(fields.next()?)?);
         let value = if content != 0 && chunk != 0 {
             Some(Entry {
                 content,
@@ -86,8 +97,8 @@ fn accept_section(
     // First mutation. Base, shape, row uniqueness and every row are checked.
     let section = sections.entry(key).or_insert_with(|| Directory {
         version: 0,
-        entries: Box::new([None; 256]),
-        changed: [0; 4],
+        entries: Box::new([None; wire::SLOTS]),
+        changed: [0; wire::WORDS],
     });
     if snapshot {
         section.entries.fill(None);
@@ -96,7 +107,7 @@ fn accept_section(
         section.entries[slot] = value;
     }
     section.version = through;
-    section.changed = [0; 4];
+    section.changed = [0; wire::WORDS];
     Some(())
 }
 
@@ -197,7 +208,7 @@ impl Owner {
         if !self.enabled || !self.consuming || self.scope != Some(scope)
             || self.pending.is_some() || self.partial.is_some()
             || self.directories.len() != 1
-            || !self.directories.values().next().is_some_and(|d| d.version == 0 && d.changed == [0; 4])
+            || !self.directories.values().next().is_some_and(|d| d.version == 0 && d.changed == [0; wire::WORDS])
         {
             return false;
         }
@@ -228,7 +239,8 @@ impl Owner {
     }
     pub fn invalidate(&mut self, bucket: u32, slot: u8) {
         if let Some(d) = self.directories.get_mut(&bucket) {
-            d.changed[slot as usize / 64] |= 1 << (slot % 64);
+            let (group, bit) = wire::position(slot);
+            d.changed[group] |= bit;
         }
     }
     #[inline(never)]
@@ -253,8 +265,8 @@ impl Owner {
     #[inline(never)]
     fn rule_already_installed_cold(&self, offset: u32, rule: u32) -> bool {
         self.directories
-            .get(&(offset >> 8))
-            .and_then(|d| d.entries[(offset & 255) as usize])
+            .get(&wire::section(offset))
+            .and_then(|d| d.entries[offset as u8 as usize])
             .is_some_and(|e| self.content.get(&e.content) == Some(&rule))
     }
 
@@ -269,9 +281,10 @@ impl Owner {
         if self.pending.is_some() {
             return true;
         }
-        let request = if let Some(directory) = self.directories.get(&(offset >> 8)) {
-            let entry = directory.entries[(offset & 255) as usize];
-            if directory.changed[((offset & 255) / 64) as usize] & (1 << (offset % 64)) != 0 {
+        let request = if let Some(directory) = self.directories.get(&wire::section(offset)) {
+            let entry = directory.entries[offset as u8 as usize];
+            let (group, bit) = wire::position(offset as u8);
+            if directory.changed[group] & bit != 0 {
                 let Some(token) = ticket() else {
                     self.enabled = false;
                     return false;
@@ -279,7 +292,7 @@ impl Owner {
                 self.pending = Some(Request {
                     token,
                     kind: 1,
-                    id: offset >> 8,
+                    id: wire::section(offset),
                     offset: 0,
                     entry: offset,
                 });
@@ -307,7 +320,7 @@ impl Owner {
                 return false;
             }
         } else {
-            (1, offset >> 8, 0)
+            (1, wire::section(offset), 0)
         };
         let Some(token) = ticket() else {
             self.enabled = false;
@@ -330,10 +343,10 @@ impl Owner {
         match request.kind {
             1 => {
                 let [image, reader, incarnation] = self.scope?;
-                let header = bytes.get(..32)?;
+                let header = bytes.get(..wire::SCOPE)?;
                 for (word, expected) in
                     header
-                        .chunks_exact(8)
+                        .chunks_exact(size_of::<u64>())
                         .zip([image, reader, incarnation, request.token])
                 {
                     if u64::from_le_bytes(word.try_into().ok()?) != expected {
@@ -343,32 +356,32 @@ impl Owner {
                 accept_section(
                     &mut self.directories,
                     request.id,
-                    &bytes[32..],
-                    total.checked_sub(32)?,
+                    &bytes[wire::SCOPE..],
+                    total.checked_sub(wire::SCOPE)?,
                 )?;
                 self.pending = None;
                 Some(Imported::None)
             }
             2 => {
                 if total != bytes.len()
-                    || bytes.len() < 13
-                    || &bytes[..8] != b"SDLEARN1"
-                    || bytes[8] != 4
+                    || bytes.len() < RULE_HEADER
+                    || !bytes.starts_with(RULE_TAG)
+                    || bytes[RULE_TAG.len()] != 4
                 {
                     return None;
                 }
-                let count = u32::from_le_bytes(bytes[9..13].try_into().ok()?) as usize;
-                if count > 256 {
+                let count = u32::from_le_bytes(bytes[RULE_COUNT..RULE_HEADER].try_into().ok()?) as usize;
+                if count > MAX_CHUNK_RULES {
                     return None;
                 }
-                let mut at = 13usize;
+                let mut at = RULE_HEADER;
                 let mut records = Vec::with_capacity(count);
                 let mut ids = BTreeSet::new();
                 for _ in 0..count {
-                    let header = bytes.get(at..at.checked_add(8)?)?;
+                    let header = bytes.get(at..at.checked_add(RECORD_HEADER)?)?;
                     let id = u32::from_le_bytes(header[..4].try_into().ok()?);
                     let size = u32::from_le_bytes(header[4..].try_into().ok()?) as usize;
-                    at += 8;
+                    at += RECORD_HEADER;
                     if id == 0 || !ids.insert(id) {
                         return None;
                     }
@@ -389,7 +402,7 @@ impl Owner {
                     self.partial = None;
                     return Some(Imported::None);
                 }
-                if total > PLAN_LIMIT
+                if total > MAX_PLAN_BYTES
                     || bytes.is_empty()
                     || request.offset as usize > total
                     || bytes.len() > total - request.offset as usize
@@ -443,17 +456,17 @@ impl Owner {
         if self.events.is_empty() {
             return Vec::new();
         }
-        let mut out = b"SDLEARN1".to_vec();
+        let mut out = RULE_TAG.to_vec();
         out.push(3);
         out.extend_from_slice(&0u32.to_le_bytes());
         let mut count = 0u32;
         while let Some((offset, record)) = self.events.front() {
             let bytes = preparation_records::record_bytes(record);
-            if bytes.len() + 21 > TRANSFER {
+            if RULE_HEADER + RECORD_HEADER + bytes.len() > TRANSFER {
                 self.events.pop_front();
                 continue;
             }
-            if out.len() + 8 + bytes.len() > TRANSFER {
+            if out.len() + RECORD_HEADER + bytes.len() > TRANSFER {
                 break;
             }
             out.extend_from_slice(&offset.to_le_bytes());
@@ -462,7 +475,7 @@ impl Owner {
             self.events.pop_front();
             count += 1;
         }
-        out[9..13].copy_from_slice(&count.to_le_bytes());
+        out[RULE_COUNT..RULE_HEADER].copy_from_slice(&count.to_le_bytes());
         out
     }
 }

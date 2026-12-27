@@ -3,7 +3,7 @@
 use super::*;
 use crate::{exec::blocks::frame_offset::WORDS, ir::Update};
 use crate::mem::{
-    PAGE, READ, WRITE,
+    PAGE, PAGE_SHIFT, READ, WRITE, pages::word_offset as layout,
     pages::{FILLED, LARGE_PAGE, LARGE_SLOTS, LINE, SALT, SLOTS, STRIDE, STREAMS, WORD_BIAS, WORD_PAGES},
 };
 
@@ -16,7 +16,7 @@ const PERIOD: u32 = ANCHOR + 1;
 
 pub(super) fn enter(header: &mut Bytes) {
     header.local(0);
-    header.memarg(0x28, 2, WORDS + 12);
+    header.memarg(0x28, 2, WORDS + layout::GRANTS);
     header.set(GRANTS);
 }
 
@@ -759,7 +759,7 @@ impl Bytes {
             (Instruction::System(System::Control(write, 3, r)), Some(_)) => {
                 self.ring0();
                 self.local(0);
-                self.memarg(0x28, 2, WORDS);
+                self.memarg(0x28, 2, WORDS + layout::CACHE);
                 self.memarg(0x29, 3, crate::system::pc::CR3_OFFSET);
                 if write {
                     self.local(REGS + u32::from(r));
@@ -787,7 +787,7 @@ impl Bytes {
     /// disabled view has no clock and answers no.
     fn ring0(&mut self) {
         self.local(0);
-        self.memarg(0x28, 2, WORDS + 8);
+        self.memarg(0x28, 2, WORDS + layout::CLOCK);
         self.op(0x22);
         self.u(PTR.into());
         self.op(0x45);
@@ -1079,7 +1079,7 @@ pub(super) fn lookup(lookup: u64) -> Bytes {
     b.0.extend([0x0f, 0x0b]);
 
     b.local(FRAME);
-    b.memarg(0x28, 2, WORDS);
+    b.memarg(0x28, 2, WORDS + layout::CACHE);
     b.op(0x22);
     b.u(CACHE.into());
     b.op(0x45);
@@ -1089,7 +1089,10 @@ pub(super) fn lookup(lookup: u64) -> Bytes {
     // physical 4 KiB slice, never a host pointer to the entire leaf.
     // On a large leaf the low bits of the VA select the slice directly.
     b.0.extend([0x02, 0x40, 0x02, 0x40]); // translated, try small
-    for (size, slots, first) in [(PAGE, SLOTS, 0), (LARGE_PAGE, LARGE_SLOTS, 2 * SLOTS)] {
+    for (size, slots, offset) in [
+        (PAGE, SLOTS, layout::SMALL),
+        (LARGE_PAGE, LARGE_SLOTS, layout::LARGE),
+    ] {
         b.local(CACHE);
         b.local(VA);
         b.op(0xa7);
@@ -1101,11 +1104,10 @@ pub(super) fn lookup(lookup: u64) -> Bytes {
         b.op(0x73);
         b.i32(slots as i32 - 1);
         b.op(0x71);
-        b.i32(24);
+        b.i32(layout::ENTRY_BYTES as i32);
         b.op(0x6c);
         b.op(0x6a);
         b.set(SLOT);
-        let offset = 8 + (first * 24) as u32;
         let miss = if size == PAGE { 0 } else { 1 };
         b.local(SLOT);
         b.memarg(0x29, 3, offset);
@@ -1117,7 +1119,7 @@ pub(super) fn lookup(lookup: u64) -> Bytes {
         // same privilege, is still live: renew it in place. Test the
         // entry's own tag: the slot may hold another page's entry.
         b.local(SLOT);
-        b.memarg(0x29, 3, offset + 8);
+        b.memarg(0x29, 3, offset + layout::TAG);
         b.i64(63);
         b.op(0x88);
         b.op(0x50);
@@ -1136,7 +1138,7 @@ pub(super) fn lookup(lookup: u64) -> Bytes {
         b.i64(!1);
         b.op(0x83);
         b.local(CACHE);
-        b.memarg(0x29, 3, crate::mem::pages::UPPER_SINCE);
+        b.memarg(0x29, 3, layout::UPPER_SINCE);
         b.op(0x54);
         b.0.extend([0x0d, miss + 1]);
         b.local(SLOT);
@@ -1145,7 +1147,7 @@ pub(super) fn lookup(lookup: u64) -> Bytes {
         b.memarg(0x37, 3, offset);
         b.op(0x0b);
         b.local(SLOT);
-        b.memarg(0x29, 3, offset + 8);
+        b.memarg(0x29, 3, offset + layout::TAG);
         b.local(VA);
         b.i64(!(size as u64 - 1));
         b.op(0x83);
@@ -1154,7 +1156,7 @@ pub(super) fn lookup(lookup: u64) -> Bytes {
         b.op(0x84);
         b.0.extend([0x52, 0x0d, miss]); // wrong VA or access class
         b.local(SLOT);
-        b.memarg(0x28, 2, offset + 16);
+        b.memarg(0x28, 2, offset + layout::BASE);
         if size > PAGE {
             b.local(VA);
             b.op(0xa7);
@@ -1166,19 +1168,19 @@ pub(super) fn lookup(lookup: u64) -> Bytes {
         b.op(0x0b);
     }
     b.local(FRAME);
-    b.memarg(0x28, 2, WORDS + 4);
+    b.memarg(0x28, 2, WORDS + layout::PAGES);
     b.local(PHYSICAL);
-    b.i32(12 - 5); // physical byte base -> 32-byte page descriptor
+    b.i32((PAGE_SHIFT - layout::PAGE_BYTES.ilog2()) as i32); // physical page base to descriptor
     b.op(0x76);
     b.op(0x6a);
     b.set(PAGE_DESC);
     // A previous walk may have changed the executable mapping.
     // An internal transfer needs the same epoch proof as a store.
     b.local(FRAME);
-    b.memarg(0x28, 2, WORDS + 8);
+    b.memarg(0x28, 2, WORDS + layout::CLOCK);
     b.memarg(0x29, 3, 0);
     b.local(FRAME);
-    b.memarg(0x29, 3, WORDS + 16);
+    b.memarg(0x29, 3, WORDS + layout::EXPECTED);
     b.op(0x52);
     b.reject();
     b.local(ACCESS);
@@ -1187,20 +1189,20 @@ pub(super) fn lookup(lookup: u64) -> Bytes {
     b.op(0x04);
     b.byte(0x40);
     b.local(PAGE_DESC);
-    b.memarg(0x2f, 1, 8); // observed code, a checkpoint to save or no backing
+    b.memarg(0x2f, 1, layout::CODE); // observed code, a checkpoint to save or no backing
     b.op(0x0d);
     b.u(1);
     // Endpoint checks suffice for at most eight bytes. A wider window
     // on an observed page must defer to individual operations.
     b.local(PAGE_DESC);
-    b.memarg(0x2f, 1, 10); // number of live masks
+    b.memarg(0x2f, 1, layout::WATCHED); // number of live masks
     b.op(0x04);
     b.byte(0x40);
     b.local(WIDTH);
     b.i32(8);
     b.0.extend([0x4b, 0x0d, 2]);
     b.local(PAGE_DESC);
-    b.memarg(0x28, 2, 4);
+    b.memarg(0x28, 2, layout::TABLE);
     b.set(TABLE);
     for last in [false, true] {
         b.local(TABLE);
@@ -1249,23 +1251,23 @@ pub(super) fn lookup(lookup: u64) -> Bytes {
     b.0.extend([0x46, 0x04, 0x40]);
     b.local(KEY);
     b.local(PHYSICAL);
-    b.i32(12);
+    b.i32(PAGE_SHIFT as i32);
     b.op(0x76);
-    b.memarg(0x36, 2, 12);
+    b.memarg(0x36, 2, layout::PFN);
     b.local(PAGE_DESC);
     b.local(PAGE_DESC);
-    b.memarg(0x29, 3, 24);
+    b.memarg(0x29, 3, layout::ALIASES);
     b.i64(1);
     b.local(VA);
     b.i64(u64::from(PAGE.ilog2() + LINE.ilog2()));
     b.0.extend([0x88, 0x86, 0x84]);
-    b.memarg(0x37, 3, 24);
+    b.memarg(0x37, 3, layout::ALIASES);
     b.op(0x0b);
     // A successful whole-page refill dirties exactly one line. Mark
     // it here so a grant hit still needs only the original range test.
     // The shift masks its count modulo 64, selecting the page residue.
     b.local(FRAME);
-    b.memarg(0x28, 2, WORDS + 12);
+    b.memarg(0x28, 2, WORDS + layout::GRANTS);
     b.local(ACCESS); // READ = 1, WRITE = 2
     b.i32(3);
     b.op(0x74); // i32.shl
@@ -1391,7 +1393,7 @@ pub(super) fn strings(lookup: u64) -> Bytes {
         let bank = if access == WRITE { STREAMS as u32 * STRIDE } else { 0 };
         b.local(va);
         b.local(FRAME);
-        b.memarg(0x28, 2, WORDS + 12);
+        b.memarg(0x28, 2, WORDS + layout::GRANTS);
         b.local(va);
         b.op(0xa7);
         b.i32((PAGE.ilog2() - STRIDE.ilog2()) as i32);

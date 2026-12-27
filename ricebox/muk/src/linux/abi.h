@@ -52,3 +52,9 @@ struct sockaddr_un { u16 family; char path[108]; };
 struct iovec1 { void *base; u64 len; };
 struct msghdr { void *name; u32 name_len; struct iovec1 *said; u64 saids; void *control; u64 control_len; int flags; };
 struct rights { u64 len; int level, type, fd, pad; }; /* a message's one descriptor (SCM_RIGHTS) */
+/* CMSG_LEN(sizeof(int)) ends after the descriptor. The trailing alignment
+ * pad belongs to the storage (CMSG_SPACE), not the transmitted length. */
+enum { RIGHTS_LENGTH = __builtin_offsetof(struct rights, pad) };
+_Static_assert(RIGHTS_LENGTH == 20 && sizeof(struct rights) == 24, "x86-64 SCM_RIGHTS layout");
+/* The kernel defines these separately, even though they have equal size. */
+enum { SIGINFO_BYTES = 128, SIGNALFD_BYTES = 128 };

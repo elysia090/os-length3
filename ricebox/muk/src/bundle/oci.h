@@ -54,10 +54,7 @@ static int listed(const char *fields, const char *key) {
 }
 /* What it asks that is not done here: said, and the box not run without it. */
 __attribute__((noreturn, cold)) static void undone(const char *scope, const char *key) {
-  char what[256], *to = append(what, scope);
-  while (*key && to < what + sizeof what - 1) *to++ = *key++;
-  *to = 0;
-  fail("config.json: it asks what is not done here: ", what);
+  die_parts("config.json: it asks what is not done here: ", scope, key, 0);
 }
 static u32 small(u32 c) { return c - 'A' < 26u ? c + ('a' - 'A') : c; }
 /* Whether `key` is `field` to a reader that ignores case, as Go's JSON decoder (runc's) does. Two letters that are not

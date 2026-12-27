@@ -17,7 +17,7 @@ static void connect_console(void) {
 }
 /* One message, as every runtime sends it: the terminal's name, and its other end. */
 static void send_terminal(i64 other_end, char *name, u64 n) {
-  struct rights rights = {20, SOL_SOCKET, SCM_RIGHTS, (int)other_end, 0};
+  struct rights rights = {RIGHTS_LENGTH, SOL_SOCKET, SCM_RIGHTS, (int)other_end, 0};
   struct iovec1 said = {name, n};
   struct msghdr message = {0, 0, &said, 1, &rights, sizeof rights, 0};
   ok(sys3(SYS_sendmsg, console, (i64)&message, 0), "--console-socket: ", "the terminal's other end is not taken");
@@ -35,7 +35,7 @@ static void make_terminal(void) {
     u16 size[4] = {box.rows, box.columns, 0, 0};
     ioctl(tty, TIOCSWINSZ, (i64)size);
   }
-  char name[32], *end = decimal(append(name, "/dev/pts/"), number);
+  char name[sizeof "/dev/pts/" + U32_DIGITS], *end = decimal(append(name, "/dev/pts/"), number);
   *end = 0;
   make_file("/dev/console", 0600, what);
   ok(mount(name, "/dev/console", 0, MS_BIND, 0), what, "/dev/console");

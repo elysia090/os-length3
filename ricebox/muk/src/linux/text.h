@@ -2,9 +2,10 @@
 #pragma once
 #include "../../../toolchain/word.h"
 
+enum { U32_DIGITS = sizeof "4294967295" - 1, U64_DIGITS = sizeof "18446744073709551615" - 1 };
 /* `v` in decimal at `to`; where it ends (no NUL is put there). */
 static inline char *decimal(char *to, u64 v) {
-  char digits[20];
+  char digits[U64_DIGITS];
   u32 n = 0;
   do digits[n++] = (char)('0' + v % 10); while (v /= 10);
   while (n) *to++ = digits[--n];

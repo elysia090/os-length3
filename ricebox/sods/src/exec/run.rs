@@ -157,7 +157,7 @@ impl Engine {
                         if restore {
                             handoff = Some(self.cpu.pc);
                             if execution.fault.is_some() || !group || execution.paid >= limit
-                                || !self.can_group() || (flags ^ self.cpu.flags) & 512 != 0
+                                || !self.can_group() || (flags ^ self.cpu.flags) & crate::arch::x86::IF != 0
                                 || self.relative_pc(self.cpu.pc).is_none()
                             { continue; }
                             // A generated miss already checked the actual PC.
@@ -515,7 +515,7 @@ impl Engine {
             || self.catalog.consumes() || self.catalog.publishes_rules() || self.catalog.request().is_some()
             || self.entry_proof == EntryProofState::Bound || !self.static_process
             || self.acknowledged_enabled() || !self.environment.local() || self.memory.is_external()
-            || self.cpu.flags & (1 << 8) != 0 || !self.code.uses_resident_entries()
+            || self.cpu.flags & crate::arch::x86::TF != 0 || !self.code.uses_resident_entries()
             || entry.has_protected_starts() || !entry.has_certified_span(self.cpu.pc)
         {
             return None;

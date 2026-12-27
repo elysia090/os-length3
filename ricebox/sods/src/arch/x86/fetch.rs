@@ -1,4 +1,6 @@
 //! Shared instruction byte interface; process memory and bare physical RAM supply different reads.
+/// Longest encoding permitted by x86, including all prefixes.
+pub(crate) const MAX_INSTRUCTION: usize = 15;
 pub const EXECUTE: u8 = 4;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Fault {

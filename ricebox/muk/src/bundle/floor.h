@@ -60,15 +60,18 @@ static void floor_capabilities(void) {
         fail("config.json: process.capabilities: one over the host itself, a box's only in a user namespace: CAP_", CAPS[cap].name);
 }
 
-/* A devpts's options, with the most terminals it has (they are the host's to run out of): as asked for, where that is
- * 256 or fewer. The kernel takes the last `max` it is told. */
+/* A per-box cap on the host's shared terminal pool. Compare against
+ * the same decimal value we append. Linux takes the last max option. */
+#define PTY_LIMIT 256
+#define PTY_OPTION_TEXT(n) "max=" #n
+#define PTY_OPTION(n) PTY_OPTION_TEXT(n)
 static char *terminals(char *options) {
-  static const char most[] = "max=256";
+  static const char most[] = PTY_OPTION(PTY_LIMIT);
   int fits = 0;
   if (!options) return held(most);
   for (char *o = options;;) {
     char *n = after(o, "max=");
-    if (n) fits = number(&n, 256) >= 0 && (!*n || *n == ',');
+    if (n) fits = number(&n, PTY_LIMIT) >= 0 && (!*n || *n == ',');
     while (*o && *o != ',') o++;
     if (!*o++) break;
   }
@@ -77,6 +80,8 @@ static char *terminals(char *options) {
   *append(append(append(more, options), ","), most) = 0;
   return more;
 }
+#undef PTY_OPTION
+#undef PTY_OPTION_TEXT
 /* No file of a mount is a device, but in the /dev that is the box's own (what muk makes there) and among its terminals.
  * One that can be the host's root reads a /sys and its cgroups, and writes neither. */
 static void floor_mounts(void) {

@@ -25,10 +25,12 @@ mod fork;
 pub use external::*;
 use page_table::PageTable;
 pub const PAGE: usize = 4096;
+pub(crate) const PAGE_SHIFT: u32 = PAGE.trailing_zeros();
+const _: () = assert!(PAGE.is_power_of_two());
 // Use page differences so a valid span ending at 2^64 need not form
 // its exclusive byte address. Every run fits one backing allocation.
 fn run_bytes(at: u64, end_page: u64, limit: usize) -> usize {
-    (((end_page - (at >> 12)) * PAGE as u64 - (at & 4095)).min(limit as u64)) as usize
+    (((end_page - (at >> PAGE_SHIFT)) * PAGE as u64 - (at % PAGE as u64)).min(limit as u64)) as usize
 }
 
 /// Load only the authorized bytes. Keep ordinary widths as a single

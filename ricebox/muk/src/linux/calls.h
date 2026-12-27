@@ -23,4 +23,4 @@ static inline i64 copy_tree(i64 dir, const char *path, u64 more) {
 static inline i64 move_mount(i64 tree, i64 dir, const char *path, u64 how) {
   return sys6(SYS_move_mount, tree, (i64)"", dir, (i64)path, (i64)how, 0);
 }
-static inline i64 sigmask(int how, const u64 *set, u64 *old) { return sys4(SYS_rt_sigprocmask, how, (i64)set, (i64)old, 8); }
+static inline i64 sigmask(int how, const u64 *set, u64 *old) { return sys4(SYS_rt_sigprocmask, how, (i64)set, (i64)old, sizeof *set); }

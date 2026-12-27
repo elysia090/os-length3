@@ -10,11 +10,14 @@
 use crate::{
     jit::region::{Exit, ExitKind, Head, Operation, Plan, Target},
     exec::rules::{self, Rule},
+    arch::x86::fetch::MAX_INSTRUCTION,
 };
 
 // x86 lengths are 1..=15; the unused high nibble marks the record format.
 pub(crate) const PROFILE: &[u8; 8] = b"S20JQ002";
 const RULE_SCOPE: u8 = 0x50;
+const LENGTH_MASK: u8 = 0x0f;
+const _: () = assert!(MAX_INSTRUCTION <= LENGTH_MASK as usize);
 pub(crate) const PREPARATION_CONTRACT: u32 = 0x2014_5102;
 pub(crate) const MAX_RULES: usize = crate::support::limits::START_LIMIT;
 pub(crate) const MAX_PLANS: usize = 1024;
@@ -23,13 +26,13 @@ pub(crate) const MAX_PLANS: usize = 1024;
 /// are neither serialized nor inherited from speculative trie traversal.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct RuleBytes {
-    buf: [u8; 15],
+    buf: [u8; MAX_INSTRUCTION],
     len: u8,
 }
 impl RuleBytes {
     #[inline]
     pub(crate) fn from_slice(bytes: &[u8]) -> Self {
-        let mut buf = [0; 15];
+        let mut buf = [0; MAX_INSTRUCTION];
         buf[..bytes.len()].copy_from_slice(bytes);
         Self { buf, len: bytes.len() as u8 }
     }
@@ -150,10 +153,10 @@ impl Wire for RuleRecord {
     }
     fn get(input: &mut Reader<'_>) -> Option<Self> {
         let scoped = u8::get(input)?;
-        if scoped & 0xf0 != RULE_SCOPE {
+        if scoped & !LENGTH_MASK != RULE_SCOPE {
             return None;
         }
-        rules::decode_bytes(input.take(usize::from(scoped & 15))?)
+        rules::decode_bytes(input.take(usize::from(scoped & LENGTH_MASK))?)
     }
 }
 #[cfg(test)]

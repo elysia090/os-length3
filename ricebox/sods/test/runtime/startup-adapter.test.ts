@@ -44,6 +44,22 @@ function fixture(t: TestContext,{stop=1,profile=0x20145102}: {stop?: number; pro
   return {e,events,launch:async()=> (await openDirect(resident))(Uint8Array.of(1),()=>0,options)};
 }
 
+test('Direct forwards small observations and saturates the unsigned hint at the i32 ABI', async t => {
+  const {e} = fixture(t);
+  let observed = 1n;
+  const hints: number[] = [];
+  Object.assign(e, {
+    sods_work: (i: number) => i === 27 ? observed : 0n,
+    sods_hint_starts: (n: number) => hints.push(n),
+  });
+  const run = await openDirect(resident), elf = Uint8Array.of(1);
+  for (const count of [1n, 1n << 32n, -1n, 0n, 0n]) {
+    observed = count;
+    assert.equal(await run(elf, () => 0, options), 37);
+  }
+  assert.deepEqual(hints, [1, 0xffff_ffff, 0xffff_ffff]);
+});
+
 test('Direct admits and runs without the portable packet interface',async t=>{
   const {launch,e,events}=fixture(t);
   for(const field of ['sods_entry_packet','sods_entry_bind']) {

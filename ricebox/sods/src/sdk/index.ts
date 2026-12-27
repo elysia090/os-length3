@@ -1,7 +1,7 @@
 import type {EngineExports} from './abi.ts';
 import type {Bytes, CompilerInput, OutputSink, RunOptions, SourceOptions} from './contracts.ts';
 import type {DirectoryFactory, PreparationCache, PreparationProfile} from './learning.ts';
-import {attach, instantiate, residentExports} from './engine.ts';
+import {attach, instantiate, observedStarts, residentExports} from './engine.ts';
 import {recordCompilation} from './work.ts';
 import {observeOutput, runProcess} from './launch.ts';
 import {programImage, imageState, type EntryWork, type ProgramImage, type ProgramOrigin} from './image.ts';
@@ -43,7 +43,7 @@ export async function createElfRunner(compilerBytes: CompilerInput): Promise<Elf
     const hint = sizes.get(elf) ?? {starts: 0};
     if (owner.sods_hint_starts) {
       sizes.set(elf, hint);
-      if (hint.starts > 256) owner.sods_hint_starts(hint.starts);
+      if (hint.starts) owner.sods_hint_starts(hint.starts);
     }
 
     // ELF and seed are owned now. Read argv and env elements after yielding.
@@ -56,7 +56,7 @@ export async function createElfRunner(compilerBytes: CompilerInput): Promise<Elf
     const done = runProcess(process, inputs, output, {kind: 'elf'});
     if (!owner.sods_hint_starts) return done;
     return done.then(status => {
-      hint.starts = Math.min(Number(owner.sods_work(27)), 0xffff_ffff); // uniqueStarts
+      hint.starts = observedStarts(owner);
       return status;
     });
   };

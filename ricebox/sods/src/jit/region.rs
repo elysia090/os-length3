@@ -13,7 +13,19 @@ use crate::{
 pub type NodeId = u32;
 const NONE: u32 = u32::MAX;
 use crate::support::limits::START_LIMIT;
+// Limit the walk for open regions. Paged code has extra grant checks
+// and larger emitted bodies, so give it half the local start budget.
 pub(crate) const OBSERVED_LIMIT: usize = 512;
+const PAGED_OPEN_LIMIT: usize = OBSERVED_LIMIT / 2;
+// Leave the less travelled branch outside a paged trace only at
+// four-to-one odds, giving the candidate arm one extra observation.
+const ARM_BIAS: u16 = 4;
+// Scheduling policy for exits from generated code. A terminal has no
+// scalar continuation, so offer it sooner. Saturation still earns a
+// separate review after a fragment was declined.
+const TERMINAL_EXITS: u8 = 128;
+const CHAINABLE_EXITS: u8 = 224;
+const _: () = assert!(TERMINAL_EXITS < CHAINABLE_EXITS && CHAINABLE_EXITS < u8::MAX);
 /// Destinations remembered for one indirect jump beyond its two newest.
 const TABLE: usize = 8;
 // Earn work in groups, with no credit for instructions outside the grant.
@@ -101,7 +113,7 @@ impl Node {
     // through the host-stepped path must also earn another review.
     fn review_exit(&self, exits: u8) -> bool {
         match self.request {
-            Request::Open => exits >= if self.chainable { 224 } else { 128 },
+            Request::Open => exits >= if self.chainable { CHAINABLE_EXITS } else { TERMINAL_EXITS },
             Request::Waiting => exits == u8::MAX,
             Request::Offered => false,
         }
@@ -270,6 +282,9 @@ impl Stamp {
     }
 }
 
+/// Each link mask has one bit per observed start.
+pub(crate) const STARTS_PER_WORD: u32 = u64::BITS;
+
 /// Bit i joins i to i+1. Only an actual, admitted edge sets a bit.
 /// A forward branch still has to select the next row at execution time.
 /// When both decodes live in one placement, granting the first grants both.
@@ -284,6 +299,12 @@ struct Links {
 }
 
 impl Links {
+    #[inline]
+    fn index(id: NodeId) -> usize { (id / STARTS_PER_WORD) as usize }
+
+    #[inline]
+    fn bit(id: NodeId) -> u32 { id % STARTS_PER_WORD }
+
     #[inline]
     fn mask(&self, now: Stamp) -> u64 {
         self.shared | if self.stamp == now { self.checked } else { 0 }
@@ -409,7 +430,7 @@ impl Graph {
         let n = &mut self.nodes[id as usize];
         if self.previous.is_some() || n.stamp != now { return None; }
         index.hit(n.dependency)?;
-        let word = &mut self.links[id as usize / 64];
+        let word = &mut self.links[Links::index(id)];
         word.visits = word.visits.saturating_add(1);
         n.entry_work = n.entry_work.saturating_add(1);
         self.split(id);
@@ -484,10 +505,14 @@ impl Graph {
     }
 
     /// A word survives only if repeated admissions paid for copying,
-    /// reindexing and repairing its 64 rows. Limit this to one word in
-    /// sixteen. Only a surviving start with the same dependency keeps its credit.
+    /// reindexing and repairing all its rows. Only a surviving start
+    /// with the same dependency keeps its credit.
     #[cold]
     pub(crate) fn renew(&mut self) {
+        const WIDTH: usize = STARTS_PER_WORD as usize;
+        // Retention policy: keep at least 15/16 of the graph free for
+        // new starts, even when every old word has saturated its counter.
+        const RETAINED_STARTS: usize = START_LIMIT / 16;
         let mut base = vec![NONE; self.links.len()];
         let mut kept = 0;
         self.previous = None;
@@ -496,27 +521,27 @@ impl Graph {
         self.by_pc = IdImage::new(self.by_pc.extent());
         for (i, slot) in base.iter_mut().enumerate() {
             let mut word = self.links[i];
-            if word.visits != u8::MAX || (i + 1) * 64 > self.nodes.len() { continue; }
+            if word.visits != u8::MAX || (i + 1) * WIDTH > self.nodes.len() { continue; }
             word.visits = 0;
-            word.cut(63);
-            self.links[kept / 64] = word;
-            self.nodes.copy_within(i * 64..(i + 1) * 64, kept);
-            self.rows.copy_within(i * 64..(i + 1) * 64, kept);
+            word.cut(STARTS_PER_WORD - 1);
+            self.links[kept / WIDTH] = word;
+            self.nodes.copy_within(i * WIDTH..(i + 1) * WIDTH, kept);
+            self.rows.copy_within(i * WIDTH..(i + 1) * WIDTH, kept);
             *slot = kept as u32;
-            kept += 64;
-            if kept >= START_LIMIT / 16 { break; }
+            kept += WIDTH;
+            if kept >= RETAINED_STARTS { break; }
         }
         self.nodes.truncate(kept);
         self.rows.truncate(kept);
-        self.links.truncate(kept / 64);
+        self.links.truncate(kept / WIDTH);
         let remap = |id: NodeId| {
             if id == NONE { return NONE; }
-            let start = base[id as usize / 64];
-            if start == NONE { NONE } else { start + id % 64 }
+            let start = base[Links::index(id)];
+            if start == NONE { NONE } else { start + Links::bit(id) }
         };
         for (i, node) in self.nodes.iter_mut().enumerate() {
             self.by_pc.set((node.pc - self.base) as u32, i as u32);
-            node.block_start |= i % 64 == 0;
+            node.block_start |= i.is_multiple_of(WIDTH);
             // Watches refer to the previous graph. Preserve measured
             // demand but never retry a declined offer on renewal alone.
             if node.request == Request::Waiting { node.request = Request::Open; }
@@ -567,7 +592,7 @@ impl Graph {
         // A deferred transfer can still identify the reached address. Always
         // install the dependency returned by the current fetch.
         let id = if let Some(id) = found {
-            let word = &mut self.links[id as usize / 64];
+            let word = &mut self.links[Links::index(id)];
             word.visits = word.visits.saturating_add(1);
             self.admit_existing(id, rule, dependency, natural);
             self.nodes[id as usize].stamp = stamp;
@@ -600,7 +625,13 @@ impl Graph {
         if !self.by_pc.set(offset, id) {
             return None;
         }
-        if id.is_multiple_of(64) {
+        if id.is_multiple_of(STARTS_PER_WORD) {
+            // Hinted capacities are whole words. If the next doubling
+            // would exceed a graph, grow only to the last usable row.
+            let len = self.nodes.len();
+            if 2 * len > START_LIMIT && (len == self.nodes.capacity() || len == self.rows.capacity()) {
+                self.reserve_starts(START_LIMIT);
+            }
             self.links.push(Links::default());
         }
         self.rows.push(Row::new(pc, rule));
@@ -652,7 +683,7 @@ impl Graph {
         self.nodes[id as usize].open = true;
         self.nodes[from as usize].edges[0] = id;
         if straight && rule.can_chain() {
-            self.links[from as usize / 64].join(from % 64, stamp, shared);
+            self.links[Links::index(from)].join(Links::bit(from), stamp, shared);
         }
         self.work.edge_updates += 1;
         Some(id)
@@ -802,18 +833,18 @@ impl Graph {
         let limit = start + (remaining - 1).min(OBSERVED_LIMIT as u32);
         let mut at = start;
         loop {
-            let shift = at % 64;
-            let bits = self.links[at as usize / 64].mask(now);
+            let shift = Links::bit(at);
+            let bits = self.links[Links::index(at)].mask(now);
             let count = (bits >> shift).trailing_ones();
             at += count;
-            if at >= limit || count != 64 - shift {
+            if at >= limit || count != STARTS_PER_WORD - shift {
                 return at.min(limit);
             }
         }
     }
 
     fn cut(&mut self, from: NodeId) {
-        self.links[from as usize / 64].cut(from % 64);
+        self.links[Links::index(from)].cut(Links::bit(from));
     }
 
     /// Resolve a previously unseen or expired destination. A failed
@@ -871,7 +902,7 @@ impl Graph {
         }
         if entering { target.enter()?; }
         if adjacent {
-            self.links[edge.from as usize / 64].join(edge.from % 64, now, shared);
+            self.links[Links::index(edge.from)].join(Links::bit(edge.from), now, shared);
         }
         Some(id)
     }
@@ -1367,8 +1398,9 @@ impl Graph {
         }
         // Owner-local plans only reuse admitted starts. Every reached
         // dependency is checked below and the resulting loop must close.
+        let paged = memory.is_some_and(|m| m.has_word_pages());
         let admitted = |ins| crate::jit::region_instruction(ins)
-            && (!matches!(ins, Instruction::Syscall) || memory.is_some_and(|m| m.has_word_pages()));
+            && (!matches!(ins, Instruction::Syscall) || paged);
         let head = self.rows[first as usize].rule().instruction;
         let mut local = allow_local && crate::jit::owner_local_instruction(head);
         // A return pays the same dispatch cost as any other checked transfer.
@@ -1381,6 +1413,7 @@ impl Graph {
         self.nodes[first as usize].position = 0;
         let mut queue = vec![first];
         let mut arm_budget = OBSERVED_LIMIT;
+        let open_limit = if paged { PAGED_OPEN_LIMIT } else { OBSERVED_LIMIT };
         let mut operations = Vec::new();
         let mut dependencies = Vec::new();
         let mut handoffs = 0;
@@ -1393,7 +1426,6 @@ impl Graph {
         // through which the walk reached it.
         let mut contexts: Vec<NodeId> = vec![NONE];
         let mut fanout = Vec::new();
-        let paged = memory.is_some_and(|m| m.has_word_pages());
         let mut at = 0;
         while at < queue.len() {
             let id = queue[at];
@@ -1454,7 +1486,7 @@ impl Graph {
                     | crate::arch::x86::decode::System::InterruptReturn) => 0,
                 // Pending siblings do not change an observed target.
                 // As for static edges, the mark and the plan limit bound work.
-                Instruction::Call(_) | Instruction::Indirect(true, _) if memory.is_some_and(|m| m.has_word_pages()) => 2,
+                Instruction::Call(_) | Instruction::Indirect(true, _) if paged => 2,
                 // A call through a slot keeps its one observed callee:
                 // the generated code compares the target on every call.
                 Instruction::Indirect(true, _) if !node.repeated_target && node.dynamic_to != NONE => 1,
@@ -1505,9 +1537,9 @@ impl Graph {
                 }
                 // Restrict observed machine traces to a frequent successor.
                 // Closed proofs and unprofiled branches retain both arms.
-                if closing.is_none() && memory.is_some_and(|m| m.has_word_pages())
+                if closing.is_none() && paged
                     && matches!(rule.instruction, Instruction::Branch(..))
-                    && u16::from(node.arms[1 - side]) >= 4 * (1 + u16::from(node.arms[side]))
+                    && u16::from(node.arms[1 - side]) >= ARM_BIAS * (1 + u16::from(node.arms[side]))
                 { continue; }
                 // Exclude the caller. A detached arm still has to pass
                 // every normal permission, target and operation check.
@@ -1569,10 +1601,9 @@ impl Graph {
                 if target_node.mark != generation {
                     // A return can close a local call. Do not pull an
                     // unrelated caller and all of its successors into it.
-                    if closing.is_none() && memory.is_some_and(|m| m.has_word_pages())
-                        && matches!(rule.instruction, Instruction::Return(_))
+                    if closing.is_none() && paged && matches!(rule.instruction, Instruction::Return(_))
                         && queue.len() > INLINE_PREFIX { continue; }
-                    if closing.is_none() && queue.len() == if memory.is_some_and(|m| m.has_word_pages()) { 256 } else { OBSERVED_LIMIT } {
+                    if closing.is_none() && queue.len() == open_limit {
                         continue;
                     }
                     // A stale arm stays outside. Check a new grant once on

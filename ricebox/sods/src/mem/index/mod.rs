@@ -5,13 +5,11 @@
 mod arena;
 mod physical;
 use arena::{Arena, Id, NONE};
-use crate::mem::{ExecutePage, Memory};
+use crate::arch::x86::fetch::MAX_INSTRUCTION;
+use crate::mem::{ExecutePage, Memory, PAGE, PAGE_SHIFT};
 use std::{cell::Cell, collections::{BTreeMap, HashMap, HashSet}};
 use physical::{Interval, PhysicalIndex};
 use std::num::NonZeroU32;
-
-const PAGE: usize = 4096;
-const MAX_INSTRUCTION: usize = 15;
 
 pub(crate) struct CodeIndexOwner(std::rc::Weak<()>);
 
@@ -455,16 +453,16 @@ impl SpanIndex {
     ) -> Option<SpanHandle> {
         let slot = self.slot(head)?;
         let Tracking::Page(page) = slot.tracking else { return None };
-        let offset = (at & 4095) as u16;
+        let offset = (at as usize % PAGE) as u16;
         if slot.pc.checked_add(u64::from(offset))? != pc
-            || page.source(offset).frame != at >> 12
+            || page.source(offset).frame != at >> PAGE_SHIFT
             || usize::from(offset) + usize::from(length) > PAGE { return None; }
         Some(SpanHandle { rule: id, offset, length: length.into(), ..head })
     }
 
     pub(crate) fn place_image(&mut self, pc: u64, at: u32, id: u32, n: u8, epoch: u64) -> Option<SpanHandle> {
         if self.watch_writes { return None; }
-        let first = ByteSource { frame: at >> 12, offset: (at & 4095) as u16, mapping: 0 };
+        let first = ByteSource { frame: at >> PAGE_SHIFT, offset: (at as usize % PAGE) as u16, mapping: 0 };
         let page = ExecutePage::of(pc, first, n.into())?;
         self.place_page(pc, first, id, n.into(), page, epoch)
     }
@@ -702,7 +700,14 @@ impl SpanIndex {
     #[cold]
     #[inline(never)]
     fn grow_placement_buffers(&mut self) {
-        self.slots.reserve(1);
+        // A hint need not be a power of two. A final doubling past the
+        // placement limit would allocate slots we could never issue.
+        let len = self.slots.len();
+        if 2 * len > self.capacity {
+            self.slots.reserve_exact(self.capacity - len);
+        } else {
+            self.slots.reserve(1);
+        }
         self.reserve_scratch();
     }
 
@@ -912,11 +917,11 @@ impl SpanIndex {
             }
             return;
         }
-        let mut at = (u64::from(source.frame) << 12) + u64::from(source.offset);
+        let mut at = (u64::from(source.frame) << PAGE_SHIFT) + u64::from(source.offset);
         let end = at + length as u64;
         while at < end {
-            let Some(frame) = self.physical.next_watched((at >> 12) as u32) else { break };
-            let base = u64::from(frame) << 12;
+            let Some(frame) = self.physical.next_watched((at >> PAGE_SHIFT) as u32) else { break };
+            let base = u64::from(frame) << PAGE_SHIFT;
             if base >= end { break; }
             self.advance_unobserved_writes(base.saturating_sub(at));
             let begin = at.max(base);

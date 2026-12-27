@@ -36,19 +36,19 @@
 /* ---- What the host starts. */
 
 struct start {
-  u8 size[4];                  /* columns u16, rows u16; none: at pipes */
+  u8 size[SIZE_BYTES];                  /* columns u16, rows u16; none: at pipes */
   char *work, *where, *socket; /* the directory kept with the host, where it starts, where its own terminal is awaited */
   char **args, **env;
 };
 /* A machine may be a copy of another: its time and its randomness begin here. */
 static void set_time(u64 ms) {
-  i64 now[2] = {(i64)(ms / 1000), (i64)(ms % 1000 * 1000000)};
+  i64 now[2] = {(i64)(ms / MS_PER_SECOND), (i64)(ms % MS_PER_SECOND * NS_PER_MS)};
   sys2(SYS_clock_settime, 0, (i64)now);
 }
 static void add_entropy(const u8 *seed) {
   enum { RNDADDENTROPY = 0x40085203, RNDRESEEDCRNG = 0x5207 };
-  struct { int bits, size; u8 seed[32]; } entropy = {256, 32, {0}};
-  memcpy(entropy.seed, seed, 32);
+  struct { int bits, size; u8 seed[SEED_BYTES]; } entropy = {SEED_BYTES * __CHAR_BIT__, SEED_BYTES, {0}};
+  memcpy(entropy.seed, seed, sizeof entropy.seed);
   i64 random = open("/dev/urandom", O_WRONLY);
   ioctl(random, RNDADDENTROPY, (i64)&entropy);
   ioctl(random, RNDRESEEDCRNG, 0);
@@ -61,15 +61,16 @@ static int has(const char *word, char c) {
 }
 /* The frame at the head of `in`, whose words stay there. */
 static struct start read_start(u32 n, char **env) {
-  enum { SIZE = 4, TIME_MS = 8, SEED = 32, FIXED = SIZE + TIME_MS + SEED };
+  /* A directory, cwd, socket and at least one argument, each NUL-ended. */
+  enum { SEED_AT = SIZE_BYTES + sizeof(u64), FIXED = SEED_AT + SEED_BYTES, MIN_WORDS = 4 };
   static char *words[MOST + 2]; /* as many as the frame could hold, and the end of each of the two lists */
   u8 *data = in + FRAME;
-  if (in[0] != 'S' || n < FRAME + FIXED + 4 || in[n - 1]) fail("the host's start", -EINVAL);
-  set_time(ld64(data + SIZE));
-  add_entropy(data + SIZE + TIME_MS);
+  if (in[0] != 'S' || n < FRAME + FIXED + MIN_WORDS || in[n - 1]) fail("the host's start", -EINVAL);
+  set_time(ld64(data + SIZE_BYTES));
+  add_entropy(data + SEED_AT);
 
   struct start s = {.work = (char *)data + FIXED};
-  memcpy(s.size, data, SIZE);
+  memcpy(s.size, data, sizeof s.size);
   s.where = past(s.work), s.socket = past(s.where);
   u32 count = 0;
   for (char *word = past(s.socket); word < (char *)in + n; word = past(word)) {
@@ -97,7 +98,9 @@ __attribute__((noreturn)) static void run(const struct start *s, const struct en
 
 /* ---- What is typed, until the program takes it. */
 
-static u8 typed[65536];
+/* Reserve four full incoming frames. Apply backpressure while there
+ * is less than one free frame, including when input is a pipe. */
+static u8 typed[4 * MOST];
 static u32 typed_at, typed_end;
 static int typed_has_room(void) { return sizeof typed - (typed_end - typed_at) >= MOST; }
 static void type(const u8 *data, u32 n) {
@@ -113,7 +116,7 @@ static void give_typed(int input) {
 
 /* ---- One program's life. */
 
-struct session { struct ends e; i64 pid; u8 size[4]; int done, status, no_more; };
+struct session { struct ends e; i64 pid; u8 size[SIZE_BYTES]; int done, status, no_more; };
 
 /* A signal by the terminal's own way. What was typed and not taken goes; so, where the host wants it, does the output not
  * read, with word (F) of where it ends. */
@@ -121,11 +124,11 @@ static void signal_at_terminal(struct ends *e, const u8 *data) {
   typed_at = typed_end = 0;
   ioctl(e->tty, TCFLSH, 0);
   if (data[1]) {
-    u8 epoch[4];
-    memcpy(epoch, data + 2, 4);
+    u8 epoch[sizeof(u32)];
+    memcpy(epoch, data + EPOCH_OFFSET, sizeof epoch);
     out_size = 0; /* a frame the port refused is output no one wants any more */
     while (sys3(SYS_read, e->output, (i64)(out + FRAME), CHUNK) > 0) {}
-    send('F', epoch, 4);
+    send('F', epoch, sizeof epoch);
   }
   ioctl(e->output, TIOCSIG, data[0]);
 }
@@ -137,15 +140,15 @@ static void obey(struct session *s, char kind, const u8 *data, u32 n) {
   else if (kind == 'E') { /* the terminal's own end of input, as it is set now */
     struct termios t = {0};
     ioctl(e->tty, TCGETS, (i64)&t);
-    type(&t.cc[4], 1);
-  } else if (kind == 'K' && n == 6 && pipes) { if (!s->done) sys2(SYS_kill, -s->pid, data[0]); }
-  else if (kind == 'K' && n == 6) signal_at_terminal(e, data);
-  else if (kind == 'W' && n == 4 && !pipes) memcpy(s->size, data, 4), set_size(e->tty, data);
+    type(&t.cc[VEOF], 1);
+  } else if (kind == 'K' && n == SIGNAL_BYTES && pipes) { if (!s->done) sys2(SYS_kill, -s->pid, data[0]); }
+  else if (kind == 'K' && n == SIGNAL_BYTES) signal_at_terminal(e, data);
+  else if (kind == 'W' && n == sizeof s->size && !pipes) memcpy(s->size, data, sizeof s->size), set_size(e->tty, data);
   else if (kind == 'Q' && !pipes) answer_front(e->output);
 }
 /* Any process whose parent ended is this one's to reap. */
 static void reap(struct session *s, i64 signals) {
-  u8 info[128];
+  u8 info[SIGNALFD_BYTES];
   int status;
   sys3(SYS_read, signals, (i64)info, sizeof info);
   for (i64 child; (child = sys4(SYS_wait4, -1, (i64)&status, WNOHANG, 0)) > 0;)
@@ -163,7 +166,7 @@ static void session(char **env) {
   char work[4096] = ""; /* (`start` lies in the frame, which goes) */
   if (slen(start.work) >= sizeof work) fail("the directory kept with the host", -EINVAL);
   memcpy(work, start.work, slen(start.work) + 1);
-  memcpy(s.size, start.size, 4);
+  memcpy(s.size, start.size, sizeof s.size);
   if (*work) put("work", work, "9p", MS_NODEV | MS_NOSUID, "trans=virtio,version=9p2000.L,cache=mmap,msize=512000,access=client");
 
   if (ld16(start.size)) at_terminal(e, start.size);
@@ -171,7 +174,7 @@ static void session(char **env) {
   if (*start.socket) wait_for_terminal(e, start.socket);
   const u64 children = 1ull << (SIGCHLD - 1);
   sigmask(SIG_BLOCK, &children, 0);
-  i64 signals = check(sys4(SYS_signalfd4, -1, (i64)&children, 8, O_CLOEXEC | O_NONBLOCK), "signals");
+  i64 signals = check(sys4(SYS_signalfd4, -1, (i64)&children, sizeof children, O_CLOEXEC | O_NONBLOCK), "signals");
   s.pid = check(sys1(SYS_fork, 0), "fork");
   if (!s.pid) run(&start, e);
   frame_done(n);
@@ -201,9 +204,9 @@ static void session(char **env) {
   }
   close_ends(e), close(signals);
   if (*work) check(sys2(SYS_umount2, (i64)work, MNT_DETACH), work);
-  u8 status[4];
+  u8 status[sizeof(u32)];
   st32(status, (u32)s.status);
-  send('X', status, 4);
+  send('X', status, sizeof status);
 }
 
 static int main_(int argc, char **argv, char **env) {

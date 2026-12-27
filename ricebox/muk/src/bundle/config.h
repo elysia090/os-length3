@@ -11,15 +11,29 @@
 /* Its next element (not cleared). Its room doubles, from eight, whenever its length is a power of two. */
 #define PUSH(list) ((list).at = room((list).at, (list).n, sizeof *(list).at), &(list).at[(list).n++])
 static void *room(void *at, u32 n, u64 size) {
-  if (n && (n < 8 || n & (n - 1))) return at;
-  void *more = grab((n ? 2ull * n : 8) * size);
+  /* Keep short lists in a single allocation. The growth test below
+   * requires a power of two for this initial capacity. */
+  enum { FIRST_LIST = 8 };
+  _Static_assert(FIRST_LIST && !(FIRST_LIST & (FIRST_LIST - 1)), "list growth doubles");
+  if (n && (n < FIRST_LIST || n & (n - 1))) return at;
+  void *more = grab((n ? 2ull * n : FIRST_LIST) * size);
   memcpy(more, at, n * size);
   return more;
 }
 
 #define ID 0xfffffffeull /* the greatest a user or a group is (the one past it means none) */
 enum { BOUNDING, EFFECTIVE, PERMITTED, INHERITABLE, AMBIENT, CAP_SETS };
-enum { UIDS, GIDS };
+enum { UIDS, GIDS, MAP_KINDS };
+/* ---- Names. (Tables hold their text in place: a pointer in one would be something to relocate.) */
+
+static const struct { char name[8], file[8]; u32 flag; } SPACES[] = { /* `file`: in /proc/PID/ns */
+  {"mount", "mnt", CLONE_NEWNS}, {"cgroup", "cgroup", CLONE_NEWCGROUP}, {"uts", "uts", CLONE_NEWUTS},
+  {"ipc", "ipc", CLONE_NEWIPC}, {"user", "user", CLONE_NEWUSER}, {"pid", "pid", CLONE_NEWPID},
+  {"network", "net", CLONE_NEWNET}};
+static const char CAP_KINDS[CAP_SETS][16] = {"bounding", "effective", "permitted", "inheritable", "ambient"};
+static const char LIMITS[][16] = {"CPU", "FSIZE", "DATA", "STACK", "CORE", "RSS", "NPROC", "NOFILE", "MEMLOCK", "AS",
+  "LOCKS", "SIGPENDING", "MSGQUEUE", "NICE", "RTPRIO", "RTTIME"};
+
 struct mount {
   char *to, *type, *from, *data;
   u64 flags, clear, spread; /* what its options set, what they clear, how it spreads */
@@ -35,10 +49,10 @@ static struct {
   LIST(char *) hidden;
   LIST(char *) read_only_paths;
   LIST(struct mount) mounts;
-  LIST(struct mapped) map[2]; /* UIDS, GIDS */
+  LIST(struct mapped) map[MAP_KINDS];
   LIST(u32) groups;
-  struct { u32 flag; char *path; } joined[7];
-  struct limit limits[16];
+  struct { u32 flag; char *path; } joined[sizeof SPACES / sizeof *SPACES];
+  struct limit limits[sizeof LIMITS / sizeof *LIMITS];
   u32 njoined, nlimits;
   u64 spaces; /* the namespaces made for it, as clone takes them */
   u64 caps[CAP_SETS];
@@ -52,15 +66,6 @@ static struct {
   u8 host_root; /* it can be the host's root: in no user namespace of its own, or one that maps onto it */
 } box;
 
-/* ---- Names. (Tables hold their text in place: a pointer in one would be something to relocate.) */
-
-static const struct { char name[8], file[8]; u32 flag; } SPACES[] = { /* `file`: in /proc/PID/ns */
-  {"mount", "mnt", CLONE_NEWNS}, {"cgroup", "cgroup", CLONE_NEWCGROUP}, {"uts", "uts", CLONE_NEWUTS},
-  {"ipc", "ipc", CLONE_NEWIPC}, {"user", "user", CLONE_NEWUSER}, {"pid", "pid", CLONE_NEWPID},
-  {"network", "net", CLONE_NEWNET}};
-static const char CAP_KINDS[CAP_SETS][16] = {"bounding", "effective", "permitted", "inheritable", "ambient"};
-static const char LIMITS[][16] = {"CPU", "FSIZE", "DATA", "STACK", "CORE", "RSS", "NPROC", "NOFILE", "MEMLOCK", "AS",
-  "LOCKS", "SIGPENDING", "MSGQUEUE", "NICE", "RTPRIO", "RTTIME"};
 /* Each capability, by its number, and what it is over: the box's own files and processes, its own network, or the host. */
 enum { OVER_OWN, OVER_NETWORK, OVER_HOST };
 static const struct { char name[23]; u8 over; } CAPS[] = {

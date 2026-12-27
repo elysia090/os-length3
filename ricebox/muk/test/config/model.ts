@@ -71,19 +71,23 @@ export interface Asks {
 }
 
 const bytes = new TextEncoder();
+// The runner caps the full line before appending errno or a newline.
+// The corpus strips the unit prefix before it compares our answer.
+const refusalBytes = 560 - bytes.encode('muk: ').length;
+const configBufferBytes = 1 << 20; // Includes the terminating NUL.
 /** Refused, as muk.c's fail says it: what, then about what (its bytes, as config.json has them), so many bytes of them and no more. */
 const refuse = (what: string, about: Uint8Array | string = ''): never => {
   const w = bytes.encode(what), a = typeof about === 'string' ? bytes.encode(about) : about, all = new Uint8Array(w.length + a.length);
   all.set(w);
   all.set(a, w.length);
-  throw new Refused(utf8(all.subarray(0, 593)));
+  throw new Refused(utf8(all.subarray(0, refusalBytes)));
 };
 const bad = (why: string): never => refuse('config.json: ', why);
 
 /** config.json's text (its bytes) as what it asks; `ids`: the first and last of a host's users and groups lent. Throws Refused. */
 export function asks(text: Uint8Array, ids: {first: bigint; last: bigint} = {first: 0n, last: ID}): Asks {
   const end = text.length;
-  if (end >= 1 << 20) bad('it is longer than is read');
+  if (end >= configBufferBytes) bad('it is longer than is read');
   let j = 0;
   const at = (i: number): number => (i < end ? text[i] : 0);
   /** The next byte that is not between words (a space, or a byte below one; a NUL ends the text). */
@@ -140,10 +144,10 @@ export function asks(text: Uint8Array, ids: {first: bigint; last: bigint} = {fir
   /** What it asks that is not done: said, and the box not run without it. `key`: the member's, as it was read (or words). */
   let keyRaw = raw;
   const undone = (where: string, key: string | null = null): never => {
-    const w = bytes.encode(where.slice(0, 60)), k = key === null ? keyRaw : bytes.encode(key), m = new Uint8Array(w.length + k.length);
+    const w = bytes.encode(where), k = key === null ? keyRaw : bytes.encode(key), m = new Uint8Array(w.length + k.length);
     m.set(w);
     m.set(k, w.length);
-    return refuse('config.json: it asks what is not done here: ', m.subarray(0, 199));
+    return refuse('config.json: it asks what is not done here: ', m);
   };
   const noName = (): never => refuse('config.json: no such name: ', raw);
   const digit = (i: number): boolean => at(i) >= 48 && at(i) <= 57;

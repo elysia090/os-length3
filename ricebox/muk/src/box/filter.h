@@ -114,25 +114,34 @@ static void halves(struct bpf *p, u32 here, const struct change *at, u32 n, u32 
   if (below > 1) halves(p, left, at, below, at[below].nr, places);
   if (above > 1) halves(p, right, at + below, above, end, places);
 }
-enum { FILTER_ROOM = 2 * FILTERED + 14 };
+/* One initial answer, then at most one gap and one change per rule.
+ * The binary search takes one fewer comparison than there are answers.
+ * The remaining code checks the architecture, three special calls and
+ * returns one of four results. */
+enum {
+  MAX_CHANGES = 1 + 2 * FILTERED,
+  SEARCH = 3, CLONE_CHECK = 3, SOCKET_CHECK = CLONE_CHECK + 2,
+  ARGUMENT_CHECKS = SOCKET_CHECK + 2, RESULTS = 4,
+  FILTER_ROOM = SEARCH + (MAX_CHANGES - 1) + ARGUMENT_CHECKS + RESULTS
+};
 _Static_assert(FILTER_ROOM < 256, "a jump reaches from the first instruction to the last");
 /* The filter's program, put at p; its length. */
 static u32 filter_program(struct bpf *p) {
-  struct change at[2 * FILTERED + 1];
-  u32 n = changes(at), here = 3 + n - 1, last = here + 7;
+  struct change at[MAX_CHANGES];
+  u32 n = changes(at), here = SEARCH + n - 1, last = here + ARGUMENT_CHECKS;
   const u32 allowed = last, denied = last + 1, absent = last + 2, no_family = last + 3;
-  const u32 places[] = {[ALLOWED] = allowed, [DENIED] = denied, [ABSENT] = absent, [IOCTL] = here, [CLONE] = here + 3, [SOCKET] = here + 5};
+  const u32 places[] = {[ALLOWED] = allowed, [DENIED] = denied, [ABSENT] = absent, [IOCTL] = here, [CLONE] = here + CLONE_CHECK, [SOCKET] = here + SOCKET_CHECK};
   p[0] = (struct bpf){LOAD, 0, 0, MACHINE};
   p[1] = test(1, IS_EQUAL, X86_64, 2, absent);
   p[2] = (struct bpf){LOAD, 0, 0, CALL};
-  halves(p, 3, at, n, UNREAD, places);
+  halves(p, SEARCH, at, n, UNREAD, places);
   p[here] = (struct bpf){LOAD, 0, 0, SECOND};
   p[here + 1] = test(here + 1, IS_EQUAL, TIOCSTI, denied, here + 2);
   p[here + 2] = test(here + 2, IS_EQUAL, TIOCLINUX, denied, allowed);
-  p[here + 3] = (struct bpf){LOAD, 0, 0, FIRST};
-  p[here + 4] = test(here + 4, HAS_ANY, NAMESPACES, denied, allowed);
-  p[here + 5] = (struct bpf){LOAD, 0, 0, FIRST};
-  p[here + 6] = test(here + 6, IS_EQUAL, AF_VSOCK, no_family, allowed);
+  p[here + CLONE_CHECK] = (struct bpf){LOAD, 0, 0, FIRST};
+  p[here + CLONE_CHECK + 1] = test(here + CLONE_CHECK + 1, HAS_ANY, NAMESPACES, denied, allowed);
+  p[here + SOCKET_CHECK] = (struct bpf){LOAD, 0, 0, FIRST};
+  p[here + SOCKET_CHECK + 1] = test(here + SOCKET_CHECK + 1, IS_EQUAL, AF_VSOCK, no_family, allowed);
   p[allowed] = (struct bpf){RETURN, 0, 0, RETURN_ALLOW};
   p[denied] = (struct bpf){RETURN, 0, 0, RETURN_ERRNO | EPERM};
   p[absent] = (struct bpf){RETURN, 0, 0, RETURN_ERRNO | ENOSYS};

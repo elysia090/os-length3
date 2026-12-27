@@ -23,6 +23,24 @@ fn scoped(scope: [u64; 3], token: u64, frame: &[u8]) -> Vec<u8> {
     b
 }
 #[test]
+fn a_full_section_fits_one_scoped_transfer_but_a_257th_slot_is_rejected() {
+    let mut index = BTreeMap::new();
+    let mut rows: Vec<_> = (0..=u8::MAX).map(|slot| (slot, u32::from(slot) + 1, 1, 0)).collect();
+    let full = frame(7, 0, 1, true, &rows);
+    // Independently encode all wire fields so drift on either side is visible.
+    assert_eq!(full.len(), wire::HEADER + wire::SLOTS * wire::ROW);
+    assert_eq!(scoped([1, 2, 3], 4, &full).len(), wire::SCOPE + full.len());
+    assert!(wire::SCOPE + full.len() <= TRANSFER);
+    accept_section(&mut index, 7, &full, full.len()).unwrap();
+    rows.push((0, 999, 1, 0));
+    let extra = frame(7, 1, 2, true, &rows);
+    assert!(accept_section(&mut index, 7, &extra, extra.len()).is_none());
+    assert_eq!(index[&7].version, 1);
+    for slot in 0..=u8::MAX {
+        assert_eq!(index[&7].entries[slot as usize].unwrap().content, u32::from(slot) + 1);
+    }
+}
+#[test]
 fn stale_incomplete_and_foreign_directory_replies_do_not_move_a_cursor() {
     let mut index = BTreeMap::new();
     let initial = frame(9, 0, 8, true, &[(3, 7, 11, 0)]);

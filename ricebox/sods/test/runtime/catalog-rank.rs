@@ -1,4 +1,6 @@
 // This module is also compiled into the private metadata Wasm, not the CPU.
+#[path = "../../src/cache/wire.rs"]
+mod wire;
 #[path = "../../src/cache/slot_rows.rs"]
 mod slot_rows;
 
@@ -6,7 +8,9 @@ mod slot_rows;
 fn all_slot_ranks_survive_insert_replace_remove_and_regrowth() {
     use slot_rows::SlotRows;
     let mut rows = SlotRows::default();
-    let mut truth = [None; 256];
+    assert_eq!(wire::section(u32::MAX), 0x00ff_ffff);
+    assert_eq!(wire::SLOTS, 256);
+    let mut truth = [None; wire::SLOTS];
     for round in 0..4_u32 {
         for n in 0..256 {
             let slot = ((255 - n) * 73 + round * 11) as u8;

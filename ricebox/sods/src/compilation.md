@@ -94,7 +94,9 @@ behind the same index, so no binding, ticket or cursor changes.
 
 [engine.ts](sdk/engine.ts) packs up to 256 new regions at the end of a
 drive, when no guest code runs. A batch of 32 to 255 regions waits for
-4M guest instructions without a new binding. Each body is packed once.
+4,194,304 guest work units without a new binding, counting work across
+replay. These are batching choices to amortize module instantiation
+and bound each packing pass. Each body is packed once.
 Later batches leave earlier modules in place so the host can keep their
 optimized code. Releasing a slot removes its body from either set. A
 saved machine combines all live bodies into a single module in table
@@ -103,8 +105,12 @@ manifest order.
 ## Dynamic compilation work
 
 The [graph](jit/region.rs) visits up to 512 observed starts per
-ordinary local region. It admits only live, reached successors. The
-portable format keeps its own 128-operation limit. An observed register
+ordinary local region. It admits only live, reached successors. An open
+paged region gets half that budget (256 starts) to bound the extra code
+for grant checks. The walk can omit a branch arm when the other arm has
+at least four times its observations after crediting the candidate one
+extra visit. Closed walks keep both arms.
+The portable format keeps its own 128-operation limit. An observed register
 lap has one dependency per start and can use the whole 65,536-slot
 window. Its [cursor](jit/register_block.rs) selects a group of
 256 starts, then the exact start within that group. The grant can cover
@@ -113,8 +119,16 @@ many laps. The number of starts limits code size. Dynamic retirement depends on 
 A real exit from generated code counts once at its destination, even
 when both starts belonged to the same earlier plan. A sequential
 instruction that cannot chain also hands off to its successor. The
-successor begins a new block even when the addresses are adjacent. A known interior
-entry needs 512 visits to request a bridge. A new root uses the ordinary
+successor begins a new block even when the addresses are adjacent.
+
+The exit counter is separate from the work budget. An open destination
+without a scalar continuation is reviewed from exit 128, a chainable
+one from exit 224. A waiting destination can be reviewed again when the
+byte saturates at 255. A pending offer suppresses further exit reviews.
+These thresholds control when to spend compilation time. They leave all
+PC, permission and version checks in place.
+
+A known interior entry needs 512 visits to request a bridge. A new root uses the ordinary
 4,096 work threshold. An admitted root gets one observation on arrival
 and one more for each complete group of four subsequent instructions
 in its completed scalar grant. Each grant pays for at most 512 steps.
@@ -143,10 +157,12 @@ when deciding whether to build the bridge. Dispatch at the destination
 still checks the actual PC and permissions. A paid backedge can include
 earlier fragments in its new immutable plan.
 Open candidates without a loop or handoff need an estimated eleven units
-of work. Count each distinct start once and add two for a guarded
-load or a store. A control transfer through the stack or an indirect
-operand gets three extra units for the access and target check. Both
-observed arms contribute. This heuristic scans at most ten operations.
+of work. Count each distinct start once. Score a store, vector effect
+or memory operand at three units in total. A control, stack control or
+repeat effect takes precedence and scores four. Both observed arms
+contribute. This heuristic scans at most ten operations. At eleven or
+more starts the minimum score already suffices. The compiler stops
+looking for loop summaries after filling the module's 16 offer slots.
 The [emitter](jit/mod.rs) charges only actual execution.
 A loop offer also records its header as requested. Continuing without
 binding cannot trigger a second offer for the same header as a bridge.
@@ -577,10 +593,15 @@ the same compiler. Shared Images keep their reader protocol.
 
 A Direct runner also remembers a count of distinct starts per ELF input
 object through weak keys. The optional `sods_hint_starts` export uses the
-count to size the fresh graph and placement buffers. It rounds up to one
-of four capacities per doubling and caps the estimate at 32,768 starts.
-Reservation waits for at least 256 actual starts and one eighth of the
-estimate in the new launch. Stale estimates can affect allocation size.
+count to size the fresh graph and placement buffers. Rust caps the count
+at one graph and rounds up to a whole link word (64 starts). To skip one
+intermediate doubling, reserve a target of N starts once the new launch
+has seen the power of two D for which 2D < N ≤ 4D. Wait for at least one
+complete link word, so estimates of 128 starts or fewer do nothing.
+For example, 4,420 starts give a target of 4,480 after 2,048 starts.
+A stale hint can still waste space, but its target is at most four times
+the demand seen so far. If the run outgrows its hint, the last growth
+of the graph rows and placement slots stops at their respective limits.
 All admission limits, input reads and permission checks remain independent
 of the estimate. A refused reservation falls back to normal growth.
 

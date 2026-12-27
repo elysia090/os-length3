@@ -38,8 +38,8 @@ says of itself, line for line. Where muk is stricter it refuses in words; it doe
 - Members OCI 1.2.1 does not name are skipped, as its
   [extension rule](https://github.com/opencontainers/runtime-spec/blob/v1.2.1/config.md#extensibility) says. Members it
   names and muk does not act on are refused, as are other spellings of a known name (runc would read those).
-- `config.json` may be 1 MiB long. What is read from it has 4 MiB of memory to lie in, the text included. No list has
-  a limit of its own.
+- `config.json` must be shorter than 1 MiB. The input buffer reserves its last byte for a terminating NUL.
+  The buffer and the lists built from it share a 4 MiB arena. No list has a separate size limit.
 
 What is asked and not done is refused by name: a seccomp filter of the bundle's own, hooks, cgroup limits and
 `cgroupsPath`, `linux.devices` and nonempty device rules, `sysctl`, `rootfsPropagation`, AppArmor profiles and SELinux

@@ -6,13 +6,13 @@ use std::{cell::RefCell, rc::Rc};
 
 #[repr(C)]
 #[derive(Default)]
-pub(crate) struct Page {
+pub(crate) struct Page<Table = Option<Box<[u8; PAGE / 8]>>> {
     // Only generated code consumes the address. The span owns the bytes
     // and never moves them. Until then the address is the zero frame's.
     data: u32,
     // A byte of observed access classes per 8-byte page-table entry.
     // Allocated only on pages used for translation.
-    table: Option<Box<[u8; PAGE / 8]>>,
+    table: Table,
     pub(crate) code: bool,
     // Why generated code may not store here yet: CLEAN, UNBACKED or both.
     hold: u8,
@@ -26,7 +26,11 @@ pub(crate) struct Page {
 impl Page {
     fn mask(offset: usize, n: usize) -> u64 {
         debug_assert!(n > 0 && offset + n <= PAGE);
-        (u64::MAX << (offset / 64)) & (u64::MAX >> (63 - (offset + n - 1) / 64))
+        // One bitmap word covers the complete physical page.
+        const LINE_BYTES: usize = PAGE / u64::BITS as usize;
+        let first = offset / LINE_BYTES;
+        let last = (offset + n - 1) / LINE_BYTES;
+        (u64::MAX << first) & (u64::MAX >> (u64::BITS as usize - 1 - last))
     }
 
     pub(crate) fn overlaps(&self, offset: usize, n: usize) -> bool {
@@ -112,7 +116,7 @@ struct Grants {
 
 pub(crate) const FILLED: u32 = core::mem::offset_of!(Grants, filled) as u32;
 pub(crate) const LINE: usize = STREAMS / u64::BITS as usize;
-const _: () = assert!(STREAMS == 64 * LINE && LINE.is_power_of_two() && READ == 1 && WRITE == 2);
+const _: () = assert!(STREAMS == u64::BITS as usize * LINE && LINE.is_power_of_two() && READ == 1 && WRITE == 2);
 
 impl Grants {
     const CLEAR: [Grant; STREAMS] = {
@@ -459,7 +463,10 @@ impl Pages {
 // Each committed bank covers 4 MiB of consecutive 4 KiB pages for
 // one access class. The two banks together occupy 48 KiB on wasm32.
 pub(crate) const SLOTS: usize = 1024;
+// Mix access classes before masking the slot. Odd multipliers permute
+// the residues of a power-of-two table. The full tag decides a hit.
 pub(crate) const SALT: usize = 13;
+const _: () = assert!(SALT % 2 == 1 && SLOTS.is_power_of_two() && LARGE_SLOTS.is_power_of_two());
 #[repr(C)]
 #[derive(Clone, Copy, Default)]
 struct Translation {
@@ -471,7 +478,7 @@ struct Translation {
 impl Translation {
     #[inline]
     fn key(va: u64, access: u8) -> (usize, u64) {
-        let slot = ((va >> 12) as usize ^ (access as usize * SALT)) & (SLOTS - 1);
+        let slot = ((va >> super::PAGE_SHIFT) as usize ^ (access as usize * SALT)) & (SLOTS - 1);
         // The low bits of a page base are free for the exact access class.
         let tag = (va & !(PAGE as u64 - 1)) | u64::from(access);
         (slot, tag)
@@ -481,15 +488,13 @@ impl Translation {
     // displaced entry under the next group of page-number bits.
     #[inline]
     fn alternate(tag: u64) -> usize {
-        ((tag >> 12) as usize ^ (tag >> (12 + SLOTS.trailing_zeros())) as usize
+        ((tag >> super::PAGE_SHIFT) as usize ^ (tag >> (super::PAGE_SHIFT + SLOTS.trailing_zeros())) as usize
             ^ (tag >> 32) as usize ^ tag as usize) & (SLOTS - 1)
     }
 }
 
 pub(crate) const LARGE_PAGE: usize = 2 << 20;
 pub(crate) const LARGE_SLOTS: usize = 64;
-/// Where generated lookups read the epoch of the last full flush.
-pub(crate) const UPPER_SINCE: u32 = (8 + (2 * SLOTS + LARGE_SLOTS) * 24) as u32;
 
 impl Translation {
     fn large(va: u64, access: u8) -> (usize, u64) {
@@ -611,7 +616,37 @@ impl WordPages {
     }
 }
 
-// Compiled code reads these fields with 32-bit Wasm pointers.
+// The emitter also runs in native tests. Model the page table pointer
+// with the Wasm32 field width there, even on a 64-bit host.
+pub(crate) mod word_offset {
+    use super::{Grant, Page, Paged, Translation, WordView};
+    use core::mem::{offset_of, size_of};
+
+    pub const CACHE: u32 = offset_of!(WordView, cache) as u32;
+    pub const PAGES: u32 = offset_of!(WordView, pages) as u32;
+    pub const CLOCK: u32 = offset_of!(WordView, clock) as u32;
+    pub const GRANTS: u32 = offset_of!(WordView, grants) as u32;
+    pub const EXPECTED: u32 = offset_of!(WordView, expected) as u32;
+    pub const PFN: u32 = offset_of!(Grant, pfn) as u32;
+
+    pub const SMALL: u32 = offset_of!(Paged<()>, translations) as u32;
+    pub const LARGE: u32 = offset_of!(Paged<()>, large) as u32;
+    pub const UPPER_SINCE: u32 = offset_of!(Paged<()>, upper_since) as u32;
+    pub const ENTRY_BYTES: usize = size_of::<Translation>();
+    pub const TAG: u32 = offset_of!(Translation, tag) as u32;
+    pub const BASE: u32 = offset_of!(Translation, base) as u32;
+
+    type Descriptor = Page<u32>;
+    pub const PAGE_BYTES: usize = size_of::<Descriptor>();
+    pub const TABLE: u32 = offset_of!(Descriptor, table) as u32;
+    pub const CODE: u32 = offset_of!(Descriptor, code) as u32;
+    pub const WATCHED: u32 = offset_of!(Descriptor, watched) as u32;
+    pub const ALIASES: u32 = offset_of!(Descriptor, aliases) as u32;
+    const _: () = assert!(PAGE_BYTES.is_power_of_two());
+}
+
+// Keep independent checks on the actual Wasm32 ABI. The combined
+// code/hold guard relies on those two bytes being adjacent.
 #[cfg(target_arch = "wasm32")]
 const _: () = {
     use core::mem::{offset_of, size_of};
@@ -626,7 +661,13 @@ const _: () = {
     assert!(offset_of!(Translation, tag) == 8 && offset_of!(Translation, base) == 16);
     assert!(LARGE_SLOTS.is_power_of_two() && LARGE_SLOTS <= 1 << (32 - LARGE_PAGE.ilog2()));
     assert!(offset_of!(Paged<()>, large) == 8 + 2 * SLOTS * 24);
-    assert!(offset_of!(Paged<()>, upper_since) == UPPER_SINCE as usize);
+    assert!(offset_of!(Paged<()>, upper_since) == 8 + (2 * SLOTS + LARGE_SLOTS) * 24);
+    assert!(offset_of!(Page, code) == word_offset::CODE as usize);
+    assert!(offset_of!(Page, hold) == word_offset::CODE as usize + 1);
+    assert!(offset_of!(Page, watched) == word_offset::WATCHED as usize);
+    assert!(offset_of!(Page, aliases) == word_offset::ALIASES as usize);
+    assert!(offset_of!(Page, table) == word_offset::TABLE as usize);
+    assert!(size_of::<Page>() == word_offset::PAGE_BYTES);
     assert!(offset_of!(Page, hold) == 9 && offset_of!(Page, aliases) == 24);
     assert!(size_of::<Page>() == 32 && offset_of!(Page, data) == 0);
     assert!(offset_of!(Page, table) == 4 && offset_of!(Page, code) == 8);

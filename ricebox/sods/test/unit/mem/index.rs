@@ -52,6 +52,17 @@ fn write_generation_wrap_is_exact() {
 }
 
 #[test]
+fn outgrowing_a_hint_reserves_only_usable_placements() {
+    let mut index = SpanIndex::new(8);
+    index.reserve_starts(7);
+    for pc in 0..8 {
+        assert_eq!(index.allocate(pc, false).unwrap().0, pc as Id);
+    }
+    assert_eq!(index.slots.capacity(), index.capacity);
+    assert!(index.scratch.capacity() >= index.capacity);
+}
+
+#[test]
 fn empty_mapping_and_slot_growth_preserve_retirement_order() {
     let capacity = crate::exec::Engine::SPAN_CAPACITY;
     let mut index = SpanIndex::new(capacity);

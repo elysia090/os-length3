@@ -43,6 +43,28 @@ test('a rejected bundle in shared memory still gives the OCI error, rather than 
 const base = JSON.stringify({ociVersion: '1.2.0', process: {args: ['/program'], cwd: '/'}, root: {path: 'rootfs'}, linux: {namespaces: ['mount','pid','ipc','uts','network'].map((type) => ({type}))}});
 const withValue = (value: string) => base.slice(0, -1) + ',"extension":' + value + '}';
 const encoded = (value: string) => new TextEncoder().encode(value);
+test('the config buffer reserves one byte for the terminating NUL', () => {
+  const text = new Uint8Array(1 << 20).fill(32);
+  text.set(config());
+  assert.deepEqual(asks(text.subarray(0, -1)), asks(config()));
+  assert.throws(() => asks(text), {constructor: Refused, message: 'config.json: it is longer than is read'});
+});
+
+test('devpts keeps the last max option only if it fits the per-box cap', () => {
+  for (const [options, expected] of [
+    [[], 'max=256'],
+    [['max=255'], 'max=255'],
+    [['max=256'], 'max=256'],
+    [['max=257'], 'max=257,max=256'],
+    [['max=257', 'max=255'], 'max=257,max=255'],
+    [['max=255', 'max=257'], 'max=255,max=257,max=256'],
+  ] as const) {
+    const mounts = [{destination: '/dev/pts', type: 'devpts', source: 'devpts', options}];
+    const box = asks(encoded(JSON.stringify({...JSON.parse(base), mounts})));
+    assert.equal(box.mounts.find((m) => m.type === 'devpts')?.data, expected);
+  }
+});
+
 const invalidValues = ['bananas', '01', '-01', '-.1', '1.', '1e', '[1,]', '[1 2]', '{"x" 1}', '{,"x":1}', '[}', '{]'];
 test('unknown extension fields still obey the independent JSON grammar', () => {
   for (const value of invalidValues) {

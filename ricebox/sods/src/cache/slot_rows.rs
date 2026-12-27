@@ -2,17 +2,14 @@
 //! fixes the upper 24 PC bits; its low byte is the stable key used in recency
 //! links and wire replies. A packed vector position is never an identity.
 
+use super::wire;
+
 struct Packed<T> {
-    bits: [u64; 4],
+    bits: [u64; wire::WORDS],
     values: Vec<T>,
 }
 
 impl<T> Packed<T> {
-    fn position(slot: u8) -> (usize, u64) {
-        let group = (slot >> 6) as usize;
-        (group, 1u64 << (slot & 63))
-    }
-
     // Position in a 256-slot section: count earlier groups plus earlier bits
     // in this group. A missing lookup never touches the values or counts bits.
     fn rank(&self, group: usize, bit: u64) -> usize {
@@ -24,12 +21,12 @@ impl<T> Packed<T> {
     }
 
     fn index(&self, slot: u8) -> Option<usize> {
-        let (group, bit) = Self::position(slot);
+        let (group, bit) = wire::position(slot);
         (self.bits[group] & bit != 0).then(|| self.rank(group, bit))
     }
 
     fn insert(&mut self, slot: u8, value: T) {
-        let (group, bit) = Self::position(slot);
+        let (group, bit) = wire::position(slot);
         let i = self.rank(group, bit);
         if self.bits[group] & bit != 0 {
             self.values[i] = value; // MRU updates keep existing rows in place.
@@ -83,7 +80,7 @@ impl<T> SlotRows<T> {
             Repr::Inline(row) => {
                 let (old, v) = row.take().unwrap();
                 let mut p = Packed {
-                    bits: [0; 4],
+                    bits: [0; wire::WORDS],
                     values: Vec::with_capacity(2),
                 };
                 p.insert(old, v);
@@ -103,14 +100,14 @@ impl<T> SlotRows<T> {
             }
             Repr::Packed(p) => {
                 let i = p.index(slot)?;
-                let (group, bit) = Packed::<T>::position(slot);
+                let (group, bit) = wire::position(slot);
                 p.bits[group] &= !bit;
                 let v = p.values.remove(i);
                 // Zero/one live row needs no separate allocation. A new/evicted
                 // key moves at most 255 cold rows, never translated code or IDs.
                 if p.values.len() == 1 {
                     let (g, word) = p.bits.iter().enumerate().find(|(_, w)| **w != 0).unwrap();
-                    let only = (g * 64 + word.trailing_zeros() as usize) as u8;
+                    let only = (g * wire::WORD_BITS + word.trailing_zeros() as usize) as u8;
                     self.0 = Repr::Inline(Some((only, p.values.pop().unwrap())));
                 }
                 Some(v)

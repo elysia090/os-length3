@@ -28,31 +28,53 @@ export function preparationProfile(contract: number | undefined): PreparationPro
  if(contract===0x20145101)return 'S20JQ001';
  if(contract===0x20145102)return 'S20JQ002';
 }
-const LIMIT=4096,RULE_LIMIT=65536,PLAN_LIMIT=1024,BYTE_LIMIT=16*1024*1024;
+// Byte budgets match the Rust owner (cache/mod.rs and cache/wire.rs).
+export const CATALOG_TRANSFER = 4096;
+const MAX_PLAN_BYTES = 64 * 1024;
+const RULE_LIMIT = 65536, PLAN_LIMIT = 1024, BYTE_LIMIT = 16 * 1024 * 1024;
+// Packed SDDIR002 section: tag, key, base, through, snapshot, count.
+// Each row is a low PC byte and three u32 identifiers.
+const U32 = Uint32Array.BYTES_PER_ELEMENT, U64 = BigUint64Array.BYTES_PER_ELEMENT;
+const THROUGH = 'SDDIR002'.length + U32 + U64;
+const SNAPSHOT = THROUGH + U64;
+const SECTION_HEADER = SNAPSHOT + 1 + Uint16Array.BYTES_PER_ELEMENT;
+const SECTION_ROW = 1 + 3 * U32;
+const SECTION_SLOTS = 1 << 8;
+// SDLEARN1 batches carry a kind, count and variable records. Each
+// record begins with its relative PC or rule id and its byte length.
+const RULE_COUNT = ruleFrame.length + 1;
+const RULE_HEADER = RULE_COUNT + U32;
+const RECORD_HEADER = 2 * U32;
+const MAX_CHUNK_RULES = 256;
+// A recyclable directory retains up to 512 jobs (2 KiB of FIFO ids).
+// Leave room below the Rust directory's 1024-entry ceiling: the next
+// job is reserved before the oldest one can be released. The independent
+// byte ceiling can stop retention earlier.
+const PRIVATE_JOB_LIMIT = 512;
 // The enclosing Image fixes the engine profile, CPU mode, source and load bias.
 // Rust encodes every instruction field and exact source bytes in this key.
 function exact(bytes: Uint8Array) {
  // A code unit per byte, including zero and invalid UTF-8. Bound the argument
- // list even for receipts too large to retain.
- if(bytes.length<=LIMIT)return (String.fromCharCode.apply as (receiver: null, args: ArrayLike<number>) => string)(null,bytes);
+ // list to one transfer even for receipts too large to retain.
+ if(bytes.length<=CATALOG_TRANSFER)return (String.fromCharCode.apply as (receiver: null, args: ArrayLike<number>) => string)(null,bytes);
  let key='';
- for(let at=0;at<bytes.length;at+=LIMIT)
-  key+=(String.fromCharCode.apply as (receiver: null, args: ArrayLike<number>) => string)(null,bytes.subarray(at,at+LIMIT));
+ for(let at=0;at<bytes.length;at+=CATALOG_TRANSFER)
+  key+=(String.fromCharCode.apply as (receiver: null, args: ArrayLike<number>) => string)(null,bytes.subarray(at,at+CATALOG_TRANSFER));
  return key;
 }
 function header(bytes: Uint8Array,kind: number,profile: Uint8Array){
- if(!(bytes instanceof Uint8Array)||bytes.length<9||bytes[8]!==kind||profile.some((b,i)=>bytes[i]!==b))
+ if(!(bytes instanceof Uint8Array)||bytes.length<=profile.length||bytes[profile.length]!==kind||profile.some((b,i)=>bytes[i]!==b))
   throw Error('private catalog profile');
 }
 // The Rust index is a separate, import-free metadata store; it has no access to
 // guest code, guest RAM, executable slots, or any owner's JavaScript objects.
 function sectionReply(index: DirectoryExports, key: number, base: bigint | undefined): CatalogCut {
  const length=index.envelope(key,base===undefined?0:1,base??0n)>>>0;
- if(length<31||length>4096)throw Error('invalid private index cut');
+ if(length<SECTION_HEADER||length>CATALOG_TRANSFER)throw Error('invalid private index cut');
  // Copy synchronously. Following a mutable MRU link after yielding could skip
  // a key moved to the front. Shared memory is never exposed to a reader.
  const bytes=new Uint8Array(index.memory.buffer,index.reply_pointer()>>>0,length).slice();
- return {bytes,total:length,version:new DataView(bytes.buffer).getBigUint64(20,true)};
+ return {bytes,total:length,version:new DataView(bytes.buffer).getBigUint64(THROUGH,true)};
 }
 let nextImage=0n;
 const nextTag=(n: bigint)=>{if(n===0xffffffffffffffffn)throw RangeError('catalog identity exhausted');return n+1n;};
@@ -89,10 +111,10 @@ function readerFor(index: CatalogIndex,chunk: (id: number) => Bytes | undefined,
     key=shared.older_section(key)>>>0;
    }
    for(const [key,cut] of dirty) {
-    if(cut.bytes[28]===1) {
+    if(cut.bytes[SNAPSHOT]===1) {
      // Missing an old deletion: refresh this section, never all sections.
-     for(let i=0;i<256;i++)invalidate(key,i);
-    } else for(let p=31;p<cut.total;p+=13)invalidate(key,cut.bytes[p]);
+     for(let i=0;i<SECTION_SLOTS;i++)invalidate(key,i);
+    } else for(let p=SECTION_HEADER;p<cut.total;p+=SECTION_ROW)invalidate(key,cut.bytes[p]);
     staged.set(key,cut);
    }
    clock=now;
@@ -108,7 +130,7 @@ function readerFor(index: CatalogIndex,chunk: (id: number) => Bytes | undefined,
    if(kind===3){
     const p=plan(id);if(!p?.module)return{bytes:new Uint8Array(0),total:0};
     if(offset>p.receipt.length)throw Error('plan cursor');
-    return{bytes:p.receipt.subarray(offset,offset+LIMIT),total:p.receipt.length};
+    return{bytes:p.receipt.subarray(offset,offset+CATALOG_TRANSFER),total:p.receipt.length};
    }
    throw Error('unknown catalog request');
   },
@@ -145,7 +167,7 @@ function nativeModules(directory: CatalogIndex, recycle=false) {
   const jobs = new Map<number, Promise<WebAssembly.Module>>();
   // An Image keeps stable ids. A private recipe holds the actual Module
   // independently, so its exact-byte lookup can expire in FIFO order.
-  const recent = recycle ? new Int32Array(512) : undefined;
+  const recent = recycle ? new Int32Array(PRIVATE_JOB_LIMIT) : undefined;
   let cursor = 0;
   function stage(bytes: Bytes) {
     const d=directory();
@@ -226,13 +248,13 @@ export function learningCache(makeDirectory?: DirectoryFactory,planHeader: Prepa
  const stats={rules:0,chunks:0,plans:0,bytes:0,rejectedRules:0,rejectedPlans:0,importRefusals:0};
  function publishRules(rows: Rule[]){
   if(rows.length===0)return;
-  const size=13+rows.reduce((n,r)=>n+8+r.bytes.length,0);
-  if(size>LIMIT||rows.length>256)throw Error('rule chunk bound');
+  const size=RULE_HEADER+rows.reduce((n,r)=>n+RECORD_HEADER+r.bytes.length,0);
+  if(size>CATALOG_TRANSFER||rows.length>MAX_CHUNK_RULES)throw Error('rule chunk bound');
   if(nextChunk>0xffffffff||retained+size>BYTE_LIMIT){stats.rejectedRules+=rows.length;return;}
   const chunk=nextChunk++,bytes=new Uint8Array(size),v=new DataView(bytes.buffer);
-  bytes.set(ruleFrame);bytes[8]=4;v.setUint32(9,rows.length,true);let at=13;
+  bytes.set(ruleFrame);bytes[ruleFrame.length]=4;v.setUint32(RULE_COUNT,rows.length,true);let at=RULE_HEADER;
   for(const row of rows){
-   v.setUint32(at,row.id,true);v.setUint32(at+4,row.bytes.length,true);at+=8;
+   v.setUint32(at,row.id,true);v.setUint32(at+U32,row.bytes.length,true);at+=RECORD_HEADER;
    bytes.set(row.bytes,at);at+=row.bytes.length;
    byRule.set(row.key,Object.freeze({rule:row.id,chunk}));
   }
@@ -241,25 +263,25 @@ export function learningCache(makeDirectory?: DirectoryFactory,planHeader: Prepa
  return Object.freeze({
   rememberEntries(batch: Uint8Array){
    if(batch.length===0)return;header(batch,3,ruleFrame);
-   if(batch.length>LIMIT||batch.length<13)throw Error('bounded learning event');
-   const view=new DataView(batch.buffer,batch.byteOffset,batch.byteLength),count=view.getUint32(9,true);
-   const observations=new Map<number, string>(),newRules=new Map<string, Rule>();let at=13;
+   if(batch.length>CATALOG_TRANSFER||batch.length<RULE_HEADER)throw Error('bounded learning event');
+   const view=new DataView(batch.buffer,batch.byteOffset,batch.byteLength),count=view.getUint32(RULE_COUNT,true);
+   const observations=new Map<number, string>(),newRules=new Map<string, Rule>();let at=RULE_HEADER;
    for(let i=0;i<count;i++){
-    if(at+8>batch.length)throw Error('truncated event');
-    const pc=view.getUint32(at,true),n=view.getUint32(at+4,true);at+=8;
+    if(at+RECORD_HEADER>batch.length)throw Error('truncated event');
+    const pc=view.getUint32(at,true),n=view.getUint32(at+U32,true);at+=RECORD_HEADER;
     if(n>batch.length-at)throw Error('truncated content');
     const bytes=batch.subarray(at,at+n);at+=n;const key=exact(bytes);
     observations.set(pc,key);
     if(!byRule.has(key)&&!newRules.has(key)){
-     if(nextRule>RULE_LIMIT||n+21>LIMIT){stats.rejectedRules++;continue;}
+     if(nextRule>RULE_LIMIT||RULE_HEADER+RECORD_HEADER+n>CATALOG_TRANSFER){stats.rejectedRules++;continue;}
      newRules.set(key,{key,bytes,id:nextRule++});
     }
    }
    if(at!==batch.length)throw Error('trailing event');
-   let rows: Rule[]=[],size=13;
+   let rows: Rule[]=[],size=RULE_HEADER;
    for(const row of newRules.values()){
-    if(size+8+row.bytes.length>LIMIT||rows.length===256){publishRules(rows);rows=[];size=13;}
-    rows.push(row);size+=8+row.bytes.length;
+    if(size+RECORD_HEADER+row.bytes.length>CATALOG_TRANSFER||rows.length===MAX_CHUNK_RULES){publishRules(rows);rows=[];size=RULE_HEADER;}
+    rows.push(row);size+=RECORD_HEADER+row.bytes.length;
    }
    publishRules(rows);
    for(const [pc,key] of observations){
@@ -287,7 +309,7 @@ export function learningCache(makeDirectory?: DirectoryFactory,planHeader: Prepa
    // equivalent native code merely from that receipt or a hash.
    if(found&&native.same(found.code,bytes))return found.promise.then(associate);
    const charge=receipt.length+bytes.length;
-   const canRetain=!found&&receipt.length<=65536&&byRecipe.size<PLAN_LIMIT
+   const canRetain=!found&&receipt.length<=MAX_PLAN_BYTES&&byRecipe.size<PLAN_LIMIT
      &&nextPlan<=0xffffffff&&retained+charge<=BYTE_LIMIT;
    const code=native.reserve(bytes,canRetain);
    if(!canRetain||code<=0){

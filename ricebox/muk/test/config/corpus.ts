@@ -56,6 +56,14 @@ const bytesOf = (s: string): Uint8Array => new TextEncoder().encode(s);
 const add = (name: string, config: string | Uint8Array, lent = true): void => { cases.push({name, bytes: typeof config === 'string' ? bytesOf(config) : config, lent}); };
 
 add('as runc spec writes it', text);
+// Pad malformed JSON so accepted lengths exercise the parser without starting a box.
+for (const delta of [-1, 0, 1]) {
+  add(`config buffer boundary ${delta}`, '{'.padEnd((1 << 20) + delta));
+}
+const nameRoom = 560 - bytesOf('muk: config.json: no such namespace is made here: ').length;
+for (const n of [nameRoom - 1, nameRoom, nameRoom + 1, 2 * nameRoom]) {
+  add(`long namespace ${n}`, JSON.stringify({linux: {namespaces: [{type: 'n'.repeat(n)}]}}));
+}
 // Each thing it can ask wrongly, and each it can ask that is not done.
 const wrong: [string, (c: typeof base & Json) => void][] = [
   ['nothing to run', (c) => { c.process.args = []; }],

@@ -4,8 +4,14 @@ use crate::mem::index::IdImage;
 mod exits;
 mod reached;
 pub(crate) use reached::ReachedLap;
+// Scheduling policy, measured in retired work. Demand accumulates
+// across entries, but many short calls alone cannot earn a translation.
 pub(crate) const COLD_WORK: u64 = 4096;
 const MIN_STREAK: u64 = 128;
+// Require average work per entry above this floor. Four uninterrupted
+// review windows override a poor average from earlier short invocations.
+const SHORT_ENTRY_WORK: u64 = 32;
+const LONG_STREAK: u64 = 4 * MIN_STREAK;
 use exits::ActiveLoops;
 
 #[derive(Clone, Copy, Debug)]
@@ -133,7 +139,7 @@ impl HotLoops {
         let prior = p.total;
         p.total = p.total.saturating_add(work);
         p.streak = p.streak.saturating_add(work);
-        let sustained = p.total / p.entries.max(1) > 32 || p.streak >= 4 * MIN_STREAK;
+        let sustained = p.total / p.entries.max(1) > SHORT_ENTRY_WORK || p.streak >= LONG_STREAK;
         let ordinary = !p.requested && p.total >= self.cold_work && p.streak >= MIN_STREAK && sustained;
         if ordinary {
             p.requested = true;

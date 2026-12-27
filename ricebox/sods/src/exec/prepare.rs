@@ -1,24 +1,49 @@
 //! Finding code worth compiling: rule resolution, reached spans, observed
 //! loops and regions, learned plans, and handing requests to the host.
 use super::*;
+use crate::{arch::x86::{AC, TF, fetch::MAX_INSTRUCTION}, mem::{PAGE, PAGE_SHIFT}};
+
+// Each operation has one bit in the edge and gap masks. The destination
+// map also covers every byte of a prefix of maximum-length instructions.
+const PREFIX_STARTS: u64 = u64::BITS as u64;
+const PREFIX_BYTES: u64 = PREFIX_STARTS * MAX_INSTRUCTION as u64;
+const WORD_BITS: u64 = u64::BITS as u64;
+const DESTINATION_WORDS: usize = PREFIX_BYTES.div_ceil(WORD_BITS) as usize;
+const _: () = assert!(DESTINATION_WORDS <= u16::BITS as usize);
+
+/// A previous run suggests storage, never a rule, address or execution right.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct StartHint {
+    pub(super) after: u32,
+    pub(super) count: u32,
+}
+
+impl StartHint {
+    pub(super) fn new(starts: u32) -> Option<Self> {
+        use crate::{jit::region::STARTS_PER_WORD, support::limits::START_LIMIT};
+        // Reserve whole link words. Any more than one graph would be
+        // unreachable, even when the previous run crossed several windows.
+        let count = starts.min(START_LIMIT as u32).next_multiple_of(STARTS_PER_WORD);
+        // Skip one intermediate Vec growth. Wait for the last power of
+        // two at which one doubling falls short and two suffice. Smaller
+        // hints buy no skipped growth after the first complete word.
+        let after = count.next_power_of_two() / 4;
+        (after >= STARTS_PER_WORD).then_some(Self { after, count })
+    }
+}
 
 impl Engine {
-    // A prior launch can suggest a capacity, never an address or a rule.
-    // Wait for demand from this owner before committing any extra storage.
     pub(crate) fn hint_starts(&mut self, starts: u32) {
-        if self.static_process && self.work.units == 0 && starts > 256 {
-            // Leave room for small path changes without doubling all arrays.
-            // Four size classes per doubling, bounded to half the graph.
-            let n = starts.min((crate::support::limits::START_LIMIT / 2) as u32);
-            self.start_hint = n.next_multiple_of(n.next_power_of_two() / 8) as u16;
+        if self.static_process && self.work.units == 0 {
+            self.start_hint = StartHint::new(starts);
         }
     }
 
     #[cold]
-    fn reserve_starts(&mut self) {
-        let count = usize::from(std::mem::take(&mut self.start_hint));
-        self.window.graph.reserve_starts(count);
-        self.index.reserve_starts(count);
+    fn reserve_starts(&mut self, hint: StartHint) {
+        self.start_hint = None;
+        self.window.graph.reserve_starts(hint.count as usize);
+        self.index.reserve_starts(hint.count as usize);
     }
 
     pub(super) fn resolve(&mut self, pc: u64) -> Result<(crate::exec::rules::Rule, SpanHandle), Stop> {
@@ -88,8 +113,10 @@ impl Engine {
         if placement.is_none() {
             self.work.unique_starts += 1;
             // A different path through the same input may stop early.
-            if self.start_hint != 0 && self.work.unique_starts == u64::from(self.start_hint / 8).max(256) {
-                self.reserve_starts();
+            if let Some(hint) = self.start_hint
+                && self.work.unique_starts == u64::from(hint.after)
+            {
+                self.reserve_starts(hint);
             }
         }
         // Observe-only owners still export discoveries; "consumes" is not
@@ -126,9 +153,10 @@ impl Engine {
         let stamp = self.window.graph.stamp(node);
         let mut length = first.length;
         let mut terminal = matches!(first.instruction, Instruction::Syscall);
-        for _ in 1..64 {
+        // Limit an image extension to one word of links.
+        for _ in 1..crate::jit::region::STARTS_PER_WORD {
             let next = pc.wrapping_add(u64::from(length));
-            let crossing = pc >> 12 != next >> 12;
+            let crossing = pc >> PAGE_SHIFT != next >> PAGE_SHIFT;
             if crossing {
                 let Some(target) = board.image_pc(next) else { break };
                 at = target;
@@ -138,7 +166,7 @@ impl Engine {
             if self.rules.image_entries.get(at).is_some() { break; }
             let id = if let Some(id) = self.rules.image.get(at) {
                 id
-            } else if terminal && !crossing && at & 4095 <= 4096 - 15 {
+            } else if terminal && !crossing && at as usize % PAGE <= PAGE - MAX_INSTRUCTION {
                 // A return to an immutable instruction may become a selector
                 // on first publication. Never inspect a second page here.
                 let Ok(rec) = self.rules.resolve_for_placement(&self.memory, next, &mut self.work)
@@ -200,23 +228,23 @@ impl Engine {
         // One bit per possible byte in a 64-instruction x86 prefix. A
         // known destination can extend the walk past a jump, but is not
         // an instruction identity: resolve and authorize it as usual.
-        let mut destinations = [0u64; 15];
+        let mut destinations = [0u64; DESTINATION_WORDS];
         let bit = |pc: u64| {
             let delta = pc.wrapping_sub(entry);
-            (delta < 15 * 64).then_some(((delta >> 6) as usize, 1u64 << (delta & 63)))
+            (delta < PREFIX_BYTES).then_some(((delta / WORD_BITS) as usize, 1u64 << (delta % WORD_BITS)))
         };
         // A taken initial back edge delimits a local interval. Visit both
         // arms in PC order, then link backward edges to exact starts. The
         // two-level set picks the next forward PC in constant time.
         let mut words = 1u16;
         destinations[0] = 1;
-        for _ in 0..u64::BITS {
+        for _ in 0..PREFIX_STARTS {
             if words == 0 {
                 break;
             }
             let i = words.trailing_zeros() as usize;
             let word = &mut destinations[i];
-            let pc = entry + (i as u64 * 64 + u64::from(word.trailing_zeros()));
+            let pc = entry + (i as u64 * WORD_BITS + u64::from(word.trailing_zeros()));
             *word &= *word - 1;
             if *word == 0 {
                 words &= words - 1;
@@ -510,7 +538,7 @@ impl Engine {
     #[inline]
     pub(super) fn watch_prefix(&mut self, op: Instruction) {
         if matches!(self.entry_proof, EntryProofState::Watch | EntryProofState::Confirm { .. })
-            && (self.work.units >= 64 || !crate::jit::register_only(op))
+            && (self.work.units >= PREFIX_STARTS || !crate::jit::register_only(op))
         {
             self.entry_proof = EntryProofState::Off;
         }
@@ -532,7 +560,7 @@ impl Engine {
     #[inline]
     pub(super) fn can_prepare_reached(&mut self, previous_starts: u64) -> bool {
         previous_starts != self.work.unique_starts && self.checked_cut_mode()
-            && self.cpu.flags & (1 << 8) == 0
+            && self.cpu.flags & TF == 0
             && !self.code.ready(self.cpu.pc, &self.index, &self.memory)
     }
 
@@ -584,7 +612,7 @@ impl Engine {
             let first = self.entry_proof == EntryProofState::Watch;
             let same = self.entry_proof == EntryProofState::Confirm { head: target, end: pc };
             self.entry_proof = EntryProofState::Off;
-            if (first || same) && target >= self.entry && pc - target < 15 * 64
+            if (first || same) && target >= self.entry && pc - target < PREFIX_BYTES
                 && let Some((estimate, complete)) = self.window.graph.countdown_work(target, pc, &self.cpu)
                 && self.hot.initial_demand(estimate)
             {
@@ -599,7 +627,7 @@ impl Engine {
                     self.entry_proof = EntryProofState::Confirm { head: target, end: pc };
                 }
             } else if self.code.uses_resident_entries() && (first || same)
-                && target >= self.entry && pc - target < 15 * u64::BITS as u64
+                && target >= self.entry && pc - target < PREFIX_BYTES
                 && self.window.graph.returned_countdown(target, pc, &self.cpu).is_some_and(|work| self.hot.initial_demand(work))
             {
                 // The observed return justifies checking this actual
@@ -675,9 +703,9 @@ impl Engine {
             if self.cold_entry == Some(pc) { self.cold_entry = None; }
         }
         PaidWork::completed(*left - rest).record(left, &mut self.work);
-        if end != 0 || self.work.units >= 64 {
+        if end != 0 || self.work.units >= PREFIX_STARTS {
             self.entry_proof = EntryProofState::Off;
-            if end != 0 && self.work.units <= 64 && self.cpu.pc >= self.entry
+            if end != 0 && self.work.units <= PREFIX_STARTS && self.cpu.pc >= self.entry
                 && let Some(estimate) = entry.demand(&self.cpu, end)
                 && self.hot.initial_demand(estimate)
             {
@@ -813,7 +841,7 @@ impl Engine {
                 // six retirements. Exclude the final untaken branch.
                 let count = self.cpu.registers[shape.counter as usize] & shape.width.mask();
                 let laps = crate::exec::profile::COLD_WORK.div_ceil(6);
-                count > laps && self.cpu.flags & ((1 << 8) | (1 << 18)) == 0
+                count > laps && self.cpu.flags & (TF | AC) == 0
                     && self.memory.stable_copy_prefix(
                         self.cpu.registers[shape.source as usize],
                         self.cpu.registers[shape.destination().map_or(0, usize::from)],
@@ -979,7 +1007,7 @@ impl Engine {
     }
     pub fn map_stack(&mut self, base: u64, pages: u32) -> Result<(), Stop> {
         let end = base
-            .checked_add(pages as u64 * 4096)
+            .checked_add(pages as u64 * PAGE as u64)
             .ok_or(Stop::Capacity)?;
         self.memory.install_stack(base, pages, &mut self.index, None)
             .map_err(|_| Stop::Capacity)?;

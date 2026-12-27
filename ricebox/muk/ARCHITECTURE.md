@@ -17,6 +17,7 @@ used. Reading, judging and doing are three separate parts, and only the last cal
 | Path | Holds |
 |---|---|
 | `src/muk.c` | The runner, top to bottom: command line, namespaces to join, the clone, the user maps, the wait |
+| `src/bundle/input.h` | Arena and input limits shared by the runner and the parser benchmark |
 | `src/bundle/json.h` | JSON, read in place |
 | `src/bundle/oci.h` | Every member name OCI defines, by object, and what an unhandled one means |
 | `src/bundle/config.h` | `config.json` into `box`, the one structure everything after reads |
@@ -43,7 +44,7 @@ told to, muk included.
 In muk:
 
 1. Read the command line, then `config.json`. Strings stay where they lie in the text, with a NUL over the closing
-   quote. Lists grow by doubling in one 4 MB arena.
+   quote. Lists grow by doubling in one 4 MiB arena, including the 1 MiB input buffer.
 2. Apply the floor. Nothing of the box exists yet, so a refused bundle has changed nothing.
 3. Join the namespaces that were lent, the user namespace first because it decides what is allowed in the others.
 4. Block every signal and clone once, with all new namespaces and, if one was lent, the cgroup.

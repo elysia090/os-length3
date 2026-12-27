@@ -253,6 +253,21 @@ fn a_local_region_build_does_not_visit_unrelated_admitted_code() {
 }
 
 #[test]
+fn outgrowing_a_word_aligned_hint_stops_at_one_graph() {
+    let mut graph = Graph::new(0, START_LIMIT as u32);
+    let mut index = SpanIndex::new(1);
+    let h = dependency(&mut index, 0, 1);
+    let nop = Rule::new(Instruction::Nop, 1);
+    let hinted = START_LIMIT - STARTS_PER_WORD as usize;
+    graph.reserve_starts(hinted);
+    for offset in 0..=hinted as u32 {
+        assert_eq!(graph.append(u64::from(offset), offset, nop, h, Stamp::default(), false), Some(offset));
+    }
+    assert_eq!(graph.rows.capacity(), START_LIMIT);
+    assert_eq!(graph.nodes.capacity(), START_LIMIT);
+}
+
+#[test]
 fn a_closed_local_loop_needs_no_new_starts_when_the_graph_is_full() {
     let mut graph = Graph::new(0, 6 * 1024 * 1024);
     let mut index = SpanIndex::new(8);
@@ -645,6 +660,46 @@ fn a_stable_short_fragment_gets_one_more_chance_but_never_reoffers_a_decline() {
 }
 
 #[test]
+fn exit_review_distinguishes_chainable_rows_terminals_and_declined_fragments() {
+    let mut graph = Graph::new(0, 4096);
+    let mut index = SpanIndex::new(1);
+    let h = dependency(&mut index, 0, 1);
+    for (pc, op, threshold) in [(0, Instruction::Nop, 224), (1, Instruction::Syscall, 128)] {
+        let id = graph.admit(pc, Rule::new(op, 1), h).unwrap();
+        let row = &mut graph.nodes[id as usize];
+        for exits in 1..=u8::MAX {
+            row.request = Request::Open;
+            assert_eq!(row.review_exit(exits), exits >= threshold);
+            row.request = Request::Waiting;
+            assert_eq!(row.review_exit(exits), exits == u8::MAX);
+            row.request = Request::Offered;
+            assert!(!row.review_exit(exits));
+        }
+    }
+}
+
+#[test]
+fn dispatch_score_counts_a_control_transfer_and_the_short_prefix_once() {
+    let mut graph = Graph::new(0, 4096);
+    let mut index = SpanIndex::new(1);
+    let h = dependency(&mut index, 0, 1);
+    for pc in 0..11 {
+        let id = graph.admit(pc, Rule::new(Instruction::Nop, 1), h).unwrap();
+        graph.retired(id, pc + 1);
+    }
+    let mut plan = graph.plan(0, &index, |_| false).unwrap();
+    assert_eq!(plan.operations.len(), 11);
+    assert!(plan.worth_dispatch());
+    plan.operations.pop();
+    assert!(!plan.worth_dispatch());
+    plan.operations[0].rule = Rule::new(Instruction::Return(0), 1);
+    plan.operations.truncate(8);
+    assert!(plan.worth_dispatch());
+    plan.operations.pop();
+    assert!(!plan.worth_dispatch());
+}
+
+#[test]
 fn host_stepped_exits_review_a_declined_fragment_and_a_failed_offer_reopens() {
     let mut graph = Graph::new(0, 4096);
     let mut index = SpanIndex::new(4);
@@ -668,7 +723,7 @@ fn host_stepped_exits_review_a_declined_fragment_and_a_failed_offer_reopens() {
     graph.declined(root);
     assert!(!graph.observe_exit(root).1);
     assert!(!graph.sustained(0));
-    for _ in 2..224 { graph.observe_exit(root); }
+    for _ in 2..CHAINABLE_EXITS { graph.observe_exit(root); }
     assert!(graph.observe_exit(root).1);
 }
 

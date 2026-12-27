@@ -4,6 +4,8 @@
 //! No entry in this map confers authority to execute.
 #[path = "module_bytes.rs"]
 mod module_bytes;
+#[path = "wire.rs"]
+mod wire;
 #[path = "slot_rows.rs"]
 mod slot_rows;
 use slot_rows::SlotRows;
@@ -12,9 +14,12 @@ use std::{cell::RefCell, collections::HashMap};
 #[path = "../support/limits.rs"]
 mod limits;
 use limits::{ENTRY_LIMIT, START_LIMIT as SECTION_LIMIT};
+// Retain up to eight recent tombstones per section. Older readers
+// recover via a snapshot once their base falls below lost_through.
 const DELETION_LIMIT: usize = 8;
 const NO_SECTION: u32 = u32::MAX;
-const EMPTY: u16 = 256;
+// One past every low-byte slot, including slot 255.
+const EMPTY: u16 = wire::SLOTS as u16;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct Value {
@@ -158,14 +163,14 @@ struct Index {
 impl Index {
     fn value(&self, pc: u32) -> Option<Row> {
         self.sections
-            .get(&(pc >> 8))?
+            .get(&(wire::section(pc)))?
             .rows
             .get(pc as u8)
             .copied()
             .filter(|r| r.value.is_some())
     }
     fn set(&mut self, pc: u32, next: Option<Value>, cap: usize) -> bool {
-        let key = pc >> 8;
+        let key = wire::section(pc);
         let old = self.value(pc).and_then(|r| r.value);
         if old == next {
             return true;
@@ -246,8 +251,8 @@ impl Index {
             return None;
         }
         let snapshot = !known || section.is_some_and(|s| base < s.lost_through);
-        let mut out = Vec::with_capacity(31);
-        out.extend_from_slice(b"SDDIR002");
+        let mut out = Vec::with_capacity(wire::HEADER);
+        out.extend_from_slice(wire::TAG);
         out.extend_from_slice(&key.to_le_bytes());
         out.extend_from_slice(&base.to_le_bytes());
         out.extend_from_slice(&target.to_le_bytes());
@@ -276,7 +281,7 @@ impl Index {
                 id = r.recent.older;
             }
         }
-        out[29..31].copy_from_slice(&count.to_le_bytes());
+        out[wire::COUNT..wire::HEADER].copy_from_slice(&count.to_le_bytes());
         Some(out)
     }
 }

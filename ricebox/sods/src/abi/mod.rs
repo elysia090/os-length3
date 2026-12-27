@@ -521,12 +521,10 @@ pub extern "C" fn sods_catalog_commit(owner: u64, token: u64, total: u32) -> u32
 }
 #[unsafe(no_mangle)]
 pub extern "C" fn sods_catalog_invalidate(bucket: u32, slot: u32) {
-    if slot > 255 {
-        return;
-    }
+    let Ok(slot) = u8::try_from(slot) else { return };
     CONTEXT.with_borrow_mut(|c| {
         if let Some(e) = c.engine.as_mut() {
-            e.catalog_invalidate(bucket, slot as u8)
+            e.catalog_invalidate(bucket, slot)
         }
     });
 }

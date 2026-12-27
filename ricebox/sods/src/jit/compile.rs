@@ -22,15 +22,21 @@ impl Plan {
     // includes an address and a checked access. Never bill this estimate
     // to the guest. Only plans shorter than the threshold need a scan.
     pub(crate) fn worth_dispatch(&self) -> bool {
+        // Heuristic score for an open fragment without a paid handoff.
+        // A checked access adds address calculation and validation,
+        // and a control transfer or repeat adds a next-PC decision.
+        const START: usize = 1;
+        const CHECKED_ACCESS: usize = START + 2;
+        const TRANSFER: usize = CHECKED_ACCESS + 1;
         const MIN_WORK: usize = 11;
         self.operations.len() >= MIN_WORK || self.operations.iter().map(|o| {
             let op = o.rule.instruction;
             // A control transfer also resolves and checks the actual target.
             match owner_effect(op) {
-                Some(Effect::StackControl | Effect::Control | Effect::Repeat) => 4,
-                Some(Effect::Store(..) | Effect::Vector(_)) => 3,
-                _ if memory_operand(op).is_some() => 3,
-                _ => 1,
+                Some(Effect::StackControl | Effect::Control | Effect::Repeat) => TRANSFER,
+                Some(Effect::Store(..) | Effect::Vector(_)) => CHECKED_ACCESS,
+                _ if memory_operand(op).is_some() => CHECKED_ACCESS,
+                _ => START,
             }
         }).sum::<usize>() >= MIN_WORK
     }
@@ -139,18 +145,20 @@ impl Plan {
         }
         // Select one paid edge per latch before scheduling blocks. A
         // standalone module has no owner to validate or apply a summary.
+        // Bound per-module summary code. Once all slots are filled,
+        // later latches cannot contribute an offer.
         const OFFERS: usize = 16;
         let (mut offers, mut closed) = (Vec::new(), Vec::new());
         if heads.is_some() && !local && block.is_none() && latch.is_none()
             && n <= crate::jit::region::OBSERVED_LIMIT {
             for (i, op) in self.operations.iter().enumerate() {
+                if offers.len() == OFFERS { break; }
                 if matches!(op.rule.instruction, Instruction::Branch(..) | Instruction::Jump(_))
                     && let Some(lap) = crate::exec::stream::Lap::at(self, i)
                     && let Some(offer) = lap.offer(paged)
                     // A lap that only exits at its arm does not replace a
                     // load the whole region can keep invariant.
                     && !(lap.exits_at_arm() && direct_loops && scoped_read::one_site(self).is_some())
-                    && offers.len() < OFFERS
                 {
                     offers.push((i, offer));
                     closed.push(Counted::at(self, i));

@@ -1,7 +1,7 @@
 import {memoryBridge,bindingNames,memoryBindings,type MemoryObserver} from './mapped-memory.ts';
 import type {EngineExports, StopCode} from './abi.ts';
 import type {Bytes, OutputSink, ProcessInput} from './contracts.ts';
-import {localModules,type PreparationCache} from './learning.ts';
+import {CATALOG_TRANSFER,localModules,type PreparationCache} from './learning.ts';
 import {linkedBody,readLinked,rememberLinked,linkedModule,packLinked,placeLinked, unpackLinked,type LinkedBody} from './linked.ts';
 import type {WorkSnapshot} from './work.ts';
 import type {MappedContext, MappedSpace} from '../mapped.d.mts';
@@ -99,7 +99,20 @@ const counters = ["retired", "fetched", "decoded", "ruleHits", "placementHits", 
   "invalidated", "evictions", "compiledEntries", "compiledRetired", "units", "cfgAdmitted",
   "cfgSplits", "cfgSplitNodes", "cfgEdgeUpdates", "buildNodes", "buildEdges", "regionPlans",
   "emittedNodes", "handoffs", "regionBuilds", "regionBytes", "regionBindings", "dependencyChecks", "emittedInstructions", "regionRequests", "learningRejected", "uniqueStarts"] as const;
-const workIndex = Object.fromEntries(counters.map((name, index) => [name, index]));
+// sods_work in abi/mod.rs numbers the public snapshot first. Extra
+// measurements have fixed ABI slots outside the public snapshot.
+const workIndex = {
+  ...Object.fromEntries(counters.map((name, index) => [name, index])) as Record<typeof counters[number], number>,
+  entryMetrics: 28, preparedDecodes: 46, linkResolutions: 51, replayUnits: 52,
+};
+
+// The counter is u64, while the optional capacity hint takes a Wasm i32.
+// Saturate rather than wrapping a large previous run to a small hint.
+export function observedStarts(owner: EngineExports): number {
+  const starts = BigInt.asUintN(64, owner.sods_work(workIndex.uniqueStarts));
+  return Math.min(Number(starts), 0xffff_ffff);
+}
+
 export function residentExports(module: WebAssembly.Module, write: OutputSink): EngineExports {
   let memory: WebAssembly.Memory, lastBuffer: ArrayBuffer | undefined, view: Uint8Array | undefined;
   function snapshot(fd: number, address: number, length: number) {
@@ -139,9 +152,12 @@ const nativeClock=(() => {
   }
 })();
 
-// A full batch can be packed even while more regions are being bound.
-// Let a smaller batch settle first. A rollback does not undo that work.
-const PACK_MINIMUM = 32, PACK_BATCH = 256, PACK_SETTLED = 1n << 22n;
+// Packing policy. Amortize a new instance over at least 32 bodies and
+// limit a single synchronous packing pass to 256. Below that cap, wait
+// for a quiet interval after the last bind so bursts stay together.
+// Replay work survives rollback. The interval counts guest work units.
+const PACK_MINIMUM = 32, PACK_BATCH = 256;
+const PACK_QUIET_UNITS = 1n << 22n;
 
 export function instantiate(module: WebAssembly.Module, write: OutputSink, { realtimeMilliseconds = Date.now }: EngineOptions = {}, learning?: PreparationCache, onCompiled?: () => void, boot?: (owner: EngineExports) => void, observeFirst=false) {
   const e = residentExports(module, write);
@@ -250,23 +266,25 @@ export function attach(e: EngineExports, {realtimeMilliseconds = Date.now, priva
     const length=e.sods_learning_export(kind)>>>0;
     return new Uint8Array(memory.buffer,e.sods_input_pointer()>>>0,length).slice();
   }
-  function collect(){if(learning&&!recipesOnly)for(;;){const length=e.sods_catalog_export()>>>0;if(!length)break;if(length>4096)throw Error('catalog export bound');const bytes=new Uint8Array(memory.buffer,e.sods_input_pointer()>>>0,length).slice();learning.rememberEntries!(bytes);}}
+  function collect(){if(learning&&!recipesOnly)for(;;){const length=e.sods_catalog_export()>>>0;if(!length)break;if(length>CATALOG_TRANSFER)throw Error('catalog export bound');const bytes=new Uint8Array(memory.buffer,e.sods_input_pointer()>>>0,length).slice();learning.rememberEntries!(bytes);}}
   function syncCatalog(){catalogOwner?.updates((bucket,slot)=>e.sods_catalog_invalidate(bucket,slot));}
   function serviceCatalog(){
     if(!catalogOwner)throw Error('no Image catalog');syncCatalog();
     const owner=e.sods_owner(),token=e.sods_catalog_request(0);if(token===0n)return false;
     const kind=Number(e.sods_catalog_request(1)),id=Number(e.sods_catalog_request(2)),offset=Number(e.sods_catalog_request(3));
-    const reply=catalogOwner.request(kind,id,offset);if(reply.bytes.length>4096)throw Error('catalog transfer bound');
+    const reply=catalogOwner.request(kind,id,offset);if(reply.bytes.length>CATALOG_TRANSFER)throw Error('catalog transfer bound');
     let total=reply.total;
     if(kind===1){
      // Scoped transport header is private to this request, never retained in
      // the immutable shared cut. Write into guest input without another copy.
-     total+=32;
-     if(total>4096)throw Error('catalog envelope bound');
+     const scope=[catalogOwner.imageTag,catalogOwner.readerTag,owner,token];
+     const word=BigUint64Array.BYTES_PER_ELEMENT, header=scope.length*word;
+     total+=header;
+     if(total>CATALOG_TRANSFER)throw Error('catalog envelope bound');
      const p=e.sods_input(total)>>>0;if(!p)throw RangeError('catalog input capacity');
-     const v=new DataView(memory.buffer,p,32);
-     [catalogOwner.imageTag,catalogOwner.readerTag,owner,token].forEach((x,i)=>v.setBigUint64(i*8,x,true));
-     new Uint8Array(memory.buffer,p+32,reply.bytes.length).set(reply.bytes);
+     const v=new DataView(memory.buffer,p,header);
+     scope.forEach((x,i)=>v.setBigUint64(i*word,x,true));
+     new Uint8Array(memory.buffer,p+header,reply.bytes.length).set(reply.bytes);
     } else input(reply.bytes);
     if(e.sods_catalog_commit(owner,token,total)!==1)throw Error('catalog request no longer belongs to this owner');
     // A copied envelope is not installed until the exact owner/ticket accepted it.
@@ -331,7 +349,7 @@ export function attach(e: EngineExports, {realtimeMilliseconds = Date.now, priva
           // A throwing bind retains the slot until engine retirement.
           if(bind(request,slot)===1){
             const body=linkedBody(compiled);
-            if(body){loose.set(slot,body);boundAt=e.sods_work(52);}
+            if(body){loose.set(slot,body);boundAt=e.sods_work(workIndex.replayUnits);}
             drainReleased();return true;
           }
           release(slot);
@@ -354,7 +372,7 @@ export function attach(e: EngineExports, {realtimeMilliseconds = Date.now, priva
   // Leave earlier batches in their original table slots and native tier.
   function pack() {
     if (loose.size < PACK_MINIMUM) return;
-    if (loose.size < PACK_BATCH && BigInt.asUintN(64, e.sods_work(52) - boundAt) < PACK_SETTLED) return;
+    if (loose.size < PACK_BATCH && BigInt.asUintN(64, e.sods_work(workIndex.replayUnits) - boundAt) < PACK_QUIET_UNITS) return;
     const batch = [...loose].slice(0, PACK_BATCH);
     const functions = packLinked(batch.map(([, body]) => body), regionImports);
     batch.forEach(([slot, body], i) => {
@@ -398,10 +416,10 @@ export function attach(e: EngineExports, {realtimeMilliseconds = Date.now, priva
       }
 
       // Every synchronous catalog reply continues the original grant.
-      const start = unitsAtEntry ?? e.sods_work(10);
+      const start = unitsAtEntry ?? e.sods_work(workIndex.units);
       code = run(budget);
       while (code === STOP.catalog) {
-        const used = BigInt.asUintN(64, e.sods_work(10) - start);
+        const used = BigInt.asUintN(64, e.sods_work(workIndex.units) - start);
         if (used > BigInt(budget) || !serviceCatalog())
           throw Error('catalog service exceeded execution budget');
         if (intake === 'first') {
@@ -443,7 +461,7 @@ export function attach(e: EngineExports, {realtimeMilliseconds = Date.now, priva
     },
     entryWork() {
       return Object.fromEntries(['starts','fetched','decoded','emitted','edges','codeBytes','calls','retired']
-        .map((key,i)=>[key, e.sods_work(i+28)]));
+        .map((key,i)=>[key, e.sods_work(workIndex.entryMetrics + i)]));
     },
     releaseLearning,
 
@@ -473,8 +491,8 @@ export function attach(e: EngineExports, {realtimeMilliseconds = Date.now, priva
       if (enable() !== 1) throw new Error('source linker not available');
     },
     /** Links the owner resolved for generated transfers. */
-    linkResolutions() { return BigInt.asUintN(64, e.sods_work(51)); },
-    preparationDecoded(){return typeof e.sods_linked_entries==='function'?e.sods_work(46):undefined;},
+    linkResolutions() { return BigInt.asUintN(64, e.sods_work(workIndex.linkResolutions)); },
+    preparationDecoded(){return typeof e.sods_linked_entries==='function'?e.sods_work(workIndex.preparedDecodes):undefined;},
     compileEntries,
     externalCalls() {
       if (e.sods_external_calls() !== 1) throw new Error("execution already started");
@@ -568,7 +586,7 @@ export function attach(e: EngineExports, {realtimeMilliseconds = Date.now, priva
     },
     // Actual execution work, including partial REP; unrelated to Image units.
     executionUnits() {
-      const units=e.sods_work(10);
+      const units=e.sods_work(workIndex.units);
       return units<0n?BigInt.asUintN(64,units):units;
     },
     run(budget: number, cooperative = false) { return drive(budget, cooperative); },

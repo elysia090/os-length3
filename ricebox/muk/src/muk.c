@@ -3,9 +3,7 @@
  *
  *   muk run [-b BUNDLE] [--console-socket PATH] [--lend PATH]... [--ids FIRST-LAST] [--cgroup DIR] [ID] */
 #define UNIT "muk"
-#define ARENA (4 << 20) /* config.json and all that is made of it */
-#define ARENA_SERIAL 1  /* one thread; clone makes a process with a memory of its own */
-#include "../../toolchain/arena.h"
+#include "bundle/input.h"
 #include "bundle/floor.h"
 #include "box/enter.h"
 
@@ -15,7 +13,6 @@ static const char *cgroup; /* --cgroup */
 
 /* config.json, whole, with a NUL after it. */
 static u8 *load(u64 *size) {
-  enum { MOST = 1 << 20 };
   i64 fd = ok(open("config.json", O_RDONLY), "open ", "config.json");
   if (fd < 3) {
     /* It was started with standard input, output or error closed, and what it opens would take their places, the box's
@@ -25,12 +22,9 @@ static u8 *load(u64 *size) {
     close(fd);
     fd = ok(open("config.json", O_RDONLY), "open ", "config.json");
   }
-  u8 *text = grab(MOST + 1);
-  u64 n = 0;
-  for (i64 got; (got = ok(sys3(SYS_read, fd, (i64)(text + n), (i64)(MOST - n)), "read ", "config.json")) > 0;) n += (u64)got;
-  if (n == MOST) bad("it is longer than is read");
+  u8 *text = grab(CONFIG_BUFFER_BYTES);
+  *size = read_text(fd, text);
   close(fd);
-  text[n] = 0, *size = n;
   return text;
 }
 __attribute__((noreturn, cold)) static void usage(void) {
@@ -59,7 +53,7 @@ static void read_command(int argc, char **argv) {
 
 /* Whether an open namespace is the one muk itself is in, the host's. */
 static int is_hosts(i64 fd, const char *file, const char *path) {
-  char own[32];
+  char own[sizeof "/proc/self/ns/" - 1 + sizeof SPACES[0].file];
   __attribute__((uninitialized)) struct kstat its, mine;
   *append(append(own, "/proc/self/ns/"), file) = 0;
   ok(stat_at(fd, "", &its), "stat ", path);
@@ -111,16 +105,18 @@ static void write_to(const char *path, const char *text, u64 n) {
 }
 /* Who is who in the box's user namespace, said from outside by the one that made it. */
 static void map_users(i64 pid) {
-  char path[48], *file = decimal(append(path, "/proc/"), (u64)pid);
+  char path[sizeof "/proc//setgroups" + U64_DIGITS], *file = decimal(append(path, "/proc/"), (u64)pid);
+  /* Three decimal fields (each <= ID + 1), two spaces and a newline. */
+  enum { MAP_LINE = 3 * U32_DIGITS + sizeof "  \n" - 1 };
   for (int which = UIDS; which <= GIDS; which++) {
-    char *text = (char *)grab(box.map[which].n * 63ull), *to = text;
+    char *text = (char *)grab((u64)box.map[which].n * MAP_LINE), *to = text;
     for (u32 i = 0; i < box.map[which].n; i++) {
       const struct mapped *m = &box.map[which].at[i];
       to = append(decimal(append(decimal(append(decimal(to, m->in), " "), m->out), " "), m->n), "\n");
     }
     if (which == GIDS && sys1(SYS_geteuid, 0)) { /* one who is not root may map only itself, once its box may not set groups */
       *append(file, "/setgroups") = 0;
-      write_to(path, "deny", 4);
+      write_to(path, "deny", sizeof "deny" - 1);
     }
     *append(file, which == GIDS ? "/gid_map" : "/uid_map") = 0;
     write_to(path, text, (u64)(to - text));
@@ -130,9 +126,9 @@ static void map_users(i64 pid) {
 /* Every signal is waited for and none taken: one sent to muk is passed on, and the box's end is one of them. */
 static int wait_for(i64 pid, const u64 *all) {
   for (;;) {
-    struct { int signo, error, code; u8 rest[116]; } info;
+    struct { int signo, error, code; u8 rest[SIGINFO_BYTES - 3 * sizeof(int)]; } info;
     int status = 0;
-    i64 signal = sys4(SYS_rt_sigtimedwait, (i64)all, (i64)&info, 0, 8);
+    i64 signal = sys4(SYS_rt_sigtimedwait, (i64)all, (i64)&info, 0, sizeof *all);
     if (signal == -EINTR) continue;
     ok(signal, "signals: ", "not waited for");
     if (signal == SIGCHLD) {

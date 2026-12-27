@@ -41,6 +41,15 @@ export interface SavedGuest extends SavedMachine { handles: [number, string][] }
 /** What it is given: its root, the directory it keeps and, if it has a network, its card. */
 export interface GuestParts { root: FileTree; kept: FileTree; network?: Device }
 
+// Packed session frames in muk/src/init/port.h and session.c. There is
+// no padding between the kind, little-endian length and payload.
+const U16 = Uint16Array.BYTES_PER_ELEMENT, U32 = Uint32Array.BYTES_PER_ELEMENT;
+const FRAME_HEADER = 1 + U32;
+const TIME_OFFSET = 2 * U16; // columns and rows
+const SEED_OFFSET = TIME_OFFSET + BigUint64Array.BYTES_PER_ELEMENT;
+const SEED_BYTES = 32;
+const EPOCH_OFFSET = 2; // signal and output-discard flag
+const INPUT_CHUNK = 4096; // one interactive chunk per frame, like guest output
 const encoder = new TextEncoder(), decoder = new TextDecoder();
 const COMMAND = 'console=ttyS0 quiet nokaslr mitigations=off pci=conf1 panic=-1';
 
@@ -52,10 +61,10 @@ export async function openGuest(compiler: Compiler, start: GuestBoot | SavedGues
   let epoch = 0, wanted = 0, started = false, terminal = false, stirred = true;
   let partial = new Uint8Array(0);
   function frame(kind: string, ...parts: Uint8Array[]) {
-    const length = parts.reduce((n, part) => n + part.length, 0), bytes = new Uint8Array(5 + length);
+    const length = parts.reduce((n, part) => n + part.length, 0), bytes = new Uint8Array(FRAME_HEADER + length);
     bytes[0] = kind.charCodeAt(0);
     new DataView(bytes.buffer).setUint32(1, length, true);
-    let at = 5;
+    let at = FRAME_HEADER;
     for (const part of parts) { bytes.set(part, at); at += part.length; }
     stirred = true;
     send(bytes);
@@ -70,11 +79,11 @@ export async function openGuest(compiler: Compiler, start: GuestBoot | SavedGues
     if (kind !== 'A') stirred = true;
     if (kind === 'O') { if (epoch === wanted) return events.output(data, epoch); }
     else if (kind === 'N') return events.errors?.(data);
-    else if (kind === 'T') events.modes?.({iflag: word(0), oflag: word(4), lflag: word(8)});
+    else if (kind === 'T') events.modes?.({iflag: word(0), oflag: word(U32), lflag: word(2 * U32)});
     else if (kind === 'F') epoch = word(0);
     else if (kind === 'A') {
       answered = machine.work().retired;
-      if (started) events.waits?.(word(0) === 1 ? {for: 'input'} : word(0) === 2 ? {for: 'time', milliseconds: word(4)} : {for: 'other'});
+      if (started) events.waits?.(word(0) === 1 ? {for: 'input'} : word(0) === 2 ? {for: 'time', milliseconds: word(U32)} : {for: 'other'});
     } else if (kind === 'R') { if (epoch !== wanted) epoch = wanted; ready.resolve(); }
     else if (kind === 'X') { const exit = ended; ended = null; started = false; ready = Promise.withResolvers(); exit?.resolve(word(0)); }
     else if (kind === '!') fail(new Error('the guest could not start: ' + decoder.decode(data)));
@@ -83,12 +92,12 @@ export async function openGuest(compiler: Compiler, start: GuestBoot | SavedGues
   const channel = virtioChannels([{name: 'session', attached(to) { send = to; }, async receive(bytes) {
     if (partial.length) { const joined = new Uint8Array(partial.length + bytes.length); joined.set(partial); joined.set(bytes, partial.length); bytes = joined; }
     let at = 0;
-    while (bytes.length - at >= 5) {
+    while (bytes.length - at >= FRAME_HEADER) {
       const length = new DataView(bytes.buffer, bytes.byteOffset + at).getUint32(1, true);
-      if (bytes.length - at - 5 < length) break;
-      const held = hear(String.fromCharCode(bytes[at]!), bytes.slice(at + 5, at + 5 + length));
+      if (bytes.length - at - FRAME_HEADER < length) break;
+      const held = hear(String.fromCharCode(bytes[at]!), bytes.slice(at + FRAME_HEADER, at + FRAME_HEADER + length));
       if (held) await held;
-      at += 5 + length;
+      at += FRAME_HEADER + length;
     }
     partial = bytes.slice(at);
   }}]);
@@ -112,17 +121,18 @@ export async function openGuest(compiler: Compiler, start: GuestBoot | SavedGues
   let console = '';
   // Asking wakes the guest for a moment, so it is asked once after something
   // passed or much was done, and not about a pause that is over at once.
-  const PAUSE = 20, MUCH = 5_000_000n;
+  const MIN_IDLE_MS = 20, REQUERY_INSTRUCTIONS = 5_000_000n;
   let answered = 0n;
   function rested(milliseconds: number) {
     drain();
     if (started) events.idle?.();
-    if (!started || !terminal || milliseconds < PAUSE || (!stirred && machine.work().retired - answered < MUCH)) return;
+    if (!started || !terminal || milliseconds < MIN_IDLE_MS || (!stirred && machine.work().retired - answered < REQUERY_INSTRUCTIONS)) return;
     frame('Q');
     stirred = false;
     answered = machine.work().retired;
   }
-  const drain = () => { for (let byte; (byte = machine.transmit()) !== undefined;) console = (console + String.fromCharCode(byte)).slice(-4096); };
+  const CONSOLE_TAIL = 4096; // retain a bounded suffix for halt diagnostics
+  const drain = () => { for (let byte; (byte = machine.transmit()) !== undefined;) console = (console + String.fromCharCode(byte)).slice(-CONSOLE_TAIL); };
   let pause = Promise.withResolvers<void>(), quiet = Promise.withResolvers<void>(), held = Promise.resolve();
   quiet.promise.catch(() => {});
   /** The machine runs until it is closed; between stretches it may be saved. */
@@ -155,25 +165,25 @@ export async function openGuest(compiler: Compiler, start: GuestBoot | SavedGues
       const exit = ended = Promise.withResolvers<number>();
       exit.promise.catch(() => {});
       void ready.promise.then(() => {
-        const head = new Uint8Array(44), view = new DataView(head.buffer);
-        if (atTerminal) { view.setUint16(0, cols, true); view.setUint16(2, rows, true); }
-        view.setBigUint64(4, BigInt(Date.now()), true);
-        crypto.getRandomValues(head.subarray(12));
+        const head = new Uint8Array(SEED_OFFSET + SEED_BYTES), view = new DataView(head.buffer);
+        if (atTerminal) { view.setUint16(0, cols, true); view.setUint16(U16, rows, true); }
+        view.setBigUint64(TIME_OFFSET, BigInt(Date.now()), true);
+        crypto.getRandomValues(head.subarray(SEED_OFFSET));
         started = true;
         terminal = atTerminal;
         frame('S', head, encoder.encode([directory, cwd, socket, ...env, ...argv].join('\0') + '\0'));
       }, exit.reject);
       return exit.promise;
     },
-    input(bytes: Uint8Array) { for (let at = 0; at < bytes.length; at += 4096) tell('I', bytes.slice(at, at + 4096)); },
+    input(bytes: Uint8Array) { for (let at = 0; at < bytes.length; at += INPUT_CHUNK) tell('I', bytes.slice(at, at + INPUT_CHUNK)); },
     end() { tell('E'); },
     resize(cols: number, rows: number) { tell('W', new Uint8Array(new Uint16Array([cols, rows]).buffer)); },
     /** Send a signal to the foreground and forget unread input. With a new
      * epoch, output written before the signal is dropped as well. */
     signal(number: number, next?: number) {
-      const data = new Uint8Array(6);
+      const data = new Uint8Array(EPOCH_OFFSET + U32);
       data[0] = number;
-      if (next !== undefined) { data[1] = 1; wanted = next; new DataView(data.buffer).setUint32(2, next, true); }
+      if (next !== undefined) { data[1] = 1; wanted = next; new DataView(data.buffer).setUint32(EPOCH_OFFSET, next, true); }
       tell('K', data);
     },
     /** Copy the machine while no program runs. */

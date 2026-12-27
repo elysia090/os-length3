@@ -2,6 +2,7 @@
 #pragma once
 #include "front.h"
 
+enum { VEOF = 4 }; /* Linux termios control character index */
 struct termios { u32 iflag, oflag, cflag, lflag; u8 line, cc[19]; };
 struct ends {
   int input, output, errors; /* this end of each, or -1; a terminal is one thing for all three */
@@ -62,13 +63,13 @@ static void take_handoff(struct ends *e, const u8 *size) {
     if ((next = sys4(SYS_accept4, e->handoff, 0, 0, O_CLOEXEC | O_NONBLOCK)) == -EAGAIN) return;
     e->connected = 1;
   } else {
-    char name[32];
+    char name[sizeof "/dev/pts/" + U32_DIGITS];
     struct rights rights = {0};
     struct iovec1 said = {name, sizeof name};
     struct msghdr message = {0, 0, &said, 1, &rights, sizeof rights, 0};
     i64 r = sys3(SYS_recvmsg, e->handoff, (i64)&message, MSG_CMSG_CLOEXEC);
     if (r == -EAGAIN) return;
-    if (r > 0 && rights.len == 20) {
+    if (r > 0 && rights.len == RIGHTS_LENGTH) {
       sys3(SYS_fcntl, rights.fd, F_SETFL, O_RDWR | O_NONBLOCK);
       i64 tty = check(ioctl(rights.fd, TIOCGPTPEER, O_RDWR | O_NOCTTY | O_CLOEXEC), "the program's terminal");
       e->errors = e->output;
@@ -91,9 +92,9 @@ static void say_modes(int tty, struct termios *said) {
   struct termios now = {0};
   ioctl(tty, TCGETS, (i64)&now);
   if (now.iflag == said->iflag && now.oflag == said->oflag && now.lflag == said->lflag) return;
-  u8 modes[12];
-  st32(modes, now.iflag), st32(modes + 4, now.oflag), st32(modes + 8, now.lflag);
-  send('T', modes, 12);
+  u8 modes[3 * sizeof(u32)];
+  st32(modes, now.iflag), st32(modes + sizeof(u32), now.oflag), st32(modes + 2 * sizeof(u32), now.lflag);
+  send('T', modes, sizeof modes);
   *said = now;
 }
 static void close_ends(struct ends *e) {
