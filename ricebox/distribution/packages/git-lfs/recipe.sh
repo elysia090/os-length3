@@ -8,7 +8,7 @@ tools="go"
 # two at their own fixes as well would take them back below what x/net v0.62.0 needs, and x/net down with them.) And
 # github.com/klauspost/compress past GO-2026-6865 (a panic on two-block frames in fse and huff0, which its zstd
 # reads with; git-lfs imports zstd), to v1.20.2.
-lifts="golang.org/x/net=v0.62.0 github.com/klauspost/compress=v1.20.2"
+lifts="golang.org/x/net=v0.64.0 github.com/klauspost/compress=v1.20.2"
 build() {
   go build -ldflags "$golink -s -w -X 'github.com/git-lfs/git-lfs/v3/config.Vendor=OS Length3'" \
     -o "$dest/usr/bin/git-lfs" .
