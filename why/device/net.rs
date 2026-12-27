@@ -140,7 +140,10 @@ fn proxy_for(url: &str, var: &dyn Fn(&str) -> Option<String>) -> Option<String> 
 }
 
 /// The bundled roots and the host's, read once, with ring's cryptography (the one the core builds with).
+/// rustls has deprecated its ring provider for having no post-quantum key exchange. The core stays with ring: the
+/// other provider, aws-lc-rs, is a C library that each platform would have to build.
 #[cfg(not(target_os = "wasi"))]
+#[allow(deprecated)]
 fn tls() -> ureq::tls::TlsConfig {
     static CONFIG: OnceLock<ureq::tls::TlsConfig> = OnceLock::new();
     CONFIG.get_or_init(|| {
