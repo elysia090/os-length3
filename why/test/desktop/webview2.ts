@@ -45,26 +45,31 @@ function diskText() {
   catch (err) { if ((err as NodeJS.ErrnoException).code === 'ENOENT') return null; throw err; }
 }
 
-/** How the app's own scripts load for each of its Workers, and in a Worker that a Worker makes. */
-async function workerFacts(page: Page) {
-  const load = async () => {
-    const own = (performance.getEntriesByType('resource') as PerformanceResourceTiming[])
-      .filter(e => e.name.startsWith(location.origin + '/')).map(e => ({name: e.name, status: e.responseStatus}));
-    const nested = own.find(e => /\/cpu-[\w-]+\.js$/.test(e.name))?.name;
+/** How the script of the Workers that the guest's Worker makes loads from the page, and from a Worker. */
+async function workerFacts(page: Page, guest: string | undefined) {
+  if (!guest) return 'no guest Worker started';
+  const nested = await page.evaluate(async url => {
+    const name = /cpu-[\w-]+\.js/.exec(await (await fetch(url)).text())?.[0];
+    return name && new URL(name, url).href;
+  }, guest);
+  if (!nested) return 'no nested Worker named in ' + guest;
+  const load = async (url: string) => {
     const tried = async (what: () => Promise<unknown>) => { try { return await what(); } catch (err) { return String(err); } };
-    const start = (url: string) => new Promise(answer => {
-      const w = new Worker(url, {type: 'module'});
+    const start = (script: string) => new Promise(answer => {
+      const w = new Worker(script, {type: 'module'});
       const end = (said: unknown) => { w.terminate(); answer(said); };
       w.onerror = e => end({error: e.constructor.name, message: e.message ?? null});
-      w.onmessage = () => end('message');
       setTimeout(() => end('no error in 5 s'), 5000);
     });
-    const fetched = await tried(async () => { const r = await fetch(nested!); return {status: r.status, headers: [...r.headers], bytes: (await r.text()).length}; });
-    return {isolated: crossOriginIsolated, own, nested, fetched, started: await tried(() => start(nested!)),
-      startedFromBlob: await tried(async () => start(URL.createObjectURL(new Blob(['import ' + JSON.stringify(nested)], {type: 'text/javascript'}))))};
+    const blob = (text: string) => URL.createObjectURL(new Blob([text], {type: 'text/javascript'}));
+    return {isolated: crossOriginIsolated,
+      fetched: await tried(async () => { const r = await fetch(url); return {status: r.status, headers: [...r.headers].filter(([k]) => k !== 'content-security-policy'), bytes: (await r.text()).length}; }),
+      started: await tried(() => start(url)), blob: await tried(() => start(blob(''))),
+      importedByBlob: await tried(() => start(blob('import ' + JSON.stringify(url))))};
   };
-  return Promise.all(page.workers().map(async w => ({url: w.url(),
-    facts: await Promise.race([w.evaluate(load).catch(String), new Promise(r => setTimeout(() => r('no answer in 20 s'), 20_000))])})));
+  const within = <T>(work: Promise<T>) => Promise.race([work.catch(String), new Promise(r => setTimeout(() => r('no answer in 20 s'), 20_000))]);
+  return {guest, nested, page: await within(page.evaluate(load, nested)),
+    workers: await Promise.all(page.workers().map(async w => ({url: w.url(), facts: await within(w.evaluate(load, nested))})))};
 }
 
 async function stockWindow(name: string, check: (app: App) => Promise<void>) {
@@ -79,6 +84,7 @@ async function stockWindow(name: string, check: (app: App) => Promise<void>) {
   let launchError: Error | undefined, closed = false, browser: Browser | undefined, page: Page | undefined;
   child.on('error', err => { launchError = err; });
   child.once('close', () => { closed = true; });
+  const seen = {workers: new Set<string>(), console: [] as string[]};
   const trace: typeof cdp[number] = {launch: name, attempts: 0, stages: []};
   cdp.push(trace);
   try {
@@ -106,6 +112,8 @@ async function stockWindow(name: string, check: (app: App) => Promise<void>) {
     const window = () => browser!.contexts().flatMap(c => c.pages()).find(p => p.url().startsWith(origin + '/'));
     await expect.poll(() => Boolean(window()), {timeout: 30_000, message: name + ': stock Tauri window'}).toBe(true);
     page = window()!;
+    page.on('worker', w => seen.workers.add(w.url()));
+    page.on('console', m => { if (m.type() === 'error' || m.type() === 'warning') seen.console.push(m.text().slice(0, 500)); });
     const actual = await page.evaluate(async () => ({
       ua: navigator.userAgent, origin: location.origin, webview: !!Reflect.get(globalThis, 'chrome')?.webview,
       native: (await Reflect.get(globalThis, '__TAURI_INTERNALS__').invoke('root_native')).native,
@@ -132,7 +140,8 @@ async function stockWindow(name: string, check: (app: App) => Promise<void>) {
     assert.equal(child.exitCode, 0, name + ': desktop exit code');
   } catch (err) {
     await page?.screenshot({path: join(evidence, name + '.png'), timeout: 4000}).catch(() => {});
-    if (page) facts.workers = await workerFacts(page).catch(String);
+    if (page) facts.console = seen.console;
+    if (page) facts.workers = await workerFacts(page, [...seen.workers].find(u => /\/worker-(?!threads-)[\w-]+\.js$/.test(u))).catch(String);
     throw err;
   } finally {
     if (!closed && child.pid && child.exitCode === null) {
