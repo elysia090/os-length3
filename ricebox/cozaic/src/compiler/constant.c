@@ -265,8 +265,9 @@ U32 fold_constant(U32 id) {
     const RealBits left = {atom_value(ast + n->a), 0};
     const RealBits right = {binary ? atom_value(ast + n->b) : 0, 0};
     const U32 prior = at_error;
-    const RealBits result =
-        binary ? binary_arithmetic_constant(n, left, right) : unary_arithmetic_constant(n, left);
+    const RealBits result = binary              ? binary_arithmetic_constant(n, left, right)
+                            : n->kind == A_CAST ? cast_constant(left, ast[n->a].ty, n->ty, n->site)
+                                                : unary_arithmetic_constant(n, left);
     if (errmsg) {
         errmsg = 0;
         at_error = prior;

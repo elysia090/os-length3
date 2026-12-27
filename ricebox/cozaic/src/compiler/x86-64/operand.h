@@ -25,6 +25,7 @@ enum OperandKind {
 typedef struct {
     U8 kind, scale, reference;
     U8 dirty; /* the upper half of a 32-bit register value is unknown */
+    U8 small; /* a 32-bit register value below 2^31 with a clear upper half */
     U16 base, index;
     U32 type, symbol;
     U32 flags; /* QUAL_VOLATILE, QUAL_ATOMIC of the object */
@@ -33,10 +34,12 @@ typedef struct {
 } Operand;
 
 /* Call-clobbered registers hold temporaries, r10, r11 and xmm8..15 also
- * hold variables that are never live across a call. */
+ * hold variables that are never live across a call. A function without
+ * calls may give r8 and r9 to variables as well. */
 enum {
-    GP_TEMPORARIES = 1u << RAX | 1u << RCX | 1u << RDX | 1u << RSI | 1u << RDI | 1u << R8 | 1u << R9
+    GP_CLOBBERED = 1u << RAX | 1u << RCX | 1u << RDX | 1u << RSI | 1u << RDI | 1u << R8 | 1u << R9
 };
+extern U32 gp_temporaries;
 enum { XMM_TEMPORARIES = 0xff };
 
 void begin_temporaries(void);
@@ -62,7 +65,7 @@ static inline int clobbered(Ref ref) {
     return ref == R10 || ref == R11 || (ref >= REF_XMM && ref < REF_TEMPORARY);
 }
 static inline int variable_register(U32 reg) {
-    return reg < REF_TEMPORARY && !(reg < REF_XMM ? GP_TEMPORARIES >> reg & 1u : reg < 24u);
+    return reg < REF_TEMPORARY && !(reg < REF_XMM ? gp_temporaries >> reg & 1u : reg < 24u);
 }
 
 void mark_empty(Ref ref); /* its value is not needed any more, only its register */

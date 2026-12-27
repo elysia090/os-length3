@@ -128,7 +128,8 @@ enum Condition {
     CC_G
 };
 U32 make_label(void);
-void bind_label(U32 label);
+void bind_label(U32 label);          /* reached by jumps that came before */
+void bind_backward_label(U32 label); /* also by jumps still to come */
 void jump(U32 label);
 void jump_if(enum Condition cc, U32 label);
 void table_entry(U32 label, U32 index);

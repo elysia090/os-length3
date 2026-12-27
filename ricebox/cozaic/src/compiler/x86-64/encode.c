@@ -59,11 +59,13 @@ void relocation(U32 kind, U32 index, U32 addend) {
  * that turn out to be unnecessary. */
 enum { LIM_FIXUPS = LIM_LABELS * 2 };
 enum FixupKind { FIX_JUMP, FIX_BRANCH, FIX_FIELD, FIX_OPTIONAL };
-enum FixupSize { SIZE_FULL, SIZE_SHORT, SIZE_NONE };
+enum FixupSize { SIZE_FULL, SIZE_SHORT, SIZE_NONE, SIZE_RETURN };
 typedef struct {
-    U32 start, label : 24, kind : 4, size : 4; /* label is the length of optional bytes */
+    U32 start, label : 24, kind : 4, size : 3,
+        reached : 1; /* label is the length of optional bytes */
 } Fixup;
 static Fixup fixups[LIM_FIXUPS];
+static U8 label_used[LIM_LABELS];
 static U32 nfixups, label_at[LIM_LABELS], nlabels_used, first_relocation, last_call;
 typedef struct {
     U64 bits;
@@ -78,9 +80,15 @@ U32 make_label(void) {
         fail(tok[pos].offset, "too many branches in one function");
         return 0;
     }
-    return ++nlabels_used;
+    label_used[++nlabels_used] = 0;
+    return nlabels_used;
 }
+/* Code after a jump runs only if something reaches a label there. */
 void bind_label(U32 label) {
+    label_at[label] = code.n;
+    if (label_used[label]) reachable = 1;
+}
+void bind_backward_label(U32 label) {
     label_at[label] = code.n;
     reachable = 1;
 }
@@ -90,6 +98,7 @@ static U32 fixup(enum FixupKind kind, U32 label, U32 start) {
         return 0;
     }
     fixups[nfixups] = (Fixup){.start = start, .label = label, .kind = kind};
+    if (kind != FIX_OPTIONAL) label_used[label] = 1;
     return nfixups++;
 }
 void jump(U32 label) {
@@ -137,6 +146,7 @@ void begin_text(U32 labels) {
         fail(0, "module exceeds output capacity");
     }
     nlabels_used = labels;
+    for (U32 i = 0; i <= labels; i++) label_used[i] = 0;
     nfixups = npool = 0;
     first_relocation = nr;
     last_call = local_tail;
@@ -147,16 +157,14 @@ static U32 full_length(const Fixup *f) {
     static const U8 length[] = {5, 6, 4};
     return f->kind == FIX_OPTIONAL ? f->label : length[f->kind];
 }
-static U32 saving(const Fixup *f) {
-    return f->size == SIZE_FULL ? 0u : full_length(f) - (f->size == SIZE_SHORT ? 2u : 0u);
+static U32 final_length(const Fixup *f) {
+    return f->size == SIZE_FULL    ? full_length(f)
+           : f->size == SIZE_SHORT ? 2u
+                                   : f->size == SIZE_RETURN;
 }
-/* Bytes saved before each fixup, and before any address. */
-static U32 saved[LIM_FIXUPS + 1];
-static void sum_savings(void) {
-    saved[0] = 0;
-    for (U32 i = 0; i < nfixups; i++) saved[i + 1u] = saved[i] + saving(fixups + i);
-}
-static U32 moved(U32 address) {
+static U32 saving(const Fixup *f) { return full_length(f) - final_length(f); }
+/* The first fixup at or after an address. */
+static U32 first_fixup(U32 address) {
     U32 low = 0, high = nfixups;
     while (low < high) {
         const U32 mid = (low + high) / 2u;
@@ -165,7 +173,70 @@ static U32 moved(U32 address) {
         else
             high = mid;
     }
-    return address - saved[low];
+    return low;
+}
+/* Bytes saved before each fixup, and before any address. */
+static U32 saved[LIM_FIXUPS + 1];
+static void sum_savings(void) {
+    saved[0] = 0;
+    for (U32 i = 0; i < nfixups; i++) saved[i + 1u] = saved[i] + saving(fixups + i);
+}
+static U32 moved(U32 address) { return address - saved[first_fixup(address)]; }
+/* The jump that starts at an address, if any. */
+static U32 jump_at(U32 address) {
+    const U32 i = first_fixup(address);
+    return i < nfixups && fixups[i].start == address && fixups[i].kind == FIX_JUMP ? i : nfixups;
+}
+/* A branch over a jump becomes the opposite branch to its target. */
+static void invert_branches(void) {
+    for (U32 i = 0; i + 1u < nfixups; i++) {
+        Fixup *f = fixups + i, *over = f + 1;
+        if (f->kind != FIX_BRANCH || over->kind != FIX_JUMP || over->reached ||
+            over->size == SIZE_NONE || f->start + 6u != over->start ||
+            label_at[f->label] != over->start + 5u)
+            continue;
+        code.p[f->start + 1u] ^= 1u;
+        f->label = over->label;
+        over->size = SIZE_NONE;
+    }
+}
+/* A jump to a bare return is a return itself. */
+static void return_early(void) {
+    enum { RET = 0xc3 };
+    for (U32 i = 0; i < nfixups; i++) {
+        Fixup *f = fixups + i;
+        if (f->kind != FIX_JUMP || f->size == SIZE_NONE) continue;
+        U32 at = label_at[f->label];
+        if (at == f->start + full_length(f)) continue;
+        for (U32 next = first_fixup(at);
+             next < nfixups && fixups[next].start == at && fixups[next].kind == FIX_OPTIONAL &&
+             fixups[next].size == SIZE_NONE;
+             next++)
+            at += full_length(fixups + next);
+        if (at < code.n && code.p[at] == RET) f->size = SIZE_RETURN;
+    }
+}
+/* Lead every branch to where the jumps at its target end up, then drop a
+ * jump that follows another one and that nothing leads to any more. */
+static void thread_jumps(void) {
+    enum { LONGEST_CHAIN = 16 };
+    for (U32 i = 0; i < nfixups; i++) fixups[i].reached = 0;
+    for (U32 i = 0; i < nfixups; i++) {
+        Fixup *f = fixups + i;
+        if (f->kind == FIX_OPTIONAL) continue;
+        U32 next = jump_at(label_at[f->label]);
+        for (U32 step = 0; next < nfixups && step < LONGEST_CHAIN; step++) {
+            f->label = fixups[next].label;
+            next = jump_at(label_at[f->label]);
+        }
+        if (next < nfixups) fixups[next].reached = 1;
+    }
+    for (U32 i = 1; i < nfixups; i++) {
+        const Fixup *previous = fixups + i - 1u;
+        if (fixups[i].kind == FIX_JUMP && !fixups[i].reached && previous->kind == FIX_JUMP &&
+            previous->start + 5u == fixups[i].start)
+            fixups[i].size = SIZE_NONE;
+    }
 }
 /* Every jump starts long and distances only shrink, so a jump that
  * reaches once keeps reaching. Stop when a pass finds no new one. */
@@ -175,7 +246,7 @@ static void choose_jump_sizes(void) {
         sum_savings();
         for (U32 i = 0; i < nfixups; i++) {
             Fixup *f = fixups + i;
-            if (f->kind > FIX_BRANCH || f->size == SIZE_NONE) continue;
+            if (f->kind > FIX_BRANCH || f->size >= SIZE_NONE) continue;
             const U32 target = label_at[f->label], end = f->start + full_length(f);
             if (target == end)
                 f->size = SIZE_NONE;
@@ -205,7 +276,8 @@ static void close_gaps(U32 start) {
         if (f->size == SIZE_SHORT) {
             code.p[to] = f->kind == FIX_JUMP ? 0xeb : (U8)(code.p[from + 1u] - 0x10u);
             to += 2u;
-        }
+        } else if (f->size == SIZE_RETURN)
+            code.p[to++] = 0xc3;
         from = end + full_length(f);
     }
     code.n = to;
@@ -217,13 +289,16 @@ void finish_text(U32 start) {
         le64(&code, pool[i].bits);
     }
     if (errmsg) return;
+    thread_jumps();
+    invert_branches();
+    return_early();
     choose_jump_sizes();
     close_gaps(start);
     for (U32 i = first_relocation; i < nr; i++) rel[i].address = moved(rel[i].address);
     for (U32 i = local_tail; i < last_call; i++) rel[i].address = moved(rel[i].address);
     for (U32 i = 0; i < nfixups; i++) {
         const Fixup *f = fixups + i;
-        if (f->kind == FIX_OPTIONAL || f->size == SIZE_NONE) continue;
+        if (f->kind == FIX_OPTIONAL || f->size >= SIZE_NONE) continue;
         const U32 end = f->start + full_length(f) - saved[i + 1u];
         const U32 distance = moved(label_at[f->label]) - end;
         if (f->size == SIZE_SHORT)

@@ -19,6 +19,15 @@ REALS = ["float", "double", "long double"]
 BINARY = ["+", "-", "*", "&", "|", "^"]
 
 
+PRELUDE = """int printf(const char *, ...);
+unsigned long sink;
+static int holds(long value) { return (value & 7) != 5; }
+static unsigned long twist(unsigned long v) { return v * 0x9e3779b97f4a7c15u ^ v >> 7; }
+unsigned long turn(unsigned long v) { return (v << 13 | v >> 51) + 1; }
+static const char *const names[4] = {"", "zero", "a longer name", "x"};
+"""
+
+
 class Program:
     def __init__(self, seed):
         self.r = random.Random(seed)
@@ -181,7 +190,10 @@ class Program:
         r = self.r
         text, ty = r.choice(places)
         if ty in REALS:
-            return f"{text} {r.choice(['=', '+=', '-='])} {self.real(scope, ty, 1)}; " \
+            step = r.choice([f"{text} {r.choice(['=', '+=', '-='])} {self.real(scope, ty, 1)}", f"{text}++", f"--{text}",
+                             f"sink ^= (unsigned long)(long)({r.choice([text + '--', '++' + text])} + 9)",
+                             f"{text} += ({self.leaf(scope)}) & 511"])
+            return f"{step}; " \
                    f"if ({text} > 100000 || {text} < -100000) {text} = 1;"
         value = self.expression(scope, 3)
         if ty == "_Bool":
@@ -204,8 +216,57 @@ class Program:
             return f"{text} {r.choice(['/=', '%='])} {r.randrange(2, 200)};"
         return f"{text} = ({ty})({value});"
 
+    def special(self, scope, places, records, arrays):
+        """Forms that the general grammar rarely or never reaches."""
+        r = self.r
+        integers = [(t, k) for t, k in places if k not in REALS and k != "_Bool"]
+        target, target_type = r.choice(integers or [("sink", "unsigned long")])
+        kind = r.randrange(9)
+        if kind == 0 and arrays:
+            name, ty, count = r.choice(arrays)
+            test = r.choice(["*w != 3", "holds(*w)", "(*w & 1 || holds(n))"])
+            return (f"{{ {ty} *w = {name}; int n = {count}; unsigned long t = 0; while (n > 0 && {test}) "
+                    f"{{ t = t * 3 + (unsigned long)*w++; n--; }} {target} ^= ({target_type})(t + n); }}")
+        if kind == 1 and arrays:
+            name, ty, count = r.choice(arrays)
+            return (f"{{ {ty} *w = {name}, *e = {name} + {count}; long t = 0; do {{ t += e - w; "
+                    f"if (w[0] & 2) *w = ({ty})(t & 63); }} while (++w < e); {target} ^= ({target_type})t; }}")
+        if kind == 2:
+            label = f"again{r.randrange(1 << 30)}"
+            return (f"{{ int left = {r.randrange(1, 6)}; {label}: {self.assignment(scope, places)} "
+                    f"if (holds(left) | (--left > 0)) if (left > 0) goto {label}; }}")
+        if kind == 3:
+            ty = r.choice(["float", "double", "long double"])
+            unit = {"float": "1.0fi", "double": "1.0i", "long double": "1.0Li"}[ty]
+            a, b = (self.real(scope, ty, 0) for _ in range(2))
+            step = r.choice(["c += d;", "c -= d;", "c = c * d;", "c = -c;", "c = c + 2;", "c = 3 - d;", "c *= 2;"])
+            return (f"{{ {ty} _Complex c = {a} + {b} * {unit}, d = {b} - {a} * {unit}; {step} "
+                    f"{ty} *part = ({ty} *)&c; {target} ^= ({target_type})((long)part[0] * 5 + (long)part[1] + (c == d) + !c); }}")
+        if kind == 4:
+            count = r.randrange(1, 20)
+            return (f"{{ int n = (int)(({self.leaf(scope)}) & 7) + {count}; long v[n]; for (int i = 0; i < n; i++) "
+                    f"v[i] = i * {r.randrange(1, 9)}; unsigned long t = sizeof v; for (int i = 0; i < n; i++) t = t * 7 + "
+                    f"(unsigned long)v[n - 1 - i]; {target} ^= ({target_type})t; }}")
+        if kind == 5 and records:
+            variable, record = r.choice(records)
+            return r.choice([
+                f"{variable} = make_{record}({self.expression(scope, 1)});",
+                f"{variable} = {self.truth(scope, 1)} ? {variable} : make_{record}(({self.leaf(scope)}));",
+                f"{{ struct {record} u[3]; u[({self.leaf(scope)}) & 1] = u[2] = {variable}; {variable} = u[2]; }}",
+                f"{{ struct {record} *w = &{variable}; *w = *&(struct {record}[2]){{{variable}, make_{record}(1)}}[1]; }}"])
+        if kind == 6:
+            return (f"{{ unsigned long (*go)(unsigned long) = {self.truth(scope, 1)} ? twist : turn; "
+                    f"{target} ^= ({target_type})go({self.expression(scope, 1)}); }}")
+        if kind == 7:
+            return (f"{{ const char *s = names[({self.leaf(scope)}) & 3]; unsigned h = 0; while (*s) h = h * 33 + (unsigned)*s++; "
+                    f"{target} ^= ({target_type})h; }}")
+        return (f"{target} ^= ({target_type})table[({self.leaf(scope)}) & 31][({self.leaf(scope)}) & 3] + "
+                f"({target_type})__builtin_ctz(({self.leaf(scope)}) | 64);")
+
     def statement(self, scope, places, depth, loops, returns):
         r = self.r
+        if r.random() < 0.15:
+            return "  " * (4 - depth) + self.special(scope, places, self.locals, self.arrays)
         indent = "  " * (4 - depth)
         kind = r.randrange(12) if depth > 0 else 0
         block = lambda s=scope, l=loops: "\n".join(
@@ -258,6 +319,7 @@ class Program:
         scope = [(f"p{i}", ty) for i, ty in enumerate(parameters) if not ty.startswith("struct")]
         places = [p for p in scope if not (variadic and p[0] == "p0")]
         body = []
+        self.locals, self.arrays = [], []
         for i in range(r.randrange(2, 9)):
             ty = self.scalar_type()
             value = self.real(scope, ty, 1) if ty in REALS else self.expression(scope, 2)
@@ -268,6 +330,7 @@ class Program:
         for i in range(r.randrange(0, 3)):
             ty, count = self.integer_type(), r.choice([4, 8, 16])
             body.append(f"  {ty} a{i}[{count}] = {{{', '.join(self.constant(ty) for _ in range(r.randrange(1, count)))}}};")
+            self.arrays.append((f"a{i}", ty, count))
             index_text = lambda: f"a{i}[({self.leaf(scope)}) & {count - 1}]"
             for _ in range(3):
                 places.append((index_text(), ty))
@@ -281,15 +344,11 @@ class Program:
                 break
             record, fields = r.choice(self.records)
             body.append(f"  struct {record} s{i} = make_{record}({self.expression(scope, 1)}), *z{i} = &s{i};")
+            self.locals.append((f"s{i}", record))
             for f, ty, width, count in fields:
                 access = r.choice([f"s{i}.{f}", f"z{i}->{f}"]) + (f"[{r.randrange(count)}]" if count else "")
-                if ty not in REALS or not width:
-                    if width and INTEGERS[ty][1]:
-                        scope.append((access, ty))
-                        places.append((access, ty))
-                    else:
-                        scope.append((access, ty))
-                        places.append((access, ty))
+                scope.append((access, ty))
+                places.append((access, ty))
         if variadic:
             body.append("  unsigned long extra = 0; { __builtin_va_list ap; __builtin_va_start(ap, "
                         f"p{len(parameters) - 1}); for (int i = 0; i < p0; i++) {{ "
@@ -310,7 +369,8 @@ class Program:
         self.functions.append((name, result, parameters, variadic))
 
     def text(self):
-        self.lines.append("int printf(const char *, ...);")
+        self.lines.append(PRELUDE + "static const int table[32][4] = {" + ", ".join(
+            "{" + ", ".join(str(self.r.randrange(-99, 99)) for _ in range(4)) + "}" for _ in range(32)) + "};")
         for i in range(self.r.randrange(0, 5)):
             self.record(i)
         count = self.r.randrange(2, 5)

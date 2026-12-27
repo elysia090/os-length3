@@ -71,6 +71,7 @@ static Operand shift(U32 op, U32 type, Operand left, Operand right, U32 want) {
         own_result(&left, 0, want);
         shift_imm(field, width, direct(written(left.base)), count);
         left.dirty = 0;
+        left.small = field == 5 && width == 4u;
         return left;
     }
     right.type = TY_INT; /* only the low byte counts */
@@ -78,7 +79,7 @@ static Operand shift(U32 op, U32 type, Operand left, Operand right, U32 want) {
     own_result(&left, &right, want);
     op_place(0xd3 | (width == 8u ? WIDE : 0u), field, direct(written(left.base)));
     release(&right);
-    left.dirty = 0;
+    left.dirty = left.small = 0;
     return left;
 }
 static Operand multiply(U32 type, Operand left, Operand right, U32 want) {
@@ -118,7 +119,7 @@ static Operand multiply(U32 type, Operand left, Operand right, U32 want) {
     if (!register_or_memory(&right)) load(&right, NO_REGISTER);
     op_place(0x0faf | wide, written(left.base), place_of(&right));
     release(&right);
-    left.dirty = 0;
+    left.dirty = left.small = 0;
     return left;
 }
 /* Unsigned division by a power of two is a shift or a mask. A signed
@@ -172,7 +173,7 @@ static Operand divide(U32 op, U32 type, Operand left, Operand right) {
         move_imm(upper, 0);
     op_place(0xf7 | wide, is_signed ? 7 : 6, place_of(&right));
     release(&right);
-    left.dirty = 0;
+    left.dirty = left.small = 0;
     if (op == '/') {
         release_ref(high);
         return left;
@@ -204,10 +205,12 @@ Operand integer_operation(U32 op, U32 type, Operand left, Operand right, U32 wan
     if (alu == ALU_ADD && left.kind == O_REG && left.base != want && !temporary(left.base) &&
         (small_immediate(&right, width) || right.kind == O_REG))
         return add_registers(type, left, right, want);
+    const int small = alu == ALU_AND && right.kind == O_IMM && right.bits < 1ull << 31;
     own_result(&left, &right, want);
     combine(alu, width, written(left.base), &right);
     release(&right);
     left.dirty = 0;
+    left.small = small;
     return left;
 }
 Operand integer_unary(U32 op, U32 type, Operand value, U32 want) {
@@ -215,7 +218,7 @@ Operand integer_unary(U32 op, U32 type, Operand value, U32 want) {
     own_result(&value, 0, want);
     op_place(0xf7 | (register_width(type) == 8u ? WIDE : 0u), op == '~' ? 2 : 3,
              direct(written(value.base)));
-    value.dirty = 0;
+    value.dirty = value.small = 0;
     return value;
 }
 static U32 mirrored(U32 op) {

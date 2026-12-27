@@ -37,7 +37,7 @@ def check(seed, options, directory):
             return seed, "slow", ""
     if outputs[0].stdout != outputs[1].stdout or outputs[0].returncode or outputs[1].returncode:
         return seed, "unportable", ""
-    built = run([options.cozaic, "-c", source, "-o", base.with_suffix(".o")])
+    built = run([options.cozaic, "--target=x86_64-linux-musl", "-c", source, "-o", base.with_suffix(".o")])
     if built.returncode:
         return seed, "rejected", built.stderr
     built = run([options.cc, base.with_suffix(".o"), "-o", base.with_suffix(".exe")])

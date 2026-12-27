@@ -132,6 +132,7 @@ static int walk(U32 id, U32 depth) {
         if (n->kind == A_VA_COPY) calls |= walk(n->b, depth);
         break;
     }
+    if (n->kind == A_ATOMIC || n->kind == A_VA_ARG) shape.crowded = 1;
     if (makes_call(n)) {
         calls = 1;
         ++shape.calls;
@@ -219,7 +220,7 @@ static int available(U32 reg, const Local *local) {
     }
     return 1;
 }
-static U32 choose_register(const Local *local) {
+static U32 choose_register(const Local *local, int parameter) {
     static const U8 preserved[] = {RBX, R12, R13, R14, R15};
     const int crosses = local->calls_begin != local->calls_end;
     if (vector_type(local->ty)) {
@@ -230,6 +231,13 @@ static U32 choose_register(const Local *local) {
     if (!crosses)
         for (U32 reg = R10; reg <= R11; reg++)
             if (available(reg, local)) return reg;
+    /* Arguments arrive in r8 and r9, so no other parameter goes there. */
+    if (!shape.calls && !shape.crowded && !parameter)
+        for (U32 reg = R8; reg <= R9; reg++)
+            if (available(reg, local)) {
+                gp_temporaries &= ~(1u << reg);
+                return reg;
+            }
     for (U32 i = 0; i < sizeof preserved; i++) {
         const U32 reg = preserved[i];
         /* A new register costs a store and a load. */
@@ -247,9 +255,10 @@ static int register_candidate(const Local *local) {
            !(local->qualifiers & (QUAL_VOLATILE | QUAL_ATOMIC));
 }
 /* Heavier variables choose first. */
-static void assign_registers(void) {
+static void assign_registers(U32 parameters) {
     static U16 order[LIM_LOCALS];
     U32 count = 0;
+    gp_temporaries = GP_CLOBBERED;
     for (U32 i = 0; i < 32; i++) occupants[i] = 0;
     for (U32 i = 0; i < nlocals; i++) {
         locals[i].reg = NO_HOME;
@@ -265,7 +274,7 @@ static void assign_registers(void) {
         }
     for (U32 i = 0; i < count; i++) {
         Local *local = locals + order[i];
-        const U32 reg = choose_register(local);
+        const U32 reg = choose_register(local, order[i] < parameters);
         if (reg == NO_HOME) continue;
         local->reg = reg;
         local->next_occupant = occupants[reg];
@@ -299,7 +308,7 @@ void allocate_locals(U32 statements, U32 parameters) {
     walk_statements(statements);
     if (errmsg) return;
     widen_ranges();
-    assign_registers();
+    assign_registers(parameters);
     frame_size = 0;
     for (U32 set = shape.saved; set; set &= set - 1u) (void)frame_space(8, 8);
     for (U32 i = 0; i < nlocals; i++) {

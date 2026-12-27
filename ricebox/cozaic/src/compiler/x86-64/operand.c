@@ -36,7 +36,7 @@ void end_expression(void) {
     unpin();
     if (!errmsg)
         for (U32 i = 0; i < 32; i++)
-            if (holder[i]) fail(0, "a temporary outlives its expression");
+            if (holder[i]) fail(tok[pos].offset, "a temporary outlives its expression");
     ntemporaries = age = 0;
     frame_size = frame_floor;
 }
@@ -47,8 +47,9 @@ static Place frame_place(U32 offset) {
 }
 void unpin(void) { pinned = 0; }
 
+U32 gp_temporaries = GP_CLOBBERED;
 static U32 free_register(int vector, U32 want) {
-    const U32 bank = vector ? 16u : 0u, set = vector ? XMM_TEMPORARIES : GP_TEMPORARIES;
+    const U32 bank = vector ? 16u : 0u, set = vector ? XMM_TEMPORARIES : gp_temporaries;
     /* A hint outside the bank's temporaries names a variable's register. */
     if (want < 32u && (set >> (want & 15u) & 1u) && !holder[bank + (want & 15u)] &&
         !(pinned >> (bank + (want & 15u)) & 1u))
@@ -58,7 +59,7 @@ static U32 free_register(int vector, U32 want) {
     static const U8 order[] = {RSI, RDI, R8, R9, RCX, RDX, RAX};
     for (U32 i = 0; i < (vector ? 8u : sizeof order); i++) {
         const U32 reg = vector ? 7u - i : order[i];
-        if (!holder[bank + reg] && !(pinned >> (bank + reg) & 1u)) return reg;
+        if (set >> reg & 1u && !holder[bank + reg] && !(pinned >> (bank + reg) & 1u)) return reg;
     }
     return NO_REGISTER;
 }
@@ -437,6 +438,7 @@ void convert_integer(Operand *o, U32 to) {
         load_place(written(ref), place, narrow, signed_narrow(from), wide);
         *o = in_register(ref, to);
         o->dirty = wide < 4u && signed_narrow(from) && !signed_narrow(to);
+        o->small = narrow < 4u && !signed_narrow(from);
         return;
     }
     if (o->kind == O_MEMORY) { /* the low bytes of the object */
@@ -445,7 +447,8 @@ void convert_integer(Operand *o, U32 to) {
     }
     load(o, NO_REGISTER);
     if (wide > narrow) {
-        if (wide == 8u && (signed_narrow(from) || (narrow == 4u && o->dirty))) {
+        const int same = narrow == 4u && o->small && !o->dirty;
+        if (wide == 8u && !same && (signed_narrow(from) || (narrow == 4u && o->dirty))) {
             const Place place = consume(o);
             const Ref ref = fresh(0, NO_REGISTER);
             load_place(written(ref), place, narrow, signed_narrow(from), 8);
@@ -464,7 +467,9 @@ Operand flag_value(enum Condition cc, U32 type, U32 want) {
     const U32 reg = written(ref);
     op_place((0x0f90u + cc) | BYTE_PLACE, 0, direct(reg));
     load_place(reg, direct(reg), 1, 0, 4);
-    return in_register(ref, type);
+    Operand o = in_register(ref, type);
+    o.small = 1;
+    return o;
 }
 void test_value(Operand *o) {
     const U32 width = object_bytes(o->type);
@@ -660,7 +665,7 @@ void canonical_at(Operand *o, U32 reg) {
     own_at(o, reg);
     if (!extend) return;
     load_place(reg, direct(reg), width, signed_narrow(o->type), 4);
-    o->dirty = 0;
+    o->dirty = o->small = 0;
 }
 int uses_temporary(const Operand *o) {
     return (o->kind >= O_REG && temporary(o->base)) ||

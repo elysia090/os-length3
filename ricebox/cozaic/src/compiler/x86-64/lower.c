@@ -131,9 +131,13 @@ static Test compare(const Node *n) {
 /* Whether two integers share a set bit. */
 static Test test_bits(const Node *n) {
     const U32 type = n->value;
-    Operand left = value_as(n->a, type, NO_REGISTER);
+    Operand left = value(n->a, NO_REGISTER);
     keep(&left, n->b);
     Operand right = value_as(n->b, type, NO_REGISTER);
+    /* Bits within a narrow operand can be tested where it is stored. */
+    const int narrow = left.kind == O_MEMORY && right.kind == O_IMM && value_integer(left.type) &&
+                       right.bits < (unsigned_integer(left.type) ? 256u : 128u);
+    if (!narrow) left = convert(left, type, NO_REGISTER);
     unpin();
     if (left.kind == O_IMM || (right.kind == O_MEMORY && left.kind == O_REG)) {
         const Operand swapped = left;
@@ -211,6 +215,18 @@ static void branch(U32 id, int sense, U32 label, const TemporaryState *state) {
     if (n->kind == A_BINARY && n->op == ',') {
         effect(n->a);
         branch(n->b, sense, label, state);
+        return;
+    }
+    if (n->kind == A_CHOICE && !constant_node(n->a)) {
+        const U32 other = make_label(), done = make_label();
+        branch(n->a, 0, other, state);
+        branch(n->b, sense, label, state);
+        restore_temporaries(state);
+        jump(done);
+        bind_label(other);
+        branch(n->c, sense, label, state);
+        restore_temporaries(state);
+        bind_label(done);
         return;
     }
     if (n->kind == A_CAST && plain_integer(n->ty) && plain_integer(value_type(n->a)) &&
@@ -497,7 +513,7 @@ static Operand store_field(Operand object, const Node *n, Operand o, int used) {
         extract_field(written(result.base), &f, 0);
         if (object_bytes(n->ty) == 8u && width == 4u && !f.is_unsigned)
             load_place(physical(result.base), direct(physical(result.base)), 4, 1, 8);
-        result.dirty = 0;
+        result.dirty = result.small = 0;
     }
     unpin();
     const U32 reg = written(o.base);
@@ -624,8 +640,12 @@ static Operand update(U32 op, U32 left, U32 common, Operand right, int used, int
     Operand before = nothing();
     if (used && previous) {
         before = duplicate(&old);
-        own(&before, NO_REGISTER);
-        if (object_type(type)) before = old;
+        if (object_type(type)) {
+            const Operand saved = temporary_object(type);
+            copy_object(saved, before, object_size(type));
+            before = saved;
+        } else
+            own(&before, NO_REGISTER);
     }
     const U32 want = object.kind == O_REG || object.kind == O_XMM ? object.base : (U32)NO_REGISTER;
     old = convert(old, common, NO_REGISTER);
@@ -1100,7 +1120,7 @@ static void loop(const Node *n) {
     const int endless = !n->a || (constant_node(n->a) && atom_value(ast + n->a));
     /* The condition sits at the bottom, so a lap takes one jump. */
     if (n->kind == S_WHILE && !endless) jump(test);
-    bind_label(top);
+    bind_backward_label(top);
     open_control(leave, again);
     statements(n->b);
     --ncontrols;
@@ -1219,7 +1239,7 @@ static void statement(U32 id) {
     case S_WHILE:
     case S_DO: loop(n); return;
     case S_SWITCH: switch_statement(n); return;
-    case S_LABEL: bind_label(n->value); return;
+    case S_LABEL: bind_backward_label(n->value); return;
     case S_GOTO:
         release_stack(n->c);
         jump(n->value);

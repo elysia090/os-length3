@@ -35,7 +35,7 @@ static U32 value_cast(Body *x, U32 ty, U32 at) {
         fail(at, error);
         return 0;
     }
-    return op_ast(A_CAST, 0, ty, operand, 0, 0);
+    return fold_constant(op_ast(A_CAST, 0, ty, operand, 0, 0));
 }
 static U32 call_arguments(Body *x, U32 site, U32 kind, U32 target, U32 type, int visible) {
     const Signature *sig = signatures + type - SIGNATURE_BASE;
@@ -514,7 +514,7 @@ static U32 unary_operation(U32 k, U32 a, U32 site) {
         integer_scalar(a);
     if (errmsg) return 0;
     const U32 type = k == '!' ? TY_INT : promote(ast[a].ty);
-    if (k == '+') return op_ast(A_CAST, 0, type, a, 0, 0);
+    if (k == '+') return fold_constant(op_ast(A_CAST, 0, type, a, 0, 0));
     return fold_constant(operator_ast(A_UNARY, k, type, a, 0, 0, site));
 }
 HOST_NOINLINE static U32 unary_expression(Body *x, U32 site, U32 k) {

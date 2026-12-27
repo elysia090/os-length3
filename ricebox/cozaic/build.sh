@@ -58,6 +58,6 @@ for name in compiler_input compiler_output compiler_error compiler_error_at comp
     pp_dep pp_error pp_locate pp_file pp_line pp_col; do
     exports="$exports --export=$name"
 done
-"$wasm_ld" --no-entry --export-memory -z stack-size=262144 $exports \
+"$wasm_ld" --no-entry --export-memory -z stack-size=1048576 $exports \
     "$temp"/wasm/*.o -o "$temp/cozaic.wasm"
 cp "$temp/cozaic" "$temp/cozaic.wasm" "$temp/cozaic-atomics.o" "$out/"

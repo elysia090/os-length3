@@ -158,7 +158,7 @@ Operand atomic_update(U32 op, U32 common, Operand object, Operand right, int pre
     const Operand after = temporary_object(type);
     const U32 retry = make_label();
     save_temporaries();
-    bind_label(retry);
+    bind_backward_label(retry);
     const Operand value =
         operate(op, common, convert(before, common, NO_REGISTER), right, NO_REGISTER);
     store(after, convert(value, type, NO_REGISTER));
