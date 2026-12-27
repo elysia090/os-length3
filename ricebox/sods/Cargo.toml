@@ -17,7 +17,7 @@ mapped-code = ["dynamic-load-plan"]
 
 [dependencies]
 iced-x86 = { version = "1.21", default-features = false, features = ["std", "decoder", "instr_info", "gas"] }
-wasm-encoder = "0.263"
+wasm-encoder = "0.264"
 # Decodes the browser root's packs (zstd), where a system call must have the bytes at once.
 ruzstd = { version = "0.9", default-features = false, features = ["std"] }
 # Checks what is read from those packs against their tables (ricebox's distribution/pack.ts), as at once; and a
