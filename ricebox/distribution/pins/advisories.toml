@@ -56,6 +56,10 @@ id = "RUSTSEC-2026-0184"
 ignoreUntil = 2027-02-01
 reason = "git2 before 0.21: a BlameHunk's signature; delta shows blame from git blame's own output, and neither it nor bat uses git2's blame"
 [[IgnoredVulns]]
+id = "RUSTSEC-2026-0706"
+ignoreUntil = 2027-02-01
+reason = "git2 before 0.22: DiffBinaryFile::data; bat's one diff passes no callback for binary files, and delta takes only git's config from git2"
+[[IgnoredVulns]]
 id = "RUSTSEC-2026-0235"
 ignoreUntil = 2027-02-01
 reason = "rkyv before 0.8: validating an archive; it is rust_decimal's (hyperfine), and hyperfine reads no rkyv archive"
