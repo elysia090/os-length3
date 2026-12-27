@@ -95,6 +95,7 @@ fn passes(op: &crate::jit::region::Operation, live: u64) -> bool {
             live == 0 && matches!(kind, Left | Right | Arithmetic)
         }
         BitScan(..) | PopCount(..) => false,
+        _ if matches!(owner_effect(ins), Some(Effect::Step)) => !traffic(ins).status,
         _ => owner_effect(ins).is_none() && crate::ir::Op::lower(ins).is_some_and(|op|
             op.read_flags() == 0 && op.written_arithmetic_flags() & live == 0),
     }

@@ -34,6 +34,12 @@ a search came from an update before its comparison. Searches of all these
 forms are now a part of the random programs. The first two need a whole
 system to show; `linux/test/batch.mjs` with `gcc` and `mapping` runs GCC in it.
 
+Instructions that generated code hands to its owner are part of the programs
+too: single string elements in both directions and across a page, the x87
+stack, rotates through the carry, and scalar doubles with NaNs, denormals and
+results at both ends of the range under every rounding mode. The first version of
+that path read `paddq` between registers as a load from address zero.
+
     SODS_WASM=compiler.wasm node test/coverage/random.ts [seed] [seconds]
 
 | Area | Lean | Rust tests | Runtime |
@@ -173,7 +179,8 @@ container move by about 2 ns between runs.
 | interrupts | cli and sti 6.6 ns, pushf, cli, popf 11.5 ns, irq save and restore 11.7 ns, popf restoring arithmetic flags 7.7 ns, nested popf with interrupts masked 15.1 ns | iretq to the same ring: one effect, 98 ns |
 | atomics | lock xadd 4.6 ns, lock cmpxchg 4.7 ns, xchg 4.1 ns, lock bts and btr 4.5 ns | |
 | per-cpu | gs-relative access 8.0 ns, swapgs pair 3.7 ns | |
-| strings | rep stosq of 64 bytes 10.4 ns, rep movsq of 64 bytes 15.3 ns, a page clear 39.1 ns, rep movsb of a page 41.2 ns, 0 to 63 bytes 11.1–11.7 ns, a copy down over itself 14.6 ns, an SSE2 compare of 16 bytes 10.7 ns | a copy that repeats its prefix, a backward copy, an operand across a page: one effect each, 131–248 ns |
+| strings | rep stosq of 64 bytes 10.4 ns, rep movsq of 64 bytes 15.3 ns, a page clear 39.1 ns, rep movsb of a page 41.2 ns, 0 to 63 bytes 11.1–11.7 ns, a copy down over itself 14.6 ns, an SSE2 compare of 16 bytes 10.7 ns; one element without REP: movsb 9.6 ns, movsq backward 14.0 ns, lodsb and stosb 22.7 ns | a copy that repeats its prefix, a backward copy, an operand across a page: one effect each, 131–248 ns; cmpsb and scasb: two, 121 ns |
+| floating point | convert and compare a double 6.5 ns | x87 load, add and store: three effects, 295 ns |
 | boundaries | call to a function compiled first from another site 20.8 ns, jump to a compiled block and back through a register 20.4 ns, a kernel-shaped function compiled first 23.8 ns | |
 | paging | page-table entry write 7.2 ns, load from a written page or from one never written 0.0 ns, a page first written on the way 4.7 ns | invlpg: one effect, 19 ns; cr3 reload: two, 30 ns |
 | system | pause 2.5 ns, rdtsc 3.7 ns | |

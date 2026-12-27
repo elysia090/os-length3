@@ -20,6 +20,7 @@ pub(crate) mod xmm_loop;
 mod register_block;
 mod shared;
 mod counted;
+mod float;
 
 /// The compiled function at Wasm table index `index`, as `F`. Only the Wasm
 /// build installs compiled modules, so elsewhere no index ever reaches here.

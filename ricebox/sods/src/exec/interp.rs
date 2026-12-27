@@ -272,49 +272,12 @@ impl Cpu {
 }
 
 impl Engine {
-    /// Complete at most one string element, so Stop never waits for an
-    /// unbounded REP count. Faulting elements commit neither count nor pointers.
-    fn string_step(
-        &mut self,
-        op: StringOp,
-        width: Width,
-        repeat: u8,
-        narrow: bool,
-        segment: crate::arch::x86::decode::Segment,
-    ) -> Result<bool, Stop> {
-        let aw = if narrow { Width::Dword } else { Width::Qword };
-        let reg = |index| Register { index, high: false };
-        let count = self.cpu.read(reg(1), aw);
-        if repeat != 0 && count == 0 {
-            return Ok(false);
+    #[inline(always)]
+    pub(crate) fn core(&mut self) -> Core<'_> {
+        Core {
+            cpu: &mut self.cpu, memory: &mut self.memory, index: &mut self.index, hot: &mut self.hot,
+            environment: &mut self.environment, static_process: self.static_process,
         }
-        let bytes = (width.bits() / 8) as usize;
-        let si = self.cpu.read(reg(6), aw);
-        let di = self.cpu.read(reg(7), aw);
-        let source = si.wrapping_add(self.cpu.segment_base(segment));
-        match op {
-            StringOp::Move => self.memory.check_pair(source, di, bytes, crate::mem::WRITE).map_err(Stop::Fault)?,
-            StringOp::Compare => self.memory.check_pair(source, di, bytes, crate::mem::READ).map_err(Stop::Fault)?,
-            _ => {}
-        }
-        let a = match op {
-            StringOp::Move | StringOp::Load | StringOp::Compare => {
-                self.memory.read(source, bytes).map_err(Stop::Fault)?
-            }
-            _ => self.cpu.read(reg(0), width),
-        };
-        match op {
-            StringOp::Move | StringOp::Store => self
-                .memory
-                .write(di, bytes, a, &mut self.index)
-                .map_err(Stop::Fault)?,
-            StringOp::Load => self.cpu.write(reg(0), width, a),
-            StringOp::Compare | StringOp::Scan => {
-                let b = self.memory.read(di, bytes).map_err(Stop::Fault)?;
-                self.cpu.arithmetic(Alu::Compare, width, a, b);
-            }
-        }
-        Ok(self.cpu.advance_string(op, aw, repeat, bytes, 1))
     }
 
     #[inline(never)]
@@ -335,7 +298,7 @@ impl Engine {
                 if compare_repeat && self.repeat_flags.is_none_or(|(pc, _)| pc != self.cpu.pc) {
                     self.repeat_flags = Some((self.cpu.pc, self.cpu.flags));
                 }
-                match self.string_step(op, width, repeat, narrow, segment) {
+                match self.core().string_step(op, width, repeat, narrow, segment) {
                     Ok(true) => destination = self.cpu.pc,
                     Ok(false) => self.repeat_flags = None,
                     Err(stop) => {
@@ -521,6 +484,51 @@ pub(crate) struct Core<'a> {
 }
 
 impl Core<'_> {
+    /// Complete at most one string element, so Stop never waits for an
+    /// unbounded REP count. Faulting elements commit neither count nor pointers.
+    pub(crate) fn string_step(
+        &mut self,
+        op: StringOp,
+        width: Width,
+        repeat: u8,
+        narrow: bool,
+        segment: crate::arch::x86::decode::Segment,
+    ) -> Result<bool, Stop> {
+        let aw = if narrow { Width::Dword } else { Width::Qword };
+        let reg = |index| Register { index, high: false };
+        let count = self.cpu.read(reg(1), aw);
+        if repeat != 0 && count == 0 {
+            return Ok(false);
+        }
+        let bytes = (width.bits() / 8) as usize;
+        let si = self.cpu.read(reg(6), aw);
+        let di = self.cpu.read(reg(7), aw);
+        let source = si.wrapping_add(self.cpu.segment_base(segment));
+        match op {
+            StringOp::Move => self.memory.check_pair(source, di, bytes, crate::mem::WRITE).map_err(Stop::Fault)?,
+            StringOp::Compare => self.memory.check_pair(source, di, bytes, crate::mem::READ).map_err(Stop::Fault)?,
+            _ => {}
+        }
+        let a = match op {
+            StringOp::Move | StringOp::Load | StringOp::Compare => {
+                self.memory.read(source, bytes).map_err(Stop::Fault)?
+            }
+            _ => self.cpu.read(reg(0), width),
+        };
+        match op {
+            StringOp::Move | StringOp::Store => self
+                .memory
+                .write(di, bytes, a, self.index)
+                .map_err(Stop::Fault)?,
+            StringOp::Load => self.cpu.write(reg(0), width, a),
+            StringOp::Compare | StringOp::Scan => {
+                let b = self.memory.read(di, bytes).map_err(Stop::Fault)?;
+                self.cpu.arithmetic(Alu::Compare, width, a, b);
+            }
+        }
+        Ok(self.cpu.advance_string(op, aw, repeat, bytes, 1))
+    }
+
     #[inline(always)]
     fn address(&self, a: Address, next: u64) -> u64 {
         self.cpu.address_with_stack(a, next, None)
@@ -596,7 +604,7 @@ impl Core<'_> {
         self.cpu.fpu.status &= !(7 << 11);
     }
 
-    fn step_x87(&mut self, op: X87, next: u64) -> Result<(), Stop> {
+    pub(crate) fn step_x87(&mut self, op: X87, next: u64) -> Result<(), Stop> {
         self.environment.check_mmx()?;
         let mut buffer = [0; 108];
         let (at, n) = match op {
@@ -692,15 +700,7 @@ impl Core<'_> {
                 let value = u64::from(self.cpu.mxcsr & 0xffff);
                 self.write(Operand::Memory(a), Width::Dword, next, value)?;
             }
-            // Loads clear the rest of the register, moves keep it.
-            Instruction::ScalarFloat(0x10, width, r, Operand::Memory(a)) => {
-                let raw = self.read(Operand::Memory(a), width, next)?;
-                self.cpu.vectors[r as usize] = u128::from(raw).to_le_bytes();
-            }
-            Instruction::ScalarFloat(0x11, width, r, Operand::Memory(a)) => {
-                let raw = u64::from_le_bytes(self.cpu.vectors[r as usize][..8].try_into().unwrap());
-                self.write(Operand::Memory(a), width, next, raw)?;
-            }
+            // A move between registers keeps the rest of the destination.
             Instruction::ScalarFloat(op @ (0x10 | 0x11), width, r, Operand::Register(other)) => {
                 let (to, from) = if op == 0x10 { (r, other.index) } else { (other.index, r) };
                 let n = width.bits() as usize / 8;

@@ -124,6 +124,8 @@ const cases: Case[] = [
     body: 'call past\n add $7,%rbx\n add $1,%rcx', after: 'past: testb $1,%r12b\n je 1f\n addq $4,(%rsp)\n 1: ret'},
   {area: 'returns', name: 'recursion of 40 levels', shift: 3, setup: 'mov $300,%r13\n 3: mov $40,%ecx\n call deep\n dec %r13\n jnz 3b',
     body: 'mov $40,%ecx\n call deep', after: 'deep: push %rbx\n add %rcx,%rax\n dec %ecx\n jz 1f\n call deep\n 1: pop %rbx\n add $1,%rbx\n ret'},
+  {area: 'floating point', name: 'x87 load, add and store', body: 'mov %r12,(%rdi)\n fildq (%rdi)\n fiaddl 8(%rdi)\n fistpq 16(%rdi)'},
+  {area: 'floating point', name: 'convert and compare a double', body: 'cvtsi2sd %r12,%xmm1\n comisd %xmm0,%xmm1\n adc $0,%rbx'},
   // The data page has never been written, so it has no backing yet.
   {area: 'paging', name: 'load from a page never written', body: 'mov 8(%rdi),%rbx\n add %rbx,%rax'},
   {area: 'paging', name: 'load from a written page', setup: 'movq $3,8(%rdi)', body: 'mov 8(%rdi),%rbx\n add %rbx,%rax'},
@@ -163,6 +165,11 @@ const cases: Case[] = [
   {area: 'strings', name: 'rep stosb with short grants', grant: 47, body: string('lea 420(%r9),%rdi\n mov $64,%ecx\n mov %r12d,%eax', 'stosb')},
   {area: 'strings', name: 'rep movsb from across a page', setup: bytes, body: string('lea 100(%r9),%rdi\n lea 4090(%r9),%rsi\n mov $20,%ecx\n mov %r12,%rax', 'movsb') + '\n add 100(%rdi),%rbx'},
   {area: 'strings', name: 'rep stosq across a page', setup: bytes, body: string('lea 4072(%r9),%rdi\n mov $6,%ecx\n mov %r12,%rax', 'stosq') + '\n mov 4112(%rdi),%rbx'},
+  // One element without REP, as musl aligns and ends a copy.
+  {area: 'strings', name: 'movsb', body: 'lea 256(%rdi),%rsi\n mov %rdi,%r9\n movsb\n mov %r9,%rdi'},
+  {area: 'strings', name: 'movsq backward', body: 'lea 256(%rdi),%rsi\n mov %rdi,%r9\n std\n movsq\n cld\n mov %r9,%rdi'},
+  {area: 'strings', name: 'lodsb and stosb', body: 'lea 256(%rdi),%rsi\n mov %rdi,%r9\n lodsb\n add %r12,%rax\n stosb\n mov %r9,%rdi'},
+  {area: 'strings', name: 'cmpsb and scasb', body: 'lea 256(%rdi),%rsi\n mov %rdi,%r9\n cmpsb\n adc $0,%rbx\n scasb\n adc $0,%rbx\n mov %r9,%rdi'},
   {area: 'strings', name: 'rep movsb of a page', body: 'mov %rdi,%r9\n mov $0x71000,%edi\n mov $0x72000,%esi\n mov $4096,%ecx\n' +
     ' rep movsb\n mov %r9,%rdi'},
   {area: 'strings', name: 'mark bytes in a lookup table', setup: bytes, body:

@@ -52,8 +52,15 @@ pub(super) fn binary(insn: Instruction) -> Option<OperationKind> {
         VectorOp::Equal(1) => 0x23,
         VectorOp::Equal(2) => 0x2d,
         VectorOp::Equal(4) => 0x37,
+        VectorOp::Greater(1) => 0x27,
+        VectorOp::Greater(2) => 0x31,
+        VectorOp::Greater(4) => 0x3b,
         VectorOp::Add(1) => 0x6e,
         VectorOp::Sub(1) => 0x71,
+        VectorOp::Add(2) => 0x8e,
+        VectorOp::Sub(2) => 0x91,
+        VectorOp::Add(8) => 0xce,
+        VectorOp::Sub(8) => 0xd1,
         VectorOp::MinU8 => 0x77,
         VectorOp::MaxU8 => 0x79,
         VectorOp::PackSignedBytes => 0x65,
@@ -204,7 +211,7 @@ pub(super) fn shuffle(b: &mut Bytes, control: u8) {
 /// Register-only packed arithmetic cannot fault. Within a funded block
 /// keep intermediate destinations local, then publish each XMM once.
 /// No local survives the run, including across a second entry or a call.
-pub(super) fn packed_run(b: &mut Bytes, plan: &Plan, ops: &[usize], scratch: &mut u8) -> Option<usize> {
+pub(super) fn packed_run(b: &mut Bytes, plan: &Plan, ops: &[usize]) -> Option<usize> {
     let ins = |i: usize| plan.operations[i].rule.instruction;
     if !matches!(ins(*ops.first()?), Instruction::VectorBinary(..)) { return None; }
     let n = ops.iter().take_while(|&&i| matches!(binary(ins(i)), Some(OperationKind::Packed { .. }))).count();
@@ -240,7 +247,7 @@ pub(super) fn packed_run(b: &mut Bytes, plan: &Plan, ops: &[usize], scratch: &mu
             store_vector(b, r as u8);
         }
     }
-    *scratch = (*scratch).max(count);
+    b.1.vectors = b.1.vectors.max(count);
     Some(n + usize::from(mask.is_some()))
 }
 

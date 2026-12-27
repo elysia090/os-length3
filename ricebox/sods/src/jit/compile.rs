@@ -33,7 +33,7 @@ impl Plan {
             let op = o.rule.instruction;
             // A control transfer also resolves and checks the actual target.
             match owner_effect(op) {
-                Some(Effect::StackControl | Effect::Control | Effect::Repeat) => TRANSFER,
+                Some(Effect::StackControl | Effect::Control | Effect::Repeat | Effect::Step) => TRANSFER,
                 Some(Effect::Store(..) | Effect::Vector(_)) => CHECKED_ACCESS,
                 _ if memory_operand(op).is_some() => CHECKED_ACCESS,
                 _ => START,
@@ -113,13 +113,13 @@ impl Plan {
             let ins = o.rule.instruction;
             let read = memory_operand(ins);
             if matches!(ins, Instruction::Syscall | Instruction::System(crate::arch::x86::decode::System::Breakpoint)) && (!paged || heads.is_none()) { return None; }
-            repeats |= matches!(ins, Instruction::String { .. });
+            repeats |= matches!(ins, Instruction::String { repeat: 1.., .. });
             imports.read |= read.is_some();
             imports.effect |= owner_effect(ins).is_some();
             imports.stack |= matches!(ins, Instruction::Push(Width::Qword, Operand::Memory(_))
                 | Instruction::Pop(Width::Qword, Operand::Memory(_)));
             strings |= words::repeats(ins).is_some();
-            words |= granted && (read.is_some() || single_word(ins) || imports.stack || strings
+            words |= granted && (read.is_some() || single_word(ins) || string_word(ins).is_some() || float::known(ins) || imports.stack || strings
                 || matches!(ins, Instruction::System(crate::arch::x86::decode::System::Interrupt(_) | crate::arch::x86::decode::System::SwapGs
                     | crate::arch::x86::decode::System::Control(false, 2, _)
                     | crate::arch::x86::decode::System::Control(_, 3, _))));
@@ -280,7 +280,6 @@ impl Plan {
         b.1.projected = projection.is_some();
         b.1.masks = masks;
         let mut needs_masks = false;
-        let mut vector_scratch = 0;
         b.1.absolute = imports.tail && bound && Plan::absolute(self.entry)
             && self.operations.iter().all(|op| (op.pc.wrapping_sub(self.entry) as i64).unsigned_abs() < 1 << 27);
         b.1.extra = header.1.extra;
@@ -451,7 +450,7 @@ impl Plan {
                     }
                     if bound && copied.is_none() && run_end == 0 && let Some(f) = guard.lookup() {
                         let rest = &block[k..block.len() - 1];
-                        if let Some(count) = xmm_loop::packed_run(&mut b, self, rest, &mut vector_scratch) {
+                        if let Some(count) = xmm_loop::packed_run(&mut b, self, rest) {
                             grouped = k + count;
                             continue;
                         }
@@ -765,9 +764,9 @@ impl Plan {
         }
         // Append scratch after the scalar frame locals. It is always
         // defined before use, so a resumed call need not clear it.
-        let entry = if vector_scratch != 0 {
+        let entry = if b.1.vectors != 0 {
             header.0[0] += 1;
-            header.0.splice(entry..entry, [vector_scratch, 0x7b]);
+            header.0.splice(entry..entry, [b.1.vectors, 0x7b]);
             entry + 2
         } else { entry };
         frame::emit(&mut header, &mut b, entry);

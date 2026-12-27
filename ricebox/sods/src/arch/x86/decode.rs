@@ -1044,8 +1044,12 @@ fn decode_extended(
             let m = f.byte()?;
             let src = operand(f, m, rex, false, segment, narrow)?;
             let wide = repeat == 0xf2 || matches!(op, 0x2a | 0x2c) && rex & 8 != 0;
-            Instruction::ScalarFloat(op, if wide { Width::Qword } else { Width::Dword },
-                ((m >> 3) & 7) + ((rex & 4) << 1), src)
+            let (width, r) = (if wide { Width::Qword } else { Width::Dword }, ((m >> 3) & 7) + ((rex & 4) << 1));
+            match (op, src) {
+                // MOVSS to and from memory is MOVD.
+                (0x10 | 0x11, Operand::Memory(_)) => Instruction::VectorScalar(op == 0x10, width, r, src),
+                _ => Instruction::ScalarFloat(op, width, r, src),
+            }
         }
         // Scalar memory loads zero the upper lane; memory stores do not touch XMM.
         op @ (0x10 | 0x11) if repeat == 0xf2 && !word && !lock => {

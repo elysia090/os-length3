@@ -279,8 +279,8 @@ fn a_closed_local_loop_needs_no_new_starts_when_the_graph_is_full() {
         let id = graph.admit(pc, nop, h).unwrap();
         graph.retired(id, pc + 1);
     }
-    // Use an operation that still needs a closed, owner-local tape.
-    // PSHUFD is also available in live open regions.
+    // The head of a kernel that needs a closed, owner-local tape. Without
+    // the loop an ordinary plan takes the same instruction.
     use crate::arch::x86::decode::{Operand, Register, Width};
     let source = Operand::Register(Register { index: 8, high: false });
     let convert = Rule::new(Instruction::SignedIntToDouble(Width::Dword, 2, source), 5);
@@ -296,15 +296,18 @@ fn a_closed_local_loop_needs_no_new_starts_when_the_graph_is_full() {
     let outside = dependency(&mut index, 7, 1);
     assert_eq!(graph.admit(7, nop, outside), None);
     assert_eq!(graph.admit(0, convert, head), Some(first));
-    assert!(graph.plan(0, &index, |_| false).is_none());
-    assert!(graph.plan_with_local(0, &index, true, None, |pc| pc == 5).is_none());
+    let open = graph.plan_with_local(0, &index, true, None, |pc| pc == 5).unwrap();
+    assert_eq!((open.owner_local(), open.handoffs), (false, 1));
+    assert_eq!(open.dependencies, [head]);
     let plan = graph.plan_with_local(0, &index, true, None, |_| false).unwrap();
     assert!(plan.owner_local());
     assert_eq!(plan.dependencies, [head, tail]);
     assert_eq!(graph.work.admitted, START_LIMIT as u64);
 
     index.invalidate(tail);
-    assert!(graph.plan_with_local(0, &index, true, None, |_| false).is_none());
+    let open = graph.plan_with_local(0, &index, true, None, |_| false).unwrap();
+    assert!(!open.owner_local());
+    assert_eq!(open.dependencies, [head]);
 }
 
 #[test]

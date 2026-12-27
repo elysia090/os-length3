@@ -202,6 +202,33 @@ impl CallFrame<'_> {
         3
     }
 
+    /// Run one sequential instruction as the interpreter does. The generated
+    /// code has stored the registers it names.
+    fn step(&mut self, op: &crate::jit::region::Operation, flags: u64) -> u32 {
+        use crate::arch::x86::{decode::Instruction, step::Step};
+        let (cpu, memory, index, hot, environment) = unsafe {
+            (&mut *self.cpu, &mut *self.memory, &mut *self.index, &mut *self.chain.hot, &mut *self.environment)
+        };
+        cpu.flags = flags;
+        let mut core = crate::exec::interp::Core { cpu, memory, index, hot, environment, static_process: self.single_mapping };
+        let next = op.pc.wrapping_add(u64::from(op.rule.length));
+        let result = match op.rule.instruction {
+            Instruction::String { op, width, repeat: 0, narrow, segment } =>
+                core.string_step(op, width, 0, narrow, segment).map(|_| ()),
+            Instruction::X87(op) => core.step_x87(op, next),
+            _ => match Step::new(op.pc, &op.rule).apply_prepared(&mut core, next) {
+                Some(result) => result.map(|_| ()),
+                None => return 0,
+            },
+        };
+        if let Err(stop) = result {
+            self.fault = Some(stop);
+            return 0;
+        }
+        let (index, memory) = unsafe { (&*self.index, &*self.memory) };
+        self.committed(index, memory)
+    }
+
     /// On a negative link, borrow one checked prefix without leaving
     /// the generated dispatcher. No decoding, graph walk or publication.
     /// Only the next generated transfer chooses another target.
@@ -442,8 +469,7 @@ pub(super) unsafe extern "C" fn sods_region_effect(
             }
             return paid;
         }
-        ins @ (Instruction::VectorLoad(..) | Instruction::VectorStore(..)
-        | Instruction::VectorBinary(..) | Instruction::VectorHalf(..)) => {
+        ins if ins.vector_address().is_some() => {
             let (cpu, memory, index) = unsafe { (&mut *frame.cpu, &mut *frame.memory, &mut *frame.index) };
             if let Err(fault) = ins.vector_memory(cpu, memory, index, a) {
                 frame.fault = Some(fault);
@@ -576,7 +602,7 @@ pub(super) unsafe extern "C" fn sods_region_effect(
             (frame.scratch, frame.next, cpu.flags) = Cpu::product(flags, signed, w, a, b);
         }
         ins => {
-            let Some((w, _, _)) = crate::jit::word_store(ins) else { return 0 };
+            let Some((w, _, _)) = crate::jit::word_store(ins) else { return frame.step(op, flags) };
             let memory = unsafe { &mut *frame.memory };
             let index = unsafe { &mut *frame.index };
             let stored = if let Some((update, ..)) = crate::ir::Update::memory(ins) {

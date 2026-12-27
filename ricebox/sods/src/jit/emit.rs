@@ -250,6 +250,67 @@ pub(super) enum Effect {
     Repeat,
     Control,
     Vector(Address),
+    /// Anything else the interpreter runs in sequence. The owner runs it
+    /// too, on the state it touches, and the generated grant goes on.
+    Step,
+}
+
+/// The state one step reads from the CPU and leaves there. Vectors and the
+/// x87 stack always live in the CPU.
+#[derive(Clone, Copy)]
+pub(super) struct Traffic {
+    pub(super) input: u16,
+    pub(super) output: u16,
+    /// Reads or writes arithmetic flags. DF is current in any case.
+    pub(super) status: bool,
+}
+
+pub(super) fn traffic(i: Instruction) -> Traffic {
+    use crate::arch::x86::{decode::StringOp, sse::{File, Sse}, x87::X87};
+    use Instruction::*;
+    let address = |a: Address| a.base.map_or(0, |r| 1u16 << r) | a.index.map_or(0, |r| 1 << r);
+    let memory = |o: Operand| if let Operand::Memory(a) = o { address(a) } else { 0 };
+    let (input, output, status) = match i {
+        // A narrow load merges with the rest of RAX.
+        String { op, repeat: 0, .. } => match op {
+            StringOp::Move => (0xc0, 0xc0, false),
+            StringOp::Store => (0x81, 0x80, false),
+            StringOp::Load => (0x41, 0x41, false),
+            StringOp::Compare => (0xc0, 0xc0, true),
+            StringOp::Scan => (0x81, 0x80, true),
+        },
+        X87(X87::Memory(_, _, a)) | StoreMxcsr(a) | ShuffleMemory(_, _, a, _) => (address(a), 0, false),
+        // FNSTSW writes AX, FCMOVcc and FCOMI use the flags.
+        X87(X87::Register(7, 0xe0)) => (1, 1, false),
+        X87(X87::Register(op, code)) => (0, 0, matches!((op, code), (2 | 3, ..0xe0) | (3 | 7, 0xe8..))),
+        X87(X87::Wait) | ScalarFloat(0x10 | 0x11, ..) | VectorSelect(..) | VectorShuffle(..) | VectorShift(..)
+            | VectorHalf(_, _, _, Operand::Register(_)) | VectorBinary(_, _, Operand::Register(_)) => (0, 0, false),
+        InsertWord(_, Operand::Register(r), _) => (1 << (r.index & 15), 0, false),
+        InsertWord(_, o, _) => (memory(o), 0, false),
+        _ => match Sse::of(&i) {
+            Some(op) => {
+                let own = if op.target() == File::General { 1 << (op.register & 15) } else { 0 };
+                let source = match op.source {
+                    Operand::Register(r) if op.origin() == File::General => 1 << (r.index & 15),
+                    o => memory(o),
+                };
+                let at = if op.masked() { address(op.destination()) } else { 0 };
+                (own | source | at, if op.stores() { 0 } else { own }, matches!(op.opcode, 0x2e | 0x2f))
+            }
+            None => (u16::MAX, u16::MAX, true),
+        },
+    };
+    Traffic { input, output, status }
+}
+
+/// The element and the pointers a page hit of one string step advances.
+pub(super) fn string_word(i: Instruction) -> Option<(crate::arch::x86::decode::StringOp, Width)> {
+    use crate::arch::x86::decode::{Segment, StringOp};
+    match i {
+        Instruction::String { op: op @ (StringOp::Move | StringOp::Store | StringOp::Load), width, repeat: 0, narrow: false, segment: Segment::Flat } =>
+            Some((op, width)),
+        _ => None,
+    }
 }
 
 /// One word, one effective address and one source. The same description
@@ -291,8 +352,9 @@ pub(super) fn owner_effect(i: Instruction) -> Option<Effect> {
         }
         _ => {
             if let Some(a) = i.vector_address() { return Some(Effect::Vector(a)); }
-            let (w, a, src) = word_store(i)?;
-            Effect::Store(w, a, src)
+            if let Some((w, a, src)) = word_store(i) { return Some(Effect::Store(w, a, src)); }
+            if generated(i) || matches!(i, System(_) | CountBranch(..)) { return None; }
+            Effect::Step
         }
     })
 }
@@ -366,7 +428,7 @@ impl Effect {
                     b.set(LOADED);
                     b.vector_hit(f, instruction);
                 }
-                Effect::Register(..) | Effect::Control | Effect::Repeat => unreachable!(),
+                Effect::Register(..) | Effect::Control | Effect::Repeat | Effect::Step => unreachable!(),
             }
             if !stack {
                 stored(b, instruction, |b, r, w| { b.local(LOADED); b.write(r, w); });
@@ -394,11 +456,28 @@ impl Effect {
             retired(b);
             return false;
         }
+        if matches!(self, Effect::Step) {
+            let string = string_word(instruction);
+            let hit = lookup.filter(|_| string.is_some() || float::known(instruction));
+            if let Some(f) = hit {
+                b.0.extend([0x02, 0x40, 0x02, 0x40]); // done, owner
+                match string {
+                    Some((op, w)) => b.string_hit(f, op, w),
+                    None => b.float_hit(f, o, plan.entry),
+                }
+                retired(b);
+                b.0.extend([0x0c, 1, 0x0b]);
+                b.forget_words();
+            }
+            frame::step(b, prefix, i, import, depth + u32::from(hit.is_some()));
+            retired(b);
+            return hit.is_some();
+        }
         let depth = depth + u32::from(joined) + u32::from(stack);
         b.local(0);
         b.i32(i as i32);
         match self {
-            Effect::Repeat => unreachable!(),
+            Effect::Repeat | Effect::Step => unreachable!(),
             Effect::Register(w, _, a, src) => {
                 b.value(a, if divide && w == Width::Byte { Width::Word } else { w });
                 b.value(src, w);
@@ -554,9 +633,15 @@ impl Effect {
 
 /// Linked entry objects have a smaller, read-only import contract.
 pub(crate) fn region_instruction(i: Instruction) -> bool {
+    generated(i) || owner_effect(i).is_some()
+}
+
+/// The emitter has code of its own for these. Any effect they have on
+/// memory is described by `memory_operand` or the stack import.
+fn generated(i: Instruction) -> bool {
     use Instruction::*;
     use Operand::{Register as Reg, Memory as Mem, Immediate as Imm};
-    supported(i) || owner_effect(i).is_some() || xmm_loop::binary(i).is_some()
+    supported(i) || xmm_loop::binary(i).is_some()
         || i.vector_copy().is_some()
         // The CPU leaves a 16-bit count above 16 undefined. Only
         // the immediate form can rule this out when building a plan.

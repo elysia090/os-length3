@@ -406,16 +406,21 @@ ${report16}`);
   cpu.discard();
 });
 
-test('only a long open prefix warrants a new dispatch, before the same unsupported operation', async () => {
+// CLFLUSH changes nothing here. It ends a region, since the owner alone
+// runs system instructions.
+const untranslated = 'clflush (%rsp)';
+
+test('only a long open fragment between owner operations keeps its dispatch', async () => {
   for (const length of [2, 128]) {
     const input = await assemble(`mov $7,%eax
 mov $9,%ebx
 mov $8192,%ecx
 again:
+${untranslated}
 .rept ${length}
 add %ebx,%eax
 .endr
-cmc
+${untranslated}
 dec %ecx
 jnz again
 xor %eax,%ebx
@@ -424,16 +429,13 @@ ${report16}`);
     const cpu = instantiate(module, (_, b) => {out.push(Buffer.from(b)); return b.length;});
     cpu.load(input.bytes);
     let stop = cpu.run(2000000);
-    if (length === 128) {
-      assert.equal(stop.code, 6);
+    while (stop.code === 6) {
       assert(await cpu.compilePending());
       stop = cpu.run(2000000);
-      const work = cpu.work();
-      assert(work.compiledEntries > 0n);
-      assert.equal(work.compiledRetired, 128n * work.compiledEntries);
-    } else {
-      assert.equal(cpu.work().regionBuilds, 0n);
     }
+    const work = cpu.work();
+    if (length === 128) assert(work.compiledRetired * 10n > work.retired * 9n);
+    else assert(work.compiledEntries < 8n);
     assert.equal(stop.exit, 37);
     assert.deepEqual(Buffer.concat(out), input.native.stdout);
     cpu.discard();
@@ -1043,7 +1045,8 @@ inner:
 mov %rdi,(%rsp)
 ret
 first:
-cmc
+${untranslated}
+after_first:
 dec %ecx
 jnz target
 
@@ -1057,7 +1060,8 @@ prefix:
 inc %ebx
 jmp target
 second:
-cmc
+${untranslated}
+after_second:
 dec %ecx
 jnz prefix
 done:
@@ -1067,7 +1071,7 @@ ${report16}`);
     const cpu = instantiate(module, (_, b) => {out.push(Buffer.from(b)); return b.length;});
     cpu.load(input.bytes);
     const entries = [];
-    let first = 0n;
+    let last = 0n;
     for (;;) {
       const end = cpu.run(500000);
       if (end.code !== 6) {
@@ -1075,21 +1079,22 @@ ${report16}`);
         break;
       }
       entries.push(end.pc);
-      if (entries.length === 1) first = cpu.work().emittedInstructions;
-      else assert.equal(cpu.work().emittedInstructions - first, 2n);
+      // Only the first region holds the target. The others hand over to it.
+      const emitted = cpu.work().emittedInstructions;
+      assert.equal(emitted - last, entries.length === 1 ? 5n : 2n);
+      last = emitted;
       assert(await cpu.compilePending());
     }
     assert.deepEqual(Buffer.concat(out), input.native.stdout);
-    assert.deepEqual(entries, ['target', 'prefix'].map(k => input.symbols.get(k)));
-    assert.equal(cpu.work().handoffs, 1n);
+    assert.deepEqual(entries, ['after_first', 'prefix', 'after_second'].map(k => input.symbols.get(k)));
+    assert.equal(cpu.work().handoffs, 2n);
     cpu.discard();
   });
 }
 
-test('a short open prefix pays for dispatch only when it carries enough checked work', async () => {
-  // Both regions end at the same unsupported CMC. Two cheap comparisons
-  // around two loads should not fragment a loop. The call, store and
-  // rewritten return each require a checked access.
+test('a lap around an owner operation is one region from its far side', async () => {
+  // Neither body deserves a dispatch before the owner operation when the
+  // same lap, entered behind it, carries that body as well.
   const reads = `mov (%rsp),%edx
 cmp %ecx,%ecx
 jne next
@@ -1110,7 +1115,8 @@ jmp again
 again:
 ${body}
 next:
-cmc
+${untranslated}
+after:
 dec %ecx
 jnz again
 xor %ebx,%ebx
@@ -1120,17 +1126,13 @@ ${report16}`);
     const cpu = instantiate(module, (_, b) => {out.push(Buffer.from(b)); return b.length;});
     cpu.load(input.bytes);
     let stop = cpu.run(200000);
-    if (body === stack) {
-      assert.equal(stop.code, 6);
-      assert.equal(stop.pc, input.symbols.get('again'));
-      assert(await cpu.compilePending());
-      stop = cpu.run(200000);
-      const {compiledRetired, compiledEntries} = cpu.work();
-      assert(compiledEntries > 0n);
-      assert.equal(compiledRetired, 3n * compiledEntries);
-    } else {
-      assert.equal(cpu.work().regionBuilds, 0n);
-    }
+    assert.equal(stop.code, 6);
+    assert.equal(stop.pc, input.symbols.get('after'));
+    assert(await cpu.compilePending());
+    stop = cpu.run(200000);
+    const work = cpu.work();
+    assert.equal(work.regionBuilds, 1n);
+    assert(work.compiledRetired * 2n > work.retired);
     assert.equal(stop.exit, 37);
     assert.deepEqual(Buffer.concat(out), input.native.stdout);
     cpu.discard();

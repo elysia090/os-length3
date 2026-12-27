@@ -75,6 +75,26 @@ pub(super) fn emit(header: &mut Bytes, body: &mut Bytes, entry: usize) {
     body.op(0x0b);
 }
 
+/// Lend the owner the registers one instruction names and take back those
+/// it changes. A fault leaves with everything as it was.
+pub(super) fn step(b: &mut Bytes, prefix: super::Prefix<'_>, i: usize, effect: u64, depth: u32) {
+    let op = &prefix.plan.operations[i];
+    let traffic = super::traffic(op.rule.instruction);
+    for r in (0..16).filter(|r| traffic.input >> r & 1 != 0) { store(b, CPU, r * 8, REGS + r); }
+    b.local(FRAME);
+    b.i32(i as i32);
+    b.i64(0);
+    b.i64(0);
+    b.local(FLAGS);
+    b.op(0x10);
+    b.u(effect);
+    b.op(0x22);
+    b.u(super::INDEX.into());
+    prefix.require(b, op.pc, depth);
+    for r in (0..16).filter(|r| traffic.output >> r & 1 != 0) { b.load(r * 8); b.set(REGS + r); }
+    if traffic.status { b.load(FLAG_OFFSET); b.set(FLAGS); }
+}
+
 // A string instruction shares the ordinary effect, but is charged by
 // elements. A partial transfer leaves its PC and the prior LAST intact.
 pub(super) fn string(

@@ -27,7 +27,7 @@ const regs = ['rax', 'rbx', 'rdx', 'r9', 'r10', 'r11'];
 const low: Record<string, string> = {rax: 'eax', rbx: 'ebx', rdx: 'edx', r9: 'r9d', r10: 'r10d', r11: 'r11d'};
 function op(idx: string | null): string[] {
   const a = pick(regs), b = pick(regs), k = rnd(200) - 100, c = 8 * rnd(8), l = 'L' + id++;
-  switch (rnd(30)) {
+  switch (rnd(38)) {
     case 0: case 1: return [`add $${k},%${a}`];
     case 2: return [`add %${b},%${a}`];
     case 3: return [`add %${low[b]},%${low[a]}`];
@@ -39,7 +39,7 @@ function op(idx: string | null): string[] {
     case 9: return [`imul $${k | 1},%${a},%${a}`];
     case 10: return [`xor $${k},%${a}`];
     case 11: return ['paddq %xmm1,%xmm0'];
-    case 12: return ['paddd %xmm0,%xmm2'];
+    case 12: return [`${pick(['paddb', 'paddw', 'paddd', 'paddq', 'psubw', 'psubq', 'pcmpgtb', 'pcmpgtw', 'pcmpgtd', 'psubusb', 'pmullw'])} %xmm0,%xmm2`];
     case 13: return idx ? [`add (%rsi,%${idx},8),%${a}`] : [`add ${c}(%rsi),%${a}`];
     case 14: return idx ? [`mov %${a},(%rdi,%${idx},8)`] : [`mov %${a},${c}(%rdi)`];
     case 15: return [`cmp $${k},%${a}`, `${pick(['jl', 'jb', 'je', 'js', 'jg', 'jne'])} ${l}`, `add $${rnd(9)},%${b}`, `${l}:`];
@@ -56,9 +56,38 @@ function op(idx: string | null): string[] {
       + (idx ? `(%rdi,%${idx},${pick([1, 2, 8])})` : `${c + rnd(8)}(%rdi)`)];
     case 26: return [`${pick(['movzbl', 'movsbl', 'movzwl', 'movswl'])} ${idx ? `${rnd(8)}(%rsi,%${idx},${pick([1, 4])})` : `${c + rnd(8)}(%rsi)`},%${low[a]}`];
     case 27: return [`${pick(['add', 'mov', 'xor'])} %${a},big+${4096 * rnd(2) + 4089 + rnd(8)}(%rip)`];
+    // What the emitter has no code for: one string element in either
+    // direction, some across a page, the x87 stack and scalar compares.
+    case 28: case 29: {
+      const w = pick(['b', 'w', 'l', 'q']), at = () => `big+${4096 * (1 + rnd(2)) + pick([8 * rnd(8), -1, -3, -8])}(%rip)`;
+      const steps = Array.from({length: 1 + rnd(3)}, () => pick(['movs', 'stos', 'lods', 'cmps', 'scas']) + w);
+      return ['push %rsi', 'push %rdi', `lea ${at()},%rsi`, `lea ${at()},%rdi`, `cmp $${k},%${a}`, ...(rnd(3) ? steps : ['std', ...steps, 'cld']),
+        `${pick(['jl', 'jb', 'je', 'js'])} ${l}`, `add $${rnd(9)},%${b}`, `${l}:`, 'sub %rdi,%rsi', `add %rsi,%${a}`, 'pop %rdi', 'pop %rsi'];
+    }
+    case 30: return [`fildq ${c}(%rsp)`, `fi${pick(['add', 'mul', 'subr'])}l ${8 * rnd(8)}(%rsp)`, `fistpq ${8 * rnd(8)}(%rsp)`];
+    case 31: return ['fildq (%rsi)', `fildl ${c}(%rsp)`, `f${pick(['u', ''])}comip %st(1),%st`, `fstpl ${8 * rnd(8)}(%rsp)`,
+      `${pick(['jb', 'je', 'jp', 'ja'])} ${l}`, `add $${rnd(9)},%${b}`, `${l}:`];
+    case 32: return [`cvtsi2sd %${a},%xmm4`, `movsd %xmm4,${c}(%rdi)`, `${pick(['comisd', 'ucomisd'])} ${c}(%rsi),%xmm4`,
+      `${pick(['jb', 'je', 'jp', 'ja'])} ${l}`, `cvttsd2si %xmm4,%${b}`, `${l}:`];
+    // Scalar doubles, among them every kind the emitted arm refuses.
+    case 34: case 35: case 36: {
+      const x = 4 + rnd(3), y = 4 + rnd(3), from = pick([`%xmm${y}`, `doubles+${8 * rnd(doubles.length)}(%rip)`, `${c}(%rsp)`]);
+      return pick([
+        [`${pick(['addsd', 'subsd', 'mulsd', 'divsd', 'minsd', 'maxsd', 'sqrtsd'])} ${from},%xmm${x}`],
+        [`${pick(['addsd', 'subsd', 'mulsd', 'divsd'])} ${from},%xmm${x}`], [`movsd ${from},%xmm${x}`], [`movss ${from},%xmm${x}`],
+        [`cvtsi2sd${pick([`l %${low[a]}`, `q %${a}`, `l ${c}(%rsp)`, `q ${c}(%rsp)`])},%xmm${x}`], [`cvttsd2si ${from},%${pick([a, low[a]!])}`],
+        [`${pick(['comisd', 'ucomisd'])} ${from},%xmm${x}`, `${pick(['jb', 'je', 'jp', 'ja'])} ${l}`, `add $${rnd(9)},%${b}`, `${l}:`],
+        [`addss ${from},%xmm${x}`], [`movsd %xmm${x},${c}(%rdi)`],
+      ]);
+    }
+    case 33: return [pick(['stc', 'clc', `add $${k},%${a}`]), pick(['cmc', `rclq $1,${c}(%rsp)`, `rcrl $1,%${low[b]}`]), `adc $0,%${a}`];
     default: return [`push %${a}`, `pop %${b}`];
   }
 }
+const doubles = ['0', '0x8000000000000000', '0x3ff0000000000000', '0xbff8000000000000', '0x3fb999999999999a', '0x4059000000000000',
+  '1', '0x000fffffffffffff', '0x0010000000000000', '0x8010000000000001', '0x0020000000000000', '0x7fefffffffffffff', '0x7fe0000000000001',
+  '0x7ff0000000000000', '0xfff0000000000000', '0x7ff8000000000001', '0x7ff0000000000001', '0x41dfffffffc00000', '0x41e0000000000000',
+  '0xc1e0000000200000', '0x43e0000000000000', '0x4340000000000001', '0x3ca0000000000000', '0x1ff0000000000003'];
 // A function saves registers, may set up a frame, and works through its
 // pointer arguments or copies of them.
 let functions: string[] = [];
@@ -156,6 +185,9 @@ function program(): string {
   const body = [...some(rnd(3), null), ...inner(), ...some(rnd(3), null), ...second, ...some(rnd(2), null)];
   return ['lea src(%rip),%rsi', 'lea out(%rip),%rdi', ...regs.map(r => `mov $${rnd(3) ? rnd(100) : -rnd(1 << 30)},%${r}`),
     'pcmpeqd %xmm1,%xmm1', 'movdqa %xmm1,%xmm0', 'pxor %xmm2,%xmm2', 'sub $256,%rsp', 'and $-16,%rsp',
+    // Rounding, denormals and precision that has or has not happened yet.
+    `movl $${pick(['0x1f80', '0x1f80', '0x1fa0', '0x9fc0', '0x3f80', '0x5fa0', '0x7f80'])},(%rsp)`, 'ldmxcsr (%rsp)',
+    ...[4, 5, 6].map(r => `movupd doubles+${8 * rnd(6)}(%rip),%xmm${r}`),
     ...eight.map(k => `movq $${rnd(50)},${8 * k}(%rsp)`),
     ...(rnd(2) ? [`mov $${laps},%r8`, 'O:', ...body, 'dec %r8', 'jnz O']
       : ['xor %r8d,%r8d', 'O:', ...body, 'inc %r8d', `cmp $${laps},%r8d`, `${pick(['jne', 'jl', 'jb'])} O`]),
@@ -163,9 +195,10 @@ function program(): string {
     ...[...regs, 'rcx', 'r8', 'r12'].map((r, k) => `mov %${r},${8 * k}(%rdi)`),
     ...eight.map(k => `mov ${8 * k}(%rsp),%rax\nmov %rax,${80 + 8 * k}(%rdi)`),
     'movdqu %xmm0,160(%rdi)', 'movdqu %xmm2,176(%rdi)',
+    'movdqu %xmm4,192(%rdi)', 'movdqu %xmm5,208(%rdi)', 'movdqu %xmm6,224(%rdi)', 'stmxcsr 240(%rdi)',
     'lea out(%rip),%rsi', 'mov $25088,%edx', 'mov $1,%edi', 'mov $1,%eax', 'syscall', 'mov $60,%eax', 'xor %edi,%edi', 'syscall', ...functions,
     '.data', '.balign 64', 'src:', ...Array.from({length: 32}, () => `.quad ${rnd(1 << 30)}`),
-    '.balign 64', 'text:', ...ends, ...Array.from({length: 128}, () => `.fill ${1 + rnd(pick([4, 60, 300]))},1,${pick(letters)}`), ...ends,
+    'doubles:', ...doubles.map(v => `.quad ${v}`), '.balign 64', 'text:', ...ends, ...Array.from({length: 128}, () => `.fill ${1 + rnd(pick([4, 60, 300]))},1,${pick(letters)}`), ...ends,
     '.org text+20480', '.bss', '.balign 64', 'out: .skip 512', 'big: .skip 24576'].join('\n');
 }
 

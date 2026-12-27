@@ -1379,8 +1379,27 @@ impl Graph {
         false
     }
 
-    #[inline(never)]
+    /// A head with a vector kernel first asks for one. If its loop has no
+    /// such shape, the ordinary plan takes the same instructions.
     pub(crate) fn walk_seen_edges(
+        &mut self,
+        entry: u64,
+        index: &SpanIndex,
+        allow_local: bool,
+        closing: Option<u64>,
+        extent: Option<u64>,
+        memory: Option<&crate::mem::Memory>,
+        mut entry_ready: impl FnMut(u64) -> bool,
+    ) -> Option<Plan> {
+        let kernel = allow_local && closing.is_none() && self.lookup(entry)
+            .is_some_and(|id| crate::jit::owner_local_instruction(self.rows[id as usize].rule().instruction));
+        self.walk_edges(entry, index, allow_local, closing, extent, memory, &mut entry_ready)
+            .or_else(|| if kernel { self.walk_edges(entry, index, false, closing, extent, memory, &mut entry_ready) } else { None })
+    }
+
+    #[inline(never)]
+    #[allow(clippy::too_many_arguments)]
+    fn walk_edges(
         &mut self,
         entry: u64,
         index: &SpanIndex,

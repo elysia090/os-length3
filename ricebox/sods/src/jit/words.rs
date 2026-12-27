@@ -563,6 +563,49 @@ impl Bytes {
         self.forget_words();
     }
 
+    /// Load one word into LOADED, or leave the inner of two open blocks.
+    pub(super) fn read_word(&mut self, lookup: u64, w: Width) {
+        self.paged(lookup, (w.bits() / 8) as i32, READ, Some(1), Some(w));
+    }
+
+    /// One element of MOVS, STOS or LODS. Both pages must hit before
+    /// anything commits. A, B and RESULT keep an outstanding recipe.
+    pub(super) fn string_hit(&mut self, lookup: u64, op: crate::arch::x86::decode::StringOp, w: Width) {
+        use crate::arch::x86::decode::StringOp::*;
+        let bytes = (w.bits() / 8) as i32;
+        let (source, target) = (!matches!(op, Store), !matches!(op, Load));
+        if source {
+            self.local(REGS + 6);
+            self.set(LOADED);
+            self.read_word(lookup, w);
+        }
+        if target {
+            if source {
+                self.local(LOADED);
+                self.set(CARRY);
+            }
+            self.local(REGS + 7);
+            self.set(LOADED);
+            self.pointer(lookup, bytes, WRITE, Some(1));
+            self.local(if source { CARRY } else { REGS });
+            self.memarg(match w { Width::Byte => 0x3c, Width::Word => 0x3d, Width::Dword => 0x3e, Width::Qword => 0x37 }, 0, 0);
+        } else {
+            self.local(LOADED);
+            self.write(crate::arch::x86::decode::Register { index: 0, high: false }, w);
+        }
+        // The size, less twice of it when DF is set.
+        for r in [(source, 6), (target, 7)].into_iter().filter(|r| r.0).map(|r| REGS + r.1) {
+            self.local(r);
+            self.i64(bytes as u64);
+            self.local(FLAGS);
+            self.i64(crate::arch::x86::DF);
+            self.op(0x83);
+            self.i64(u64::from((crate::arch::x86::DF as u32).ilog2() - (2 * bytes as u32).ilog2()));
+            self.0.extend([0x88, 0x7d, 0x7c]);
+            self.set(r);
+        }
+    }
+
     fn load_word(&mut self, w: Width) {
         self.local(PTR);
         self.load_at(w, 0);

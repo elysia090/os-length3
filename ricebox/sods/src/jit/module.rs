@@ -58,6 +58,9 @@ pub(super) struct Locals {
     /// The declared locals behind LAST: how many, and which are i64.
     pub(super) extra: (u32, u64),
     pub(super) batch: Option<Batch>,
+    /// Scratch vectors behind every other local. None outlives the
+    /// operation or run that fills it.
+    pub(super) vectors: u8,
 }
 impl From<Vec<u8>> for Bytes {
     fn from(bytes: Vec<u8>) -> Self { Self(bytes, Locals::default(), Hints::new()) }

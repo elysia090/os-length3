@@ -256,7 +256,7 @@ test('ordinary Direct keeps signed dword conversion and its FP consumer on one l
       ['%r9d','%ecx',-2147483648,true,true], // exact cancellation to zero on the first lap
       ['%r9d','%rcx',-17,false,true],
       ['%r9d','%rcx',0,true,true], // zero conversion leaves XMM high lane and status unchanged
-      ['%r9','%ecx',-17,true,false], // not the signed-dword proof
+      ['%r9','%ecx',-17,true,false], // no tape: an ordinary region
     ]) {
       owner = undefined;
       const setup = signedConversionSetup(laps, invariant, sticky);
@@ -273,7 +273,9 @@ test('ordinary Direct keeps signed dword conversion and its FP consumer on one l
       const units = BigInt(setup.length+lap.length*laps+integerReport.length);
       assert.equal(owner.sods_work(0),units);
       assert.equal(owner.sods_work(10),units);
-      assert.equal(owner.sods_work(9),narrow ? BigInt(lap.length*(laps-1)) : 0n);
+      const compiled = owner.sods_work(9);
+      if (narrow) assert.equal(compiled,BigInt(lap.length*(laps-1)));
+      else assert(compiled*10n>units*9n);
     }
   } finally {
     t.mock.restoreAll();
