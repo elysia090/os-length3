@@ -18,7 +18,7 @@ assert(durability === undefined || durability === 'abrupt' || durability === 'he
 const types: Record<string, string> = {
   '.html': 'text/html; charset=utf-8', '.js': 'text/javascript', '.css': 'text/css', '.json': 'application/json',
 };
-const forbidden = /(?:^|\/)(?:muk\.json|webroot\.json|root\.js|guest-worker\.js|tslinux|retired)(?:$|\/)/;
+const forbidden = /(?:^|\/)(?:muk\.json|webroot\.json|root\.js|guest\.worker\.js|tslinux|retired)(?:$|\/)/;
 
 test(durability ? 'the staged Starter honors real workspace durability: ' + durability :
   'the staged Starter consumes a genuine system Sods terminal and one guest wait result',

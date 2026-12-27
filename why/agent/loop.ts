@@ -8,7 +8,7 @@ import {talkTo, type Call, type Given, type Talk, type ToolSpec} from './talk.ts
 //
 // What it does is said as it happens (`AgentEvent`, Pi's events) to whoever listens: an agent's hooks (what the
 // journal shows of any agent at work), and the screen, which plays each event as a person's doing at a person's
-// pace (pages/bench/play.ts) while this goes on as fast as the model and the tools go. Nothing that listens holds
+// pace (pages/bench/agent/play.ts) while this goes on as fast as the model and the tools go. Nothing that listens holds
 // it up, and a person at the keys or the mouse does not stop it: the screen is not its interface.
 
 /** What a read gave: the lines the model reads (and where reading goes on, said in them), which of the file's. */

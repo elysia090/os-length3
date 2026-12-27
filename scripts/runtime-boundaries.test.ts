@@ -43,7 +43,7 @@ test('runtime cannot reach products, build tools, tests or private sods internal
   assert.equal(allowed('why/api/indexeddb.ts', 'node:fs'), false);
   assert.equal(allowed('ricebox/cowboy/host/wire.ts', '../../sods/src/sdk/index.ts'), true);
   assert.equal(allowed('ricebox/cowboy/host/wire.ts', '../../tslinux/files.ts'), false);
-  assert.equal(allowed('ricebox/distribution/runtime/guest-machine.ts', '../../sods/src/sdk/index.ts'), true);
+  assert.equal(allowed('ricebox/distribution/runtime/guest/machine.ts', '../../../sods/src/sdk/index.ts'), true);
   assert.equal(allowed('ricebox/distribution/format/machine.ts', '../../sods/src/sdk/index.ts'), false);
   assert.equal(allowed('ricebox/tslinux/files.ts', '../sods/src/sdk/index.ts'), false);
   assert.equal(allowed('ricebox/distribution/runtime/packed-file.ts','../../tslinux/files.ts'),true);
@@ -94,7 +94,7 @@ test('deployment is independent of composition and integrations',()=>{
   assert.equal(allowed('ricebox/distribution/build/prepare.ts','../integrations/vite.ts'),false);
   assert.equal(allowed('ricebox/distribution/runtime/root.ts','../deployment/assets.ts'),false);
   // What starts a guest in Node takes the page's guest machine; the command beside it, the machine of this tree.
-  assert.equal(allowed('ricebox/distribution/deployment/guest.ts','../runtime/guest-machine.ts'),true);
+  assert.equal(allowed('ricebox/distribution/deployment/guest.ts','../runtime/guest/machine.ts'),true);
   assert.equal(allowed('ricebox/distribution/deployment/guest.ts','../build/machine.ts'),false);
   assert.equal(allowed('ricebox/distribution/deployment/run.ts','../build/machine.ts'),true);
   assert.equal(allowed(assets,'../build/machine.ts'),false);
@@ -143,15 +143,15 @@ test('the npm script may use the shared emitter, but it is not a runtime depende
 });
 
 test('the system overlay takes the machine and its format, and its page the one built Worker of its site', () => {
-  const runtime = 'ricebox/distribution/runtime/prompt-system-session.ts', deploy = 'ricebox/distribution/deployment/assets.ts';
-  assert.equal(allowed(runtime, '../../sods/src/sdk/index.ts'), true);
-  assert.equal(allowed(runtime, '../../sods/src/sdk/devices.ts'), false);
+  const runtime = 'ricebox/distribution/runtime/console/session.ts', deploy = 'ricebox/distribution/deployment/assets.ts';
+  assert.equal(allowed(runtime, '../../../sods/src/sdk/index.ts'), true);
+  assert.equal(allowed(runtime, '../../../sods/src/sdk/devices.ts'), false);
   assert.equal(allowed(deploy, '../format/system-release.ts'), true);
   assert.equal(allowed('ricebox/distribution/format/system-release.ts', '../../sods/src/sdk/index.ts'), false);
   assert.equal(allowed(deploy, '../../sods/src/sdk/index.ts'), false);
   assert.equal(allowed(SODS_MACHINE_ENTRY, 'node:fs'), false);
-  assert.equal(allowed(SODS_MACHINE_ENTRY, '../../../distribution/runtime/prompt-system-session.ts'), false);
-  assert.equal(allowed('ricebox/distribution/runtime/prompt-system-worker.ts', 'esbuild'), false);
+  assert.equal(allowed(SODS_MACHINE_ENTRY, '../../../distribution/runtime/console/session.ts'), false);
+  assert.equal(allowed('ricebox/distribution/runtime/console/console.worker.ts', 'esbuild'), false);
   const client = readFileSync(new URL('../' + STAGED_WORKER_CLIENT, import.meta.url), 'utf8');
   assert.deepEqual(client.match(/new Worker\([^;]*;/g), ["new Worker(new URL(systemWorkerPath, site), {type: 'module'});"]);
   assert.deepEqual(violations({[STAGED_WORKER_CLIENT]: client}), []);
@@ -175,10 +175,10 @@ test('the real static file owner uses the authored Sods entry, outside the defau
       assert.equal(allowed(owner, '../sods/src/sdk/' + leaf + '.ts'), false);
   }
   assert.equal(allowed('ricebox/tslinux/files.ts', './file-commands.ts'), false);
-  for (const caller of ['ricebox/distribution/runtime/root.ts', 'ricebox/distribution/runtime/guest-worker.ts']) {
-    assert.equal(allowed(caller, adapter), false);
-    assert.equal(allowed(caller, './packed-file.ts'), false);
-    assert.equal(allowed(caller, '../../sods/src/sdk/userspace.ts'), false);
+  for (const [caller, up] of [['ricebox/distribution/runtime/root.ts', ''], ['ricebox/distribution/runtime/guest/guest.worker.ts', '../']] as const) {
+    assert.equal(allowed(caller, up + adapter), false);
+    assert.equal(allowed(caller, (up || './') + 'packed-file.ts'), false);
+    assert.equal(allowed(caller, up + '../../sods/src/sdk/userspace.ts'), false);
   }
   for (const leaf of ['image','index','launch','mapped','user-stop','userspace'])
     assert.equal(allowed(fileProcess, '../sods/src/' + leaf + '.mjs'), false);

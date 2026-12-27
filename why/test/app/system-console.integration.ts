@@ -22,7 +22,7 @@ test('WHY Runtime opens one authenticated stock Linux tty, only after explicit a
     const entry='/'+systemWorkerPath, manifest='/'+systemManifestPath;
     const requests: string[] = [], mime: Record<string, string> = {'.html':'text/html','.js':'text/javascript','.json':'application/json','.css':'text/css','.wasm':'application/wasm',
       '.svg':'image/svg+xml','.png':'image/png','.woff2':'font/woff2'};
-    const forbidden=/(?:^|\/)(?:muk\.json|webroot|guest-worker\.js|root\.js|tslinux|translate\.worker\.js)(?:$|\/)/;
+    const forbidden=/(?:^|\/)(?:muk\.json|webroot|guest\.worker|root\.js|tslinux|translate\.worker\.js)(?:$|\/)/;
     let tamper=true;
     const loop=createServer((req,res)=>{
       const path = new URL(req.url ?? '/', 'http://localhost').pathname;

@@ -21,8 +21,8 @@ const bridge = new URL('data:text/javascript,' + encodeURIComponent([
   "parentPort.on('message',data=>self.onmessage({data}));",
 ].join('\n')));
 // Give the installed browser factory a Node thread harness for its exact
-// guest-worker.js URL. The Worker and its machine are unmodified.
-const entry=new URL('./guest-worker.js', import.meta.resolve('ricebox')).href;
+// guest/guest.worker.js URL. The Worker and its machine are unmodified.
+const entry=new URL('./guest/guest.worker.js', import.meta.resolve('ricebox')).href;
 const root=createRoot({base:'/fixture/', usedKey:'everyday-proof-used', message:key=>key, missing:()=> 'No default root',
   errorText:error=>String(error)});
 function startRoot() {
@@ -115,5 +115,5 @@ try {
   assert.equal(sh.find(o=>o.type==='exit')?.status,0);
   if (alpha) assert.match(Buffer.concat(display.filter(m=>m.type==='output').map(m=>Buffer.from(m.bytes))).toString(),
     /WAYLAND_ALPHA format=argb8888/);
-  console.log(JSON.stringify({alpha,alphaFrames,installedWorker:entry.endsWith('/node_modules/ricebox/ricebox/distribution/runtime/guest-worker.js'),shellResult:42,afterDisplayClose:81,displayFrame:2}));
+  console.log(JSON.stringify({alpha,alphaFrames,installedWorker:entry.endsWith('/node_modules/ricebox/ricebox/distribution/runtime/guest/guest.worker.js'),shellResult:42,afterDisplayClose:81,displayFrame:2}));
 } finally {stopSource(); await Promise.all([a.terminate(),b.terminate()]);}

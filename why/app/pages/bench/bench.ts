@@ -5,11 +5,11 @@ import {mark, paneMark} from '../../ui/icons.ts';
 import {Box} from './box.ts';
 import {Pane, paneWord, pluginArea} from '../kit/pane.ts';
 import type {Writing} from '../kit/context.ts';
-import {Reference} from './reference.ts';
+import {Reference} from './search/reference.ts';
 import {Screen, type Rises} from './screen.ts';
-import {sessionIfAny, type TerminalSide} from './sessions.ts';
-import {sessionFor} from './terminal.ts';
-import {Rows} from './rows.ts';
+import {sessionIfAny, type TerminalSide} from './prompt/sessions.ts';
+import {sessionFor} from './prompt/session.ts';
+import {Rows} from './prompt/rows.ts';
 
 // The workbench Forge and Git share, put together from its parts. On Git: the page's own content in the large center
 // (3/4) and the narrow right pane (1/4, pane.ts) with the plugin area at its top, what the center refers to

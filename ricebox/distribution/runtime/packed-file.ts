@@ -6,9 +6,9 @@ import {readMachine} from '../format/machine.ts';
 import {readReleaseIndex, releaseIndexAsset, type About, type Index, type StoredBlob} from '../format/manifest.ts';
 import {mountPackFiles} from '../format/mount.ts';
 import {LINE, checkFileDigest, checkTableDigest, entriesOf} from '../format/pack.ts';
-import {checkAsset} from './check-assets.ts';
-import {digest} from './download.ts';
-import {openDecoder} from './pack-codec.ts';
+import {checkAsset} from './release/check.ts';
+import {digest} from './release/download.ts';
+import {openDecoder} from './release/pack-codec.ts';
 
 export interface PackedFileRequest {
   about: Pick<About, 'index' | 'sha256' | 'version'>;

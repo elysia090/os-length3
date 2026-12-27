@@ -75,7 +75,7 @@ class BrowserWorker extends EventTarget {
   terminated = 0;
   constructor(url: URL) {
     super();
-    assert.match(url.pathname, /\/node_modules\/ricebox\/ricebox\/distribution\/runtime\/guest-worker\.js$/);
+    assert.match(url.pathname, /\/node_modules\/ricebox\/ricebox\/distribution\/runtime\/guest\/guest\.worker\.js$/);
     workers.push(this);
   }
   postMessage(value: {type: string}) { this.sent.push(value); }

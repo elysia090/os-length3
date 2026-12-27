@@ -1,6 +1,6 @@
 import {h} from '../../ui/dom.ts';
 import {systemRelease} from '../../../prompt/browser-root.ts';
-import {formatSystemPromptExit, openSystemPrompt} from '../../../../ricebox/distribution/runtime/system-prompt-client.ts';
+import {formatSystemPromptExit, openSystemPrompt} from '../../../../ricebox/distribution/runtime/console/client.ts';
 import {rawTty} from '../../../../ricebox/everyday/terminal/raw-tty.ts';
 
 const cols = 80, rows = 24;

@@ -1,4 +1,4 @@
-// A hand at the keys as the person watching sees it (the Agent's typing played on screen, pages/bench/play.ts): a
+// A hand at the keys as the person watching sees it (the Agent's typing played on screen, pages/bench/agent/play.ts): a
 // steady hand, a little quicker than a person's first pace, close to even, nothing the eye sees strain at. No slips
 // and no sudden stops; only a word's space, a shifted key and a new line a little longer. The median gap between keys
 // is about 120 ms (110 ms × e^(0.1·N), with what reaching the key takes), 5% of them under 100 ms and 5% over 150 ms.

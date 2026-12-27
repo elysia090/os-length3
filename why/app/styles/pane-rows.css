@@ -1,4 +1,4 @@
-/* The right pane of Forge and Git (pages/bench/rows.ts): what was done, a big row each, its bar saying how a run ended, its
+/* The right pane of Forge and Git (pages/bench/prompt/rows.ts): what was done, a big row each, its bar saying how a run ended, its
    line in the display face; at most two lines said, the second fading out partway along. */
 .pane-rows { display: grid; align-content: start; gap: var(--s1); overflow-y: auto; scrollbar-width: none; min-height: 0; padding: var(--s2) 0 var(--s5); }
 .pane-row { display: grid; grid-template-columns: 6px minmax(0, 1fr); grid-template-areas: "bar line" "bar at"; gap: 4px 14px; align-items: center;

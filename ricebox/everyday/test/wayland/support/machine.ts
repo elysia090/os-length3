@@ -1,7 +1,7 @@
 // The machine of this tree for a guest without a distribution: the fixtures' programs are all of its root.
 import {buildMachine} from '../../../../distribution/build/machine.ts';
 import {PARTS} from '../../../../distribution/format/machine.ts';
-import type {Ready} from '../../../../distribution/runtime/guest-worker.ts';
+import type {Ready} from '../../../../distribution/runtime/guest/guest.worker.ts';
 
 export const emptyRoot: Ready['root'] = {index: {codec: 'zstd', packs: [], dirs: [], links: [], files: []}, url: 'file:///'};
 /** What a guest Worker is made ready with. */

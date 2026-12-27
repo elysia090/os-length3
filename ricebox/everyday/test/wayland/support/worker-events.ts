@@ -1,4 +1,4 @@
-// What a guest Worker says (distribution/runtime/guest-worker.ts), as these fixtures read it.
+// What a guest Worker says (distribution/runtime/guest/guest.worker.ts), as these fixtures read it.
 export type GuestEvent =
   | {type: 'output'; fd: number; bytes: Uint8Array; epoch: number}
   | {type: 'output-boundary'; sentBytes: number}

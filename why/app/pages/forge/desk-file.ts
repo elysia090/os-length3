@@ -8,7 +8,7 @@ import {bytes} from '../../../text/format.ts';
 import {EDIT_LIMIT, onChange, onPathsChanging, store, type Change} from '../../../repo/repos.ts';
 import {shownPath} from '../../../repo/issues.ts';
 import {AGENT} from '../../../repo/agent-hands.ts';
-import {editorOn, holdBack, openingWith} from '../bench/play.ts';
+import {editorOn, holdBack, openingWith} from '../bench/agent/play.ts';
 import {Editor, fileState, lineHeight, lineStart, numbering} from './editor.ts';
 import type {Laid} from './desk.ts';
 import {documentMenu, type BesideOption} from './document-menu.ts';

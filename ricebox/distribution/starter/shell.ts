@@ -2,7 +2,7 @@
 // never a visitor command, a host shell, or a second guest.
 import type {Box, createRoot, Start} from '../runtime/root.ts';
 import {systemActivationElement} from '../format/system-prompt-route.ts';
-import type {openSystemPrompt} from '../runtime/system-prompt-client.ts';
+import type {openSystemPrompt} from '../runtime/console/client.ts';
 import {stagedPlan} from './plan.ts';
 import {guestScreen} from '../../everyday/terminal/vt.ts';
 import {ScreenView} from '../../everyday/terminal/vt-view.ts';
@@ -256,7 +256,7 @@ async function start(automatic: boolean, workspace?: FileSystemFileHandle) {
       current.stage = 'system authentication';
       phase('loading', 'Checking the Linux capsule…');
       const [{formatSystemPromptExit, openSystemPrompt}, {rawTty}] = await Promise.all([
-        import('../runtime/system-prompt-client.ts'), import('../../everyday/terminal/raw-tty.ts'),
+        import('../runtime/console/client.ts'), import('../../everyday/terminal/raw-tty.ts'),
       ]);
       if (attempt !== current) return;
       const fail = (message: string) => { void close(current, 'error', message); };

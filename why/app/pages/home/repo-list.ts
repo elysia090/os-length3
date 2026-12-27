@@ -8,7 +8,7 @@ import {bring, onSync, remoteOnly, repoState} from '../../../shipto/lifecycle.ts
 import {free, readSpace} from '../../../device/space.ts';
 import {syncWord} from '../remote/repo-card.ts';
 import {repoGear} from '../remote/repo-gear.ts';
-import {heldPromptRepos} from '../bench/sessions.ts';
+import {heldPromptRepos} from '../bench/prompt/sessions.ts';
 import type {Context} from '../kit/context.ts';
 import {errorText} from '../../../api/errors.ts';
 

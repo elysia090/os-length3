@@ -61,7 +61,7 @@ const scope = {
   }
 } };
 Object.assign(globalThis, {self: scope});
-await import('../../../distribution/runtime/guest-worker.ts');
+await import('../../../distribution/runtime/guest/guest.worker.ts');
 const send=(data: object)=>{
   assert.ok(scope.onmessage, 'guest Worker registered its receiver');
   return scope.onmessage({data});

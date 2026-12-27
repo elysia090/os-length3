@@ -15,7 +15,7 @@ import {fileURLToPath} from 'node:url';
 import {parseArgs} from 'node:util';
 import {buildMachine} from '../build/machine.ts';
 import {parseSystemRelease, systemObjects} from '../format/system-release.ts';
-import {initialRoot} from '../runtime/guest-machine.ts';
+import {initialRoot} from '../runtime/guest/machine.ts';
 
 const {values: {workspace, durability}, positionals: [shell, out]} = parseArgs({allowPositionals: true,
   options: {workspace: {type: 'boolean'}, durability: {type: 'boolean'}}});

@@ -9,7 +9,7 @@ import {parts} from '../kit/common.ts';
 import {deskSearch, placesMenu} from '../kit/places.ts';
 import type {Context} from '../kit/context.ts';
 import {purpose} from '../../host/purposes.ts';
-import {heldPromptRepos} from '../bench/sessions.ts';
+import {heldPromptRepos} from '../bench/prompt/sessions.ts';
 import {errorText} from '../../../api/errors.ts';
 import {device} from './device.ts';
 import {prompts} from './prompts.ts';

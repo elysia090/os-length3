@@ -22,7 +22,7 @@ import {fileURLToPath} from 'node:url';
 import {distributionTree, startGuest} from '../deployment/guest.ts';
 import {openDistribution} from '../deployment/local.ts';
 import type {Index} from '../format/manifest.ts';
-import {BOX} from '../runtime/guest-box.ts';
+import {BOX} from '../runtime/guest/box.ts';
 
 /** What one program run in a box in the machine says: its wait status, its output, and how long it took. */
 export interface Ran { status: number | null; stdout: string; stderr: string; error: string | null; ms: number }

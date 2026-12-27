@@ -53,11 +53,11 @@ are not installed by this package.
 | `format/mount.ts` | Lazy mounting through a caller-supplied port |
 | `format/inventory.ts` | Pure inventory comparison |
 | `runtime/root.ts` | Release loading, the Workers that run it, and cache policy |
-| `runtime/guest-worker.ts`, `runtime/guest-machine.ts` | One machine in its Worker: boot, a box at a time, terminal and control line |
-| `runtime/guest-tree.ts`, `runtime/guest-box.ts` | The root and what a session keeps, as the machine mounts them; the box's configuration |
-| `runtime/pack-range.ts`, `runtime/download.ts` | Range reads, downloads and integrity |
-| `runtime/asset-cache.ts`, `runtime/check.worker.ts` | Browser cache storage and off-thread integrity checks |
-| `runtime/directory-tree.ts` | Directory listing projection |
+| `runtime/guest/guest.worker.ts`, `runtime/guest/machine.ts` | One machine in its Worker: boot, a box at a time, terminal and control line |
+| `runtime/guest/tree.ts`, `runtime/guest/box.ts` | The root and what a session keeps, as the machine mounts them; the box's configuration |
+| `runtime/release/pack-reader.ts`, `runtime/release/download.ts` | Range reads, downloads and integrity |
+| `runtime/release/cache.ts`, `runtime/release/check.worker.ts` | Browser cache storage and off-thread integrity checks |
+| `runtime/release/directory-tree.ts` | Directory listing projection |
 | `decoder/` | The pack decoder, as WebAssembly |
 | `build/` | Package assembly, source builds, the machine and artifact production |
 | `deployment/` | Local readers, asset collection and running a program in Node |

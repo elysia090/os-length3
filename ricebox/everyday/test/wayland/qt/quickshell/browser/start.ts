@@ -1,4 +1,4 @@
-import type {Start} from '../../../../../../distribution/runtime/guest-worker.ts';
+import type {Start} from '../../../../../../distribution/runtime/guest/guest.worker.ts';
 
 const LISTENER = '/usr/local/bin/wayland-listener', SOCKET = '/run/user/0/wayland-0', POINTER = '/etc/ricebox/pointer.qml';
 /** The fixture's display and stock Quickshell as its client, in one box, at pipes; its frames come out through the mirrored directory. */

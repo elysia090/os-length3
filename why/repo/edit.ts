@@ -1,4 +1,4 @@
-// A file's lines as the box's Edit holds them (pages/bench/edit-box.ts): where each starts and ends, which one an
+// A file's lines as the box's Edit holds them (pages/bench/edit/box.ts): where each starts and ends, which one an
 // offset is on, the indent a line starts with and the file's own, and what is lit on the file. Nothing here touches
 // the page.
 

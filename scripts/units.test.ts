@@ -40,7 +40,7 @@ test('the hosted Remote depends on shared contracts, not product adapters', () =
 test('the distribution owns native and web execution; Why owns its product adapters', () => {
   const unit = (name: string) => UNITS.find((u) => u.name === name)!;
   assert.deepEqual(unit('muk').holds, ['ricebox/muk']);
-  for (const f of ['src/bundle.rs', 'src/run.rs', 'src/held.rs', 'src/unpack.rs', 'terminal/src/main.rs', 'runtime/guest-worker.ts', 'runtime/guest-machine.ts', 'runtime/directory-tree.ts']) {
+  for (const f of ['src/bundle.rs', 'src/run.rs', 'src/held.rs', 'src/unpack.rs', 'terminal/src/main.rs', 'runtime/guest/guest.worker.ts', 'runtime/guest/machine.ts', 'runtime/release/directory-tree.ts']) {
     const path = `ricebox/distribution/${f}`;
     assert.ok(existsSync(new URL(`../${path}`, import.meta.url)), path);
     assert.equal(unitOf(path)?.name, 'ricebox');
@@ -184,15 +184,15 @@ test('the file services of a kernel-less program are taken by the one host that 
 
 test('the system overlay takes the machine through its entry; Prompt owns its guest supervisor', () => {
   const starter = 'ricebox/distribution/starter/stage.ts';
-  const launch = 'ricebox/distribution/runtime/prompt-system-session.ts';
+  const launch = 'ricebox/distribution/runtime/console/session.ts';
   assert.equal(unitOf('ricebox/prompt/guest/init.c')?.name, 'prompt');
   assert.deepEqual(UNITS.find(u => u.name === 'prompt')?.takes, []);
   assert.deepEqual(dependencyViolations([
-    [launch, "import '../../sods/src/sdk/index.ts';"],
+    [launch, "import '../../../sods/src/sdk/index.ts';"],
     [starter, "import '../../sods/src/sdk/index.ts';"],
   ]), [['starter', 'sods', starter]]);
   assert.deepEqual(entryViolations([
-    [launch, "import '../../sods/src/sdk/index.ts';"],
-    [launch, "import '../../sods/src/sdk/devices.ts';"],
+    [launch, "import '../../../sods/src/sdk/index.ts';"],
+    [launch, "import '../../../sods/src/sdk/devices.ts';"],
   ]), [[launch, 'ricebox/sods/src/sdk/devices.ts']]);
 });

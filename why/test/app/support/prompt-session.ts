@@ -30,8 +30,8 @@ export async function promptFixtureServer(): Promise<{server: ViteDevServer; ori
 async function setup() {
   const load = (p:string) => import(p);
   const {store} = await load('/why/repo/repos.ts') as typeof import('../../../repo/repos.ts');
-  const owner = await load('/why/app/pages/bench/sessions.ts') as typeof import('../../../app/pages/bench/sessions.ts');
-  const term = await load('/why/app/pages/bench/terminal.ts') as typeof import('../../../app/pages/bench/terminal.ts');
+  const owner = await load('/why/app/pages/bench/prompt/sessions.ts') as typeof import('../../../app/pages/bench/prompt/sessions.ts');
+  const term = await load('/why/app/pages/bench/prompt/session.ts') as typeof import('../../../app/pages/bench/prompt/session.ts');
   const {prompts} = await load('/why/app/pages/runtime/prompts.ts') as typeof import('../../../app/pages/runtime/prompts.ts');
   const {free} = await load('/why/device/space.ts') as typeof import('../../../device/space.ts');
   const {repoCard} = await load('/why/app/pages/remote/repo-card.ts') as typeof import('../../../app/pages/remote/repo-card.ts');
@@ -52,7 +52,7 @@ async function setup() {
   const Original=Worker;
   window.Worker=class extends Original {
     constructor(url:string|URL,options?:WorkerOptions) {
-      if (!String(url).includes('/runtime/guest-worker.ts')) {super(url,options);return;}
+      if (!String(url).includes('/runtime/guest/guest.worker.ts')) {super(url,options);return;}
       super('/owner-guest.js'+location.search,{type:'module'});
       guests.push(this); const input:string[]=[]; inputs.push(input);
       this.addEventListener('message',e=>{if(e.data.fixtureInput) input.push(e.data.fixtureInput);});

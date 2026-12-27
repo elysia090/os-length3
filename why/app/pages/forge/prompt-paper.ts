@@ -4,7 +4,7 @@ import {fieldCarried} from '../../ui/caret.ts';
 import {still} from '../../ui/glide.ts';
 import {moveTime, SPRING} from '../../ui/law.ts';
 import type {Bench} from '../bench/bench.ts';
-import {TERMINAL_SIDES, type TerminalSide} from '../bench/sessions.ts';
+import {TERMINAL_SIDES, type TerminalSide} from '../bench/prompt/sessions.ts';
 import {terminalMenu} from './document-menu.ts';
 
 /** The retained terminal window: its two sessions turn inside the same fixed aperture. */

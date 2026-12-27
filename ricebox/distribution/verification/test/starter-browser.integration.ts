@@ -90,8 +90,8 @@ test('the installed Ricebox starter previews defaults and embeds its configured 
         page.on('request', request => urls.push(request.url()));
         page.on('worker', worker => workers.push(new URL(worker.url()).pathname));
         const counts = (paths: string[]) => ({
-          checks: paths.filter(path => path.endsWith('/distribution/runtime/check.worker.js')).length,
-          guests: paths.filter(path => path.endsWith('/distribution/runtime/guest-worker.js')).length,
+          checks: paths.filter(path => path.endsWith('/distribution/runtime/release/check.worker.js')).length,
+          guests: paths.filter(path => path.endsWith('/distribution/runtime/guest/guest.worker.js')).length,
         });
         const url = http.origin + '/docs/example/index.html';
         await page.goto(url, {waitUntil: 'domcontentloaded'});

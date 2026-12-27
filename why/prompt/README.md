@@ -3,7 +3,7 @@
 A Forge Prompt is a shell for one repository. The WHY core prepares its
 [working directory, environment and explicit or default command](mod.rs).
 [Ricebox](../../ricebox/prompt/README.md) owns the default shell argv;
-[the Forge session](../app/pages/bench/terminal.ts) owns the launch,
+[the Forge session](../app/pages/bench/prompt/session.ts) owns the launch,
 its input and output, and its retirement.
 
 | Entry | Where the shell runs |
@@ -22,7 +22,7 @@ From the repository root, with Node dependencies installed and Rust's
 ```sh
 cargo test --locked -p ricebox --lib prompt_shell::tests
 cargo build --locked --profile web -p why-core-web --target wasm32-wasip1
-node --test why/app/pages/bench/translated-tauri.test.ts
+node --test why/app/pages/bench/prompt/desktop.test.ts
 ```
 
 The Node test exercises the desktop's route selection; it does not launch a

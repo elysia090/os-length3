@@ -1,6 +1,6 @@
 import {fieldMoved} from '../../ui/caret.ts';
 import {cut, still} from '../../ui/glide.ts';
-import {sessionIfAny, type Prompt, type TerminalSide} from './sessions.ts';
+import {sessionIfAny, type Prompt, type TerminalSide} from './prompt/sessions.ts';
 import {SPRING} from '../../ui/law.ts';
 
 // The box's pill while it runs (box.ts): the prompt line the repo's shell waits at, and its lamp, lit while the shell

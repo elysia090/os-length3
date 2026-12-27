@@ -1,4 +1,4 @@
-type Terminal = typeof import('../../app/pages/bench/terminal.ts');
+type Terminal = typeof import('../../app/pages/bench/prompt/session.ts');
 
 // The workbench subscribes to a repo's terminal log, even without a visible pane.
 // It may observe these empty logs; no runtime or process capability is provided.

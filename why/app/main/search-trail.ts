@@ -1,4 +1,4 @@
-import {searchScreen, type ResultPlace} from '../pages/bench/search-screen.ts';
+import {searchScreen, type ResultPlace} from '../pages/bench/search/screen.ts';
 import {pageVeil} from '../ui/page-veil.ts';
 import {onRenamed, rekey} from '../../repo/repos.ts';
 

@@ -7,7 +7,7 @@ import {rowActions} from '../kit/row-actions.ts';
 import {store, validName} from '../../../repo/repos.ts';
 import {forget, remoteAll, remoteOnly, repoState} from '../../../shipto/lifecycle.ts';
 import {connection} from '../../../shipto/connection.ts';
-import {heldPromptRepos, repoPromptGuard, type RepoPromptGuard} from '../bench/sessions.ts';
+import {heldPromptRepos, repoPromptGuard, type RepoPromptGuard} from '../bench/prompt/sessions.ts';
 import {openRepoPlace} from './repos.ts';
 import {askFirst} from './repo-off.ts';
 import type {Context} from '../kit/context.ts';

@@ -3,7 +3,7 @@ import {h} from '../../ui/dom.ts';
 import {bytes} from '../../../text/format.ts';
 import type {Stopped} from '../../../api/host.ts';
 import {t, tn} from '../../../text/i18n.ts';
-import {allSessions, sessionIfAny, stopPrompt, watchPromptOwners, type Prompt, type PromptOwner} from '../bench/sessions.ts';
+import {allSessions, sessionIfAny, stopPrompt, watchPromptOwners, type Prompt, type PromptOwner} from '../bench/prompt/sessions.ts';
 import {errorText} from '../../../api/errors.ts';
 import {button} from './parts.ts';
 import {wayOut} from '../../ui/way-out.ts';

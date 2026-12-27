@@ -163,7 +163,7 @@ test('built npm package contains builder dependencies and imports public JS with
       assert.deepEqual([...withDisplay.keys()].filter(path=>!browser.has(path)).sort(),[
         'ricebox-js/everyday/src/mirror-surface.js', 'ricebox-js/everyday/src/surface.js',
       ]);
-      const promised=join(installed,'distribution/runtime/guest-worker.js');
+      const promised=join(installed,'distribution/runtime/guest/guest.worker.js');
       renameSync(promised,promised+'.moved');
       try {
         assert.throws(()=>browserModules(),{code:'ENOENT'});
@@ -226,7 +226,7 @@ test('built npm package contains builder dependencies and imports public JS with
       const stages=[];
       api.watchLoad(stage=>stages.push(stage.at))();
       assert.deepEqual(stages,['prepare']);
-      for(const path of [runtime+'guest-worker.js', runtime+'check.worker.js']){
+      for(const path of [runtime+'guest/guest.worker.js', runtime+'release/check.worker.js']){
         const messages=[], listeners=[];
         const {context}=await load(path,{
           postMessage(message){messages.push(message.type);},
@@ -234,7 +234,7 @@ test('built npm package contains builder dependencies and imports public JS with
         });
         assert.equal(typeof (context.onmessage ?? listeners[0]),'function',path);
         assert.deepEqual(messages,[],path);
-        if(path===runtime+'guest-worker.js'){
+        if(path===runtime+'guest/guest.worker.js'){
           for(const type of ['start','input']){
             await context.onmessage({data:{type}});
             assert.equal(messages.splice(0)[0]??'error','error','a guest that is not ready refuses '+type);
@@ -366,7 +366,7 @@ test('built npm package contains builder dependencies and imports public JS with
     const js=moduleRead(moduleURL);
     const rootURL=new URL(js.match(/import\('([^']+root\.js)'\)/)![1]!,moduleURL);
     assert.ok(moduleRead(rootURL).includes('createRoot'));
-    assert.ok(moduleRead(new URL('guest-worker.js',rootURL)));
+    assert.ok(moduleRead(new URL('guest/guest.worker.js',rootURL)));
     // Evaluate the shipped page under a URL prefix with the actual npm runtime.
     // A missing release and interrupted module load exercise the UI without a guest.
     const elementIds=Array.from(html.matchAll(/\sid="([^"]+)"/g), match=>match[1]!);
@@ -457,7 +457,7 @@ test('built npm package contains builder dependencies and imports public JS with
           expected.push('ricebox-starter.json','ricebox/webroot.json');
           for(let i=0;status.dataset.phase!=='error'&&i<100;i++) await new Promise(resolve=>setTimeout(resolve,10));
           assert.deepEqual(seen,expected.map(path=>new URL(path,prefix).href),status.textContent);
-          assert.deepEqual(workers,[new URL('ricebox-js/distribution/runtime/check.worker.js',prefix).href]);
+          assert.deepEqual(workers,[new URL('ricebox-js/distribution/runtime/release/check.worker.js',prefix).href]);
           assert.match(status.textContent,/Could not attach the terminal.*webroot[.]json: 404/);
           assert.equal(document.getElementById('open').disabled,false);
           document.getElementById('open').click();

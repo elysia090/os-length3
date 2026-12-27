@@ -2,7 +2,7 @@ import {core, isNative} from '../api/host.ts';
 import {every} from '../api/runs.ts';
 
 // What agents (Claude Code, Grok Build, a harness that runs their hooks, and the box's own Agent, which says what it
-// does the same way: pages/bench/agent.ts) do in this device's repos, as their own hooks say it (why/agent/activity.rs),
+// does the same way: pages/bench/agent/agent.ts) do in this device's repos, as their own hooks say it (why/agent/activity.rs),
 // and the work handed to one (why/agent/tasks.rs): what it can take, asks, has ready to look at. Read every second
 // while a page that shows it is on screen and the window is: the core answers nothing from two files' sizes while
 // nothing moved, so a second's look costs nothing. In a browser, the box's Agent is the one agent there is.

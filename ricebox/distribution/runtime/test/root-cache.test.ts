@@ -4,7 +4,7 @@ import {test, type TestContext} from 'node:test';
 import {setImmediate as turn} from 'node:timers/promises';
 import {gzipSync} from 'node:zlib';
 import {createRoot, type Stage} from '../root.ts';
-import {createAssetCache} from '../asset-cache.ts';
+import {createAssetCache} from '../release/cache.ts';
 import {PARTS, type MachineAssets} from '../../format/machine.ts';
 import type {About, Blob, Index} from '../../format/manifest.ts';
 

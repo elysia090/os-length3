@@ -7,7 +7,7 @@ import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {fileURLToPath} from 'node:url';
 import {StringDecoder} from 'node:string_decoder';
-import {asOne} from '../../app/pages/bench/prompt-line.ts';
+import {asOne} from '../../prompt/shell/line.ts';
 import {openPromptFixture, promptFixtureServer} from './support/prompt-session.ts';
 
 let fx:Awaited<ReturnType<typeof promptFixtureServer>>;

@@ -6,7 +6,7 @@
 
 enum { POLLIN = 1, POLLOUT = 4 };
 struct pollfd { int fd; short events, revents; };
-/* Match distribution/runtime/guest-machine.ts. The port carries one
+/* Match distribution/runtime/guest/machine.ts. The port carries one
  * byte of kind and a little-endian length. A start may carry more
  * than an interactive data chunk because it includes argv and env. */
 enum {

@@ -10,7 +10,7 @@ import {answers, choosePart, SETTLE} from '../kit/common.ts';
 import {errorText} from '../../../api/errors.ts';
 import {takeOff} from '../../../device/space.ts';
 import {releaseHome} from '../../../shipto/lifecycle.ts';
-import {allSessions, heldPromptRepos, stopPrompt} from '../bench/sessions.ts';
+import {allSessions, heldPromptRepos, stopPrompt} from '../bench/prompt/sessions.ts';
 import type {Context} from '../kit/context.ts';
 
 /** The person's name as written on Home; none written there, the one signed in with (the Remote's), as Home says it. */

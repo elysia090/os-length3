@@ -5,8 +5,8 @@ import {build} from 'esbuild';
 import {sha256} from '../host/node/hash.ts';
 import {packedSystemWorker, packedSystemWorkerPin} from '../format/system-prompt-route.ts';
 
-const entry = 'ricebox/distribution/runtime/prompt-system-worker.ts';
-const inputs = /^ricebox\/(?:distribution\/(?:runtime\/(?:prompt-system-(?:worker|session|control|workspace)|system-image)\.ts|format\/system-(?:prompt-route|release)\.ts)|sods\/src\/sdk\/[a-z-]+\.ts)$/;
+const entry = 'ricebox/distribution/runtime/console/console.worker.ts';
+const inputs = /^ricebox\/(?:distribution\/(?:runtime\/console\/(?:console\.worker|session|control|workspace|release)\.ts|format\/system-(?:prompt-route|release)\.ts)|sods\/src\/sdk\/[a-z-]+\.ts)$/;
 
 export async function buildSystemPromptWorker(repository: string): Promise<Buffer> {
   const result = await build({absWorkingDir: repository, entryPoints: [entry],

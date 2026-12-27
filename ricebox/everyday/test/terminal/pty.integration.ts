@@ -13,7 +13,7 @@ const [parts, shell, ...extra] = process.argv.slice(2);
 assert.ok(parts && shell && !extra.length, 'pass STAGED_MACHINE STATIC_BUSYBOX');
 const read = (path: string) => new Uint8Array(readFileSync(path));
 const busybox = read(shell);
-const entry = new URL('./guest-worker.js', import.meta.resolve('ricebox')).href;
+const entry = new URL('./guest/guest.worker.js', import.meta.resolve('ricebox')).href;
 const bridge = new URL('data:text/javascript,' + encodeURIComponent([
   "import {parentPort, workerData} from 'node:worker_threads';",
   "globalThis.self = {postMessage(value, {transfer=[]}={}) {",

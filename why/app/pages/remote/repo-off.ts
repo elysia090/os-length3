@@ -1,4 +1,4 @@
-import {heldPromptRepos, repoPromptGuard} from '../bench/sessions.ts';
+import {heldPromptRepos, repoPromptGuard} from '../bench/prompt/sessions.ts';
 import {h} from '../../ui/dom.ts';
 import {t} from '../../../text/i18n.ts';
 import {flush, look, remoteAll} from '../../../shipto/lifecycle.ts';

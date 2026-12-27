@@ -45,7 +45,7 @@ test('the Tauri frontend embeds the guest Worker, not the browser core', () => {
     for (const name of ['why/api/spawn.ts', 'why/api/tauri.web.ts']) {
       assert.ok(!has(name), name);
     }
-    const worker = files.find(name => /^assets\/guest-worker-.*\.js$/.test(name));
+    const worker = files.find(name => /^assets\/guest\.worker-.*\.js$/.test(name));
     assert.ok(worker && existsSync(join(out, worker)), 'the guest Worker is packaged');
     assert.ok(files.some(name => name.endsWith('.js') && name !== worker &&
       readFileSync(join(out, name), 'utf8').includes(worker)), 'the desktop frontend points at the packaged Worker');

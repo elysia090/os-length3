@@ -13,7 +13,7 @@ import {errorText} from '../../../api/errors.ts';
 import {button} from './parts.ts';
 import {answers, askFoot, menuItem, SETTLE} from '../kit/common.ts';
 import {rowActions} from '../kit/row-actions.ts';
-import {heldPromptRepos, promptHolds} from '../bench/sessions.ts';
+import {heldPromptRepos, promptHolds} from '../bench/prompt/sessions.ts';
 
 const known = (c: Certainty) => c === 'Verified' ? '' : c === 'Estimated' ? t('Estimated') : t('Unknown');
 const focusKey = (el: HTMLElement, key: string) => { el.dataset.spaceFocus = key; return el; };

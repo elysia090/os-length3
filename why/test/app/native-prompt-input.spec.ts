@@ -5,7 +5,7 @@ import {createServer, type ViteDevServer} from 'vite';
 import {spawnSync} from 'node:child_process';
 import {randomUUID} from 'node:crypto';
 import {fileURLToPath} from 'node:url';
-import type {Session} from '../../app/pages/bench/terminal.ts';
+import type {Session} from '../../app/pages/bench/prompt/session.ts';
 import type {InputRefusal} from '../../api/tauri.ts';
 
 let server: ViteDevServer;
@@ -112,10 +112,10 @@ async function launch(page: import('@playwright/test').Page, holdOpen = false, f
       unregistered = true;
       callbacks.delete(listener);
     }}});
-    const path = '/why/app/pages/bench/terminal.ts';
-    const {sessionFor} = await import(path) as typeof import('../../app/pages/bench/terminal.ts');
-    const owners = '/why/app/pages/bench/sessions.ts', runtime = '/why/app/pages/runtime/prompts.ts';
-    const {promptHolds} = await import(owners) as typeof import('../../app/pages/bench/sessions.ts');
+    const path = '/why/app/pages/bench/prompt/session.ts';
+    const {sessionFor} = await import(path) as typeof import('../../app/pages/bench/prompt/session.ts');
+    const owners = '/why/app/pages/bench/prompt/sessions.ts', runtime = '/why/app/pages/runtime/prompts.ts';
+    const {promptHolds} = await import(owners) as typeof import('../../app/pages/bench/prompt/sessions.ts');
     const {prompts} = await import(runtime) as typeof import('../../app/pages/runtime/prompts.ts');
     const current = () => sessionFor('fixture'), session = current();
     const f: Fixture = {session, current, holds: () => promptHolds('fixture'), commands, inputs, holdReply: false, autoExit: true, left: 0, responded: false, emit,

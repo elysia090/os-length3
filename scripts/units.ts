@@ -25,7 +25,7 @@ export interface Unit {
 }
 
 /** The page's end of a staged site: its one Worker is the built file of the site it is given, not a source module. */
-export const STAGED_WORKER_CLIENT = 'ricebox/distribution/runtime/system-prompt-client.ts';
+export const STAGED_WORKER_CLIENT = 'ricebox/distribution/runtime/console/client.ts';
 export const RICEBOX_PLATFORM_ENTRY = 'ricebox/host/platform.ts';
 export const TSLINUX_FILES_ENTRY = 'ricebox/tslinux/files.ts';
 export const TSLINUX_FILE_COMMANDS_ENTRY = 'ricebox/tslinux/file-commands.ts';

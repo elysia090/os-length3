@@ -1,16 +1,16 @@
 // A root as a page runs it: its index and its machine fetched, checked and kept, and the Workers that run it
-// (guest-worker.ts). What is the product's, the product says (RootConfig).
+// (guest/guest.worker.ts). What is the product's, the product says (RootConfig).
 import {blobAsset, readReleaseIndex, releaseIndexAsset, type About, type Blob, type Index, type StoredBlob} from '../format/manifest.ts';
 import {PARTS, readMachine, type MachineAssets} from '../format/machine.ts';
-import {createAssetCache} from './asset-cache.ts';
-import {download as fetchFile, Fatal, type Check, type Options} from './download.ts';
-import {trackTransfers, type AssetProgress, type Stage} from './load-progress.ts';
+import {createAssetCache} from './release/cache.ts';
+import {download as fetchFile, Fatal, type Check, type Options} from './release/download.ts';
+import {trackTransfers, type AssetProgress, type Stage} from './release/progress.ts';
 import {readyWorkerSlot} from './worker-owner.ts';
-import type {Ready} from './guest-worker.ts';
-export type {Start} from './guest-worker.ts';
-export type {Stage} from './load-progress.ts';
+import type {Ready} from './guest/guest.worker.ts';
+export type {Start} from './guest/guest.worker.ts';
+export type {Stage} from './release/progress.ts';
 export type {About, Blob, Index} from '../format/manifest.ts';
-export {BOX} from './guest-box.ts';
+export {BOX} from './guest/box.ts';
 
 export interface RootConfig {
   base: string;
@@ -120,7 +120,7 @@ export function createRoot(config: RootConfig) {
 
   /** A Worker with the root's machine started in it. */
   function worker({root, machine}: Omit<Webroot, 'about'>): Worker {
-    const made = new Worker(new URL('./guest-worker.ts', import.meta.url), {type: 'module'});
+    const made = new Worker(new URL('./guest/guest.worker.ts', import.meta.url), {type: 'module'});
     made.postMessage({type: 'ready', root, machine} satisfies Ready);
     return made;
   }

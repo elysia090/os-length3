@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import {readdirSync, readFileSync, statSync} from 'node:fs';
 import {join} from 'node:path';
 import {test} from 'node:test';
-import {DOWNLOAD_MESSAGES} from '../../ricebox/distribution/runtime/download.ts';
+import {DOWNLOAD_MESSAGES} from '../../ricebox/distribution/runtime/release/download.ts';
 import {missing, setLang, t, tn} from './i18n.ts';
 
 /** why's own folder: its parts, each with what a page runs of it and what the core does, and its window. */

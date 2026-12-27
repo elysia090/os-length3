@@ -29,7 +29,7 @@ for (const mode of ['missing-script', 'throw', 'messageerror', 'caught'] as cons
   await page.goto(origin + '/fixture.html');
   const result = await page.evaluate(async mode => {
     const load = (p: string) => import(p);
-    const {Session} = await load('/why/app/pages/bench/terminal.ts') as typeof import('../../app/pages/bench/terminal.ts');
+    const {Session} = await load('/why/app/pages/bench/prompt/session.ts') as typeof import('../../app/pages/bench/prompt/session.ts');
     const {root} = await load('/why/prompt/userland.ts') as typeof import('../../prompt/userland.ts');
     const {useCore} = await load('/why/api/host.ts') as typeof import('../../api/host.ts');
     useCore(async name => ({ok: name === 'repo_tree' ? [] : name === 'prompt_bundle' ? {config: '{}', words: []} : null}));
@@ -40,7 +40,7 @@ for (const mode of ['missing-script', 'throw', 'messageerror', 'caught'] as cons
     const Original = Worker;
     window.Worker = class extends Original {
       constructor(url: string | URL, options?: WorkerOptions) {
-        if (!String(url).includes('/runtime/guest-worker.ts')) { super(url, options); return; }
+        if (!String(url).includes('/runtime/guest/guest.worker.ts')) { super(url, options); return; }
         super(mode === 'missing-script' ? '/unavailable-kernel.js' : '/controlled-kernel.js', {type: 'module'});
         workers.push(this);
       }

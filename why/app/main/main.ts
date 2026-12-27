@@ -10,7 +10,7 @@ import {Me} from '../pages/me/me.ts';
 import {FileTree} from '../pages/file/tree.ts';
 import {onRenamed} from '../../repo/repos.ts';
 import {begin} from '../../shipto/lifecycle.ts';
-import {writeLeftBack} from '../pages/bench/repo-copy.ts';
+import {writeLeftBack} from '../../prompt/copy/write-back.ts';
 import {afterPromptRecovery} from './prompt-recovery.ts';
 import {keepFocus} from '../ui/focus.ts';
 import {onPlugins, pluginsOpen, setPluginsOpen} from '../host/plugins.ts';

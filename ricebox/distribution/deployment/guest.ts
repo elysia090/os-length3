@@ -6,9 +6,9 @@ import type {Device} from '../../sods/src/sdk/index.ts';
 import {FileTree, TYPE, type TreeNode} from '../../sods/src/sdk/tree.ts';
 import {digest} from '../host/node/hash.ts';
 import type {MachineBytes} from '../format/machine.ts';
-import {openGuest, type GuestEvents} from '../runtime/guest-machine.ts';
-import {packedTree} from '../runtime/guest-tree.ts';
-import {packReader} from '../runtime/pack-range.ts';
+import {openGuest, type GuestEvents} from '../runtime/guest/machine.ts';
+import {packedTree} from '../runtime/guest/tree.ts';
+import {packReader} from '../runtime/release/pack-reader.ts';
 import type {openDistribution} from './local.ts';
 
 /** The tree at `directory`, all of it root's; a file is read when the guest first reads it. */

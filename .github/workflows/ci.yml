@@ -234,7 +234,7 @@ jobs:
         run: node ricebox/distribution/verification/guest/programs.ts
       - name: Test the page's side of the machine
         if: ${{ !cancelled() && matrix.part == 'programs' }}
-        run: node --test ricebox/distribution/runtime/test/*.test.ts
+        run: node --test "ricebox/distribution/runtime/**/*.test.ts"
       # From a release this makes itself, in Node and in a Worker of the runner's Chrome.
       - name: Run one program of a release without a kernel
         if: ${{ !cancelled() && matrix.part == 'programs' }}
