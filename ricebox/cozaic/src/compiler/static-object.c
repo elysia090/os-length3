@@ -6,7 +6,6 @@
 #include "elf/object.h"
 #include "symbol.h"
 #include "constant.h"
-#include "old.h"
 #include "literal.h"
 #include "scope.h"
 #include "name.h"
@@ -137,20 +136,19 @@ static int constant_address(U32 id, StaticAddress *result, U32 depth) {
     const Node *n = ast + id;
     if (value_integer(n->ty)) {
         result->addend =
-            evaluate_constant(id, na, "expected an integer constant in address initializer");
+            evaluate_constant(id, "expected an integer constant in address initializer");
         return !errmsg;
     }
     if (n->kind == A_ADDRESS) return constant_place(n->a, result, depth + 1u);
-    if (n->kind == A_CAST || n->kind == A_WIDTH_CAST)
-        return constant_address(n->a, result, depth + 1u);
+    if (n->kind == A_CAST) return constant_address(n->a, result, depth + 1u);
     if (n->kind == A_CHOICE) {
-        const U64 cond = evaluate_constant(n->a, na, "expected constant address condition");
+        const U64 cond = evaluate_constant(n->a, "expected constant address condition");
         return constant_address(cond ? n->b : n->c, result, depth + 1u);
     }
     if (n->kind == A_POINTER_OP && pointer_type(n->ty)) {
         if (!constant_address(n->a, result, depth + 1u)) return 0;
-        const U64 count = evaluate_constant(n->b, na, "expected constant pointer offset");
-        const U64 stride = (U64)n->c << 32 | n->value, delta = count * stride;
+        const U64 count = evaluate_constant(n->b, "expected constant pointer offset");
+        const U64 stride = element_size(n), delta = count * stride;
         result->addend += n->op == '-' ? 0ull - delta : delta;
         return !errmsg;
     }
@@ -164,7 +162,7 @@ int constant_pointer_difference(const Node *n, U64 *value) {
     if (!constant_address(n->a, &a, 0) || !constant_address(n->b, &b, 0) || a.kind != b.kind ||
         a.symbol != b.symbol)
         return 0;
-    const U64 stride = (U64)n->c << 32 | n->value;
+    const U64 stride = element_size(n);
     if (!stride) return 0;
     const U64 delta = a.addend - b.addend;
     *value = delta >> 63 ? 0ull - (0ull - delta) / stride : delta / stride;
@@ -183,24 +181,11 @@ static RealBits static_scalar(U32 id, U32 ty, StaticAddress *address) {
         }
         return (RealBits){address->kind == ADDRESS_INTEGER ? address->addend : 0, 0};
     }
-    if (agg(ty) && ast[id].kind == A_PAIR) {
-        const Node *n = ast + id;
-        const U32 a = (U32)evaluate_constant(n->a, na, "expected constant pair initializer");
-        const U32 b = (U32)evaluate_constant(n->b, na, "expected constant pair initializer");
-        return (RealBits){(U64)b << 32 | a, 0};
-    }
-    return arithmetic_initializer(id, na, ty);
+    return arithmetic_initializer(id, ty);
 }
-void static_initializer_plan(Body *x, Data *d) {
-    InitPlan plan;
-    const int virtual_storage = ordinary_writable_data(d);
-    ++const_context;
-    const U32 type = build_initializer_with_limit(x, (InitTarget){.type = d->ty}, &plan,
-                                                  virtual_storage ? UINT32_MAX : OUTPUT_CAPACITY);
-    --const_context;
-    if (errmsg) return;
-    complete_data_type(d, type, pos);
-    if (errmsg) return;
+/* Evaluate the planned entries in source order. A writable object keeps
+ * no bytes until the first nonzero one, so large zero objects are free. */
+static void write_static_object(Data *d, U32 type, U32 first, int virtual_storage) {
     d->first_ref = (U16)ndata_references;
     const int buffered = array_type(type) || agg(type) || type == TY_LDOUBLE || complex_type(type);
     const int zero_storage = buffered && virtual_storage;
@@ -209,7 +194,7 @@ void static_initializer_plan(Body *x, Data *d) {
     if (errmsg) return;
     U32 high = 0;
     int overwrite = 0;
-    for (U32 i = plan.first; i && !errmsg; i = initializers[i - 1u].next) {
+    for (U32 i = first; i && !errmsg; i = initializers[i - 1u].next) {
         const Initializer *entry = initializers + i - 1u;
         const U32 end = entry->offset + entry->bytes;
         if (entry->offset < high) {
@@ -232,7 +217,7 @@ void static_initializer_plan(Body *x, Data *d) {
                              entry->bytes / object_bytes(string_element(encoding)), encoding);
             }
         } else if (complex_type(entry->ty)) {
-            const ComplexBits value = complex_initializer(entry->node, na, entry->ty);
+            const ComplexBits value = complex_initializer(entry->node, entry->ty);
             const U32 real = complex_component(entry->ty), width = object_bytes(real);
             if (!object && !errmsg &&
                 (value.real.bits || value.imag.bits ||
@@ -318,6 +303,21 @@ void static_initializer_plan(Body *x, Data *d) {
         }
     }
 }
+/* The tree of a static initializer is spent once its bytes are written.
+ * Release it without touching the enclosing function's tree. */
+void static_initializer(Body *x, Data *d) {
+    const U32 nodes = na, entries = ninitializers;
+    const int virtual_storage = ordinary_writable_data(d);
+    InitPlan plan;
+    ++const_context;
+    const U32 type = build_initializer_with_limit(x, (InitTarget){.type = d->ty}, &plan,
+                                                  virtual_storage ? UINT32_MAX : OUTPUT_CAPACITY);
+    --const_context;
+    if (!errmsg) complete_data_type(d, type, pos);
+    if (!errmsg) write_static_object(d, type, plan.first, virtual_storage);
+    na = nodes;
+    ninitializers = entries;
+}
 U32 compound_literal(Body *x, U32 qualified, U32 site) {
     const U32 type = unqualified(qualified);
     if (type == TY_VOID || function_type(type) || variably_modified(type) ||
@@ -329,7 +329,7 @@ U32 compound_literal(Body *x, U32 qualified, U32 site) {
         const U32 slot = reserve_data(site, type, qualified & QUALIFIERS, 0, DATA_LOCAL_VALUE);
         if (errmsg) return 0;
         ++nblock_static;
-        static_initializer_plan(0, data + slot);
+        static_initializer(0, data + slot);
         const U32 n = operator_ast(A_DATA, qualified & QUALIFIERS, data[slot].ty, 0, 0, 0, site);
         if (n) ast[n].value = slot;
         return n;
@@ -337,5 +337,10 @@ U32 compound_literal(Body *x, U32 qualified, U32 site) {
     InitPlan plan;
     const U32 completed = build_initializer(x, (InitTarget){.type = type}, &plan);
     if (errmsg) return 0;
-    return operator_ast(A_COMPOUND, qualified & QUALIFIERS, completed, plan.first, 0, site, site);
+    const U32 object = add_local(completed, qualified & QUALIFIERS, 0, site);
+    locals[object].flags = LOCAL_ADDRESSED;
+    const U32 n =
+        operator_ast(A_COMPOUND, qualified & QUALIFIERS, completed, plan.first, 0, 0, site);
+    if (n) ast[n].value = object;
+    return n;
 }

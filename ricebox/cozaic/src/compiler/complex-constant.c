@@ -158,18 +158,18 @@ static ComplexBits complex_binary_constant(const Node *n, ComplexBits a, Complex
 /* Match the ordinary constant evaluator's bounded walk and its lazy
  * conditional, while retaining both components only for complex TUs. */
 typedef struct {
-    U16 id;
+    U32 id;
     U8 phase, live, selected;
 } ComplexFrame;
-ComplexBits evaluate_complex_constant(U32 root, U32 count, const char *required) {
+static ComplexFrame frames[CONSTANT_DEPTH];
+ComplexBits evaluate_complex_constant(U32 root, const char *required) {
     /* A flat left-associated expression needs path entries, and saves
      * operands only while visiting a right child. Those visits follow
      * the parser's bounded recursive depth. */
-    ComplexFrame frames[count ? count : 1u];
     ComplexBits left[EXPRESSION_PARSE_DEPTH + 1u];
     U32 depth = 1, saved = 0;
     ComplexBits result = {0};
-    frames[0] = (ComplexFrame){.id = (U16)root, .live = 1};
+    frames[0] = (ComplexFrame){.id = root, .live = 1};
     while (depth && !errmsg) {
         ComplexFrame *f = frames + depth - 1u;
         const Node *n = ast + f->id;
@@ -177,19 +177,17 @@ ComplexBits evaluate_complex_constant(U32 root, U32 count, const char *required)
         U32 child = 0;
         int live = f->live;
         if (!value_integer(n->ty) && !floating_or_complex(n->ty)) {
-            fail(n->kind == A_CALL ? n->op & TOKEN_SITE_MASK : n->site, required);
+            fail(n->site, required);
             break;
         }
         switch (n->kind) {
-        case A_CONST:
-        case A_CONST64: result = (ComplexBits){.real = {live ? atom_value(n) : 0, 0}}; break;
+        case A_CONST: result = (ComplexBits){.real = {live ? atom_value(n) : 0, 0}}; break;
         case A_REAL: result = (ComplexBits){.real = live ? real_node(n) : (RealBits){0}}; break;
         case A_POINTER_OP:
             result = (ComplexBits){0};
             if (live && !constant_pointer_difference(n, &result.real.bits)) fail(n->site, required);
             break;
         case A_CAST:
-        case A_WIDTH_CAST:
             if (!f->phase) {
                 f->phase = 1;
                 child = a;
@@ -263,14 +261,14 @@ ComplexBits evaluate_complex_constant(U32 root, U32 count, const char *required)
                                                   : complex_binary_constant(n, value, result);
             }
             break;
-        default: fail(n->kind == A_CALL ? n->op & TOKEN_SITE_MASK : n->site, required); break;
+        default: fail(n->site, required); break;
         }
         if (child) {
-            if (depth == count) {
+            if (depth == CONSTANT_DEPTH) {
                 fail(n->site, "invalid constant expression tree");
                 break;
             }
-            frames[depth++] = (ComplexFrame){.id = (U16)child, .live = (U8)live};
+            frames[depth++] = (ComplexFrame){.id = child, .live = (U8)live};
         } else {
             if (!f->live) result = (ComplexBits){0};
             --depth;

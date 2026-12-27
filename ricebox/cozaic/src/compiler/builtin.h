@@ -21,11 +21,10 @@ enum AtomicBuiltin {
     ATOMIC_SIGNAL_FENCE
 };
 
-extern const char copy_discard[];
-
-U32 long_bit_count(U32 len, const U8 *text);
-U32 bit_count_argument(Body *x, U32 name, U32 kind);
-U32 copy_arguments(Body *x, U32 name);
+/* The parameter type of a bit-counting builtin, or NO_TYPE. */
+U32 bit_count_argument_type(const U8 *text, U32 length);
+U32 bit_count_builtin(Body *x, U32 name, U32 argument);
+U32 copy_builtin(Body *x, U32 name);
 U32 atomic_builtin_name(const U8 *text, U32 length);
 U32 atomic_builtin(Body *x, U32 site, U32 op);
 U32 complex_constructor(Body *x, U32 site);

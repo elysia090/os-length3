@@ -94,9 +94,7 @@ U32 enum_specifier(Body *x) {
             if (!declare_parameter_enum(name, bits)) return TY_INT;
         } else if (x) {
             if (!bind_local(x, name, x->name_scope)) return TY_INT;
-            const U32 index = x->vn++;
-            x->v[index] = (Var){.name = name, .ty = TY_INT, .mode = VAR_ENUM, .offset = bits};
-            index_local(x, index);
+            add_binding(x, (Binding){.name = name, .ty = TY_INT, .mode = BIND_ENUM, .value = bits});
         } else {
             const Enumerator *existing;
             bucket = enum_slot(name, &existing);

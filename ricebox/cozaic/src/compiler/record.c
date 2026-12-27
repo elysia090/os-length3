@@ -251,10 +251,5 @@ U32 record_specifier(Body *x, U8 *form) {
         fail(tok[start].offset, "record type exceeds the target object size");
         return TY_INT;
     }
-    if (!record->flags && record->count == 2) {
-        const Member *a = members + record->first - 1u, *b = members + record->last - 1u;
-        if (a->type <= TY_UINT && b->type <= TY_UINT && !a->flags && !b->flags)
-            record->flags |= RECORD_WORD_PAIR;
-    }
     return type;
 }

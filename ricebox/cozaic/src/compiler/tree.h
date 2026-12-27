@@ -7,61 +7,72 @@
 #include "source.h"
 #include "scope.h"
 
+/* One typed tree holds a whole function. The parser builds it without
+ * knowing the target; the code generator reads it without parsing.
+ * Operands are node numbers, and zero means none. */
 enum {
-    A_CONST = 1,
-    A_VAR,
-    A_INDEX,
-    A_DATA,
-    A_CALL,
-    A_BINARY,
-    A_UNARY,
-    A_ASSIGN,
-    A_CHANGE,
-    A_CHOICE,
-    A_MEMBER,
-    A_PAIR,
-    A_CAST,
-    A_CONST64,
-    A_WIDTH_CAST,
-    A_CTZ,
-    A_BYTE_INDEX,
-    A_COPY_FIXED,
-    A_BYTE_OFFSET,
-    A_CLZLL,
-    A_BYTE_STEP,
-    A_CTZLL,
-    A_STRING,
-    A_INDIRECT_CALL,
-    A_MUTABLE_ASSIGN,
-    A_ADDRESS,
-    A_DEREF,
-    A_FUNCTION,
-    A_POINTER_OP,
-    A_BIT_FIELD,
-    A_COMPOUND,
-    A_RUNTIME_SIZE,
-    A_RUNTIME_CAST,
-    A_FORMAL_BOUND,
-    A_REAL,
+    A_NONE,
+    A_CONST,         /* integer: value, high half in a */
+    A_REAL,          /* floating: significand in value and a, exponent in b */
+    A_COMPLEX,       /* a + b*i, either part may be absent */
+    A_STRING,        /* value: first string token */
+    A_VAR,           /* value: local */
+    A_DATA,          /* value: data symbol */
+    A_TLS_DATA,      /* value: thread-local data symbol */
+    A_FUNCTION,      /* value: function symbol */
+    A_COMPOUND,      /* compound literal. value: local, a: first initializer */
+    A_FORMAL_BOUND,  /* a parameter inside a prototype, never evaluated */
+    A_DEREF,         /* *a */
+    A_MEMBER,        /* a.member at byte offset b:value */
+    A_BIT_FIELD,     /* a.member as A_MEMBER, bits described by c */
+    A_ADDRESS,       /* &a */
+    A_CAST,          /* a converted to the node's type */
+    A_UNARY,         /* op a */
+    A_BINARY,        /* a op b, computed in the type `value` */
+    A_POINTER_OP,    /* a op b on pointers, element size c:value, zero if variable */
+    A_ASSIGN,        /* a op= b, computed in the type `value`; element size c:value */
+    A_CHANGE,        /* ++ or -- on a by c:b, postfix if value */
+    A_CHOICE,        /* a ? b : c */
+    A_CALL,          /* function `value`, op arguments from b, signature c */
+    A_INDIRECT_CALL, /* the same with callee node `value` */
+    A_BIT_COUNT,     /* op: COUNT_TRAILING or COUNT_LEADING zeros of a */
+    A_COPY,          /* memcpy(a, b, c:value) */
+    A_ATOMIC,        /* op on object type `value` */
     A_VA_START,
     A_VA_ARG,
     A_VA_COPY,
     A_VA_END,
-    A_TLS_DATA,
-    A_COMPLEX,
-    A_ATOMIC
-};
-enum { UNSIGNED_BIT_FIELD = 1u << 16 };
-#define CALL_ABI_PLAN (1u << 31)
-typedef struct {
-    U32 kind, ty, op, a, b, c, value;
-    union {
-        U32 narg, site;
-    };
-    U32 next; /* Set by the argument chain that uses the row. */
-} Node;
+    A_RUNTIME_SIZE, /* size of run-time bound `value` after evaluating bounds b..c */
+    A_RUNTIME_CAST, /* a after evaluating bounds b..c */
 
+    S_EXPRESSION, /* evaluate a, discard */
+    S_INITIALIZE, /* local `value` from initializers starting at a */
+    S_BOUNDS,     /* evaluate run-time bounds b..c */
+    S_ALLOCATE,   /* reserve the run-time sized local `value` */
+    S_RELEASE,    /* restore the stack saved by local value-1, if any */
+    S_IF,         /* a ? list b : list c */
+    S_WHILE,      /* while (a) list b, then list c. value: locals before the loop */
+    S_DO,         /* do list b while (a). value: locals before the loop */
+    S_SWITCH,     /* on a: list b, sorted S_CASE chain c, label op or zero */
+    S_CASE,       /* constant value in value and a, label op, linked by c */
+    S_LABEL,      /* label `value`, with c locals before it */
+    S_GOTO,       /* to label `value`, after releasing local c-1 */
+    S_BREAK,
+    S_CONTINUE,
+    S_RETURN
+};
+enum { COUNT_TRAILING, COUNT_LEADING };
+enum { UNSIGNED_BIT_FIELD = 1u << 16 };
+
+typedef struct {
+    U16 kind, calls; /* calls: evaluation reaches a call instruction */
+    U32 ty, op, a, b, c, value, site;
+    U32 next; /* the next argument, or the next statement of a list */
+} Node;
+enum { LIM_AST = COZAIC_LARGE_HOST ? 512 * 1024 : COZAIC_WIDE_HOST ? 128 * 1024 : 48 * 1024 };
 extern Node ast[LIM_AST];
+/* Deepest nesting the code generator follows. */
+enum { LIM_TREE_DEPTH = 512 };
 extern U32 na;
 
 U32 add_node(U32 kind, U32 type, U32 op, U32 a, U32 b, U32 c, U32 value, U32 site);
@@ -74,7 +85,7 @@ void matches(U32 n, U32 ty);
 void matches_argument(U32 n, U32 ty, int visible, U32 call_site);
 int object_place(U32 kind);
 int lvalue(U32 n);
-int register_place(Body *x, U32 id);
+int register_place(U32 id);
 int writable(U32 n);
 U32 lvalue_type(U32 n);
 U64 pointer_stride(U32 type, U32 site);
@@ -86,9 +97,7 @@ static inline U32 leaf(U32 kind, U32 ty, U32 value) {
     return leaf_at(kind, ty, value, 0, tok[pos].offset & TOKEN_SITE_MASK);
 }
 static inline U32 integer_leaf(U32 ty, U64 bits, U32 at) {
-    const U32 high = (U32)(bits >> 32);
-    return add_node(wide_integer(ty) && high ? A_CONST64 : A_CONST, ty, 0, high, 0, 0, (U32)bits,
-                    at & TOKEN_SITE_MASK);
+    return add_node(A_CONST, ty, 0, (U32)(bits >> 32), 0, 0, (U32)bits, at & TOKEN_SITE_MASK);
 }
 static inline U32 operator_ast(U32 kind, U32 op, U32 ty, U32 a, U32 b, U32 c, U32 site) {
     return add_node(kind, ty, op, a, b, c, 0, tok[site].offset & TOKEN_SITE_MASK);
@@ -97,9 +106,11 @@ static inline U32 op_ast(U32 kind, U32 op, U32 ty, U32 a, U32 b, U32 c) {
     return operator_ast(kind, op, ty, a, b, c, pos);
 }
 static inline int member_place(U32 kind) { return kind == A_MEMBER || kind == A_BIT_FIELD; }
-static inline int integer_atom(const Node *n) { return n->kind == A_CONST || n->kind == A_CONST64; }
+static inline int integer_atom(const Node *n) { return n->kind == A_CONST; }
 static inline U64 atom_value(const Node *n) {
-    return integer_bits((n->kind == A_CONST64 ? (U64)n->a << 32 : 0u) | n->value, n->ty);
+    return integer_bits((U64)n->a << 32 | n->value, n->ty);
 }
+static inline U64 element_size(const Node *n) { return (U64)n->c << 32 | n->value; }
+static inline U64 member_offset(const Node *n) { return (U64)n->b << 32 | n->value; }
 
 #endif

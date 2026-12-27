@@ -27,7 +27,6 @@ typedef U32 TokenIndex;
 typedef U16 TokenIndex;
 #define TOKEN_INDEX_MAX UINT16_MAX
 #endif
-#define LIM_AST              8192u
 #define LIM_FN               4096u
 #define ORDINARY_FN          128u
 #define LIM_DATA             4096u

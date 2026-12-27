@@ -4,7 +4,8 @@
 #include "../token.h"
 #include "../source.h"
 #include "../symbol.h"
-#include "../old.h"
+#include "../x86-64/call.h"
+#include "../x86-64/encode.h"
 #include "../literal.h"
 #include "../name.h"
 #include "../attribute.h"
@@ -107,7 +108,8 @@ static void section_headers(Buf *b, const Section *s, U32 count) {
 static void symbol_with_visibility(Buf *b, U32 name, U32 info, U32 sh, U32 val, U32 sz,
                                    U8 visibility) {
     le32(b, name);
-    op2(b, info, visibility == VISIBILITY_HIDDEN ? 2u : 0u);
+    put(b, info);
+    put(b, visibility == VISIBILITY_HIDDEN ? 2u : 0u);
     le16(b, sh);
     le64(b, val);
     le64(b, sz);
@@ -300,8 +302,9 @@ U32 build_elf(U32 nlocal) {
     le16(&b, SH_SHSTR);
     align(&b, 16u);
     s[SH_TEXT].offset = b.n;
-    s[SH_TEXT].size = compiled_code.n;
-    bytes(&b, cozaic_scratch.code, compiled_code.n);
+    s[SH_TEXT].size = code.n;
+    bytes(&b, cozaic_scratch.code, code.n);
+    for (U32 i = 0; i < nr && !errmsg; i++) write32(output + s[SH_TEXT].offset + rel[i].address, 0);
     data_section(&b, s + SH_DATA, SH_DATA);
     data_section(&b, s + SH_RODATA, SH_RODATA);
     if (has_literals && !errmsg) literal_data(&b, s + SH_RODATA);
@@ -329,14 +332,13 @@ U32 build_elf(U32 nlocal) {
         const U32 kind =
             r->kind == REF_STATIC_DATA ? REL_PC32_LITERAL
             : r->kind == REF_FUNCTION_ADDRESS
-                ? (fn[r->index].definition == FN_LOCAL_DEF ? REL_PC32_LITERAL : REL_GOTPCREL)
+                ? (fn[r->index].definition == FN_LOCAL_DEF ? REL_PC32_LITERAL : REL_REX_GOTPCRELX)
             : r->kind == REF_RUNTIME_CALL ? REL_PLT32
                                           : r->kind;
-        le64(&b, relocation_address(r));
+        le64(&b, r->address);
         le64(&b, (U64)index << 32 | kind);
-        /* A=d-4 is a section-relative literal, A=-4 a named object. */
-        const U32 bias = kind == REL_TPOFF32 || kind == REL_DTPOFF32 ? 0u : 4u;
-        le64(&b, (literal ? (U64)tok[r->index].value : 0u) - bias);
+        const I32 addend = (I32)read32(cozaic_scratch.code + r->address);
+        le64(&b, (literal ? (U64)tok[r->index].value : 0u) + (U64)(long long)addend);
     }
     s[SH_RELA].size = b.n - s[SH_RELA].offset;
     align(&b, 8u);
@@ -402,7 +404,7 @@ U32 build_elf(U32 nlocal) {
     }
     s[SH_SHSTR].size = b.n - s[SH_SHSTR].offset;
     align(&b, 8u);
-    patch32(&b, shoff, b.n);
+    write32(output + shoff, b.n);
     if (!errmsg) section_headers(&b, s, section_count);
     return b.n;
 }

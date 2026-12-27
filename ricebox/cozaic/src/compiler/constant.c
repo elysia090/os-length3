@@ -147,19 +147,22 @@ RealBits binary_arithmetic_constant(const Node *n, RealBits left, RealBits right
 }
 typedef struct {
     U64 left;
-    U16 id, exponent;
-    U8 phase, live, select_left;
+    U32 id;
+    U16 exponent;
+    U8 phase, live : 1, select_left : 1;
 } ConstantFrame;
-_Static_assert(sizeof(ConstantFrame) == 16 && LIM_AST <= UINT16_MAX,
-               "constant evaluation path fits the compiler stack");
-/* A long flat expression creates a deep left spine. Walk the typed
- * tree with one path bounded by the number of nodes in the expression. */
-RealBits evaluate_arithmetic(U32 root, U32 count, const char *required, int real_operands) {
+/* A long flat expression creates a deep left spine. Walk the typed tree
+ * with an explicit path. A pointer difference inside a constant starts
+ * a nested walk above the current one. */
+static ConstantFrame constant_path[CONSTANT_DEPTH];
+static U32 constant_depth;
+RealBits evaluate_arithmetic(U32 root, const char *required, int real_operands) {
     if (!root || errmsg) return (RealBits){0};
-    ConstantFrame path[count];
-    U32 depth = 1;
+    const U32 base = constant_depth;
+    ConstantFrame *const path = constant_path + base;
+    U32 depth = 0;
     RealBits result = {0};
-    path[0] = (ConstantFrame){.id = (U16)root, .live = 1};
+    if (base < CONSTANT_DEPTH) path[depth++] = (ConstantFrame){.id = root, .live = 1};
     while (depth && !errmsg) {
         ConstantFrame *const frame = path + depth - 1;
         const Node *const n = ast + frame->id;
@@ -167,19 +170,17 @@ RealBits evaluate_arithmetic(U32 root, U32 count, const char *required, int real
         int demand = live;
         U32 child = 0;
         if (!value_integer(n->ty) && !(real_operands && floating_type(n->ty))) {
-            fail(n->kind == A_CALL ? n->op & TOKEN_SITE_MASK : n->site, required);
+            fail(n->site, required);
             break;
         }
         switch (n->kind) {
-        case A_CONST:
-        case A_CONST64: result = (RealBits){live ? atom_value(n) : 0, 0}; break;
+        case A_CONST: result = (RealBits){live ? atom_value(n) : 0, 0}; break;
         case A_REAL: result = live ? real_node(n) : (RealBits){0}; break;
         case A_POINTER_OP:
             result = (RealBits){0};
             if (live && !constant_pointer_difference(n, &result.bits)) fail(n->site, required);
             break;
         case A_CAST:
-        case A_WIDTH_CAST:
             /* C17 admits a floating literal directly under an integer cast
              * in an integer constant expression, including array bounds. */
             if (ast[n->a].kind == A_REAL && !real_operands) {
@@ -204,7 +205,7 @@ RealBits evaluate_arithmetic(U32 root, U32 count, const char *required, int real
                 child = n->a;
             } else if (frame->phase == 1) {
                 frame->phase = 2;
-                frame->select_left = (U8)constant_truth(ast[n->a].ty, result);
+                frame->select_left = constant_truth(ast[n->a].ty, result) != 0;
                 child = n->b;
                 demand = live && frame->select_left;
             } else if (frame->phase == 2) {
@@ -239,30 +240,51 @@ RealBits evaluate_arithmetic(U32 root, U32 count, const char *required, int real
                                     n, (RealBits){frame->left, frame->exponent}, result)
                               : (RealBits){0};
             break;
-        default: fail(n->kind == A_CALL ? n->op & TOKEN_SITE_MASK : n->site, required); break;
+        default: fail(n->site, required); break;
         }
         if (!child) {
             --depth;
             continue;
         }
-        if (depth == count) {
-            fail(n->site, "invalid constant expression tree");
+        if (base + depth == CONSTANT_DEPTH) {
+            fail(n->site, "expression too complex");
             break;
         }
-        path[depth++] = (ConstantFrame){.id = (U16)child, .live = (U8)demand};
+        path[depth++] = (ConstantFrame){.id = child, .live = demand != 0};
+        constant_depth = base + depth;
     }
+    constant_depth = base;
     return result;
 }
-RealBits arithmetic_initializer(U32 root, U32 count, U32 type) {
+U32 fold_constant(U32 id) {
+    if (errmsg || !id) return id;
+    const Node *n = ast + id;
+    const int binary = n->kind == A_BINARY;
+    if (!value_integer(n->ty) || !integer_atom(ast + n->a) || (binary && !integer_atom(ast + n->b)))
+        return id;
+    const RealBits left = {atom_value(ast + n->a), 0};
+    const RealBits right = {binary ? atom_value(ast + n->b) : 0, 0};
+    const U32 prior = at_error;
+    const RealBits result =
+        binary ? binary_arithmetic_constant(n, left, right) : unary_arithmetic_constant(n, left);
+    if (errmsg) {
+        errmsg = 0;
+        at_error = prior;
+        return id;
+    }
+    const U32 ty = n->ty, site = n->site, first = n->a;
+    if (id == na && first + 1u + (U32)binary == id) na = first - 1u; /* reuse the operand rows */
+    return integer_leaf(ty, result.bits, site);
+}
+RealBits arithmetic_initializer(U32 root, U32 type) {
     const char *required = floating_type(type) ? "expected scalar arithmetic initializer"
                                                : "expected scalar integer initializer";
     const Node *n = ast + root;
     if (complex_values && !errmsg && root && !integer_atom(n) && n->kind != A_REAL)
-        return complex_initializer(root, count, type).real;
+        return complex_initializer(root, type).real;
     const RealBits result = !errmsg && root && integer_atom(n) ? (RealBits){atom_value(n), 0}
-                            : !errmsg && n->kind == A_REAL
-                                ? real_node(n)
-                                : evaluate_arithmetic(root, count, required, 1);
+                            : !errmsg && n->kind == A_REAL     ? real_node(n)
+                                                           : evaluate_arithmetic(root, required, 1);
     if (errmsg) return (RealBits){0};
     return cast_constant(result, n->ty, type, n->site);
 }
@@ -271,7 +293,7 @@ U64 file_integer_initializer(U32 type) {
     ++const_context;
     const U32 n = expression(0, 2);
     --const_context;
-    const U64 bits = arithmetic_initializer(n, na - mark, type).bits;
+    const U64 bits = arithmetic_initializer(n, type).bits;
     na = mark;
     return bits;
 }
@@ -280,7 +302,7 @@ int integer_constant_expression(Body *x, U64 *value, U32 *type, const char *requ
     ++const_context;
     const U32 n = expression(x, 2);
     --const_context;
-    const U64 bits = evaluate_constant(n, na - mark, required);
+    const U64 bits = evaluate_constant(n, required);
     if (type) *type = ast[n].ty;
     *value = bits;
     na = mark;
@@ -304,12 +326,12 @@ int array_bound(Body *x, U64 *extent, U32 *node) {
     static const char required[] = "expected constant array length";
     const U32 mark = na, previous_error = at_error;
     ++const_context;
-    const U32 expression = expression_in(x, 2, NO_TYPE);
+    const U32 bound = expression(x, 2);
     --const_context;
     if (errmsg) return 0;
-    integer_scalar(expression);
+    integer_scalar(bound);
     if (errmsg) return 0;
-    *extent = evaluate_constant(expression, na - mark, required);
+    *extent = evaluate_constant(bound, required);
     if (errmsg == required && (x || parameter_scope)) {
         errmsg = 0;
         at_error = previous_error;
@@ -318,7 +340,7 @@ int array_bound(Body *x, U64 *extent, U32 *node) {
             ++nprototype_extents;
             na = mark;
         } else
-            *node = expression;
+            *node = bound;
         return 1;
     }
     na = mark;

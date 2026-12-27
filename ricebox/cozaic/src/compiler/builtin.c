@@ -10,88 +10,51 @@
 #include "tree.h"
 #include "record.h"
 
-U32 long_bit_count(U32 len, const U8 *text) {
-    const U32 split = sizeof "__builtin_c" - 1u;
-    if (len != sizeof "__builtin_clzll" - 1u) return 0;
-    const U32 direction = text[split];
-    if (direction != 'l' && direction != 't') return 0;
-    if (!word_equal(text, "__builtin_c", split) || !word_equal(text + split + 1, "zll", 3))
-        return 0;
-    return direction == 'l' ? A_CLZLL : A_CTZLL;
+static const struct {
+    const char *name;
+    U32 length, argument;
+} bit_counts[] = {
+#define BIT_COUNT(name, argument)                                                                  \
+    { name, sizeof name - 1u, argument }
+    BIT_COUNT("__builtin_ctz", TY_UINT),     BIT_COUNT("__builtin_ctzl", TY_ULONG),
+    BIT_COUNT("__builtin_ctzll", TY_ULLONG), BIT_COUNT("__builtin_clz", TY_UINT),
+    BIT_COUNT("__builtin_clzl", TY_ULONG),   BIT_COUNT("__builtin_clzll", TY_ULLONG),
+#undef BIT_COUNT
+};
+U32 bit_count_argument_type(const U8 *text, U32 length) {
+    for (U32 i = 0; i < sizeof bit_counts / sizeof *bit_counts; i++)
+        if (length == bit_counts[i].length && word_equal(text, bit_counts[i].name, length))
+            return bit_counts[i].argument;
+    return NO_TYPE;
 }
-U32 bit_count_argument(Body *x, U32 name, U32 kind) {
+U32 bit_count_builtin(Body *x, U32 name, U32 argument) {
     const U32 child = cur() == ')' ? 0 : expression(x, 1);
+    if (!errmsg && (!child || cur() == ','))
+        fail(tok[name].offset, "bit count requires exactly one argument");
+    need(')', "expected ) after builtin argument");
+    if (!errmsg && !value_integer(ast[child].ty))
+        fail(tok[name].offset, "bit count requires an integer argument");
     if (errmsg) return 0;
-    if (!child || cur() == ',') {
-        fail(tok[name].offset, kind == A_CTZ     ? "__builtin_ctz requires exactly one argument"
-                               : kind == A_CTZLL ? "__builtin_ctzll requires exactly one argument"
-                                                 : "__builtin_clzll requires exactly one argument");
-        return 0;
-    }
-    if (!take(')')) {
-        fail(tok[pos].offset, "expected ) after builtin argument");
-        return 0;
-    }
-    if (!value_integer(ast[child].ty)) {
-        fail(tok[name].offset, kind == A_CTZ     ? "__builtin_ctz requires an integer argument"
-                               : kind == A_CTZLL ? "__builtin_ctzll requires an integer argument"
-                                                 : "__builtin_clzll requires an integer argument");
-        return 0;
-    }
-    return op_ast(kind, 0, TY_INT, child, 0, 0);
+    const int leading = source[tok[name].offset + sizeof "__builtin_c" - 1u] == 'l';
+    const U32 operand = op_ast(A_CAST, 0, argument, child, 0, 0);
+    return op_ast(A_BIT_COUNT, leading ? COUNT_LEADING : COUNT_TRAILING, TY_INT, operand, 0, 0);
 }
-static const char copy_destination[] =
-    "fixed byte copy requires & of a mutable unsigned long local";
-const char copy_discard[] = "fixed byte copy requires a discarded expression statement";
-static int copy_place(Body *x, int local, U32 exact_type) {
-    if (cur() != T_ID) return -1;
-    const int i = varno(x, pos);
-    /* Parameters are the first live slots; scope rewinds drop only
-     * later bindings. A place is not a source-valued pointer. */
-    if (i < 0 || ((U32)i >= x->f->nparam) != local || x->v[i].mode != VAR_OBJECT) return -1;
-    const U32 ty = x->v[i].ty;
-    if (exact_type == NO_TYPE ? (ty != TY_U16 && ty != TY_UINT && ty != TY_ULONG)
-                              : ty != exact_type)
-        return -1;
-    ++pos;
-    return i;
-}
-static U32 copy_failure(const Tok *prior, const char *error) {
-    fail(prior ? prior->offset : tok[pos].offset, prior ? copy_destination : error);
-    return 0;
-}
-U32 copy_arguments(Body *x, U32 name) {
+/* A copy of a constant size is expanded in place. */
+U32 copy_builtin(Body *x, U32 name) {
+    static const U32 types[2] = {TY_VOID, TY_VOID | QUAL_CONST};
+    U32 places[2];
+    for (U32 i = 0; i < 2; i++) {
+        places[i] = expression(x, 1);
+        matches(places[i], pointer_to(types[i]));
+        need(',', "expected , after memory copy operand");
+        if (errmsg) return 0;
+    }
+    U64 size;
+    if (!integer_constant_expression(x, &size, 0, "memory copy requires a constant size")) return 0;
+    need(')', "expected ) after memory copy operands");
     if (errmsg) return 0;
-    const int load = take('&');
-    const Tok *dest = tok + pos;
-    const int dst = copy_place(x, load, load ? NO_TYPE : TY_PUCHAR);
-    if (dst < 0) return copy_failure(0, copy_destination);
-    /* A dword local destination is provisional through the closing
-     * ')'. Preserve its first failure without re-parsing.
-     * LOWER-BOUND.md, Fixed-width byte copies. */
-    const Tok *prior = load && x->v[dst].ty == TY_UINT ? dest : 0;
-    if (!take(',')) return copy_failure(prior, "expected , after fixed byte copy destination");
-    const char *source_error = load ? "fixed byte copy requires a const unsigned char * parameter"
-                                    : "fixed byte store requires & of an unsigned scalar parameter";
-    if (!load && !take('&')) return copy_failure(0, source_error);
-    const int src = copy_place(x, 0, load ? TY_PCONST_UCHAR : NO_TYPE);
-    if (src < 0) return copy_failure(prior, source_error);
-    if (!take(',')) return copy_failure(prior, "expected , after fixed byte copy source");
-    const U32 width = object_bytes(x->v[load ? dst : src].ty);
-    const Tok *size = tok + pos;
-    const U32 kind = size->kind;
-    /* The fixed copy size is a literal of one of these small magnitudes. */
-    if ((!number_kind(kind) && kind - T_LONG_NUMBER >= WIDE_TYPES) || size->value != width)
-        return copy_failure(prior, width == 8u   ? "fixed byte copy requires literal size 8"
-                                   : width == 4u ? "fixed byte copy requires literal size 4"
-                                                 : "fixed byte copy requires literal size 2");
-    ++pos;
-    if (!take(')')) return copy_failure(prior, "expected ) after fixed byte copy arguments");
-    /* TY_VOID is only a nonvalue fence. The C builtin returns a pointer,
-     * which this statement-only effect never computes or exposes. */
-    const U32 n = op_ast(A_COPY_FIXED, 0, TY_VOID, (U32)src, name, 0);
-    if (n) ast[n].value = (U32)dst;
-    return n;
+    return add_node(A_COPY, pointer_to(TY_VOID), 0, places[0], places[1], (U32)(size >> 32),
+                    (U32)size, tok[name].offset);
 }
 U32 atomic_builtin_name(const U8 *text, U32 length) {
     static const char prefix[] = "__cozaic_atomic_";

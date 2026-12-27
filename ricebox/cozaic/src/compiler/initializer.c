@@ -35,7 +35,6 @@ static void init_entry(U64 offset, U32 node, U64 bytes, U32 type, U32 kind) {
     else
         active_initializer->first = row;
     active_initializer->last = row;
-    ++active_initializer->count;
 }
 static int string_for_array(U32 ty, U32 token) {
     if (!array_type(ty) || !string_token(tok[token].kind)) return 0;
@@ -85,7 +84,7 @@ static U16 union_choice_buckets[INIT_UNION_BUCKETS];
 static U32 nchoices;
 U32 build_initializer_with_limit(Body *x, InitTarget target, InitPlan *plan, U32 limit) {
     InitPlan *outer = active_initializer;
-    if (!outer && !ninitializers) nchoices = nplans = 0;
+    if (!outer) nchoices = nplans = 0;
     *plan = (InitPlan){.identity = (U16)++nplans, .limit = limit};
     active_initializer = plan;
     const U32 type = plan_initializer(x, target, 0);
@@ -320,8 +319,6 @@ static U32 aggregate_initializer(Body *x, InitTarget target, U32 depth) {
         if (!aggregate_initializer_type(element))
             return scalar_array_initializer(x, target, element, depth);
     }
-    const U16 before = active_initializer->last;
-    const U32 plan_start = active_initializer->count;
     const InitLevel root = init_level(type, target.offset);
     InitCursor cursor = {.depth = 1};
     cursor.levels[0] = root;
@@ -359,21 +356,6 @@ static U32 aggregate_initializer(Body *x, InitTarget target, U32 depth) {
     } while (!errmsg && take(',') && cur() != '}');
     need('}', "expected } after aggregate initializer");
     if (errmsg) return type;
-    if (word_pair(type) && active_initializer->count == plan_start + 2u) {
-        /* The existing ABI carrier can load two positional integer fields at once. */
-        const U16 next = before ? initializers[before - 1u].next : active_initializer->first;
-        Initializer *a = initializers + next - 1u, *b = initializers + a->next - 1u;
-        if (a->kind == INIT_EXPRESSION && b->kind == INIT_EXPRESSION &&
-            a->offset == target.offset && b->offset == target.offset + 4u &&
-            ast[a->node].ty <= TY_UINT && ast[b->node].ty <= TY_UINT) {
-            a->node = op_ast(A_PAIR, 0, type, a->node, b->node, 0);
-            a->ty = (U16)type;
-            a->bytes = 8;
-            a->next = 0;
-            active_initializer->last = next;
-            --active_initializer->count;
-        }
-    }
     if (array_type(type) && array_extent(type) == ARRAY_UNSIZED) {
         const U32 element = pointed_type(type);
         const U64 width = object_size(element);

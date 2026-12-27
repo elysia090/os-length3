@@ -3,18 +3,13 @@
 
 #include "base.h"
 #include "symbol.h"
-#include "scope.h"
 
-/* subject is an integer type, or one home slot for the if-only sentinel. */
-typedef struct {
-    U32 subject, opcode;
-} BranchTest;
-struct Switch {
-    Switch *outer;
-    U32 type, first, fallback, scope;
-};
+/* Statement labels of the current function are numbered from one. */
+enum { LIM_LABELS = COZAIC_LARGE_HOST ? 65536 : 16384 };
+extern U32 nlabels;
 
-BranchTest condition(Body *x, Buf *b, U32 context);
-void body(Fn *f);
+/* Parse one definition into the shared tree and return its statement
+ * list. The tree stays valid until the next definition is parsed. */
+U32 function_tree(Fn *f);
 
 #endif

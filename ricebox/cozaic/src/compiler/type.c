@@ -85,11 +85,7 @@ U32 signature_type(U32 result, const U32 *params, U32 count, U32 style) {
     sig->style = (U8)style;
     sig->bucket = (U16)bucket;
     sig->first_param = (U16)nsignature_parameters;
-    sig->abi_plan = (U8)(style == SIG_VARIADIC || needs_abi_plan(result));
-    for (U32 i = 0; i < count; i++) {
-        signature_parameters[nsignature_parameters++] = (U16)params[i];
-        sig->abi_plan |= (U8)needs_abi_plan(params[i]);
-    }
+    for (U32 i = 0; i < count; i++) signature_parameters[nsignature_parameters++] = (U16)params[i];
     signature_buckets[bucket] = (U16)(nsignatures + 1u);
     return SIGNATURE_BASE + nsignatures++;
 }
@@ -207,7 +203,7 @@ U32 object_bytes(U32 type) {
     if (narrow_integer(ty)) return ty == TY_S16 || ty == TY_U16 ? 2u : 1u;
     if (floating_type(ty)) return 4u << (ty - TY_FLOAT);
     if (complex_type(ty)) return 8u << (ty - TY_FLOAT_COMPLEX);
-    return 4u << (word_pair(ty) || pointer_type(ty));
+    return pointer_type(ty) ? 8u : 4u;
 }
 U64 object_size(U32 ty) {
     ty = unqualified(ty);

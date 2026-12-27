@@ -8,7 +8,6 @@
 #include "scope.h"
 #include "declaration.h"
 
-_Static_assert(!(TOKEN_SITE_MASK & CALL_ABI_PLAN), "source sites do not use the call-plan bit");
 Node ast[LIM_AST];
 U32 na;
 /* Fill the live arena row in place. These constructors run for each
@@ -20,7 +19,9 @@ inline U32 add_node(U32 kind, U32 type, U32 op, U32 a, U32 b, U32 c, U32 value, 
         return 0;
     }
     Node *node = ast + id;
-    node->kind = kind;
+    node->kind = (U16)kind;
+    node->calls = 0;
+    node->next = 0;
     node->ty = type;
     node->op = op;
     node->a = a;
@@ -54,16 +55,15 @@ int scalar_value(U32 n) {
 int null_pointer_constant(U32 n) {
     const Node *value = ast + n;
     if (!n || errmsg) return 0;
-    if ((value->kind == A_CAST || value->kind == A_WIDTH_CAST) && pointer_type(value->ty) &&
-        pointed_type(value->ty) == TY_VOID)
+    if (value->kind == A_CAST && pointer_type(value->ty) && pointed_type(value->ty) == TY_VOID)
         return null_pointer_constant(value->a);
     if (!value_integer(value->ty)) return 0;
-    if (value->kind == A_CONST) return value->value == 0;
-    if (value->kind != A_CAST && value->kind != A_WIDTH_CAST && value->kind != A_UNARY &&
-        value->kind != A_BINARY && value->kind != A_CHOICE)
+    if (value->kind == A_CONST) return atom_value(value) == 0;
+    if (value->kind != A_CAST && value->kind != A_UNARY && value->kind != A_BINARY &&
+        value->kind != A_CHOICE)
         return 0;
     const U32 prior = at_error;
-    const U64 bits = evaluate_constant(n, na, "expected integer constant");
+    const U64 bits = evaluate_constant(n, "expected integer constant");
     const int null = !errmsg && !bits;
     errmsg = 0;
     at_error = prior;
@@ -120,11 +120,9 @@ void matches_argument(U32 n, U32 ty, int visible, U32 call_site) {
 int object_place(U32 kind) {
     switch (kind) {
     case A_VAR:
-    case A_INDEX:
     case A_DATA:
     case A_TLS_DATA:
     case A_DEREF:
-    case A_BYTE_INDEX:
     case A_STRING:
     case A_COMPOUND: return 1;
     default: return 0;
@@ -135,11 +133,15 @@ int lvalue(U32 n) {
     while (member_place(place->kind)) place = ast + place->a;
     return object_place(place->kind);
 }
-int register_place(Body *x, U32 id) {
+/* An element of a register array is reached through its decayed name. */
+int register_place(U32 id) {
     const Node *place = ast + id;
     while (member_place(place->kind)) place = ast + place->a;
-    return (place->kind == A_VAR && (place->op & OBJECT_REGISTER)) ||
-           (place->kind == A_INDEX && x && (x->v[place->value].qualifiers & OBJECT_REGISTER));
+    if (place->kind == A_DEREF && ast[place->a].kind == A_POINTER_OP) {
+        place = ast + ast[place->a].a;
+        if (!array_type(place->ty)) return 0;
+    }
+    return place->kind == A_VAR && (place->op & OBJECT_REGISTER);
 }
 int writable(U32 n) {
     const Node *place = ast + n;

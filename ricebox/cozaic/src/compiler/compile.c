@@ -7,7 +7,9 @@
 #include "symbol.h"
 #include "expression.h"
 #include "constant.h"
-#include "old.h"
+#include "x86-64/call.h"
+#include "x86-64/encode.h"
+#include "x86-64/lower.h"
 #include "declaration.h"
 #include "tree.h"
 #include "statement.h"
@@ -34,23 +36,15 @@ U32 compiler_run(U32 n) {
     literal_head = NO_TYPE;
     const U32 nlocal = declarations();
     if (errmsg) return 0;
-    compiled_code =
-        (Buf){0, hosted_language ? LIM_CODE : COZAIC_COMPACT_CODE_BYTES, cozaic_scratch.code};
+    code = (Buf){0, hosted_language ? LIM_CODE : COZAIC_COMPACT_CODE_BYTES, cozaic_scratch.code};
     nr = 0;
     local_tail = LIM_RELOC;
-    for (U32 i = 0; i < nf && !errmsg; i++)
-        if (fn[i].definition) {
-            if (fn[i].definition != FN_INLINE_DEF)
-                body(&fn[i]);
-            else {
-                const U32 code_mark = compiled_code.n, rel_mark = nr, call_mark = local_tail;
-                body(&fn[i]);
-                /* External inline calls use the linked definition. */
-                compiled_code.n = code_mark;
-                nr = rel_mark;
-                local_tail = call_mark;
-            }
-        }
+    for (U32 i = 0; i < nf && !errmsg; i++) {
+        if (!fn[i].definition) continue;
+        const U32 body = function_tree(fn + i);
+        /* External inline calls use the linked definition. */
+        if (!errmsg && fn[i].definition != FN_INLINE_DEF) generate_function(fn + i, body);
+    }
     for (U32 i = 0; i < nf && !errmsg; i++)
         if (fn[i].internal && fn[i].used && !fn[i].definition)
             fail(tok[fn[i].name].offset, "missing definition of internal function");
@@ -58,7 +52,7 @@ U32 compiler_run(U32 n) {
     /* An early prototype can order the caller's body before a visible
      * callee. Only here are all starts known, including offset zero. */
     for (U32 i = local_tail; i < LIM_RELOC && !errmsg; i++)
-        branch_to(&compiled_code, relocation_address(rel + i), fn[rel[i].index].start);
+        write32(code.p + rel[i].address, fn[rel[i].index].start - rel[i].address - 4u);
     if (errmsg) return 0;
     U32 out = build_elf(nlocal + nblock_static);
     return errmsg ? 0 : out;

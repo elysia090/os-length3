@@ -44,7 +44,6 @@ enum {
     RECORD_UNION = 1u,
     RECORD_FLEXIBLE = 2u,
     RECORD_CONST = 4u,
-    RECORD_WORD_PAIR = 8u,
     RECORD_ABI_CACHED = 16u,
     RECORD_PACKED = 32u,
     RECORD_PACKED_MEMBER = 64u,
@@ -90,7 +89,7 @@ typedef struct {
 enum SignatureStyle { SIG_PROTOTYPE, SIG_UNPROTOTYPED, SIG_VARIADIC };
 typedef struct {
     U16 result, count, bucket, first_param;
-    U8 style, abi_plan;
+    U8 style;
 } Signature;
 #define ARRAY_UNSIZED   (~0ull)
 #define ARRAY_RUNTIME   (1ull << 63)
@@ -98,7 +97,8 @@ typedef struct {
 enum { RUNTIME_EXTENT_CAP = 384 };
 typedef struct {
     U64 count;
-    U32 node, element, site, home, group;
+    U32 node, element, site, group;
+    U32 home; /* frame offset of the captured byte size */
 } RuntimeExtent;
 /* Each interned signature owns only its actual parameter types. */
 enum { SIGNATURE_PARAMETER_CAP = COZAIC_LARGE_HOST ? UINT16_MAX : SIGNATURE_CAP * LIM_ARGS };
@@ -175,9 +175,6 @@ static inline const U16 *signature_params(const Signature *sig) {
     return signature_parameters + sig->first_param;
 }
 static inline int agg(U32 type) { return type - RECORD_BASE < LIM_RECORDS; }
-static inline int word_pair(U32 type) {
-    return agg(type) && (records[type - RECORD_BASE].flags & RECORD_WORD_PAIR);
-}
 static inline int complex_type(U32 type) {
     return type - TY_FLOAT_COMPLEX <= TY_LDOUBLE_COMPLEX - TY_FLOAT_COMPLEX;
 }
@@ -185,18 +182,13 @@ static inline int floating_or_complex(U32 type) {
     return type - TY_FLOAT <= TY_LDOUBLE_COMPLEX - TY_FLOAT;
 }
 static inline U32 complex_component(U32 type) { return type - (TY_FLOAT_COMPLEX - TY_FLOAT); }
-static inline int composite_value(U32 type) {
-    return complex_type(type) || (agg(type) && !word_pair(type));
-}
+static inline int composite_value(U32 type) { return complex_type(type) || agg(type); }
 static inline U32 default_argument_type(U32 type) {
     if (type == TY_FLOAT) return TY_DOUBLE;
     return value_integer(type) ? promote(type) : type;
 }
 static inline int floating_operands(U32 a, U32 b) {
     return (a | b) >= TY_FLOAT && (floating_or_complex(a) || floating_or_complex(b));
-}
-static inline int needs_abi_plan(U32 type) {
-    return floating_or_complex(type) || (agg(type) && !word_pair(type));
 }
 static inline int complete_record(U32 type, U32 use) {
     return records[type - RECORD_BASE].complete_at <= use;

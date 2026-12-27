@@ -7,7 +7,8 @@
 #include "name.h"
 #include "declaration.h"
 
-_Static_assert(sizeof(TypeAlias) == 8, "type identities fit the existing alias row");
+Local locals[LIM_LOCALS];
+U32 nlocals;
 /* Insertion pushes a live slot onto its bucket. Lexical teardown pops
  * slots in reverse; completing a body, including a failed one, leaves
  * an empty index without touching buckets the function never used. */
@@ -39,7 +40,7 @@ U32 visible_alias(Body *x, U32 use) {
     }
     const int slot = varno(x, use);
     if (slot < 0) return parameter_enum_value(use, 0) ? NO_TYPE : alias_type(use);
-    return x->v[slot].mode == VAR_TYPEDEF ? x->v[slot].ty : NO_TYPE;
+    return x->v[slot].mode == BIND_TYPEDEF ? x->v[slot].ty : NO_TYPE;
 }
 int bind_local(Body *x, U32 name, U32 base) {
     if (x->vn >= x->f->nparam + LIM_BODY_BINDINGS) {
@@ -52,7 +53,7 @@ int bind_local(Body *x, U32 name, U32 base) {
     }
     return 1;
 }
-void index_local(Body *x, U32 index) {
+static void index_local(Body *x, U32 index) {
     U32 first = index;
     if (!x->indexed_names) {
         if (x->vn < NAME_INDEX_MIN) return;
@@ -65,6 +66,11 @@ void index_local(Body *x, U32 index) {
         local_heads[bucket] = (U16)(i + 1u);
     }
 }
+void add_binding(Body *x, Binding binding) {
+    x->v[x->vn++] = binding;
+    x->local_aliases += binding.mode == BIND_TYPEDEF;
+    index_local(x, x->vn - 1u);
+}
 void restore_locals(Body *x, U32 count) {
     if (x->indexed_names) {
         for (U32 i = x->vn; i > count;) {
@@ -75,15 +81,6 @@ void restore_locals(Body *x, U32 count) {
     }
     x->vn = count;
 }
-U32 reserve_frame(Body *x, U64 width, U32 alignment, U32 name) {
-    const U32 limit = COZAIC_WIDE_HOST && hosted_language ? 256u * 1024u : 32768u;
-    if (width > limit || layout_align(x->frame + width, alignment) > limit) {
-        fail(tok[name].offset, "automatic array frame exceeds capacity");
-        return 0;
-    }
-    x->frame = (U32)layout_align(x->frame + width, alignment);
-    return 0u - x->frame;
-}
 U32 variable_array_type(Body *x, U32 element, U64 extent, U32 node, U32 site) {
     if (!x || (parameter_scope && !capture_parameters))
         return derived_type_id(element, ARRAY_PROTOTYPE);
@@ -92,11 +89,8 @@ U32 variable_array_type(Body *x, U32 element, U64 extent, U32 node, U32 site) {
         return TY_INT;
     }
     const U32 id = nruntime_extents++;
-    runtime_extents[id] = (RuntimeExtent){.count = extent,
-                                          .node = node,
-                                          .element = element,
-                                          .site = site,
-                                          .home = reserve_frame(x, 8, 8, site)};
+    runtime_extents[id] =
+        (RuntimeExtent){.count = extent, .node = node, .element = element, .site = site};
     return derived_type_id(element, ARRAY_RUNTIME | id);
 }
 U32 delimit_runtime_bounds(U32 first, U32 last) {
@@ -105,34 +99,21 @@ U32 delimit_runtime_bounds(U32 first, U32 last) {
         if (!runtime_extents[i].group) runtime_extents[i].group = group;
     return group;
 }
-void place_object(Body *x, Var *v) {
-    const U64 width = object_size(v->ty);
-    const U32 alignment = v->alignment ? v->alignment : object_alignment(v->ty);
-    if (runtime_array(v->ty)) {
-        v->mode = VAR_DYNAMIC;
-        v->offset = reserve_frame(x, 8, 8, v->name);
-        v->area = reserve_frame(x, 8, 8, v->name);
-    } else if (alignment <= 16u)
-        v->offset = reserve_frame(x, width, alignment, v->name);
-    else {
-        v->mode = VAR_ALIGNED;
-        v->alignment = alignment;
-        v->offset = reserve_frame(x, 8, 8, v->name);
-        if (!errmsg) v->area = reserve_frame(x, width + alignment - 1u, 1, v->name);
+U32 add_local(U32 type, U32 qualifiers, U32 alignment, U32 site) {
+    if (nlocals == LIM_LOCALS) {
+        fail(tok[site].offset, "too many automatic objects in one function");
+        return 0;
     }
+    locals[nlocals] =
+        (Local){.ty = type, .qualifiers = qualifiers, .alignment = alignment, .site = site};
+    return nlocals++;
 }
 U32 bind_automatic(Body *x, U32 name, U32 type, U32 qualifiers, U32 alignment) {
-    const U32 index = x->vn++;
-    x->v[index] = (Var){.name = name,
-                        .ty = type,
-                        .mode = VAR_OBJECT,
-                        .qualifiers = qualifiers,
-                        .alignment = alignment};
-    if (!array_type(type) || array_extent(type) != ARRAY_UNSIZED) place_automatic(x, index);
-    index_local(x, index);
-    return index;
-}
-U32 declare_automatic(Body *x, U32 name, U32 ty, U32 base, U32 qualifiers, U32 alignment) {
-    if (!bind_local(x, name, base)) return 0;
-    return bind_automatic(x, name, ty, qualifiers, alignment);
+    const U32 object = add_local(type, qualifiers, alignment, name);
+    add_binding(x, (Binding){.name = name,
+                             .ty = type,
+                             .mode = BIND_OBJECT,
+                             .value = object,
+                             .qualifiers = qualifiers});
+    return object;
 }
