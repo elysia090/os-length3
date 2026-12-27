@@ -16,7 +16,7 @@ import {packageSystemPromptWorker} from './system-worker.ts';
 const repository = fileURLToPath(new URL('../../../', import.meta.url));
 const version = releaseVersion();
 const entry = 'ricebox/distribution/runtime/root.ts';
-const display = 'ricebox/everyday/src/surface.ts';
+const display = 'ricebox/everyday/surface/surface.ts';
 const assets = 'ricebox/distribution/deployment/assets.ts';
 
 async function buildPackage(out: string, bundled: boolean) {
@@ -29,7 +29,7 @@ async function buildPackage(out: string, bundled: boolean) {
     'ricebox/distribution/build/distribution.ts', 'ricebox/distribution/build/package-database.ts',
     'ricebox/distribution/build/script-interpreters.ts',
   ], path => {
-    if (path !== 'ricebox/host/platform.ts' && (!/^ricebox\/(distribution\/(?:runtime|format|build|deployment|integrations|starter|host\/node)|sods\/src\/sdk|tslinux|everyday\/(?:src|terminal))\//.test(path) || !path.endsWith('.ts') || /\/(?:test|verification|site|demos?|examples?|playground)\/|\.(?:test|spec)\.ts$/.test(path))) {
+    if (path !== 'ricebox/host/platform.ts' && (!/^ricebox\/(distribution\/(?:runtime|format|build|deployment|integrations|starter|host\/node)|sods\/src\/sdk|tslinux|everyday\/(?:surface|terminal))\//.test(path) || !path.endsWith('.ts') || /\/(?:test|verification|site|demos?|examples?|playground)\/|\.(?:test|spec)\.ts$/.test(path))) {
       throw new Error(`Unexpected dependency outside ricebox and sods: ${path}`);
     }
   });

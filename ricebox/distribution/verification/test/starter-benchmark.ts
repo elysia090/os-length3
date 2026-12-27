@@ -7,7 +7,7 @@ import {dirname, join, resolve} from 'node:path';
 import {setTimeout as delay} from 'node:timers/promises';
 import {parseArgs} from 'node:util';
 import {chromium, type BrowserContext, type Page} from '@playwright/test';
-import {linuxSandboxReport} from '../../../everyday/test/wayland/browser/stock-chrome.ts';
+import {linuxSandboxReport} from '../../../everyday/surface/test/wayland/browser/stock-chrome.ts';
 import {withStarterPreview} from './fixtures/starter-preview.ts';
 
 const workloads = {

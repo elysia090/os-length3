@@ -64,17 +64,17 @@ test('Prompt owns the pure shell rule, which is tracked by the browser core buil
 test('the static starter composes the distribution and terminal without a reverse dependency', () => {
   const core = 'ricebox/distribution/runtime/root.ts';
   const adapter = 'ricebox/distribution/starter/shell.ts';
-  const presenter = 'ricebox/everyday/terminal/vt.ts';
+  const presenter = 'ricebox/everyday/terminal/screen.ts';
   for (const file of ['plan.ts', 'shell.ts', 'stage.ts']) {
     assert.equal(unitOf('ricebox/distribution/starter/' + file)?.name, 'starter');
   }
   assert.equal(unitOf(core)?.name, 'ricebox');
   assert.equal(unitOf(presenter)?.name, 'everyday');
   assert.deepEqual(dependencyViolations([
-    [adapter, "import '../runtime/root.ts'; import '../../everyday/terminal/vt.ts';"],
+    [adapter, "import '../runtime/root.ts'; import '../../everyday/terminal/screen.ts';"],
   ]), []);
   assert.deepEqual(dependencyViolations([
-    [core, "import '../starter/shell.ts'; import '../../everyday/terminal/vt.ts';"],
+    [core, "import '../starter/shell.ts'; import '../../everyday/terminal/screen.ts';"],
     [presenter, "import '../../distribution/starter/shell.ts';"],
   ]), [
     ['ricebox', 'starter', core],

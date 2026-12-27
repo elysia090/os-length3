@@ -23,10 +23,10 @@ export function browserModules({display = false}: {display?: boolean} = {}): Map
   const {v, core, display: optional} = JSON.parse(read('distribution/deployment/browser-modules.json').toString('utf8'));
   if (v !== 1 || !Array.isArray(core) || !Array.isArray(optional)) throw new Error('ricebox: invalid browser module manifest');
   const paths = [...core, ...optional];
-  const browser = /^(?:host\/platform\.js|(?:distribution\/(?:format|runtime)|sods\/src\/sdk|everyday\/src)(?:\/[a-z0-9-]+)*\/[a-z0-9.-]+\.js)$/;
+  const browser = /^(?:host\/platform\.js|(?:distribution\/(?:format|runtime)|sods\/src\/sdk|everyday\/surface)(?:\/[a-z0-9-]+)*\/[a-z0-9.-]+\.js)$/;
   if (paths.some(path => typeof path !== 'string' || !browser.test(path)) || new Set(paths).size !== paths.length ||
       !core.includes('distribution/runtime/root.js') || core.some(path => path.startsWith('everyday/')) ||
-      !optional.includes('everyday/src/surface.js')) throw new Error('ricebox: invalid browser module manifest paths');
+      !optional.includes('everyday/surface/surface.js')) throw new Error('ricebox: invalid browser module manifest paths');
   return new Map((display ? paths : core).map((path: string) => [workerAssets + path, read(path)]));
 }
 

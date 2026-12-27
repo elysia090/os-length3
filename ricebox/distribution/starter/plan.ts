@@ -1,6 +1,6 @@
 // One author-controlled, build-time declaration, and the normalized data served with its site.
 import {systemProfile} from '../format/system-prompt-route.ts';
-import {GUEST_SCREEN_LIMITS} from '../../everyday/terminal/vt.ts';
+import {GUEST_SCREEN_LIMITS} from '../../everyday/terminal/screen.ts';
 
 const sha256 = /^[a-f0-9]{64}$/;
 const localText = (value: unknown): value is string =>

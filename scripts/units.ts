@@ -59,7 +59,7 @@ export const UNITS: Unit[] = [
     holds: ['ricebox/distribution'], takes: ['platform', 'toolchain', 'muk', 'sods', 'tslinux', 'you', 'otter']},
   {name: 'prompt', says: 'Defines default shell arguments and supervises the controlling terminal and command inside an authenticated Linux guest',
     holds: ['ricebox/prompt'], takes: [], entries: []},
-  {name: 'everyday', says: 'Theme values; the independent Wayland display and input foundation is not implemented',
+  {name: 'everyday', says: 'A face a person may change, one guest window on a canvas, and a terminal, each on its own',
     holds: ['ricebox/everyday'], takes: []},
   // The staged site is a consumer of the distribution and Everyday terminal view, not part of either core.
   {name: 'starter', says: 'Stages and owns the plain browser terminal for one selected guest',

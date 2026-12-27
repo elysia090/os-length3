@@ -275,7 +275,7 @@ jobs:
         env:
           EVERYDAY_WITH_ALPHA: ${{ inputs.everyday_chrome && '1' || '0' }}
         run: |
-          test_dir=ricebox/everyday/test/wayland
+          test_dir=ricebox/everyday/surface/test/wayland
           build=target/everyday-fixture
           sh "$test_dir/build.sh" scanner target/everyday-source "$build"
           sh "$test_dir/build.sh" guest target/everyday-source "$build"
@@ -304,13 +304,13 @@ jobs:
           fi
           echo "Stock Chrome package: $package"
           "$EVERYDAY_CHROME_BIN" --version
-          node ricebox/everyday/test/wayland/browser/stock-chrome.ts
+          node ricebox/everyday/surface/test/wayland/browser/stock-chrome.ts
           if ! busybox=$(command -v busybox) || [[ ! -x "$busybox" ]]; then
             echo "::error::The explicitly opted-in Chrome composition needs this lane's static BusyBox"
             exit 1
           fi
           EVERYDAY_SHELL_ELF="$busybox" EVERYDAY_ALPHA_ELF=target/everyday-fixture/wayland-alpha-presenter \
-            sh ricebox/everyday/test/wayland/browser/run.sh target/everyday-fixture/wayland-presenter
+            sh ricebox/everyday/surface/test/wayland/browser/run.sh target/everyday-fixture/wayland-presenter
 
       # The one muk on every host: its own corpus (ricebox/muk/test/box) run whole in the machine, each box
       # made by the calls it makes on Linux (a static busybox its shell and tools).
@@ -324,7 +324,7 @@ jobs:
         run: sh ricebox/distribution/verification/guest/terminal.sh
       - name: The installed package's guest at a terminal
         if: ${{ !cancelled() && matrix.part == 'prompt' }}
-        run: sh ricebox/everyday/test/terminal/run.sh "$(command -v busybox)"
+        run: sh ricebox/everyday/terminal/test/run.sh "$(command -v busybox)"
       - name: Run why in the machine
         if: ${{ !cancelled() && matrix.part == 'prompt' }}
         run: |

@@ -1,9 +1,10 @@
 import assert from 'node:assert/strict';
 import {spawnSync} from 'node:child_process';
-import {copyFileSync, mkdirSync, mkdtempSync, rmSync, utimesSync, writeFileSync} from 'node:fs';
+import {copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, utimesSync, writeFileSync} from 'node:fs';
 import {tmpdir} from 'node:os';
-import {dirname, join} from 'node:path';
+import {dirname, join, relative, resolve} from 'node:path';
 import {test} from 'node:test';
+import {fileURLToPath} from 'node:url';
 import {BROWSER_INPUTS} from '../test/app/build-inputs.ts';
 import {CORE_INPUTS} from './core-wasm.ts';
 
@@ -31,9 +32,22 @@ for (const changed of ['.cargo/config.toml', 'ricebox/distribution/build.rs']) {
 }
 
 test('selftest build invalidation includes the core and browser build dependency layers', () => {
+  const root = fileURLToPath(new URL('../../', import.meta.url));
   const covers = (file: string) => BROWSER_INPUTS.some(input => file === input || file.startsWith(`${input}/`));
+  for (const input of BROWSER_INPUTS) assert.ok(existsSync(join(root, input)), input);
   for (const input of [...CORE_INPUTS, 'why/build/boot.ts', 'why/app/vite.config.ts',
-    'ricebox/distribution/format/manifest.ts', 'ricebox/distribution/format/pack.ts',
     'ricebox/distribution/build/muk-artifact.ts', 'ricebox/muk/src/muk.c',
     'ricebox/toolchain/build.sh', 'wrangler.toml']) assert.ok(covers(input), input);
+
+  // Every module of the page and its workers, found as the bundler finds them.
+  const seen = new Set(['why/app/main/main.ts']);
+  for (const file of seen) {
+    const text = readFileSync(join(root, file), 'utf8');
+    for (const [, path] of text.matchAll(/(?:\bfrom\s*|\bimport\s*\(?\s*|new URL\(\s*)['"](\.{1,2}\/[^'"]+\.ts)(?:\?[^'"]*)?['"]/g)) {
+      const next = relative(root, resolve(root, dirname(file), path!));
+      if (existsSync(join(root, next))) seen.add(next);
+    }
+  }
+  assert.ok(seen.size > 100, `found only ${seen.size} modules`);
+  assert.deepEqual([...seen].filter((file) => !covers(file)), []);
 });

@@ -4,8 +4,8 @@ import type {Box, createRoot, Start} from '../runtime/root.ts';
 import {systemActivationElement} from '../format/system-prompt-route.ts';
 import type {openSystemPrompt} from '../runtime/console/client.ts';
 import {stagedPlan} from './plan.ts';
-import {guestScreen} from '../../everyday/terminal/vt.ts';
-import {ScreenView} from '../../everyday/terminal/vt-view.ts';
+import {guestScreen} from '../../everyday/terminal/screen.ts';
+import {ScreenView} from '../../everyday/terminal/view.ts';
 
 const get = <T extends HTMLElement = HTMLElement>(id: string) => document.getElementById(id)! as T;
 const status = get('status'), open = get<HTMLButtonElement>('open'), end = get<HTMLButtonElement>('end');

@@ -8,7 +8,7 @@
 import {readdirSync, readFileSync, writeFileSync} from 'node:fs';
 import {join} from 'node:path';
 import {fileURLToPath} from 'node:url';
-import {things, type Thing} from '../../../ricebox/everyday/src/everyday.ts';
+import {things, type Thing} from '../../../ricebox/everyday/look/look.ts';
 
 const OS = fileURLToPath(new URL('../../..', import.meta.url));
 const STYLES = join(OS, 'why', 'app', 'styles');
@@ -22,7 +22,7 @@ export function table(all: Thing[]): string {
   const row = (t: Thing) => `  {name: ${JSON.stringify(t.name)}, kind: ${JSON.stringify(t.kind)}, usual: ${JSON.stringify(t.usual)}, least: ${t.least}, most: ${t.most}, says: ''},`;
   return `// What of the OS's look a person may change: read off the stylesheets by everyday (ricebox/everyday), written here by
 // why/build/styles/look.ts and checked against the sheets by look.test.ts. Not written by hand.
-import type {Thing} from '../../../ricebox/everyday/src/everyday.ts';
+import type {Thing} from '../../../ricebox/everyday/look/look.ts';
 
 export const THINGS: readonly Thing[] = [
 ${all.map(row).join('\n')}

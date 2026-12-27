@@ -17,7 +17,7 @@ test('browser manifest requires a direct literal module Worker URL', () => {
   const work=mkdtempSync(join(tmpdir(),'ricebox-browser-edges-'));
   const stamp=join(work,'ricebox/distribution/deployment/browser-modules.json');
   const script=fileURLToPath(new URL('../../../toolchain/package-browser-manifest.ts',import.meta.url));
-  const root='distribution/runtime/root.js', display='everyday/src/surface.js';
+  const root='distribution/runtime/root.js', display='everyday/surface/surface.js';
   const put=(path:string,source:string)=>{
     const file=join(work,'ricebox',path);
     mkdirSync(dirname(file),{recursive:true});writeFileSync(file,source);
@@ -75,7 +75,7 @@ test('built npm package contains builder dependencies and imports public JS with
       types:'./ricebox/distribution/deployment/assets.ts', import:'./ricebox/distribution/deployment/assets.js',
     });
     assert.deepEqual(pkg.exports['./everyday'],{
-      types:'./ricebox/everyday/src/surface.ts', import:'./ricebox/everyday/src/surface.js',
+      types:'./ricebox/everyday/surface/surface.ts', import:'./ricebox/everyday/surface/surface.js',
     });
     for(const name of ['ricebox/distribution/format/machine.ts','ricebox/distribution/build/distribution.ts',
       'ricebox/distribution/deployment/assets.ts','ricebox/distribution/deployment/assets.js',
@@ -101,11 +101,13 @@ test('built npm package contains builder dependencies and imports public JS with
     assert.ok(!packed[0].files.some((f:{path:string})=>/file-store|file-scope/.test(f.path)), 'retired file ownership implementations are not package content');
     assert.ok(!packed[0].files.some((f:{path:string})=>/(^|\/)(why|site|demos?|examples?|playground|test|verification)(\/|$)/.test(f.path)), 'products and demos are not package content');
     assert.deepEqual(packed[0].files.map((f:{path:string})=>f.path).filter((path:string)=>/(^|\/)everyday(\/|$)/.test(path)).sort(),[
-      'ricebox/everyday/src/mirror-surface.js','ricebox/everyday/src/mirror-surface.ts',
-      'ricebox/everyday/src/surface.js','ricebox/everyday/src/surface.ts',
+      'ricebox/everyday/surface/mirror.js','ricebox/everyday/surface/mirror.ts',
+      'ricebox/everyday/surface/surface.js','ricebox/everyday/surface/surface.ts',
+      'ricebox/everyday/terminal/parser.js','ricebox/everyday/terminal/parser.ts',
       'ricebox/everyday/terminal/raw-tty.js','ricebox/everyday/terminal/raw-tty.ts',
-      'ricebox/everyday/terminal/vt-view.js','ricebox/everyday/terminal/vt-view.ts',
-      'ricebox/everyday/terminal/vt.js','ricebox/everyday/terminal/vt.ts',
+      'ricebox/everyday/terminal/screen.js','ricebox/everyday/terminal/screen.ts',
+      'ricebox/everyday/terminal/style.js','ricebox/everyday/terminal/style.ts',
+      'ricebox/everyday/terminal/view.js','ricebox/everyday/terminal/view.ts',
     ],'only the explicit Everyday surface API and the shared VT implementation are package content');
     assert.ok(packed[0].files.some((f:{path:string})=>f.path==='ricebox/distribution/format/machine.ts'));
     assert.ok(packed[0].files.some((f:{path:string})=>f.path==='ricebox/distribution/integrations/vite.js'));
@@ -161,7 +163,7 @@ test('built npm package contains builder dependencies and imports public JS with
         assert.ok(!browser.has('ricebox-js/'+path) && !withDisplay.has('ricebox-js/'+path),path);
       }
       assert.deepEqual([...withDisplay.keys()].filter(path=>!browser.has(path)).sort(),[
-        'ricebox-js/everyday/src/mirror-surface.js', 'ricebox-js/everyday/src/surface.js',
+        'ricebox-js/everyday/surface/mirror.js', 'ricebox-js/everyday/surface/surface.js',
       ]);
       const promised=join(installed,'distribution/runtime/guest/guest.worker.js');
       renameSync(promised,promised+'.moved');
@@ -172,7 +174,7 @@ test('built npm package contains builder dependencies and imports public JS with
         finally {unlinkSync(promised);}
       } finally {renameSync(promised+'.moved',promised);}
 
-      const renderer=join(installed,'everyday/src/surface.js');
+      const renderer=join(installed,'everyday/surface/surface.js');
       renameSync(renderer,renderer+'.moved');
       try {
         assert.deepEqual(browserModules(),browser);
@@ -246,7 +248,7 @@ test('built npm package contains builder dependencies and imports public JS with
         if(browser.has(path))continue;
         const file=join(site,path);mkdirSync(dirname(file),{recursive:true});writeFileSync(file,bytes,{flag:'wx'});
       }
-      const {module:display}=await load('ricebox-js/everyday/src/surface.js',{},withDisplay);
+      const {module:display}=await load('ricebox-js/everyday/surface/surface.js',{},withDisplay);
       assert.equal(typeof display.namespace.mountGuestSurface,'function');
       assert.deepEqual([...reached].sort(),[...withDisplay.keys()].sort(),'opt-in is exactly the added presenter closure');
       console.log('browser-modules-ok');
@@ -351,8 +353,9 @@ test('built npm package contains builder dependencies and imports public JS with
       v:1,generation:JSON.parse(stagedWebroot.toString()).index.sha256,writableHome:false,terminal:{argv:['/bin/terminal','-i'],cols:96,rows:24,autoStart:true},
     });
     assert.deepEqual(files(join(staged,'ricebox-js/everyday')).map(file=>file.slice(staged.length)).sort(),[
-      '/ricebox-js/everyday/src/mirror-surface.js','/ricebox-js/everyday/src/surface.js',
-      '/ricebox-js/everyday/terminal/raw-tty.js','/ricebox-js/everyday/terminal/vt-view.js','/ricebox-js/everyday/terminal/vt.js',
+      '/ricebox-js/everyday/surface/mirror.js','/ricebox-js/everyday/surface/surface.js',
+      '/ricebox-js/everyday/terminal/parser.js','/ricebox-js/everyday/terminal/raw-tty.js',
+      '/ricebox-js/everyday/terminal/screen.js','/ricebox-js/everyday/terminal/style.js','/ricebox-js/everyday/terminal/view.js',
     ]);
     const everyday = await import(pathToFileURL(join(staged, 'everyday.js')).href);
     assert.equal(typeof everyday.mountGuestSurface, 'function');

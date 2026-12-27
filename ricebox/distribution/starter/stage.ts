@@ -154,7 +154,7 @@ async function stage(config: string | undefined, destination: string | AbortSign
         v: 1, generation: descriptor.sha256, writableHome: plan.bundled, terminal: plan.terminal,
       }) + '\n'));
       for (const [name, bytes] of browserModules({display: true})) store(name, bytes);
-      const everyday = 'ricebox-js/everyday/src/surface.js';
+      const everyday = 'ricebox-js/everyday/surface/surface.js';
       if (!files.has(everyday)) throw new Error('Everyday is missing from the browser package.');
       store('everyday.js', Buffer.from(`export * from ${JSON.stringify('./' + everyday)};\n`));
     }
@@ -167,7 +167,7 @@ async function stage(config: string | undefined, destination: string | AbortSign
     for (const name of ['distribution/starter/shell.js', 'distribution/starter/plan.js',
       'distribution/runtime/console/client.js',
       'distribution/format/system-prompt-route.js',
-      'everyday/terminal/vt.js', 'everyday/terminal/vt-view.js', 'everyday/terminal/raw-tty.js']) {
+      ...['style', 'parser', 'screen', 'view', 'raw-tty'].map((name) => `everyday/terminal/${name}.js`)]) {
       store('ricebox-js/' + name, readFileSync(new URL('../../' + name, import.meta.url)));
     }
     if (!ownsScratch()) throw new Error('Private staging directory changed.');

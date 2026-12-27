@@ -8,8 +8,8 @@ import {tmpdir} from 'node:os';
 import {dirname, extname, join, resolve, sep} from 'node:path';
 import test from 'node:test';
 import {fileURLToPath} from 'node:url';
-import {linuxSandboxReport} from '../../../everyday/test/wayland/browser/stock-chrome.ts';
-import type {GuestSurfaceObserver} from '../../../everyday/src/surface.ts';
+import {linuxSandboxReport} from '../../../everyday/surface/test/wayland/browser/stock-chrome.ts';
+import type {GuestSurfaceObserver} from '../../../everyday/surface/surface.ts';
 import {withStarterPreview} from './fixtures/starter-preview.ts';
 
 const build = fileURLToPath(new URL('../../build/npm.ts', import.meta.url));

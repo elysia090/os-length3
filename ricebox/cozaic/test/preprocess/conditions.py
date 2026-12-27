@@ -71,7 +71,7 @@ def continued(source_file, directives, contained):
 # Feed the actual branch header text, not retyped examples. The marker
 # bodies intentionally do not stand in for whole Wayland/libc compiles.
 ricebox = here.parents[2]
-wayland = ricebox/'everyday/test/wayland/server.c'
+wayland = ricebox/'everyday/surface/wayland/server.c'
 first = condition(wayland, b'if', b'EVERYDAY_TEST_QUICKSHELL')
 probe = first+b'\nyes\n#else\nno\n#endif\n'
 for flags, want in (([], b'no'), (['-DEVERYDAY_TEST_QUICKSHELL'], b'yes'),

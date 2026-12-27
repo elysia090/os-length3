@@ -254,7 +254,7 @@ browser preflight is needed.
 The app still owns the shell UI and Worker admission; importing the entry
 does not start a guest or show a prompt. If the app needs guest frames, stage
 with `browserModules({display: true})` and import the separate presenter from
-`./ricebox-js/everyday/src/surface.js` only when wanted. The default staged
+`./ricebox-js/everyday/surface/surface.js` only when wanted. The default staged
 modules do not include it. Serving the layers on your domain is not a guest
 execution relay.
 
