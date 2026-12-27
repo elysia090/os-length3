@@ -244,9 +244,9 @@ export default async function globalSetup(_config: FullConfig) {
   process.once('exit', kill);
   /** A Remote (its data in `dir` under the run's; off CI, its database a copy of the empty one) and the preview that passes to it, `name` naming their logs. */
   const pair = async (name: string, dir: string, rPort: number, aPort: number, env: NodeJS.ProcessEnv = {}) => {
-    // The preview first: it waits for nothing.
+    // The preview first: it waits for nothing. Two run at once, which Vite asks to be told is meant.
     children.push(start(`preview${name}`, [join(OS, 'node_modules/vite/bin/vite.js'), 'preview', '--config', join(OS, 'why/app/vite.config.ts'), '--outDir', OUT,
-      '--host', '127.0.0.1', '--port', String(aPort), '--strictPort'], {WHY_DEV_REMOTE: `http://127.0.0.1:${rPort}`}));
+      '--host', '127.0.0.1', '--port', String(aPort), '--strictPort', '--bypass-lock'], {WHY_DEV_REMOTE: `http://127.0.0.1:${rPort}`}));
     if (empty) {
       mkdirSync(join(data, dir));
       await copyDir(empty, join(data, dir, 'pg'));
