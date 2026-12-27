@@ -1,52 +1,30 @@
 import {t} from '../../../text/i18n.ts';
-import {base64, completedPromptWrites, forgetPromptWrites, inPieces, onChange, store, unbase64, walkRepo} from '../../../repo/repos.ts';
-import {operation, validJournal} from '../../../api/prompt-receipts.ts';
+import {captureLocalRepo} from '../../../api/client.ts';
+import {LIMIT_BYTES, LIMIT_FILES, readRepoImage, repoPath, unbase64} from '../../../api/repo-view.ts';
+import {base64, completedPromptWrites, forgetPromptWrites, onChange, store} from '../../../repo/repos.ts';
 import type {Change, PromptWrite} from '../../../repo/repos.ts';
+import {operation, validJournal} from '../../../api/prompt-receipts.ts';
 
 // The repo in a browser's Prompt is the repo (terminal.ts): copied in for the shell as it starts, what the shell
 // changes under /root/<repo> written back through the store, and what is saved elsewhere (Forge, Git, why on the host…
 // through the store) put into the shell's copy. Binary files and files over the read limit stay where they are.
 
-/**
- * A repo's .git however it is spelt (the app's core refuses the same names):
- * case, trailing dots and spaces, the short name git~1 and invisible code
- * points do not make it something else. why never mirrors it either way; sods observes ordinary filesystem changes.
- */
-export function isGitName(name: string): boolean {
-  const n = name.replace(/[\u200c-\u200f\u202a-\u202e\u206a-\u206f\ufeff]/g, '').toLowerCase().replace(/[. ]+$/, '');
-  return n === '.git' || n === 'git~1';
+/** The archive caller's existing page-side projection. The indexed caller uses the local Core's versioned view. */
+export async function snapshot(repo: string) {
+  await writeLeftBack();
+  return readRepoImage(repo, {
+    tree: path => store.tree(repo, path),
+    async bytes(path, size) {
+      const value = await store.bytes(repo, path).catch(() => null);
+      if (value && value.length !== size) throw new Error('A repository file changed size while it was copied');
+      return value;
+    },
+  });
 }
 
-const repoPath = (path: string) => !path.split('/').some(isGitName);
-
-const LIMIT_FILES = 2000;
-const LIMIT_BYTES = 32 << 20;
-
-/**
- * Copy a repo's files for the guest: [{path, bytes}] under /root/<repo>. The repo is listed a level at a time and
- * its files (in the walk's order, up to the limits) read at once a few megabytes at a time: a repo of hundreds
- * of files is a few trips to the core, not one a file.
- */
-export async function snapshot(repo: string) {
-  // What a page loaded again left to be written back is the repo's before the repo is copied: a shell started while
-  // it was still being written had a copy without the rest of it (a batch of six files written, the page loaded again
-  // at once, the Prompt started: the store had all six, the new shell four; about once in sixteen on a busy machine).
+export async function snapshotIndexed(repo: string) {
   await writeLeftBack();
-  const dirs: string[] = [`/root/${repo}`];
-  const wanted: {path: string; size: number}[] = [];
-  let total = 0, complete = true;
-  for (const {path, entry: e} of await walkRepo(repo)) {
-    if (!repoPath(path)) continue;
-    if (e.kind === 'dir') { dirs.push(`/root/${repo}/${path}`); continue; }
-    if (e.kind !== 'file') continue;
-    if (wanted.length >= LIMIT_FILES || total + e.size > LIMIT_BYTES) { complete = false; continue; }
-    total += e.size;
-    wanted.push({path, size: e.size});
-  }
-  const read = await inPieces(wanted, (f) => f.size, (f) => store.bytes(repo, f.path).catch(() => null));
-  const files: {path: string; bytes: Uint8Array}[] = [];
-  wanted.forEach((f, k) => { const bytes = read[k]; if (bytes) files.push({path: `/root/${repo}/${f.path}`, bytes}); else complete = false; });
-  return {files, dirs, complete};
+  return captureLocalRepo(repo);
 }
 
 /** What the shell changed in its copy, as its Worker says it. */

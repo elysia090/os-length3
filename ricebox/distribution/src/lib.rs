@@ -36,6 +36,8 @@
 
 pub mod bundle;
 mod held;
+#[path = "../../prompt/shell/launch.rs"]
+pub mod prompt_shell;
 mod read;
 #[cfg(target_os = "linux")]
 pub mod run;

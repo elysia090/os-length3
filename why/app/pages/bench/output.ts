@@ -338,6 +338,8 @@ export class Output {
 
   /** How the Prompt ended, the last thing at the foot of its output (in its place, said again in another language). */
   ended(line: HTMLElement) {
+    // A worker exit can arrive before the frame for its final stdout. Draw that tail before the end line.
+    if (this.#painting) { cancelAnimationFrame(this.#painting); this.#draw(); }
     if (this.#endLine?.isConnected) this.#endLine.replaceWith(line); else this.element.append(line);
     this.#endLine = line;
     this.element.scrollTop = this.element.scrollHeight;

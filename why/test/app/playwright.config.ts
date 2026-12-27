@@ -1,5 +1,5 @@
 import {defineConfig} from '@playwright/test';
-import {BROWSER} from './paths.ts';
+import {BROWSER, BROWSER_PROFILE, TEST_SUFFIX} from './paths.ts';
 
 // `npm run selftest`: global-setup.ts builds the app and starts a fresh
 // Remote and the preview on free ports, then every *.spec.ts here runs
@@ -10,7 +10,9 @@ const CI = !!process.env.CI;
 export default defineConfig({
   testDir: '.',
   testMatch: '*.spec.ts',
-  outputDir: '.results',
+  // Absent from the default run, so a directly requested indexed gate without the input cannot silently skip green.
+  testIgnore: BROWSER_PROFILE.kind === 'archive' ? '**/indexed-prompt.spec.ts' : [],
+  outputDir: '.results' + TEST_SUFFIX,
   globalSetup: './global-setup.ts',
   fullyParallel: true,
   forbidOnly: CI,
@@ -21,7 +23,7 @@ export default defineConfig({
   timeout: 60_000,
   expect: {timeout: 15_000},
   // On CI, each failure is also an annotation on the run (and a flaky one is named as such).
-  reporter: [['list'], ...(CI ? [['github'] as const] : []), ['html', {open: 'never', outputFolder: '.report'}]],
+  reporter: [['list'], ...(CI ? [['github'] as const] : []), ['html', {open: 'never', outputFolder: '.report' + TEST_SUFFIX}]],
   use: {
     ...BROWSER,
     // A trace is recorded only for a test run again after it failed (CI retries once): recording one for every test

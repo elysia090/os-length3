@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import {test} from 'node:test';
 import {existsSync} from 'node:fs';
+import {CORE_INPUTS} from '../why/build/core-wasm.ts';
 import {references} from './imports.ts';
 import {RICEBOX_UNITS, SODS_RELEASE_ENTRY, SODS_SYSTEM_ENTRY, SODS_USER_ABI, TSLINUX_ENTRY, UNITS, check, dependencyViolations, entryViolations, reaches, unitOf} from './units.ts';
 
@@ -47,6 +48,16 @@ test('the distribution owns native and web execution; Why owns its product adapt
   assert.equal(unitOf('why/api/indexeddb.ts')?.name, 'app');
   assert.equal(unitOf('why/ssh/host.ts')?.name, 'app');
   assert.equal(unitOf('why/device/storage/free.rs')?.name, 'app');
+});
+
+test('Prompt owns the pure shell rule, which is tracked by the browser core build', () => {
+  const launch = 'ricebox/prompt/shell/launch.rs';
+  assert.ok(existsSync(new URL(`../${launch}`, import.meta.url)));
+  assert.equal(unitOf(launch)?.name, 'prompt');
+  assert.deepEqual(unitOf(launch)?.takes, []);
+  assert.deepEqual(unitOf(launch)?.entries, []);
+  assert.ok(RICEBOX_UNITS.includes('prompt'));
+  assert.ok(CORE_INPUTS.includes('ricebox/prompt'));
 });
 
 test('the static starter composes the distribution and terminal without a reverse dependency', () => {

@@ -1,10 +1,13 @@
 import * as dotfiles from '../../../home/dotfiles.ts';
 import {agentUse} from '../../../device/agent-key.ts';
-import {store} from '../../../repo/repos.ts';
+import {onChange, onPathsChanging, store} from '../../../repo/repos.ts';
 import {h} from '../../ui/dom.ts';
 import {bytes} from '../../../text/format.ts';
 import {core, promptOpen, rootFetch, rootHere, rootStatus, type Holding, type NativePromptExit, type Stopped} from '../../../api/host.ts';
 import {currentLang, onLang, t, tn} from '../../../text/i18n.ts';
+import {localRepoRevisionIsCurrent} from '../../../api/client.ts';
+import type {RepoViewRevision} from '../../../api/repo-capture.ts';
+import {repoPath} from '../../../api/repo-view.ts';
 import {browserRoot, type Box, type PreparedRoot, type Stage} from '../../../prompt/userland.ts';
 import type {ArchiveRoot, IndexedRoot} from '../../../prompt/browser-root.ts';
 import {BOX} from '../../../../ricebox/distribution/runtime/guest-box.ts';
@@ -20,7 +23,7 @@ import {endLine, goDark, jolt, switchOver} from './ending.ts';
 import {TerminalControls, type ControlSink} from '../../../prompt/terminal/controls.ts';
 import {Output, strip} from './output.ts';
 import {asOne, asOneRun, FirstPrompt, waitsAt} from './prompt-line.ts';
-import {mirror, snapshot, WriteBack} from './repo-copy.ts';
+import {mirror, snapshot, snapshotIndexed, WriteBack} from './repo-copy.ts';
 import {allSessions, forgetPrompt, keepPrompt, sessionIfAny, type Prompt, type Run, type TerminalSide} from './sessions.ts';
 import {Consumption, type ConsumptionResult} from './consumption.ts';
 
@@ -207,11 +210,13 @@ export class Session implements Prompt {
   private startingSaid = 0;
   private readonly controls = new TerminalControls();
   private shellSignals = false;
+  private expectsShellSignals = false;
   private framedPrompt = false;
   private legacyPrompt: string | null = null;
   private readyLine: string | null = null;
   private promptText: string | null = null;
   private agentTurn: Promise<unknown> = Promise.resolve();
+  private inputGeneration = 0;
   private readonly controlSink: ControlSink = {
     text: (s) => this.visible(s),
     status: (status) => {
@@ -272,6 +277,7 @@ export class Session implements Prompt {
   begin() {
     if (this.#begun || this.ended) return;
     this.#begun = true;
+    this.tell(); // Runtime can stop this owner before its native or guest handle is ready.
     this.sayStarting();
     void this.start();
   }
@@ -317,9 +323,12 @@ export class Session implements Prompt {
     return true;
   }
 
+  /** A partial Stop has already closed the host's input, even while Stop can still be retried. */
+  private get inputClosed() { return this.ended || this.stopping || !!this.stopped?.left; }
+
   /** `text` given to the program in front as it is (a conversion confirmed, a paste: bracketed where it asked). */
   typeIn(text: string, pasted = false) {
-    if (!this.live || this.nativeClosing || !text) return;
+    if (!this.live || this.inputClosed || !text) return;
     const said = pasted && this.out.bracketed ? `\x1b[200~${text}\x1b[201~` : text;
     if (this.native) { this.nativeInput(said); return; }
     const bytes = new TextEncoder().encode(said);
@@ -414,15 +423,18 @@ export class Session implements Prompt {
    * return an unknown status only when the Prompt ends.
    */
   run(line: string): Promise<{output: string; status: number | null}> {
+    const unknown = {output: '', status: null};
+    if (this.inputClosed) return Promise.resolve(unknown);
+    const generation = this.inputGeneration;
+    const cancelled = () => this.ended || this.inputGeneration !== generation;
     this.begin();
     const turn = async () => {
-      const unknown = {output: '', status: null};
       const typed = line.trim();
       if (!typed) return unknown;
       // An Agent submits shell commands, never input to the current program. Ordinary terminal input is
       // still sent by send/typeIn. Match this actual run, not a time and spelling shared by two requests.
-      while (!this.ended && !this.canStartCommand()) await this.when(() => this.canStartCommand());
-      if (this.ended || this.hushed || !this.write(typed, asOneRun)) return unknown;
+      while (!cancelled() && !this.canStartCommand()) await this.when(() => cancelled() || this.canStartCommand());
+      if (cancelled() || this.hushed || !this.write(typed, asOneRun)) return unknown;
       const run = this.activeRun;
       if (!run) return unknown;
       await this.when(() => run.ms !== null);
@@ -441,14 +453,18 @@ export class Session implements Prompt {
   }
 
   private canStartCommand(): boolean {
-    return this.running && !this.commandPending && (this.shellSignals ? this.readyLine !== null : this.first.waited);
+    // Native Ricebox mixes setup output into the stream before Bash starts. The
+    // display's startup fallback is not a command boundary; even the first D
+    // belongs to the first prompt, not to a command sent before it.
+    return this.running && !this.commandPending &&
+      (this.expectsShellSignals || this.shellSignals ? this.readyLine !== null : this.first.waited);
   }
 
   /** Type `text` into the shell, one line per line, starting it if it was not yet. False once it has ended. */
   send(text: string): boolean { return this.write(text, asOne); }
 
   private write(text: string, group: (s: string) => string): boolean {
-    if (this.ended || this.nativeClosing) return false;
+    if (this.inputClosed) return false;
     this.begin();
     const lines = text.endsWith('\n') ? text : `${text}\n`;
     // Coming up, or up but the shell has not yet said the prompt line it waits at (a cold start is some seconds): the
@@ -631,8 +647,9 @@ export class Session implements Prompt {
   /** On the root, what the Prompt's processes hold, read from the host. */
   private async measure() {
     // Measured every 3 s: one not answered keeps the last figures until the next.
-    const h: Holding | null = await this.native?.held().catch(() => null) ?? null;
-    if (!h) return;
+    const native = this.native;
+    const h: Holding | null = await native?.held().catch(() => null) ?? null;
+    if (!h || native !== this.native) return;
     this.memory = h.memory;
     this.processes = h.processes;
     this.preparing = h.preparing;
@@ -671,6 +688,9 @@ export class Session implements Prompt {
     const root = await rootStatus();
     if (!root?.current) return false;
     if (this.ended) return true;
+    // Ricebox's shell announces its prompt. Other distributions may use
+    // unframed sh, and retain the existing interactive fallback.
+    this.expectsShellSignals = !root.current.distro;
     const open = this.openRoot();
     this.nativeOpening = open;
     try { await open; } finally { if (this.nativeOpening === open) this.nativeOpening = null; }
@@ -679,7 +699,11 @@ export class Session implements Prompt {
 
   private async openRoot() {
     const native = await promptOpen(this.repo, {
-      output: (text) => { if (!this.ended) { this.activity.heard = Date.now(); this.received(text); } },
+      output: (text) => {
+        // Bytes buffered before the handle arrives cannot admit a shell already being cancelled.
+        // Once owned, keep its genuine output tail until the exit event.
+        if (!this.ended && (this.native || !this.stopping)) { this.activity.heard = Date.now(); this.received(text); }
+      },
       exit: (ended) => { if (this.live && !this.nativeClosing) this.nativeExited(ended); },
     });
     if (native.exit) {
@@ -702,10 +726,11 @@ export class Session implements Prompt {
   }
 
   /** Bind messages and host errors before warming. A queued callback from an old Worker has no owner here. */
-  private ownWorker(worker: Worker, failed = (error: Error) => this.end(() => t('Halted: {message}', {message: error.message}))) {
+  private ownWorker(worker: Worker, failed = (error: Error) => this.end(() => t('Halted: {message}', {message: error.message})),
+    receive = (data: MessageEvent['data']) => this.fromWorker(data)) {
     this.detachWorker?.();
     this.worker = worker;
-    const hear = ({data}: MessageEvent) => { if (this.worker === worker && !this.ended) this.fromWorker(data); };
+    const hear = ({data}: MessageEvent) => { if (this.worker === worker && !this.ended) receive(data); };
     const host = watchRootWorkerFailure(worker, error => {
       if (this.worker === worker && !this.ended) failed(error);
     });
@@ -773,20 +798,45 @@ export class Session implements Prompt {
   /** This profile has one admission owner and never retries through an archive. */
   private async startPublishedWebroot(root: IndexedRoot) {
     const worker = root.worker();
-    this.ownWorker(worker, error => this.end(() => t('Failed to start'), errorText(error)));
-    const [copy, box] = await Promise.all([snapshot(this.repo),
+    const fail = (detail: string) => { if (this.worker === worker) this.end(() => t('Failed to start'), detail); };
+    const stale = () => fail('The local repository changed while the Prompt was starting');
+    let revision: RepoViewRevision | undefined, checking = false;
+    // The seal reply can be in flight when another tab announces a commit. Veto it from
+    // the announced paths, without waiting for the store to read and classify those files.
+    const unwatchPaths = onPathsChanging((repo, paths) => {
+      if (revision && repo === this.repo && paths.some(repoPath)) stale();
+    });
+    const unwatchChanges = onChange(c => {
+      if (c.repo === this.repo && (c.what === 'repo' || (revision && repoPath(c.path)))) stale();
+    });
+    this.unwatch = () => { unwatchPaths(); unwatchChanges(); };
+    this.ownWorker(worker, error => fail(errorText(error)), data => {
+      if (this.worker !== worker) return;
+      if (data.type !== 'foreground-prepared') { this.fromWorker(data); return; }
+      const captured = revision, token = data.token;
+      if (checking || !captured || typeof token !== 'string' || !token) return;
+      checking = true;
+      void localRepoRevisionIsCurrent(captured).then(current => {
+        if (this.worker !== worker) return;
+        if (!current) { stale(); return; }
+        // The Core read seals the captured epoch; later changes use the existing live mirror.
+        // Swap observers and send the one-use permit in one page turn. Puts on this channel cannot overtake it.
+        this.unwatch?.();
+        this.unwatch = mirror(this.repo, this.id, m => { if (this.worker === worker) worker.postMessage(m); });
+        worker.postMessage({type: 'foreground-permit', token});
+        this.live = true;
+        this.tell();
+      }).catch(error => fail(errorText(error)));
+    });
+    const [copy, box] = await Promise.all([snapshotIndexed(this.repo),
       agentUse(false).then(use => boxOf(this.repo, use ? [[use.variable, use.key]] : []))]);
     if (this.worker !== worker) return;
+    revision = copy.revision;
     const cwd = `/root/${this.repo}`;
     worker.postMessage({type: 'activate', activation: root.activation, base: new URL(root.base, location.href).href,
-      cwd, mirror: cwd, box, screen: true, cols: COLS, rows: ROWS,
+      cwd, mirror: cwd, box, screen: true, cols: COLS, rows: ROWS, foregroundFence: true,
       files: [...dotfiles.asFiles(), ...copy.files], dirs: copy.dirs} satisfies ActivationStart);
-    // Worker mail is ordered: puts recorded after activate reach the same
-    // owner's startup FIFO even while its authenticated assets are pending.
-    this.unwatch = mirror(this.repo, this.id, m => { if (this.worker === worker) worker.postMessage(m); });
     if (!copy.complete) this.status.textContent = t('Large files and binaries excluded');
-    this.live = true;
-    this.tell();
   }
 
   /** What the Worker says. */
@@ -851,6 +901,9 @@ export class Session implements Prompt {
   /** Whether the shell is running (its worker or its root process exists). */
   get running() { return this.live && (this.worker !== null || this.native !== null); }
 
+  /** Native retirement owns this slot, including the interval before prompt_open returns an id. */
+  get stopping() { return !this.ended && this.nativeClosing !== null; }
+
   /**
    * Stop: the worker and every guest process in it end at once (terminate is
    * synchronous), so what they held is the browser engine's to free. Only
@@ -858,20 +911,19 @@ export class Session implements Prompt {
    */
   stop(): Promise<void> {
     if (this.nativeClosing) return this.nativeClosing;
-    if (!this.native) {
-      if (this.nativeOpening) {
-        // A Stop while its id is in flight must reach that same owner. In particular a
-        // timeout is not an early end or a reason to discard its output listener.
-        return this.nativeOpening.then(() => {
-          if (this.native) return this.stop();
-        });
-      }
+    this.inputGeneration++; // Cancel outstanding submissions even if this Stop later has to be retried.
+    this.first.discardInput();
+    const opening = this.nativeOpening;
+    if (!this.native && !opening) {
       if (this.stopped?.left) return Promise.reject(new Error(t('The Prompt has processes remaining')));
       if (!this.ended) this.end(() => t('Stopped'), '', true);
       return Promise.resolve();
     }
-    const n = this.native;
     const close = async () => {
+      if (!this.native && opening) await opening;
+      const n = this.native;
+      // It may have exited naturally before its handle reached the renderer.
+      if (!n) return;
       let s: Stopped;
       try { s = await n.close(); }
       catch (err) {
@@ -895,12 +947,15 @@ export class Session implements Prompt {
         return back ? t('Stopped (freed {back} · {ms} ms)', {back, ms: String(s.ms)}) : t('Stopped');
       }, ended.why, true);
     };
-    return this.nativeClosing = close().finally(() => {
+    const retirement = this.nativeClosing = close().finally(() => {
       this.nativeClosing = null;
       // If timeout/rejection and a real exit crossed, it was received while this job
       // owned finalization. Otherwise leave the listener and session for the later exit.
-      if (n.exit && this.native === n && !this.ended) this.nativeExited(n.exit);
+      if (this.native?.exit && !this.ended) this.nativeExited(this.native.exit);
+      else if (!this.ended) this.tell();
     });
+    this.tell();
+    return retirement;
   }
 
   /** While a line runs, say what it is doing, once it has taken a moment (activity.ts). */
@@ -938,7 +993,7 @@ export class Session implements Prompt {
    * ends; at the prompt line, the shell, as a terminal's does), and reads on after it.
    */
   endOfInput() {
-    if (!this.live || this.nativeClosing) return;
+    if (!this.live || this.inputClosed) return;
     if (this.native) { this.nativeInput('\x04'); return; }
     // (Nothing to read, once: a read of no bytes, the end.)
     this.worker?.postMessage({type: 'input', bytes: new Uint8Array(0)});

@@ -50,7 +50,7 @@ export const UNITS: Unit[] = [
     holds: ['ricebox/wasmcpu'], takes: []},
   {name: 'ricebox', says: 'Assembles and verifies a pinned Linux distribution, and loads and runs it for an embedding host',
     holds: ['ricebox/distribution'], takes: ['toolchain', 'muk', 'sods', 'tslinux', 'you', 'otter']},
-  {name: 'prompt', says: 'Supervises the controlling terminal and command inside an authenticated Linux guest',
+  {name: 'prompt', says: 'Defines default shell arguments and supervises the controlling terminal and command inside an authenticated Linux guest',
     holds: ['ricebox/prompt'], takes: [], entries: []},
   {name: 'everyday', says: 'Theme values; the independent Wayland display and input foundation is not implemented',
     holds: ['ricebox/everyday'], takes: []},

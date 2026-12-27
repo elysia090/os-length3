@@ -7,6 +7,45 @@ fn a_package_name_is_what_apt_takes_and_nothing_a_shell_reads() {
     for p in ["", "-y", "a b", "a;b", "$(x)", "a`b`", "a|b", "a&b", &"x".repeat(129)] { assert!(!package_name(p), "{p}"); }
 }
 
+#[test]
+fn cleanup_only_runs_after_a_preparing_owner_is_visible() {
+    let data = crate::fs::testing::dir("why-prompt-room-policy");
+    let root = data.join("system/current/root");
+    std::fs::create_dir_all(&root).unwrap();
+    std::fs::write(root.parent().unwrap().join("installed.json"), "{}").unwrap();
+
+    for (enough, packages, expected) in [
+        (true, "", vec!["space"]),
+        (false, "", vec!["space", "cleanup"]),
+        (true, "-not-a-package", vec!["cleanup"]),
+    ] {
+        let prompt = Prompt {
+            root: root.clone(), other: false, repo: data.join("repo"), name: "here".into(),
+            cmd: Vec::new(), network: false, dotfiles: vec![(".packages".into(), packages.into())],
+            data: Some(data.clone()), env: Vec::new(), also: Vec::new(),
+        };
+        let calls = std::cell::RefCell::new(Vec::new());
+        let owner = prompt.prepare_recorded(&data, || {
+            assert!(crate::prompt::running::all(&data).is_empty());
+            calls.borrow_mut().push("space");
+            enough
+        }, || {
+            let owners = crate::prompt::running::all(&data);
+            assert_eq!(owners.len(), 1);
+            assert!(owners[0].preparing);
+            assert_eq!(owners[0].root.as_deref(), Some("current"));
+            calls.borrow_mut().push("cleanup");
+        }).unwrap();
+        assert_eq!(calls.into_inner(), expected);
+        let owners = crate::prompt::running::all(&data);
+        assert_eq!(owners.len(), 1);
+        assert!(!owners[0].preparing);
+        drop(owner);
+        assert!(crate::prompt::running::all(&data).is_empty());
+    }
+    std::fs::remove_dir_all(data).unwrap();
+}
+
 /// `f` in a process of its own (a Prompt is run by a process with one thread: it waits for any child, and its bundle
 /// is named by its pid): what it returned as its exit code.
 fn apart(f: impl FnOnce() -> i32) -> libc::pid_t {

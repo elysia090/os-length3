@@ -31,6 +31,19 @@ export const canRunApart = (): boolean => typeof SharedArrayBuffer === 'function
 /** Whether this thread may wait where it stands (Atomics.wait): a Worker, or node's main thread; not a page's. */
 export const mayWait = isNode || 'WorkerGlobalScope' in globalThis;
 
+/**
+ * The browser's Worker, for one that may be made in a Worker. WebView2 serves an app's files at tauri.localhost by
+ * answering each request itself, but the script of a Worker made in a Worker never reaches it, and fails. What that
+ * script imports does, so there it is a script of one import.
+ */
+export const Worker = class {
+  constructor(script: string | URL, options?: WorkerOptions) {
+    if (!mayWait || globalThis.location?.hostname !== 'tauri.localhost') return new globalThis.Worker(script, options);
+    const text = 'import ' + JSON.stringify(String(script)), url = URL.createObjectURL(new Blob([text], {type: 'text/javascript'}));
+    return new globalThis.Worker(url, options);
+  }
+} as unknown as typeof globalThis.Worker;
+
 /** How many processors the host says it has, from 1 to 64. */
 export const processors = (): number => Math.max(1, Math.min(64, globalThis.navigator?.hardwareConcurrency ?? 1));
 

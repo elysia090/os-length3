@@ -6,7 +6,8 @@
 
 import {core} from '../api/host.ts';
 import type {Commits, IssueDeed} from './issues.ts';
-import {store, type Contents, type Entry, type RepoStore} from './repos.ts';
+import type {Entry} from '../api/repo-view.ts';
+import {store, type Contents, type RepoStore} from './repos.ts';
 
 /** Written on main: what shows that path here hears of it (Forge's file, a Prompt's copy, Git), as any write. */
 const told = (repo: string, path: string) => store.changedPaths(repo, [path]);

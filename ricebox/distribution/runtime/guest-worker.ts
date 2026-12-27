@@ -136,11 +136,11 @@ interface Start extends Omit<Ready, 'translator'> {
   mirror?: string;
 }
 export type ActivationStart = Pick<Start, 'cwd' | 'box' | 'files' | 'dirs' | 'links' | 'mirror' |
-  'screen' | 'cols' | 'rows' | 'terminalResize'> & {type: 'activate'; activation: PublishedActivation; base: string};
+  'screen' | 'cols' | 'rows' | 'terminalResize'> & {type: 'activate'; activation: PublishedActivation; base: string; foregroundFence?: true};
 interface TerminalResize {type: 'terminal-resize'; request: number; cols: number; rows: number}
 type ResizeError = 'inactive' | 'stale' | 'invalid-size' | 'busy' | 'closed';
 const activationFields = new Set(['type', 'activation', 'base', 'cwd', 'box', 'files', 'dirs',
-  'links', 'mirror', 'screen', 'cols', 'rows', 'terminalResize']);
+  'links', 'mirror', 'screen', 'cols', 'rows', 'terminalResize', 'foregroundFence']);
 const resizeRequest = (id: number): boolean => Number.isSafeInteger(id) && id > 0;
 function refuseSize(request: number, error: ResizeError): void {
   if (resizeRequest(request)) self.postMessage({type: 'terminal-size', request, error});
@@ -625,6 +625,30 @@ const due = (): void => { if (gatheredBytes && performance.now() - sentAt >= GAT
 let loadActivation: typeof loadPublishedActivation | undefined;
 let activation: AbortController | undefined;
 let startupMirror: ActivationMirror | null = null;
+let foregroundPermit: ((token: string) => void) | undefined;
+
+/** Wait only after authentication, before writing overlays or constructing a foreground kernel. */
+async function waitForForeground(signal: AbortSignal): Promise<void> {
+  signal.throwIfAborted();
+  const token = crypto.randomUUID();
+  const {promise, resolve, reject} = Promise.withResolvers<void>();
+  const canceled = () => reject(signal.reason);
+  signal.addEventListener('abort', canceled, {once: true});
+  foregroundPermit = supplied => {
+    if (supplied !== token) return;
+    foregroundPermit = undefined;
+    resolve();
+  };
+  try {
+    self.postMessage({type: 'foreground-prepared', token});
+    await promise;
+    signal.throwIfAborted();
+  } finally {
+    foregroundPermit = undefined;
+    signal.removeEventListener('abort', canceled);
+  }
+}
+
 function forgetStartupMirror() {
   startupMirror?.close();
   startupMirror = null;
@@ -636,10 +660,16 @@ export function serveGuest(loader?: typeof loadPublishedActivation): void {
   if (servingGuest) throw new Error('Guest protocol already selected');
   servingGuest = true;
   loadActivation = loader;
-  self.onmessage = ({data}: MessageEvent<Posted | ActivationStart>) => receive(data);
+  self.onmessage = ({data}: MessageEvent<Posted | ActivationStart | ForegroundPermit>) => receive(data);
 }
 
-async function receive(posted: Posted | ActivationStart): Promise<void> {
+type ForegroundPermit = {type: 'foreground-permit'; token: string};
+
+async function receive(posted: Posted | ActivationStart | ForegroundPermit): Promise<void> {
+  if (posted.type === 'foreground-permit') {
+    if (lifetime.accepting) foregroundPermit?.(posted.token);
+    return; // A permit never creates a new activation or reopens a retired one.
+  }
   let data: Posted;
   if (posted.type === 'activate') {
     if (!loadActivation || activation || !lifetime.accepting) {
@@ -650,7 +680,8 @@ async function receive(posted: Posted | ActivationStart): Promise<void> {
     const preparing = lifetime.enter('activation');
     try {
       requireStandardFileOwner(posted);
-      if (Object.keys(posted).some(k => !activationFields.has(k)) || typeof posted.base !== 'string') {
+      if (Object.keys(posted).some(k => !activationFields.has(k)) || typeof posted.base !== 'string' ||
+          ('foregroundFence' in posted && (posted.foregroundFence !== true || !posted.mirror || posted.mirror !== posted.cwd))) {
         throw new Error('Invalid published activation message');
       }
       const base = new URL(posted.base, location.href);
@@ -658,15 +689,20 @@ async function receive(posted: Posted | ActivationStart): Promise<void> {
           base.username || base.password || base.search || base.hash || !base.pathname.endsWith('/')) {
         throw new Error('Invalid published activation base');
       }
-      const {type: _type, activation: header, base: _base, ...foreground} = posted;
+      const {type: _type, activation: header, base: _base, foregroundFence, ...foreground} = posted;
       ordinaryOverlays(foreground.files);
-      if (foreground.mirror) startupMirror = new ActivationMirror();
+      // The fenced caller begins its ordinary mirror after sending the permit on this same Worker channel.
+      if (foreground.mirror && !foregroundFence) startupMirror = new ActivationMirror();
       const content = await loadActivation(header, base.href, canRunApart(), activation.signal);
       activation.signal.throwIfAborted();
       lifetime.check();
       const result = await activated(content);
       activation.signal.throwIfAborted();
       lifetime.check();
+      if (foregroundFence) {
+        await waitForForeground(activation.signal);
+        lifetime.check();
+      }
       data = {...foreground, type: 'start', profile: 'canonical-aot-v1', generation: content.generation};
       checkSelection(data, true);
       readied = Promise.resolve(result);
