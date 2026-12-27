@@ -2,6 +2,7 @@
 what they print.
 
     python3 compare.py --cozaic PATH [--cc cc] [--first N] [--count N] [--keep DIR]
+        [--generator loops.py]
 """
 import argparse
 import concurrent.futures
@@ -11,8 +12,7 @@ import subprocess
 import sys
 import tempfile
 
-sys.path.insert(0, str(pathlib.Path(__file__).parent))
-from generate import Program
+HERE = pathlib.Path(__file__).parent
 
 REFERENCE = ["-w", "-fwrapv", "-fno-strict-aliasing", "-ffp-contract=off"]
 
@@ -24,7 +24,7 @@ def run(command, limit=20):
 def check(seed, options, directory):
     base = pathlib.Path(directory) / str(seed)
     source = base.with_suffix(".c")
-    source.write_text(Program(seed).text())
+    source.write_text(run([sys.executable, HERE / options.generator, str(seed)]).stdout)
     # The two levels of the reference expose a program that is not portable.
     outputs = []
     for level in ("O0", "O1"):
@@ -61,6 +61,7 @@ def main():
     parser.add_argument("--first", type=int, default=1)
     parser.add_argument("--count", type=int, default=200)
     parser.add_argument("--keep", help="keep the files of every program that fails here")
+    parser.add_argument("--generator", default="generate.py")
     options = parser.parse_args()
     tally, failed = {}, 0
     with tempfile.TemporaryDirectory() as temporary:

@@ -172,3 +172,25 @@ U64 pointer_stride(U32 type, U32 site) {
     }
     return object_size(target);
 }
+/* Whether two expressions without effects compute the same from the same
+ * state. */
+int same_tree(U32 a, U32 b) {
+    if (a == b) return 1;
+    if (!a || !b) return 0;
+    const Node *x = ast + a, *y = ast + b;
+    if (x->kind != y->kind || x->ty != y->ty || x->op != y->op || x->value != y->value) return 0;
+    switch (x->kind) {
+    case A_CONST: return x->a == y->a;
+    case A_VAR:
+    case A_DATA: return 1;
+    case A_CHOICE: return same_tree(x->a, y->a) && same_tree(x->b, y->b) && same_tree(x->c, y->c);
+    case A_BINARY:
+    case A_POINTER_OP: return x->c == y->c && same_tree(x->a, y->a) && same_tree(x->b, y->b);
+    case A_MEMBER: return x->b == y->b && same_tree(x->a, y->a);
+    case A_DEREF:
+    case A_ADDRESS:
+    case A_CAST:
+    case A_UNARY: return same_tree(x->a, y->a);
+    default: return 0;
+    }
+}

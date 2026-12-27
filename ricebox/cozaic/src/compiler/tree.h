@@ -52,11 +52,12 @@ enum {
     S_RELEASE,    /* restore the stack saved by local value-1, if any */
     S_IF,         /* a ? list b : list c */
     S_WHILE,      /* while (a) list b, then list c. value: locals before the loop */
-    S_DO,         /* do list b while (a). value: locals before the loop */
+    S_DO,         /* do list b, then list c, while (a). value: locals before the loop */
     S_SWITCH,     /* on a: list b, sorted S_CASE chain c, label op or zero */
     S_CASE,       /* constant value in value and a, label op, linked by c */
     S_LABEL,      /* label `value`, with c locals before it */
     S_GOTO,       /* to label `value`, after releasing local c-1 */
+    S_TRANSFER,   /* c words of op bytes to address a, from address b or copies of b */
     S_BREAK,
     S_CONTINUE,
     S_RETURN
@@ -90,6 +91,7 @@ int register_place(U32 id);
 int writable(U32 n);
 U32 lvalue_type(U32 n);
 U64 pointer_stride(U32 type, U32 site);
+int same_tree(U32 a, U32 b);
 
 static inline U32 leaf_at(U32 kind, U32 type, U32 value, U32 qualifiers, U32 site) {
     return add_node(kind, type, qualifiers, 0, 0, 0, value, site);
@@ -110,6 +112,14 @@ static inline int member_place(U32 kind) { return kind == A_MEMBER || kind == A_
 static inline int integer_atom(const Node *n) { return n->kind == A_CONST; }
 static inline U64 atom_value(const Node *n) {
     return integer_bits((U64)n->a << 32 | n->value, n->ty);
+}
+/* An object with an address of its own. */
+static inline int storage(const Node *n) {
+    return n->kind == A_VAR || n->kind == A_DATA || n->kind == A_DEREF || n->kind == A_MEMBER;
+}
+/* An array or function named in an expression is only an address. */
+static inline int only_address(const Node *n) {
+    return n->ty >= TY_DERIVED && (array_type(n->ty) || function_type(n->ty));
 }
 static inline U64 element_size(const Node *n) { return (U64)n->c << 32 | n->value; }
 static inline U64 member_offset(const Node *n) { return (U64)n->b << 32 | n->value; }

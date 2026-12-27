@@ -111,6 +111,29 @@ starts in its long form and shortening one never moves another's target
 further away, so shortening until nothing changes is correct and ends after
 at most as many passes as there are jumps.
 
+### Laps
+
+Let every lap before the first failing test add `d` to `x`. After `n` such
+laps `x` has gained `nd`, and a sum that gains `ax + b` has gained
+`n(ax + b) + ad n(n-1)/2`, in the ring of the variable's width. These are
+`affine_run` and `counted_run` of the
+[sods proof](../sods/proof/Execution.lean), and they do not mention a machine.
+
+Only the count needs care. For the test `x < b` and `d > 0`, all of the laps
+`0 .. (b-1-x)/d` pass, by the distance alone and without wrapping around. With
+several tests the smallest count is safe for all. The loop then starts from the
+state it would have reached, and its own tests decide the rest. A wrong guess
+is impossible and a pessimistic one costs ordinary laps.
+
+A narrow variable read in a wider type is one more bound: up to the lap where
+it would wrap, its wide value moves evenly too. For signed variables C already
+excludes that lap.
+
+This removes the dependence on `n` only where nothing else depends on it. A
+loop that reads `n` different words must read them, by the argument under
+[Input dependence](#input-dependence). A store or copy of `n` words has to
+write them, so only the cost per word falls.
+
 ### Conversions
 
 Converting an integer keeps either the source value or its low bits, as the

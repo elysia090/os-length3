@@ -13,6 +13,8 @@
 #include "declaration.h"
 #include "tree.h"
 #include "statement.h"
+#include "laps.h"
+#include "slices.h"
 
 U32 compiler_set_tls_model(U32 model) {
     if (model > COZAIC_TLS_LOCAL_EXEC) return 0;
@@ -43,7 +45,7 @@ U32 compiler_run(U32 n) {
         if (!fn[i].definition) continue;
         const U32 body = function_tree(fn + i);
         /* External inline calls use the linked definition. */
-        if (!errmsg && fn[i].definition != FN_INLINE_DEF) generate_function(fn + i, body);
+        if (!errmsg && fn[i].definition != FN_INLINE_DEF) generate_function(fn + i, advance_laps(hoist_slices(body)));
     }
     for (U32 i = 0; i < nf && !errmsg; i++)
         if (fn[i].internal && fn[i].used && !fn[i].definition)

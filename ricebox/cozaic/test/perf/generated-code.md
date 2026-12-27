@@ -21,6 +21,33 @@ programs took turns, on a shared 4-CPU virtual machine at 2.1 GHz. Compile
 times are one serial pass and include process start. Expect single runs to
 vary by about a tenth.
 
+## Cost of a lap
+
+One call of each function in [`laps.c`](programs/laps.c), the fastest of
+three. The first six do 67,108,864 laps (`nested`: 134,209,536 inner laps).
+
+| Loop | Cozaic | GCC `-O1` | GCC `-O2` |
+| --- | ---: | ---: | ---: |
+| `sum`, `affine`, `count`, `cell` | under 0.001 ms | 10 to 28 ms | 5 to 21 ms |
+| `nested`, a triangle | 0.018 ms | 47.8 ms | 51.8 ms |
+| `slice`, with a division no lap changes | 17.7 ms | 20.8 ms | 20.7 ms |
+| `fill`, 32 MiB of bytes | 1.7 ms | 7.6 ms | 1.9 ms |
+| `copy`, 32 MiB of words | 2.8 ms | 5.4 ms | 3.0 ms |
+| `total`, reads 32 MiB | 2.6 ms | 3.3 ms | 3.2 ms |
+
+At a sixteenth of the laps, the first row stays under 0.001 ms. `nested` keeps
+one lap for each lap of its outer loop, and `slice` all of its laps, because an
+exclusive or is no sum. Such loops are rare in the three libraries above: the
+passes change sixteen loops there, fourteen of them copies or fills,
+and the times of the libraries do not move.
+
+```sh
+"$out/large/cozaic" --target=x86_64-linux-musl -c ricebox/cozaic/test/perf/programs/laps.c -o "$out/laps.o"
+cc -O1 ricebox/cozaic/test/perf/programs/laps-driver.c "$out/laps.o" -o "$out/laps" && "$out/laps"
+```
+
+## Libraries against `-O1`
+
 The rest of the distance to `-O1` is mostly variables that do not fit in the
 registers of a large function, and address arithmetic repeated within one
 statement: Cozaic has no pass that shares common subexpressions.

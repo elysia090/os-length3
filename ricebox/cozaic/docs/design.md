@@ -91,6 +91,24 @@ and the browser module use the same C implementation to produce that object.
   `SHT_NOBITS` (`.bss`), reserving its aligned virtual range without
   serializing zero payload. TLS has separate layout and relocations.
 
+## Loops on the tree
+
+Before any instruction is chosen, two passes use facts proved for sods. The
+theorems speak of a step on an arbitrary state, so they hold for a lap of a
+C loop as they do for a lap of machine code.
+
+- [`slices.c`](../src/compiler/slices.c) computes a value that no lap changes
+  once (`slice_run`), behind a first copy of the loop's test, so nothing runs
+  that the loop would not have run.
+- [`laps.c`](../src/compiler/laps.c) executes one lap on symbols. If each
+  variable gains a fixed amount, or an amount that itself grows evenly, it puts
+  a statement before the loop that advances many laps by a formula
+  (`affine_run`, `counted_run`), also for a variable in memory at a fixed place
+  (`cells_run`) and through inner loops of known count (`composed_run`). Words
+  stored or copied one after another become one string instruction. The loop
+  stays as it was and runs what is left, so its end, its other exits and wrapped
+  arithmetic need no case of their own.
+
 ## Code generation
 
 A function passes through three steps. Each is linear in the size of its

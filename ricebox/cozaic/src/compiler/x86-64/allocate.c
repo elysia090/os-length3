@@ -145,7 +145,7 @@ static void walk_loop(const Node *n) {
     const U32 begin = position, calls = shape.calls, outside = weight;
     if (weight < HEAVIEST) weight *= LOOP_WEIGHT;
     walk_statements(n->b);
-    if (n->kind == S_WHILE) walk_statements(n->c);
+    walk_statements(n->c);
     ++position;
     (void)walk(n->a, 0);
     close_region(begin, calls, n->value);
@@ -164,6 +164,11 @@ static void walk_statements(U32 first) {
             break;
         case S_BOUNDS: (void)walk_bounds(n->b, n->c, 0, 0); break;
         case S_ALLOCATE: shape.dynamic = 1; break;
+        case S_TRANSFER:
+            (void)walk(n->a, 0);
+            (void)walk(n->b, 0);
+            (void)walk(n->c, 0);
+            break;
         case S_IF:
             (void)walk(n->a, 0);
             walk_statements(n->b);

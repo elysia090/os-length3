@@ -1125,7 +1125,7 @@ static void loop(const Node *n) {
     statements(n->b);
     --ncontrols;
     bind_label(again);
-    if (n->kind == S_WHILE) statements(n->c);
+    statements(n->c);
     bind_label(test);
     if (endless)
         jump(top);
@@ -1214,6 +1214,26 @@ static void switch_statement(const Node *n) {
     --ncontrols;
     bind_label(leave);
 }
+static void transfer_words(const Node *n) {
+    static const char *const instruction[] = {"\xf3\xa4", "\xf3\xaa", "\xf3\x66\xab", "\xf3\xab",
+                                              "\xf3\x48\xab"};
+    Operand target = value(n->a, NO_REGISTER), origin = value(n->b, NO_REGISTER);
+    Operand count = value(n->c, NO_REGISTER);
+    own_at(&target, RDI);
+    own_at(&origin, n->value ? RSI : RAX);
+    own_at(&count, RCX);
+    if (n->value) {
+        /* rep movsb, which the processor widens by itself */
+        if (n->op > 1u) shift_imm(4, 8, direct(RCX), n->op == 8u ? 3u : n->op == 4u ? 2u : 1u);
+        op_bytes(instruction[0], 2);
+    } else {
+        const U32 form = n->op == 8u ? 4u : n->op == 4u ? 3u : n->op;
+        op_bytes(instruction[form], form == 2u || form == 4u ? 3u : 2u);
+    }
+    release(&target);
+    release(&origin);
+    release(&count);
+}
 static void statement(U32 id) {
     const Node *n = ast + id;
     /* Only a label makes code after a jump reachable again. */
@@ -1244,6 +1264,7 @@ static void statement(U32 id) {
         release_stack(n->c);
         jump(n->value);
         return;
+    case S_TRANSFER: transfer_words(n); break;
     case S_BREAK: jump(break_labels[ncontrols]); return;
     case S_CONTINUE: jump(continue_labels[ncontrols]); return;
     case S_RETURN:
