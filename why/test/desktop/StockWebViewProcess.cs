@@ -4,6 +4,7 @@ using System;
 using System.ComponentModel;
 using System.Diagnostics;
 using System.Runtime.InteropServices;
+using System.Security.AccessControl;
 using System.Security.Principal;
 using System.Text;
 using Microsoft.Win32.SafeHandles;
@@ -13,6 +14,8 @@ public sealed class StockWebViewProcess : IDisposable
     private const string Medium = "S-1-16-8192";
     private const string High = "S-1-16-12288";
     private const uint Query = 0x0008;
+    private const int TokenOwner = 4;
+    private const int TokenDefaultDacl = 6;
     private const int TokenSessionId = 12;
     private const int TokenElevationType = 18;
     private const int TokenLinkedToken = 19;
@@ -137,9 +140,42 @@ public sealed class StockWebViewProcess : IDisposable
                 }
                 finally { Marshal.FreeHGlobal(buffer); }
             });
+            OwnWhatItMakes(token);
             return token;
         }
         catch { token.Dispose(); throw; }
+    }
+
+    // An elevated token makes objects that belong to Administrators and that only they and the system may open. The
+    // child has no Administrators, so it could not open its own processes and COM objects. As in a standard user's
+    // token, they belong to the account.
+    private static void OwnWhatItMakes(SafeAccessTokenHandle token)
+    {
+        string account;
+        using (var identity = new WindowsIdentity(token.DangerousGetHandle())) account = identity.User.Value;
+        UseSid(account, (sid, _) => SetPointer(token, TokenOwner, sid));
+        const int GenericAll = 0x10000000;
+        var acl = new DiscretionaryAcl(false, false, 2);
+        foreach (string who in new[] { account, "S-1-5-18" })
+            acl.AddAccess(AccessControlType.Allow, new SecurityIdentifier(who), GenericAll,
+                InheritanceFlags.None, PropagationFlags.None);
+        var bytes = new byte[acl.BinaryLength];
+        acl.GetBinaryForm(bytes, 0);
+        var pinned = GCHandle.Alloc(bytes, GCHandleType.Pinned);
+        try { SetPointer(token, TokenDefaultDacl, pinned.AddrOfPinnedObject()); }
+        finally { pinned.Free(); }
+    }
+
+    // TOKEN_OWNER and TOKEN_DEFAULT_DACL each hold one pointer.
+    private static void SetPointer(SafeAccessTokenHandle token, int kind, IntPtr value)
+    {
+        IntPtr buffer = Marshal.AllocHGlobal(IntPtr.Size);
+        try
+        {
+            Marshal.WriteIntPtr(buffer, value);
+            if (!SetTokenInformation(token, kind, buffer, IntPtr.Size)) throw Failed("SetTokenInformation(" + kind + ")");
+        }
+        finally { Marshal.FreeHGlobal(buffer); }
     }
 
     private static IntPtr TokenScalar(SafeAccessTokenHandle token, int kind, bool pointer = false)
