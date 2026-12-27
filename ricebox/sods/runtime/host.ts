@@ -39,8 +39,8 @@ export const mayWait = isNode || 'WorkerGlobalScope' in globalThis;
 export const Worker = class {
   constructor(script: string | URL, options?: WorkerOptions) {
     if (!mayWait || globalThis.location?.hostname !== 'tauri.localhost') return new globalThis.Worker(script, options);
-    const text = 'import ' + JSON.stringify(String(script));
-    return new globalThis.Worker(URL.createObjectURL(new Blob([text], {type: 'text/javascript'})), {...options, type: 'module'});
+    const text = 'import ' + JSON.stringify(String(script)), url = URL.createObjectURL(new Blob([text], {type: 'text/javascript'}));
+    return new globalThis.Worker(url, options);
   }
 } as unknown as typeof globalThis.Worker;
 

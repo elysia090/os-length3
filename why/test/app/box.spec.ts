@@ -100,3 +100,13 @@ test('the Prompt keeps each issue and TODO line when put away; Git and Home show
   await expect(app.home.title(app.home.items.first())).toHaveValue('Water the mint');
   await expect(app.home.todo).toContainText('1 of 1 remaining');
 });
+
+test('a prompt line longer than the box leaves room to write', async ({app}) => {
+  // The desktop window's first size. Only its place is looked at: writing would start a shell.
+  await app.page.setViewportSize({width: 1028, height: 749});
+  const box = app.forge.promptBox, line = '/root/webview-342f699cd1404db286c2e73d-and-a-longer-name $';
+  await box.locator('xpath=..').locator('.prompt-ps').evaluate((el, line) => { el.textContent = line; }, line);
+  const at = (await box.boundingBox())!, around = (await app.forge.prompt.boundingBox())!;
+  expect(at.width).toBeGreaterThan(100);
+  expect(at.x + at.width).toBeLessThanOrEqual(around.x + around.width);
+});
