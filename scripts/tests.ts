@@ -32,6 +32,9 @@ const ALONE = new Set([
   // The Worker as an isolate has it: its app is made once a process, from the first env it is given, and Neon's
   // driver is pointed at this file's bridge. Another file's Worker (service.test.ts's sweep) would meet both.
   'why/shipto/remote/serve/worker.test.ts',
+  // The desktop app's page: which host a page is on is read once, as api/host.ts loads, and the shared processes
+  // load it as a browser's before a file's first line.
+  'why/prompt/shell/guest.test.ts',
   // Builds why with child processes, and waits for them.
   'why/build/webroot.test.ts',
 ]);
