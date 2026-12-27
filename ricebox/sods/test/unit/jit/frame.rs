@@ -73,14 +73,14 @@ fn layout_groups_linear_arms_and_preserves_resume_ordinals() {
             op(16, Instruction::Jump(-17), 0, 0),
         ],
     };
-    let layout = Labels::new(&plan, false, None, false, [].into_iter());
+    let layout = Labels::new(&plan, false, None, false);
     // Reverse postorder keeps both arms ahead of their shared join.
     assert_eq!(layout.order, [0, 1, 3, 2, 4, 5]);
     assert_eq!(layout.starts, [0, 1, 3, 5, 6]);
     assert_eq!(layout.rank, [0, 1, 2, 1, 2, 3]);
     assert_eq!(layout.table_len, 0);
     let mut heads = Vec::new();
-    let shared = Labels::new(&plan, false, Some(&mut heads), false, [].into_iter());
+    let shared = Labels::new(&plan, false, Some(&mut heads), false);
     assert_eq!(shared.order, layout.order);
     assert_eq!(shared.starts, layout.starts);
     assert_eq!(heads.iter().map(|h| h.ordinal).collect::<Vec<_>>(), [0, 1, 2, 5]);
@@ -89,7 +89,7 @@ fn layout_groups_linear_arms_and_preserves_resume_ordinals() {
     assert_eq!(shared.reserve, 4); // branch + one arm + the join
     assert_eq!(layout.reserve, 0);
     assert_eq!(shared.selectors, [0, 1, 2, u32::MAX, u32::MAX, 3]);
-    let cursor = Labels::new(&plan, true, None, false, [].into_iter());
+    let cursor = Labels::new(&plan, true, None, false);
     for (id, &rank) in cursor.rank.iter().enumerate() {
         assert_eq!(cursor.order[rank as usize], id);
         assert_eq!(cursor.selectors[id], id as u32);
@@ -106,11 +106,11 @@ fn a_single_return_prepays_complete_laps() {
             taken: Target::Inside(1 - i as u32), fallthrough: Target::Inside(0),
         }).collect();
     let plan = Plan { entry: 0, operations, dependencies: vec![], handoffs: 0, fanout: Vec::new(), tree: false };
-    let layout = Labels::new(&plan, false, Some(&mut vec![]), false, [].into_iter());
+    let layout = Labels::new(&plan, false, Some(&mut vec![]), false);
     assert_eq!(layout.starts, [0, 2]);
     assert_eq!((layout.reserve, layout.stride), (2, 2));
     assert_eq!(layout.longest, [2]);
-    assert_eq!(Labels::new(&plan, false, Some(&mut vec![]), true, [].into_iter()).reserve, 0);
+    assert_eq!(Labels::new(&plan, false, Some(&mut vec![]), true).reserve, 0);
 }
 
 #[test]
@@ -128,7 +128,7 @@ fn a_long_fallthrough_only_encodes_one_budget_test() {
             fallthrough: exit,
         }).collect();
         let plan = Plan { entry: 0, operations, dependencies: vec![], handoffs: 0, fanout: Vec::new(), tree: false };
-        assert_eq!(Labels::new(&plan, false, None, false, [].into_iter()).starts, [0, n]);
+        assert_eq!(Labels::new(&plan, false, None, false).starts, [0, n]);
         plan.compile_for(false, false, true, Some(&mut vec![])).unwrap().len()
     };
     let small = bytes(2);
@@ -179,4 +179,25 @@ fn result_only_alu_and_lane_moves_skip_unused_temporaries() {
             assert_eq!(b.0.windows(2).any(|w| w == [0x22, slot as u8]), needs_inputs);
         }
     }
+}
+
+#[test]
+fn a_backward_edge_stays_in_its_loop_unless_something_else_enters_it() {
+    use crate::jit::emit::Loops;
+    let find = |edges: &[(usize, usize)], entered: &[usize]| {
+        let mut enters = vec![false; 6];
+        for &k in entered { enters[k] = true; }
+        Loops::find(edges, enters).ends
+    };
+    // 1..=4 around 2..=3, and the last block alone.
+    let nest = [(0, 1), (1, 2), (2, 3), (3, 2), (3, 4), (4, 1), (4, 5), (5, 5)];
+    assert_eq!(find(&nest, &[0, 1]), [0, 5, 4, 0, 0, 6]);
+    // An entry into the outer loop leaves the inner one alone.
+    assert_eq!(find(&nest, &[0, 4]), [0, 0, 4, 0, 0, 6]);
+    // One into the inner loop makes its head an entry within the outer.
+    assert_eq!(find(&nest, &[0, 3]), [0, 0, 0, 0, 0, 6]);
+    // A branch from before a loop into its middle is such an entry.
+    assert_eq!(find(&[(0, 3), (1, 2), (2, 3), (3, 1)], &[0]), [0, 0, 0, 0, 0, 0]);
+    // Two loops that overlap nest: the outer one takes the end of both.
+    assert_eq!(find(&[(1, 2), (2, 3), (3, 1), (3, 4), (4, 2)], &[0]), [0, 5, 5, 0, 0, 0]);
 }

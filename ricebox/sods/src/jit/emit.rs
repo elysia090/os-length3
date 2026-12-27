@@ -931,11 +931,11 @@ pub(super) struct Labels {
     pub(super) rank: Vec<u32>,
     pub(super) selectors: Vec<u32>,
     pub(super) table_len: u32,
-    // The heads which the dispatcher reaches: entries from outside,
-    // backward edges and the places behind calls. The rest have only
-    // their predecessors, so nothing merges there.
+    // The heads which the dispatcher reaches: entries from outside, the
+    // places behind calls and backward edges without a loop of their own.
+    // The rest have only their predecessors, so nothing merges there.
     pub(super) enters: Vec<bool>,
-    pub(super) repeats: Vec<bool>,
+    pub(super) loops: Loops,
     // A transparent, single-operation predecessor can share the loop
     // label of its only successor. Alternate entries remain callable.
     pub(super) rotated: Vec<bool>,
@@ -961,7 +961,7 @@ impl crate::jit::region::Operation {
 
 impl Labels {
     pub(super) fn new(
-        plan: &Plan, cursor: bool, heads: Option<&mut Vec<Head>>, projected: bool, latches: impl Iterator<Item = usize>,
+        plan: &Plan, cursor: bool, heads: Option<&mut Vec<Head>>, projected: bool,
     ) -> Self {
         let n = plan.operations.len();
         let successors = |i: usize| {
@@ -1017,25 +1017,20 @@ impl Labels {
         selectors[0] = 0;
         let mut enters = vec![!plan.tree || cursor || heads.is_none(); n];
         enters[0] = true;
-        // An offered latch may spend the reservation of its other edge,
-        // which then starts over with the actual credit.
-        for i in latches {
-            if let Target::Inside(j) = plan.operations[i].fallthrough { enters[j as usize] = true; }
-        }
+        // Behind a near call the region goes on in place. The dispatcher
+        // is one more way there, which no loop has to give way to.
+        let mut near = Vec::new();
         for op in &plan.operations {
             let behind = match op.rule.instruction {
                 Instruction::Call(_) if matches!(op.taken, Target::Inside(_)) => continue,
-                Instruction::Call(_) | Instruction::Indirect(true, _) => op.fallthrough,
+                Instruction::Call(_) | Instruction::Indirect(true, _) => {
+                    if let Target::Inside(j) = op.fallthrough { near.push(j as usize); }
+                    continue;
+                }
                 Instruction::Syscall | Instruction::System(crate::arch::x86::decode::System::Breakpoint) => op.taken,
                 _ => continue,
             };
             if let Target::Inside(j) = behind { enters[j as usize] = true; }
-        }
-        for block in starts.windows(2) {
-            let i = order[block[1] - 1];
-            for j in successors(i) {
-                if rank[j] <= rank[i] { (selectors[j], enters[j]) = (0, true); }
-            }
         }
         // The selector identifies a real block head in operation order.
         // The table recovers its layout rank. A packed entry also holds
@@ -1043,6 +1038,19 @@ impl Labels {
         // A one-block cycle has exactly the same funding rule as a
         // branching one. A projection already owns its complete lap price.
         let fused = heads.is_some() && !projected && (starts.len() > 2 || plan.returns_to_entry());
+        if !fused { for &j in &near { enters[j] = true; } }
+        let edges = starts.windows(2).enumerate().flat_map(|(i, block)|
+            successors(order[block[1] - 1]).map(|j| (i, rank[j] as usize)).collect::<Vec<_>>()).collect::<Vec<_>>();
+        let first: Vec<_> = starts[..starts.len() - 1].iter().map(|&at| order[at]).collect();
+        let mut loops = Loops::find(&edges, first.iter().map(|&j| enters[j]).collect());
+        for &(i, k) in edges.iter().filter(|(i, k)| k <= i) {
+            selectors[first[k]] = 0;
+            if !loops.direct(i, k) { enters[first[k]] = true; }
+        }
+        for (k, &j) in first.iter().enumerate() {
+            // Outside every loop an entry costs one merge.
+            if fused && loops.owner[k] == Loops::NONE && (loops.ends[k] != 0 || near.contains(&j)) { enters[j] = true; }
+        }
         if let Some(heads) = heads {
             for (i, &start) in head.iter().enumerate() {
                 if start {
@@ -1059,8 +1067,8 @@ impl Labels {
             }
         }
         let table_len = if cursor || count > 1 { count } else { 0 };
-        let rotated: Vec<_> = starts.windows(2).map(|r| {
-            if !fused || r[0] == 0 { return false; }
+        let rotated: Vec<_> = starts.windows(2).enumerate().map(|(pos, r)| {
+            if !fused || r[0] == 0 || loops.direct(pos, pos - 1) { return false; }
             let head = &plan.operations[order[r[0] - 1]];
             let ins = head.rule.instruction;
             matches!(head.taken, Target::Inside(k) if k as usize == order[r[0]]) && matches!(ins,
@@ -1070,11 +1078,13 @@ impl Labels {
                 | Instruction::Extend(Width::Dword | Width::Qword, _, _, _, Operand::Register(_))
                 | Instruction::Lea(Width::Dword | Width::Qword, ..))
         }).collect();
-        let repeats = starts.windows(2).enumerate().map(|(pos, range)| {
-            let last = order[range[1] - 1];
-            table_len != 0 && successors(last).any(|j| rank[j] == pos as u32
-                || (rotated[pos] && j == order[range[0] - 1]))
-        }).collect();
+        for (pos, range) in starts.windows(2).enumerate().filter(|&(pos, _)| rotated[pos]) {
+            if successors(order[range[1] - 1]).any(|j| j == order[range[0] - 1]) && loops.ends[pos] == 0 {
+                loops.ends[pos] = pos + 1;
+            }
+        }
+        // The only block needs no loop within the outer one.
+        if table_len == 0 { loops.ends.fill(0); }
         // Compute forward bounds and the first closing span together.
         // Descending order leaves the earliest closing block in stride.
         let mut stride = 0;
@@ -1094,7 +1104,7 @@ impl Labels {
                 reserve = reserve.max(longest[i]);
             }
         }
-        Self { order, starts, rank, selectors, table_len, enters, repeats, rotated, reserve, longest, stride }
+        Self { order, starts, rank, selectors, table_len, enters, loops, rotated, reserve, longest, stride }
     }
 
     pub(super) fn enter(&self, b: &mut Bytes) {
@@ -1128,10 +1138,7 @@ impl Labels {
         b.0.extend([0x03, 0x40]); // funded variable-length traversals
         b.op(0x02);
         b.byte(0x40); // reject an invalid selector
-        for _ in 1..self.starts.len() {
-            b.op(0x02);
-            b.byte(0x40);
-        }
+        self.labels(b, Loops::NONE);
         if self.table_len != 0 {
             // The first operation has no earlier predecessor. Its
             // selector and layout rank are both zero, even for cursors.
@@ -1144,17 +1151,52 @@ impl Labels {
             b.u(u64::from(self.table_len));
             for (i, &slot) in self.selectors.iter().enumerate() {
                 if slot != u32::MAX {
-                    b.u(if self.enters[i] { self.rank[i].into() } else { (self.starts.len() - 1) as u64 });
+                    b.u(self.loops.entry(if self.enters[i] { self.rank[i] as usize } else { self.starts.len() - 1 }));
                 }
             }
-            b.u((self.starts.len() - 1) as u64);
+            b.u(self.loops.entry(self.starts.len() - 1));
         }
     }
 
-    // After the current label closes, the enclosing blocks are the
-    // remaining labels, the invalid-selector trap, the loop and the exit.
+    // One label for each block of this loop which none within it holds.
+    fn labels(&self, b: &mut Bytes, owner: usize) {
+        for _ in self.loops.owner.iter().filter(|&&o| o == owner) { b.0.extend([0x02, 0x40]); }
+    }
+
+    /// Close the label of a block and open the loop it is the head of.
+    pub(super) fn begin(&self, b: &mut Bytes, i: usize) {
+        b.op(0x0b);
+        if self.loops.ends[i] != 0 {
+            b.0.extend([0x03, 0x40]);
+            self.labels(b, i);
+        }
+    }
+
+    /// Close every loop whose last block this is.
+    pub(super) fn finish(&self, b: &mut Bytes, i: usize) {
+        for _ in self.loops.around(i).filter(|&h| self.loops.ends[h] == i + 1) { b.op(0x0b); }
+    }
+
+    /// The scopes a block stands in: labels, loops and the invalid-selector
+    /// trap. The outer loop and then the exit follow.
     pub(super) fn depth(&self, i: usize) -> u32 {
-        (self.starts.len() - 1 - i) as u32 + u32::from(self.repeats[i])
+        (self.loops.labels(i, self.starts.len() - 1) + self.loops.around(i).count()) as u32 + 1
+    }
+
+    /// Go on at another block, whose path is paid for.
+    pub(super) fn go(&self, b: &mut Bytes, i: usize, j: usize, nested: u32) {
+        let to = self.rank[j] as usize;
+        let depth = if let Some(depth) = self.loops.to(i, to) { depth as u32 } else {
+            if self.table_len != 0 {
+                b.i32(self.selectors[j] as i32);
+                b.set(INDEX);
+            }
+            self.depth(i)
+        };
+        // The next block follows.
+        if to == i + 1 && nested == 0 { return; }
+        b.op(0x0c);
+        b.u(u64::from(depth + nested));
     }
 
     pub(super) fn edge(&self, b: &mut Bytes, i: usize, target: Target, prefix: Prefix<'_>, nested: u32) {
@@ -1173,17 +1215,8 @@ impl Labels {
         }
         match target {
             Target::Outside(e) => { b.transfer(); b.exit(e.pc, entry, depth); }
-            Target::Inside(j) if self.rank[j as usize] > i as u32 => {
-                // A taken branch must also leave the condition's if.
-                let skip = self.rank[j as usize] - i as u32 - 1;
-                if skip + nested != 0 {
-                    b.op(0x0c);
-                    b.u(u64::from(skip + nested + u32::from(self.repeats[i])));
-                }
-            }
-            Target::Inside(j) => {
-                self.restart(b, j, prefix, depth, nested);
-            }
+            Target::Inside(j) if self.rank[j as usize] > i as u32 => self.go(b, i, j as usize, nested),
+            Target::Inside(j) => self.restart(b, j, prefix, nested),
         }
     }
 
@@ -1208,8 +1241,10 @@ impl Labels {
         Prefix::skip(b, self.starts[rank] as i32 - batch.stride as i32);
     }
 
-    pub(super) fn restart(&self, b: &mut Bytes, j: u32, prefix: Prefix<'_>, depth: u32, nested: u32) {
+    pub(super) fn restart(&self, b: &mut Bytes, j: u32, prefix: Prefix<'_>, nested: u32) {
         let j = j as usize;
+        let this = self.rank[*prefix.done.last().unwrap()] as usize;
+        let depth = self.depth(this) + nested;
         let rank = self.rank[j] as usize;
         if self.reserve != 0 {
             let offset = self.starts[rank] as i32;
@@ -1232,9 +1267,6 @@ impl Labels {
                 self.renew(b, j, prefix, depth);
             }
         }
-        // A self-edge returns directly to its body. Other heads share
-        // one selector without reloading the frame or unpacking a cursor.
-        let this = self.rank[*prefix.done.last().unwrap()] as usize;
         // The same reservation covers the transparent prefix. Execute it
         // only after funding, so a cut before it retains the original PC.
         let first = self.starts[this];
@@ -1247,17 +1279,72 @@ impl Labels {
                 b.set(LAST);
             }
         }
-        if self.repeats[this] && (rank == this || rotated) {
-            b.op(0x0c);
-            b.u(nested.into());
-        } else {
-            if self.table_len != 0 {
-                b.i32(self.selectors[j] as i32);
-                b.set(INDEX);
+        self.go(b, this, if rotated { self.order[first] } else { j }, nested);
+    }
+}
+
+/// The loops of a layout. A backward edge goes straight to the head of its
+/// loop if nothing else enters the blocks between them. A register the loop
+/// does not write then keeps one value in it. An edge through the outer
+/// dispatcher instead merges every register twice in each lap.
+pub(super) struct Loops {
+    /// Behind the last block of the loop a block is the head of, or zero.
+    pub(super) ends: Vec<usize>,
+    /// The head of the innermost loop around a block, itself excluded.
+    pub(super) owner: Vec<usize>,
+}
+
+impl Loops {
+    pub(super) const NONE: usize = usize::MAX;
+
+    /// `edges` lead from block to block of the layout. The dispatcher
+    /// `enters` some of them.
+    pub(super) fn find(edges: &[(usize, usize)], mut enters: Vec<bool>) -> Self {
+        let mut ends = vec![0; enters.len()];
+        for &(i, h) in edges.iter().filter(|(i, h)| h <= i) { ends[h] = ends[h].max(i + 1); }
+        // Inner heads come later in the layout and are settled first.
+        for h in (0..ends.len()).rev().filter(|&h| ends[h] != 0).collect::<Vec<_>>() {
+            let mut k = h + 1;
+            while k < ends[h] {
+                ends[h] = ends[h].max(ends[k]);
+                k += 1;
             }
-            b.op(0x0c);
-            b.u(depth.into());
+            let inside = h + 1..ends[h];
+            if inside.clone().any(|k| enters[k]) || edges.iter().any(|&(i, k)| i < h && inside.contains(&k)) {
+                // Its latches take the dispatcher. One which is the head
+                // itself keeps the loop of one block.
+                let alone = edges.contains(&(h, h));
+                ends[h] = if alone { h + 1 } else { 0 };
+                enters[h] = true;
+            }
         }
+        let mut owner = vec![Self::NONE; ends.len()];
+        for h in 0..ends.len() { for k in h + 1..ends[h] { owner[k] = h; } }
+        Self { ends, owner }
+    }
+
+    /// The heads of the loops a block is in, the outermost first.
+    fn around(&self, i: usize) -> impl Iterator<Item = usize> + '_ {
+        (0..=i).filter(move |&h| self.ends[h] > i)
+    }
+
+    /// The open labels of later blocks up to an exclusive bound.
+    fn labels(&self, i: usize, end: usize) -> usize {
+        self.owner[(i + 1).min(end)..end].iter().filter(|&&o| o == Self::NONE || o <= i).count()
+    }
+
+    /// How many labels the dispatcher leaves for a block outside all loops.
+    fn entry(&self, to: usize) -> u64 { self.owner[..to].iter().filter(|&&o| o == Self::NONE).count() as u64 }
+
+    /// Whether a backward edge reaches its head without the dispatcher.
+    pub(super) fn direct(&self, i: usize, h: usize) -> bool { self.ends[h] > i }
+
+    /// How many scopes a branch from one block to another leaves.
+    fn to(&self, i: usize, to: usize) -> Option<usize> {
+        if to > i {
+            return Some(self.labels(i, to) + self.around(i).filter(|&h| self.ends[h] <= to).count());
+        }
+        self.direct(i, to).then(|| self.labels(i, self.ends[to]) + self.around(i).filter(|&h| h > to).count())
     }
 }
 

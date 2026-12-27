@@ -368,7 +368,7 @@ impl super::Labels {
         let Target::Inside(j) = edge else { return None };
         let pc = op.pc.wrapping_add(u64::from(op.rule.length));
         if plan.operations[j as usize].pc != pc { return None; }
-        Some(Continuation { kind, operation: j, pc, selector: self.selector(j as usize)? })
+        Some(Continuation { kind, operation: j, pc, selector: self.selector(j as usize).or_else(|| (kind == 1).then_some(0))? })
     }
 
     /// Call the link function where a near call stands and go on behind it.
@@ -428,17 +428,8 @@ impl super::Labels {
         }
         if words { super::words::enter(b); }
         let j = site.operation as usize;
-        let rank = self.rank[j] as usize;
         self.resume_credit(b, j, prefix, depth + 1);
-        if rank > i {
-            b.op(0x0c);
-            b.u((rank - i) as u64 + u64::from(self.repeats[i]) + u64::from(depth - self.depth(i)));
-        } else {
-            b.i32(self.selectors[j] as i32);
-            b.set(super::INDEX);
-            b.op(0x0c);
-            b.u(u64::from(depth) + 1);
-        }
+        self.go(b, i, j, depth + 1 - self.depth(i));
     }
 
     /// The packed entry of an operation: its layout offset and selector.

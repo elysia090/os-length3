@@ -344,7 +344,7 @@ impl Plan {
             b.transfer();
         } else {
             let bound_labels = heads.is_some();
-            let labels = Labels::new(self, cursor, heads, b.1.projected, offers.iter().map(|o| o.0));
+            let labels = Labels::new(self, cursor, heads, b.1.projected);
             if labels.reserve == 0 { b.1.masks = None; }
             let mut demand = vec![ARITHMETIC; n];
             // A forward successor is paid, so only the bits it observes
@@ -385,8 +385,7 @@ impl Plan {
             }
             labels.enter(&mut b);
             for (pos, range) in labels.starts.windows(2).enumerate() {
-                b.op(0x0b);
-                if labels.repeats[pos] { b.0.extend([0x03, 0x40]); }
+                labels.begin(&mut b, pos);
                 let depth = labels.depth(pos);
                 let block = &labels.order[range[0]..range[1]];
                 let tail = *block.last().unwrap();
@@ -713,7 +712,7 @@ impl Plan {
                             // A final branch can spend the original forward
                             // reservation. Re-enter with the actual credit.
                             if labels.reserve != 0 && let Target::Inside(j) = o.fallthrough {
-                                labels.restart(b, j, end, depth + 4 + nested, 4 + nested);
+                                labels.restart(b, j, end, 4 + nested);
                             } else {
                                 labels.edge(b, pos, o.fallthrough, end, 4 + nested);
                             }
@@ -745,7 +744,7 @@ impl Plan {
                     if let Some(d) = &deferred { d.edge(&mut b, tail, Some(0)); }
                     labels.edge(&mut b, pos, o.taken, end, 0);
                 }
-                if labels.repeats[pos] { b.op(0x0b); }
+                labels.finish(&mut b, pos);
             }
             b.op(0x0b);
             b.op(0x00); // invalid dispatch is never a guest side exit
