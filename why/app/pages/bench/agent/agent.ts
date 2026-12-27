@@ -95,7 +95,7 @@ function hooks(agent: Agent, repo: string): void {
   });
 }
 
-/** Where the Agent's work is written: the repo's Prompt's flow (terminal.ts Session). */
+/** Where the Agent's work is written: the repo's Prompt's flow (session.ts). */
 export interface Flow {
   note(head: string, words: string, go: (row: HTMLElement) => void): HTMLElement;
   answer(row: HTMLElement): HTMLElement;

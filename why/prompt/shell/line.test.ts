@@ -1,16 +1,7 @@
 import assert from 'node:assert/strict';
 import {execFileSync, spawnSync} from 'node:child_process';
 import {test} from 'node:test';
-import {asOne, asOneRun, waitsAt} from './line.ts';
-
-test('the prompt line waited at is one line, however many times the shell said it', () => {
-  assert.equal(waitsAt('test $ '), 'test $ ');
-  assert.equal(waitsAt('test/src $ '), 'test/src $ ');
-  // Lines read one at a time: the shell waited at each, and wrote nothing between.
-  assert.equal(waitsAt('test $ test $ test $ '), 'test $ ');
-  assert.equal(waitsAt('iteration=1'), '');
-  assert.equal(waitsAt('$ '), '');
-});
+import {asOne, asOneRun} from './line.ts';
 
 test('one line goes as it is; more go as one line the shell runs whole', () => {
   assert.equal(asOne('pwd\n'), 'pwd\n');

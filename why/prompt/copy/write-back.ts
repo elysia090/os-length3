@@ -1,31 +1,12 @@
+// What a shell of the page changed in its copy of a repo, written back through the store.
 import {t} from '../../text/i18n.ts';
-import {LIMIT_BYTES, LIMIT_FILES, readRepoImage, repoPath, unbase64} from '../../api/repo-view.ts';
-import {base64, completedPromptWrites, forgetPromptWrites, onChange, store} from '../../repo/repos.ts';
-import type {Change, PromptWrite} from '../../repo/repos.ts';
+import {LIMIT_BYTES, LIMIT_FILES, repoPath} from '../../api/repo-view.ts';
+import {completedPromptWrites, store, type PromptWrite} from '../../repo/repos.ts';
 import {operation, validJournal} from '../../api/prompt-receipts.ts';
-
-// The repo in a browser's Prompt is the repo (terminal.ts): copied in for the shell as it starts, what the shell
-// changes under /root/<repo> written back through the store, and what is saved elsewhere (Forge, Git, why on the host…
-// through the store) put into the shell's copy. Binary files and files over the read limit stay where they are.
-
-/** A repo's files as its Prompt starts with them, after what an earlier page left to be written back. */
-export async function snapshot(repo: string) {
-  await writeLeftBack();
-  return readRepoImage(repo, {
-    tree: path => store.tree(repo, path),
-    async bytes(path, size) {
-      const value = await store.bytes(repo, path).catch(() => null);
-      if (value && value.length !== size) throw new Error('A repository file changed size while it was copied');
-      return value;
-    },
-  });
-}
+import {checkpoint, copyOut, journalId, keep, KEPT, parseKept, readSpill, remainder, unkeep, unpack, type Batch} from './journal.ts';
 
 /** What the shell changed in its copy, as its Worker says it. */
 interface Changes { dirs: string[]; files: {path: string; bytes: Uint8Array; existed: boolean}[]; removed: string[] }
-
-/** A batch as it is written: the folders made, the files put, the paths removed. */
-interface Batch { dirs: string[]; files: {path: string; bytes: Uint8Array}[]; removed: string[] }
 
 /** Mirror describes a change of kind as both created and removed at the same path.
  * Group its whole subtree, including the inventory of old children the Mirror saw. */
@@ -81,82 +62,10 @@ async function writeBatch(repo: string, by: string, b: Batch, skipped: string[],
   }
 }
 
-// Each batch is kept in this tab's storage as it comes (a synchronous write) until the store has it: a page reloaded
-// while the store still writes (a trip to the core for each file, a batch of many some seconds) loses none of it,
-// and the next start writes what is left (writeLeftBack) before anything is shown. sessionStorage, as a reload keeps
-// it for this tab. The disk receipts prevent committed edits from being replayed. A batch past JOURNAL
-// bytes is not kept so: the tab's storage holds a few megabytes.
-const JOURNAL = 1 << 20, KEPT = 'why.os.writeback.';
-interface Kept { repo: string; by: string; journal?: string; dirs: string[]; files: {path: string; b64: string}[]; removed: string[] }
-interface LocalJournal {key: string; journal: string}
-let lastOrder = 0;
-function journalId(): string {
-  if (typeof crypto.randomUUID === 'function') return crypto.randomUUID();
-  // getRandomValues also works where a non-secure local origin lacks randomUUID.
-  const bytes = crypto.getRandomValues(new Uint8Array(16));
-  bytes[6] = (bytes[6] & 15) | 64; bytes[8] = (bytes[8] & 63) | 128;
-  const hex = [...bytes].map(b => b.toString(16).padStart(2, '0')).join('');
-  return [hex.slice(0,8),hex.slice(8,12),hex.slice(12,16),hex.slice(16,20),hex.slice(20)].join('-');
-}
 // Once a repo has uncommitted changes, later batches stay behind them, not merely in a log
 // of edits already applied out of order. Other repos can keep working independently.
 const replayRepos = new Set<string>();
 const writeQueues = new Map<string, Promise<void>>();
-function encoded(repo: string, by: string, b: Batch, journal: string): Kept {
-  return {repo, by, journal, dirs: b.dirs, files: b.files.map(f => ({path: f.path, b64: base64(f.bytes)})), removed: b.removed};
-}
-function parseKept(raw: string): Kept {
-  try {
-    const k = JSON.parse(raw) as Kept;
-    if (k && typeof k.repo === 'string' && typeof k.by === 'string' && Array.isArray(k.dirs)
-      && Array.isArray(k.files) && Array.isArray(k.removed)) return k;
-  } catch { /* preserve the only copy below */ }
-  throw Error(t('Unrecognized Prompt recovery data. The original is still in this tab.'));
-}
-function unpack(k: Kept): Batch {
-  return {dirs: k.dirs, files: k.files.map(f => ({path: f.path, bytes: unbase64(f.b64)})), removed: k.removed};
-}
-const copyOut = () => t('Keep this Prompt open. Copy unsaved changes out or save them again.');
-function readSpill(key: LocalJournal, repo: string, by: string): Batch {
-  try {
-    const raw = sessionStorage.getItem(key.key);
-    if (raw !== null) {
-      const k = parseKept(raw);
-      if (k.journal === key.journal && k.repo === repo && k.by === by) return unpack(k);
-    }
-  } catch (cause) { throw Error(copyOut(), {cause}); }
-  throw Error(copyOut());
-}
-function remainder(b: Batch, skipped: string[]): Batch {
-  const refused = new Set(skipped);
-  return {dirs: b.dirs.filter(d => refused.has(d + '/')), files: b.files.filter(f => refused.has(f.path)),
-    removed: b.removed.filter(r => refused.has(r))};
-}
-function keep(repo: string, by: string, b: Batch): LocalJournal | null {
-  if (b.files.reduce((n, f) => n + f.bytes.length, 0) > JOURNAL) return null;
-  try {
-    if (lastOrder === 0) for (const prior of Object.keys(sessionStorage)) {
-      if (!prior.startsWith(KEPT)) continue;
-      const stamp = prior.slice(KEPT.length).split('.')[0];
-      if (/^\d{15}$/.test(stamp)) lastOrder = Math.max(lastOrder, Number(stamp));
-    }
-    // A restored tab or a backwards wall clock cannot put a newer edit before its predecessor.
-    lastOrder = Math.max(Date.now(), lastOrder + 1);
-    const journal = journalId(), key = `${KEPT}${String(lastOrder).padStart(15, '0')}.${journal}`;
-    sessionStorage.setItem(key, JSON.stringify(encoded(repo, by, b, journal)));
-    return {key, journal};
-  } catch { return null; }
-}
-/** The same key preserves order. A failed smaller checkpoint cannot erase the old bytes;
- * durable receipts still distinguish its committed operations on the next attempt. */
-function checkpoint(key: string, repo: string, by: string, b: Batch, journal: string) {
-  sessionStorage.setItem(key, JSON.stringify(encoded(repo, by, b, journal)));
-}
-function unkeep(key: string, journal: string) {
-  sessionStorage.removeItem(key);
-  forgetPromptWrites(journal);
-}
-
 /** Share a running recovery, not a completed or failed result. A retry is possible in the same tab. */
 export function writeLeftBack(): Promise<void> {
   return leftBack ??= writeLeft().finally(() => { leftBack = null; });
@@ -332,37 +241,4 @@ export class WriteBack {
     return queue.then(() => finish(), error => finish({error}));
   }
 
-}
-
-/** A file or directory saved in the shell's copy (`what`: its bytes, 'dir', or null for gone). */
-interface Put { type: 'put'; path: string; what: Uint8Array | 'dir' | null }
-
-/** Where the mirror hears a repo's changes and reads a file's bytes: the store's, or a test's own. */
-export interface Source {
-  onChange: (listen: (c: Change) => void) => () => void;
-  bytes: (repo: string, path: string) => Promise<Uint8Array>;
-}
-
-/**
- * What is saved elsewhere in `repo` (not by `by`, the shell) comes into its copy through `put`, in the order it was
- * saved; returns how to stop. A file told with its text is put as that text. One told unread (not text, or longer
- * than is read whole) is read again as bytes and put as it is; where it cannot be read, the copy keeps what it has:
- * a file whose words were not handed on is never put empty.
- */
-export function mirror(repo: string, by: string, put: (message: Put) => void, source: Source = {onChange, bytes: (r, p) => store.bytes(r, p)}): () => void {
-  let stopped = false, last: Promise<void> = Promise.resolve();
-  // One after another: a file being read again does not let what was saved after it reach the copy before it.
-  const next = (what: () => Promise<Put['what'] | undefined> | Put['what'], path: string) => {
-    last = last.then(async () => {
-      const w = await what();
-      if (!stopped && w !== undefined) put({type: 'put', path, what: w});
-    }).catch(() => {});
-  };
-  const off = source.onChange((c) => {
-    if (c.repo !== repo || c.by === by || c.what === 'repo' || !repoPath(c.path)) return;
-    if (c.what === 'file') { const text = c.text; next(() => new TextEncoder().encode(text), c.path); return; }
-    if (c.what === 'unread') { next(() => source.bytes(repo, c.path).catch(() => undefined), c.path); return; }
-    next(() => (c.what === 'dir' ? 'dir' : null), c.path);
-  });
-  return () => { stopped = true; off(); };
 }

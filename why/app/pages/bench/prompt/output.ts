@@ -1,10 +1,10 @@
 import {h} from '../../../ui/dom.ts';
 import {still} from '../../../ui/glide.ts';
-import {waitsAt} from '../../../../prompt/shell/line.ts';
+import {waitsAt} from '../../../../prompt/shell/prompt.ts';
 import {css, LineState, Screen, runs as runsOf, sgrOf, type Row, type Run} from '../../../../../ricebox/everyday/terminal/vt.ts';
 import {ScreenView, styled} from '../../../../../ricebox/everyday/terminal/vt-view.ts';
 
-// What a Prompt shows of what its shell wrote (terminal.ts), as a terminal shows it: lines at the foot of its screen,
+// What a Prompt shows of what its shell wrote (session.ts), as a terminal shows it: lines at the foot of its screen,
 // drawn once a frame, in the colours the programs give them, a run's lines coming in one after another, the prompt
 // lines it waited at told apart from what the lines run printed. The line under way is its own, drawn again as it
 // changes, so a carriage return or an erase rewrites it (a counter, a progress bar). A program that reads each key as it
@@ -13,10 +13,6 @@ import {ScreenView, styled} from '../../../../../ricebox/everyday/terminal/vt-vi
 
 /** What clears a terminal's screen (clear, Ctrl+L): the output before it goes. */
 const CLEARS = /\x1b\[H\x1b\[[23]?J|\x1b\[[23]J|\x1bc/g;
-/** What a run printed, as plain text (the pane's): escape sequences dropped, line ends a line feed. */
-export const strip = (s: string) => s.replace(/\x1b\[[0-9;:?<=>]*[ -/]*[@-~]/g, '').replace(/\x1b[()][0-9A-B]/g, '').replace(/\r\n?/g, '\n');
-/** sh -i says this once where the console is not a terminal; it means nothing here. */
-const NO_TTY = "/bin/sh: can't access tty; job control turned off\n";
 /** What a run prints comes in a line after another (styles.css .fresh): this far apart, each over this long. */
 const STAGGER = 30, FADE = 240;
 /** However many lines come in a frame, the last of them comes in no later than this after the first: a beat apart
@@ -35,7 +31,7 @@ const KEEP_MOST = 200_000, KEEP_LEAST = 150_000;
  * (5 MB of `y` took 7.9 s to draw, each frame 100 ms).
  */
 const BLOCK = 8_000, BLOCK_LINES = 200;
-/** The columns programs are told the terminal has (terminal.ts): a longer line is taken to wrap at it. */
+/** The columns programs are told the terminal has (session.ts): a longer line is taken to wrap at it. */
 const WIDTH = 80;
 /** Of what a run prints in one frame, the lines that come in one after another; the rest comes in with the last of them. */
 const ONE_BY_ONE = 24;
@@ -99,7 +95,6 @@ export class Output {
   #liveDrawn = '';
   /** The line under way as the last frame showed it: ended since, what was seen of it does not come in again. */
   #livePlain = '';
-  #ttySaid = false;
   #painting = 0;
   #drawnLength = 0;
   /** The line just sent, until it is drawn. */
@@ -151,7 +146,6 @@ export class Output {
     if (this.#screen) { this.#screen.screen.write(s); this.#painting ||= requestAnimationFrame(() => this.#draw()); return; }
     s = this.#cleared(s);
     this.#line.write(s);
-    if (this.#noTty()) return;
     // More than is kept on the screen came before a frame could draw it: only the last of it is kept (what is drawn
     // and taken away again in the same frame cost that frame for nothing).
     if (this.#fresh.length > KEEP_MOST) this.#keepLast(KEEP_LEAST);
@@ -294,27 +288,6 @@ export class Output {
     this.#cut(0);
     this.#line.clear();
     return s.slice(cleared);
-  }
-
-  /**
-   * NO_TTY may come in pieces; it goes once whole (before anything after it is drawn). True while what came may still
-   * become it.
-   */
-  #noTty(): boolean {
-    if (this.#ttySaid) return false;
-    if (this.#done.includes(NO_TTY)) {
-      const at = this.#done.indexOf(NO_TTY);
-      this.#done = this.#done.slice(0, at) + this.#done.slice(at + NO_TTY.length);
-      this.#spans = [{n: this.#done.length, st: 0}];
-      this.#ttySaid = true;
-      this.#fresh = '';
-      this.#freshSpans = [];
-      this.#whole = true;
-      return false;
-    }
-    // Until then, what may still become it is not drawn: never a frame of it on the screen.
-    const all = this.#done + this.#line.text;
-    return !!all && NO_TTY.startsWith(all);
   }
 
   /**

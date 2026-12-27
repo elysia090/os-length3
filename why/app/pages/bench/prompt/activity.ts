@@ -4,7 +4,7 @@ import {cut, paced, still} from '../../../ui/glide.ts';
 import type {Run} from './sessions.ts';
 import {SPRING} from '../../../ui/law.ts';
 
-// While a line runs in a Prompt, what it is doing, said under its output once it has taken a moment (terminal.ts):
+// While a line runs in a Prompt, what it is doing, said under its output once it has taken a moment (session.ts):
 // reading input (Interrupt reaches it: the kernel is paused), running and still talking (Interrupt lands when it next
 // stops), sleeping (running, quiet, and Interrupt reaches it: the kernel is paused until its time), or running without
 // a word for a while, when a busy worker cannot hear anything and only starting again is sure (what it changed since

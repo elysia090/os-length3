@@ -3,7 +3,7 @@ import {t} from '../../../../text/i18n.ts';
 import {cut, LAND, paced, still} from '../../../ui/glide.ts';
 import {SPRING} from '../../../ui/law.ts';
 
-// How a Prompt is seen to be cut and to end (terminal.ts): a run interrupted jolts the screen; ended, the Prompt says
+// How a Prompt is seen to be cut and to end (session.ts): a run interrupted jolts the screen; ended, the Prompt says
 // how at the foot of its output beside its power switch, off, and goes dark as a tube switched off does; started
 // again, the new one is switched on in its place.
 

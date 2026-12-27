@@ -4,7 +4,7 @@ import {still} from '../../../ui/glide.ts';
 import {strike} from '../../../ui/keys.ts';
 
 // The Agent's work as the person sees it. The Agent goes as fast as the model and the tools go (agent/loop.ts), on
-// files written at once and in a Prompt of its own (terminal.ts agentSessionFor); what the person watches is a part
+// files written at once and in a Prompt of its own (session.ts agentSessionFor); what the person watches is a part
 // of it, played after it on the desk at a person's hand's pace, the same as the person's own typing (cadence.ts), never
 // quicker: a command typed into the Prompt's line, key by key with each key heard, and what it printed shown; a file
 // edited where it is, the old words going and the new typed in; a file made typed into its box from the top. Each box

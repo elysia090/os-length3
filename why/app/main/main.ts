@@ -658,7 +658,7 @@ if (asking.has('device')) {
     // opened is the page, not drawn whole a second time.
     // Discard the derived cache used by older Why builds; userland owns the digest-keyed cache.
     void Promise.resolve().then(() => globalThis.caches?.delete('why-userland')).catch(() => {});
-    // What the shell of a page reloaded mid-write left to write back, written before the repos are read (repo-copy.ts).
+    // What the shell of a page reloaded mid-write left to write back, written before the repos are read (copy/journal.ts).
     // Sync and the first desk load in parallel, but sync cannot draw against the default
     // current page while the requested desk's module is still arriving.
     const firstLook = afterPromptRecovery(writeLeftBack, async () => {

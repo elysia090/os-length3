@@ -1,4 +1,4 @@
-// The repos' Prompts this window has started (terminal.ts makes them), as what only asks after them sees them: Home's
+// The repos' Prompts this window has started (session.ts makes them), as what only asks after them sees them: Home's
 // rows and gear, the reference, Me, Runtime. Apart from the terminal itself, so a page that only asks does not bring
 // the Prompt's whole screen (and why's machine) with it.
 
@@ -12,7 +12,7 @@ export interface Run {
   status?: number | null;
 }
 
-/** A repo's Prompt as those who only ask after it see it (terminal.ts's Session is one, and keeps itself here). */
+/** A repo's Prompt as those who only ask after it see it (session.ts's Session is one, and keeps itself here). */
 export interface Prompt {
   readonly element: HTMLElement;
   readonly runs: Run[];

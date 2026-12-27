@@ -9,13 +9,13 @@
 .term-activity { grid-row: 3; display: flex; align-items: center; gap: var(--s2); min-height: 0; }
 .term-activity:empty { display: none; }
 /* Ended: its power switch where the prompt stood, and how it ended after it, the last thing under its output
-   (terminal.ts sayEnded); what happened wraps in its own room, so the line is no taller. */
+   (session.ts sayEnded); what happened wraps in its own room, so the line is no taller. */
 .term-end { display: flex; align-items: center; gap: var(--s2); margin-top: var(--s2); font: var(--t-word)/var(--u) var(--sans); white-space: normal; }
 .term-end > span { min-width: 0; overflow-wrap: anywhere; color: var(--sub); }
 .screen .term-end > span { color: var(--term-quiet); }
 /* The switch the size of the line's letters, off quiet as SSH's (ended is a rest, not a fault). */
 .term-end > .power { --knob: 10px; --inset: 2px; --travel: 14px; --grow: 3px; width: 30px; height: 16px; }
-/* Its ring as fine as the switch is small (the keys go to it once the prompt line goes, terminal.ts sayEnded). */
+/* Its ring as fine as the switch is small (the keys go to it once the prompt line goes, session.ts sayEnded). */
 .term-end > .power:focus-visible { outline-width: 1px; outline-offset: 2px; }
 /* Ended, its output stays to be read, a step quieter (its plain words; what a program coloured keeps its colour); how
    it ended, and its switch, are not. */
