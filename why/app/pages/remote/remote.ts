@@ -3,6 +3,7 @@ import {t} from '../../../text/i18n.ts';
 import * as account from '../../../shipto/connection.ts';
 import {pageHead, parts, type Parts} from '../kit/common.ts';
 import type {Context} from '../kit/context.ts';
+import {deskSearch, placeTabs} from '../kit/places.ts';
 import {signInBox, signInLead, signInPlace} from '../kit/sign-in.ts';
 import {repoSection} from './repos.ts';
 import {passkeyNext, passkeyOffer} from './passkey-offers.ts';
@@ -40,7 +41,10 @@ function standing(): HTMLElement {
 
 export function remote(ctx: Context): Node[] {
   const head = pageHead('remote');
-  const holder = h('div', {});
+  const cover = h('div', {class: 'place-index'}, head);
+  const holder = h('div', {class: 'place-paper remote-paper'});
+  const desk = h('div', {class: 'home-layout remote-desk'}, h('div', {class: 'place-frame'}, cover, holder));
+  placeTabs(desk, 'remote', id => void ctx.go(id), {find: deskSearch(ctx), commands: () => ctx.placeCommands?.([]) ?? []});
   let shown: string | null = null;
   const paint = () => {
     const c = account.connection();
@@ -49,13 +53,14 @@ export function remote(ctx: Context): Node[] {
     shown = now;
     // Signed in, the head says who this device is there and whether the Remote answers, where its role stood.
     head.querySelector('.standing')?.remove();
+    cover.querySelector('.remote-parts')?.remove();
     if (c) head.append(standing());
     if (!c) holder.replaceChildren(signInPlace(t('Sign in'), ...signInLead(t('Signing in syncs repos across your devices and allows sharing with selected users.')), signInBox(() => paint())));
-    else signedIn(ctx, holder, () => { shown = null; paint(); });
+    else signedIn(ctx, cover, holder, () => { shown = null; paint(); });
   };
   paint();
   const stop = account.onConnection(() => { if (!holder.isConnected) { stop(); return; } paint(); });
-  return [head, holder];
+  return [desk];
 }
 
 type Part = 'repos' | 'sign-in' | 'devices' | 'plan';
@@ -64,7 +69,7 @@ type Part = 'repos' | 'sign-in' | 'devices' | 'plan';
  * Signed in, in `holder`: the part bar, then the part chosen.
  * `again` draws it all anew (a passkey added from the offer under the repos, shown under Sign-in at once).
  */
-function signedIn(ctx: Context, holder: HTMLElement, again: () => void) {
+function signedIn(ctx: Context, cover: HTMLElement, holder: HTMLElement, again: () => void) {
   // One part at a time: the repos it keeps, how this account signs in, the devices in it.
   const page = parts<Part>('remote', [
     {id: 'repos', label: t('Repos')}, {id: 'sign-in', label: t('Sign-in')}, {id: 'devices', label: t('Devices')}, {id: 'plan', label: t('Plan')}]);
@@ -83,8 +88,8 @@ function signedIn(ctx: Context, holder: HTMLElement, again: () => void) {
   // The offer under the repos waits while this one is up (one offer at a time), and comes back if it is put off.
   const next = account.justSignedInHere() ? passkeyNext(keyed, () => offer.classList.remove('held')) : null;
   if (next) offer.classList.add('held');
+  cover.append(h('div', {class: 'part-bar remote-parts'}, page.switch));
   holder.replaceChildren(
-    h('div', {class: 'part-bar'}, page.switch),
     page.panel('repos'), page.panel('sign-in'), page.panel('devices'), page.panel('plan'));
   // The passkey offer belongs to the repos it lets be turned off: under them, never under another part; the one
   // just after a provider's sign-in, at their top.

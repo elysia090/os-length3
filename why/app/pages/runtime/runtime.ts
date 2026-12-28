@@ -6,7 +6,7 @@ import {connection} from '../../../shipto/connection.ts';
 import {deviceStateKey} from './device-state.ts';
 import {readSpace} from '../../../device/space.ts';
 import {parts} from '../kit/common.ts';
-import {deskSearch, placesMenu} from '../kit/places.ts';
+import {deskSearch, placeTabs} from '../kit/places.ts';
 import type {Context} from '../kit/context.ts';
 import {purpose} from '../../host/purposes.ts';
 import {heldPromptRepos} from '../bench/prompt/sessions.ts';
@@ -135,11 +135,11 @@ export function runtime(ctx: Context): Node[] {
   // The Agent's key is local; dotfiles remain the person's on every device.
   const head = h('header', {class: 'runtime-masthead'}, h('h1', {}, t(purpose('runtime').label)));
   // The corner belongs to the desk. Only the current view is on the paper, as on its neighbouring desks.
-  placesMenu(head, 'runtime', id => void ctx.go(id), {find: deskSearch(ctx),
+  placeTabs(head, 'runtime', id => void ctx.go(id), {find: deskSearch(ctx),
     commands: () => ctx.placeCommands?.(['runtime']) ?? []});
-  return [head, h('div', {class: 'runtime-work'},
-    h('div', {class: 'part-bar runtime-tabs'}, page.switch),
-    h('div', {class: 'runtime-paper'},
+  return [head, h('div', {class: 'runtime-work place-frame'},
+    h('div', {class: 'part-bar runtime-tabs place-index'}, page.switch),
+    h('div', {class: 'runtime-paper place-paper'},
       sheet('device', holder), sheet('prompts', running), sheet('environments', environments),
       sheet('dotfiles', dotfiles), sheet('agent', agentSection())))];
 }

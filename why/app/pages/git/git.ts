@@ -6,7 +6,7 @@ import {issuePath, number, readIssues, type Issue} from '../../../repo/issues.ts
 import {bring, remoteOnly} from '../../../shipto/lifecycle.ts';
 import {connection} from '../../../shipto/connection.ts';
 import {onChange, onRenamed, rekey, store} from '../../../repo/repos.ts';
-import {workPlaces} from '../kit/places.ts';
+import {placeTabs} from '../kit/places.ts';
 import {bench, type Bench} from '../bench/bench.ts';
 import {openNext as openConversation} from '../kit/next.ts';
 import {icon} from '../../ui/icons.ts';
@@ -173,7 +173,7 @@ class GitPage {
   constructor(ctx: Context) {
     this.ctx = ctx;
     linked = null;
-    this.side = h('div', {class: 'git-side none'}, this.folders.element, this.steps, this.sections.main);
+    this.side = h('div', {class: 'git-side place-index'}, this.folders.element, this.steps, this.sections.main);
     wholeCells(this.side);
     this.row = new IssueRow({
       landed: (i, moved) => this.landed(i, moved),
@@ -198,11 +198,11 @@ class GitPage {
       if (this.at) ctx.remember(this.at);
       if (ctx.forgePlace) void ctx.forgePlace(tool); else void ctx.go('forge');
     };
-    workPlaces(this.element, 'git', (page) => {
+    placeTabs(this.element, 'git', (page) => {
       // A place keeps the frame's keyboard. Only its tools explicitly take the keyboard into the document or shell.
       if (page === 'forge' && this.at) ctx.remember(this.at);
       void ctx.go(page);
-    }, (origin) => {
+    }, {find: (origin) => {
       const before = bookmark(this.element, origin instanceof HTMLElement ? origin : null);
       ctx.searchRepo?.(this.at, origin, () => {
         // A result opens Forge. When Back rebuilds Git, use its existing focus bookmark, not a detached element.
@@ -210,7 +210,7 @@ class GitPage {
         const control = before && work?.querySelectorAll<HTMLElement>(before.selector)[before.ordinal];
         return control ?? work?.querySelector<HTMLElement>('.forge-search-key') ?? null;
       });
-    }, {commands: () => [
+    }, commands: () => [
       ...(this.at ? [
         {label: 'Files', run: () => forge('Files')},
         {label: 'Prompt', run: () => forge('Prompt')},
@@ -224,13 +224,13 @@ class GitPage {
 
   /** The named main sheet at the left, the paper in hand beside it, and the record below. */
   private bench(): Bench {
-    const main = h('section', {class: 'flow git-flow git-desk', tabindex: '0', 'aria-label': 'Git'},
+    const main = h('section', {class: 'flow git-flow git-desk place-frame', tabindex: '0', 'aria-label': 'Git'},
       // At the desk's edge, beside the row: main's sheet, the steps of the issue in hand.
       this.side,
-      h('section', {class: 'section git-issues', 'aria-labelledby': 'issues-title'},
+      h('div', {class: 'git-sheet place-paper'}, h('section', {class: 'section git-issues', 'aria-labelledby': 'issues-title'},
         h('div', {class: 'issues-head'}, h('h2', {id: 'issues-title'}, h('span', {}, t('Issues'), ' ', this.count))),
         this.empty, this.row.column),
-      ...this.sections.under);
+      ...this.sections.under));
     return bench({strip: h('span', {class: 'bar-room', 'aria-hidden': 'true'}), main, reveal: (path) => { if (this.at) this.ctx.openRepo(this.at, path); }, word: (a) => { openConversation(a); void this.ctx.go('inbox'); }, back: true, paneless: true,
       went: (repo, to) => {
         if (to === 'todo') { void this.ctx.go('home'); return; }

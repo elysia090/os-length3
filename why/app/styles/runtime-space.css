@@ -6,13 +6,7 @@ body:has(> #page[data-place='runtime']) {
 body:has(> #page[data-place='runtime']) > .rail { display: none; }
 #page[data-place='runtime'] { grid-column: 1; }
 :is(#page, .place-left > .page)[data-place='runtime'] {
-  --runtime-measure: calc(40 * var(--u));
-  --runtime-reading-measure: calc(29 * var(--u));
-  --runtime-head-block: calc(2 * var(--u));
-  --runtime-tab-block: var(--row);
-  --runtime-name-edge: calc(2 * var(--u));
-  /* Up to the width of Inbox's index; stop opening before the room left on the right is lost. */
-  --runtime-desk-edge: clamp(calc(2 * var(--u)), round(down, calc((100vw - var(--runtime-measure) - var(--u)) / 2), var(--u)), calc(9 * var(--u)));
+  --runtime-reading-measure: calc(33 * var(--u));
   --paper: var(--nighthawks-paper);
   --ground: var(--paper);
   --sub: var(--nighthawks-paper-sub);
@@ -23,48 +17,10 @@ body:has(> #page[data-place='runtime']) > .rail { display: none; }
   --slot: var(--nighthawks-paper-selected);
   max-inline-size: none; padding: 0; margin: 0; border-radius: 0; outline: none; background: none; box-shadow: none;
 }
-.runtime-masthead {
-  block-size: var(--runtime-head-block); max-inline-size: none;
-  padding: var(--u) 0 0 var(--runtime-name-edge);
-}
-.runtime-masthead > h1 {
-  inline-size: fit-content; margin: 0; color: var(--nighthawks-paper); font: 700 var(--t-word)/var(--u) var(--sans);
-}
-.runtime-work {
-  container-type: inline-size;
-  inline-size: min(var(--runtime-measure), calc(100% - var(--runtime-desk-edge) - var(--u)));
-  margin: 0 var(--u) var(--u) var(--runtime-desk-edge);
-}
-.runtime-tabs {
-  --paper: var(--nighthawks-ground);
-  --ground: var(--nighthawks-ground);
-  --ink: var(--nighthawks-paper);
-  --sub: var(--nighthawks-desk-quiet);
-  min-block-size: var(--runtime-tab-block);
-}
-.runtime-paper {
-  display: flex; flex-direction: column;
-  --runtime-available: calc(100dvh - var(--runtime-head-block) - var(--runtime-tab-block) - var(--u));
-  max-block-size: var(--runtime-available);
-  overflow: clip;
-  border-radius: var(--r-sheet); outline: 1px solid var(--ink); outline-offset: -1px;
-  background: var(--paper);
-  box-shadow: var(--shade) var(--shade) 0 var(--nighthawks-shadow);
-}
-/* Leave the desk below the paper on a wide display; keep that space for reading on a phone. */
-@media (min-width: 1000px) {
-  .runtime-paper { max-block-size: min(var(--runtime-available), calc(26 * var(--u))); }
-}
-@media (max-width: 600px) {
-  :is(#page, .place-left > .page)[data-place='runtime'] {
-    --runtime-desk-edge: var(--u); --runtime-name-edge: var(--u);
-    --runtime-head-block: calc(2 * var(--u) + var(--s3));
-  }
-}
-#page[data-place='runtime'] :is(.forge-places-key, .forge-search-key) { --places-down: var(--nighthawks-shadow); color: var(--nighthawks-desk-quiet); }
-#page[data-place='runtime'] :is(.forge-places-key, .forge-search-key):is(:hover, :focus-visible, [aria-expanded='true']) { color: var(--paper); }
-#page[data-place='runtime'] .forge-places-key:focus-visible { outline: 1px solid currentColor; outline-offset: -7px; }
-.place-left > .page[data-place='runtime'] :is(.forge-places-key, .forge-search-key, .forge-places) { display: none; }
+.runtime-paper { container-type: inline-size; display: flex; flex-direction: column; padding-inline-start: var(--paper-margin); overflow: hidden; }
+@media (max-width: 999px) { .runtime-paper { padding: 0; } }
+#page[data-place='runtime'] .forge-search-key { color: var(--nighthawks-desk-quiet); }
+#page[data-place='runtime'] .forge-search-key:is(:hover, :focus-visible) { color: var(--nighthawks-paper); }
 
 /* A part can travel sideways across the whole paper. Its reading may move vertically underneath its heading.
    Both use native scrollbars, with no thumb unless the corresponding content actually goes beyond its edge. */
@@ -115,24 +71,16 @@ body:has(> #page[data-place='runtime']) > .rail { display: none; }
 @media (forced-colors: active) {
   :is(.runtime-panel, .runtime-reading, .runtime-scroll) { scrollbar-color: auto; scrollbar-width: auto; }
 }
-/* In an unusually short window the window is the one vertical scrollbar instead of adding a trap. */
-@media (max-height: 520px) {
-  .runtime-paper { max-block-size: none; }
-  :is(.runtime-reading, .runtime-scroll) { overflow: visible; margin-inline-end: 0; padding-inline-end: 0; }
+/* The parts are the folder's index: one under another on its cover, the one read stamped. */
+:is(.runtime-tabs, .remote-parts) { display: block; min-height: 0; align-self: start; }
+:is(.runtime-tabs, .remote-parts) .parts { flex-direction: column; align-items: flex-start; gap: 0; }
+:is(.runtime-tabs, .remote-parts) .part {
+  height: var(--u); margin-inline-start: calc(-1 * var(--s2)); padding: 0 var(--s2); border: 0; border-radius: 3px;
+  color: var(--ink); font-weight: 500;
 }
-
-/* The switch lies on the desk at the paper's reading edge. Only the active word gains a short line. */
-.runtime-tabs .part[aria-selected] { background: none; border: 0; border-radius: 0; position: relative; padding-inline: 0; }
-.runtime-tabs .parts { gap: var(--s5); padding-inline-start: var(--s1); margin-inline-start: calc(-1 * var(--s1)); }
-.runtime-tabs .part[aria-selected='true'] { color: var(--ink); }
-.runtime-tabs .part[aria-selected='true']::after {
-  content: ''; position: absolute; inset: auto 0 0; block-size: var(--line-frame); background: currentColor;
-}
-.runtime-tabs .part:focus-visible { outline-offset: -1px; }
-@media (max-width: 600px) {
-  .runtime-tabs .parts { gap: var(--s3); padding-inline-end: var(--line-frame); }
-  .runtime-tabs .parts-on { inset-inline-end: calc(-1 * var(--line-frame)); }
-}
+:is(.runtime-tabs, .remote-parts) .part[aria-selected='true'] { font-weight: 700; }
+:is(.runtime-tabs, .remote-parts) .parts-on { display: none; }
+@media (max-width: 999px) { :is(.runtime-tabs, .remote-parts) .parts { flex-flow: row wrap; gap: 0 var(--s4); } :is(.runtime-tabs, .remote-parts) .part { height: 32px; } }
 
 /* Read the extent in one sweep, then what it means. The denominator is Why's local footprint. */
 .device-part .storage-hero { margin-block: 0 calc(2 * var(--u)); }
@@ -189,7 +137,6 @@ body:has(> #page[data-place='runtime']) > .rail { display: none; }
 .device-part .space-row > .repo-gear-pop { grid-column: 1 / -1; min-width: 0; margin: var(--s1) 0 var(--s3); }
 .device-part .space-row > .repo-gear-pop .pop-item { min-inline-size: 0; white-space: normal; overflow-wrap: anywhere; }
 .device-part .space-row > .repo-gear-button[aria-expanded='true'] .mark { transform: rotate(.5turn); }
-.runtime-paper:has(.device-part .repo-gear-button[aria-expanded='true']) { box-shadow: none; }
 .device-part .repo-gear-pop { box-shadow: var(--shade) var(--shade) 0 var(--nighthawks-shadow); }
 .device-part .reclaimed > p:first-child { font-weight: 700; }
 .device-part .link-name {

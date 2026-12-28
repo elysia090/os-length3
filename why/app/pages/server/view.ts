@@ -5,7 +5,8 @@ import {me, type Me} from '../../../shipto/inbox.ts';
 import * as servers from '../../../shipto/servers.ts';
 import {boardNew, onNews} from '../../../shipto/news.ts';
 import {openNext} from '../kit/next.ts';
-import {deskSearch, placesMenu} from '../kit/places.ts';
+import {deskSearch, placeTabs} from '../kit/places.ts';
+import {writesInto} from '../kit/typing.ts';
 import {errorText} from '../../../api/errors.ts';
 import type {Context} from '../kit/context.ts';
 import {goToPlan} from '../kit/plan-gate.ts';
@@ -84,17 +85,18 @@ export class ServerView {
       },
     });
     const masthead = h('header', {class: 'server-masthead'}, h('h1', {}, 'Server'));
-    placesMenu(masthead, 'server', id => void ways.ctx.go(id), {find: deskSearch(ways.ctx),
+    placeTabs(masthead, 'server', id => void ways.ctx.go(id), {find: deskSearch(ways.ctx),
       commands: () => ways.ctx.placeCommands?.(['server']) ?? []});
-    this.sidebar = h('aside', {class: 'server-sidebar'}, this.band.element, this.index.element);
+    this.sidebar = h('aside', {class: 'server-sidebar place-index'}, this.band.element, this.index.element);
     this.desk = new TopicDesk({box: (j) => this.box(j), landed: (k, pressed) => this.landed(k, pressed)}, this.dock);
     this.desk.paper.addEventListener('topic-posts', (event) => {
       const field = this.dock.querySelector<HTMLTextAreaElement>('[data-member-reply]');
       if (field) field.placeholder = t((event as CustomEvent<boolean>).detail ? 'Write a reply' : 'Write a post');
     });
-    const center = h('div', {class: 'server-center'}, this.sidebar,
-      h('div', {class: 'server-focus'}, this.desk.element, this.sheet));
+    const center = h('div', {class: 'server-center place-frame'}, this.sidebar,
+      h('div', {class: 'server-focus place-paper'}, this.desk.element, this.sheet));
     this.work = h('div', {class: 'work server-work no-strip no-side'}, masthead, center);
+    writesInto(this.work, () => this.sheet.isConnected && this.showing !== 'boards' ? null : [...this.work.querySelectorAll<HTMLElement>('.dock .prompt-in, .dock input')].find((f) => f.getClientRects().length > 0) ?? null);
     this.myself = signedIn ? me().catch(() => null) : Promise.resolve(null);
     this.hear();
     const held = servers.heldInvite();

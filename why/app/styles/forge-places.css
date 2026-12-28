@@ -92,7 +92,7 @@ body:has(.forge-document-menu[data-context='document']) .forge-layout .desk .des
 .forge-layout .desk-room[data-place='Forge'] > .desk .desk-box:not([data-kind]) > .desk-close,
 .forge-layout:has(.desk-room[data-place='Forge']) :is(.forge-title, .forge-open-folder) { color: var(--paper); }
 .forge-layout .desk-room[data-place='Forge'] .desk-close:focus-visible { outline-color: var(--paper); }
-body.forge-place:has(.desk-room[data-place='Forge']) :is(.forge-open-folder, .forge-places-key):focus-visible,
+body.forge-place:has(.desk-room[data-place='Forge']) .forge-open-folder:focus-visible,
 .forge-layout .desk-room[data-place='Forge'] > .row-map .row-piece:focus-visible { outline-color: var(--paper); }
 .forge-layout .desk-room[data-place='Forge'] > .row-map .row-piece:is([aria-current='true'], :hover, :focus-visible)::before { background: var(--paper); }
 @supports not (scrollbar-color: auto) {
@@ -102,61 +102,6 @@ body.forge-place:has(.desk-room[data-place='Forge']) :is(.forge-open-folder, .fo
   .forge-layout .desk-file { scrollbar-color: auto; scrollbar-width: auto; }
 }
 
-/* The place's small name is also its navigation at the left. Search alone keeps the right corner. */
-:root {
-  --places-start: calc(2 * var(--u));
-  --places-list-top: calc(2 * var(--u) + var(--s3));
-}
-@media (max-width: 1000px) { :root { --places-start: var(--u); } }
-/* The navigation's hit area is a floor, not a customizable appearance setting. */
-:is(.desk-caption, .forge-places) {
-  --places-hit: 44px;
-  --places-rows: 6;
-  --places-row: calc(var(--u) + var(--s1));
-  --places-options-top: calc(var(--u) + (var(--places-hit) + var(--u)) / 2 + var(--s1));
-}
-@media (pointer: coarse) { :is(.desk-caption, .forge-places) { --places-row: var(--places-hit); } }
-:is(.home-portrait, .new-repo-desk, .git-layout, .server-masthead, .inbox-shell, #page[data-place='runtime']),
-body.forge-place:has(.desk-room[data-place='Forge']) .forge-layout {
-  --places-ground: var(--nighthawks-ground);
-  --places-ink: var(--nighthawks-paper);
-  --places-chosen: var(--nighthawks-shadow);
-}
-.desk-caption:has(> .forge-places-key) {
-  position: fixed; z-index: 19; display: inline-flex; margin: 0; padding: 0; background: none; pointer-events: auto;
-  inset: calc(var(--u) - (var(--places-hit) - var(--u)) / 2) auto auto calc(var(--places-start) - var(--s2));
-}
-/* The same soft lens as a tool laid over the desk, just one light layer for a short chooser. The
-   existing heading and rows stand in front of it; no change to the desk's palette or layout when closed. */
-.desk-caption > .page-veil.places-veil { display: none; }
-.desk-caption:has(> .forge-places-key[aria-expanded='true']) > .page-veil.places-veil {
-  display: block; z-index: -1; pointer-events: auto; touch-action: none;
-  backdrop-filter: blur(6px);
-  background: color-mix(in srgb, var(--places-ground, var(--ground)) 42%, transparent);
-}
-@media (max-width: 1000px) {
-  /* On a narrow desk the light paper may sit directly behind the rows. Shade just that corner of
-     the veil for contrast, with no new menu surface, second blur, or tint along the whole page. */
-  .desk-caption > .page-veil.places-veil::after {
-    content: ''; position: absolute; inset: 0; pointer-events: none;
-    --places-stop: calc(var(--places-options-top) + var(--places-rows) * var(--places-row));
-    background: linear-gradient(to right,
-      color-mix(in srgb, var(--places-ground, var(--ground)) 62%, transparent) calc(var(--places-start) + 5 * var(--u)),
-      transparent calc(var(--places-start) + 8 * var(--u)));
-    mask-image: linear-gradient(to bottom, black var(--places-stop), transparent calc(var(--places-stop) + 3 * var(--u)));
-  }
-}
-.desk-caption > .forge-places-key[aria-haspopup='menu'] {
-  display: inline-flex; position: relative; align-items: center; justify-content: flex-start;
-  min-inline-size: var(--places-hit); block-size: var(--places-hit); padding: 0 calc(var(--s2) + var(--s1)) 0 var(--s2);
-  border: 0; border-radius: 0; background: none; color: var(--places-ink, var(--ink)); cursor: var(--cursor-hand);
-  font: 700 var(--t-word)/var(--u) var(--sans); touch-action: manipulation; -webkit-tap-highlight-color: transparent;
-}
-.desk-caption > .forge-places-key.places-step { touch-action: pan-y pinch-zoom; }
-.desk-caption .forge-places-key:is(:hover, :focus-visible, [aria-expanded='true']) .places-label {
-  text-decoration: underline; text-underline-offset: var(--s1);
-}
-.desk-caption > .forge-places-key:focus-visible { outline: 1px solid currentColor; outline-offset: -4px; }
 .forge-search-key {
   position: fixed; top: 12px; right: 12px; z-index: 19; width: 44px; height: 44px; display: grid; place-items: center;
   border: 0; border-radius: var(--r-key); padding: 0; background: transparent; color: var(--ink); cursor: var(--cursor-hand);
@@ -174,8 +119,8 @@ body.forge-place:has(.desk-room[data-place='Forge']) .forge-search-key:is(:hover
   font: 400 var(--t-word)/19px var(--mono); }
 .forge-places {
   /* One reading column directly under the label; all six rows fit on an ordinary screen. */
-  position: fixed; z-index: 24; inset: var(--places-options-top) auto auto var(--places-start);
-  --places-space: max(0px, calc(100vw - var(--places-start) - var(--s3)));
+  position: fixed; z-index: 24; inset: var(--places-options-top) auto auto min(var(--tools-start, 0px), calc(100vw - 9 * var(--u)));
+  --places-space: calc(9 * var(--u) - var(--s3));
   display: grid; min-inline-size: min(calc(5 * var(--u)), var(--places-space)); max-inline-size: var(--places-space);
   overflow: hidden auto;
   color: var(--places-ink, var(--ink));
@@ -204,16 +149,6 @@ body.forge-place:has(.desk-room[data-place='Forge']) .forge-search-key:is(:hover
   .forge-places > .forge-menu-item:hover:not(:focus-visible):not(:disabled) { background: none; }
 }
 .forge-places > [aria-checked='true']::before { content: '✓'; position: absolute; inset-inline-start: 0; }
-/* Something not seen: the ink dot on its way there. Leave space for it without moving or tinting the row. */
-.forge-places > .forge-menu-item[data-news-place] { padding-inline-end: calc(2 * var(--s2)); }
-.forge-places-key.places-news::after, .forge-places > .forge-menu-item.places-news::after {
-  content: ''; position: absolute; inline-size: var(--s1); block-size: var(--s1); border-radius: 50%; background: currentColor;
-  pointer-events: none;
-}
-.forge-places-key.places-news::after { inset-block-start: calc(var(--u) / 2); inset-inline-end: var(--s1); }
-.forge-places > .forge-menu-item.places-news::after {
-  inset-block-start: calc(50% - var(--s1) / 2); inset-inline-end: var(--s2);
-}
 .forge-document-menu { min-width: 0; width: max-content; border-radius: var(--r-key); padding: 2px; }
 .forge-document-menu .forge-menu-item { min-height: 24px; padding: 1px 7px; }
 .forge-document-menu:has([role='menuitemcheckbox']) .forge-menu-item { padding-inline-start: 21px; position: relative; }

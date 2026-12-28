@@ -1,6 +1,6 @@
 /* On a wide desk Files reads beside the paper. Narrow Files is the existing separate face. */
 @media (min-width: 1001px) {
-  :is(body.forge-place, .place-left > .page[data-place='forge']) { --forge-top: calc(3 * var(--u) + var(--s2)); }
+  :is(body.forge-place, .place-left > .page[data-place='forge']) { --forge-top: calc(4 * var(--u)); }
   .forge-layout { --forge-work-origin: calc(11 * var(--u)); }
   .forge-layout .desk-room > .desk { inset-inline-start: var(--forge-work-origin); inset-inline-end: var(--u); }
   .forge-layout .desk-room[data-place='Forge'] > .desk:not(:has(.desk-box[data-beside])) {
@@ -16,8 +16,8 @@
 
   body.forge-place .file-tree.on-forge-desk[data-forge-index] {
     --file-index-control: var(--u);
-    left: calc(var(--places-start) - var(--s3));
-    width: calc(9 * var(--u) + var(--s3) + var(--s1));
+    left: calc(var(--places-start) + var(--s3));
+    width: calc(10 * var(--u));
     padding: var(--u) var(--s1) 0 var(--s3);
     background: none; box-shadow: none; outline: 0; border-radius: 0;
     color: var(--nighthawks-paper);

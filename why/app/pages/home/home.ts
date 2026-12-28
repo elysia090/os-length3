@@ -12,7 +12,6 @@ import {onRenamed, store, type RepoSummary} from '../../../repo/repos.ts';
 import {homeIsHeld} from '../../../shipto/lifecycle.ts';
 import {shownName} from '../../../repo/issues.ts';
 import {repoList} from './repo-list.ts';
-import {recentGlass} from './recent-glass.ts';
 import {RecentSnapshot, recentScope} from './recent.ts';
 import {boardPostTime, recentList, type RecentLine} from './recent-list.ts';
 import {todoBox} from './todo-box.ts';
@@ -25,7 +24,8 @@ import {wholeCells} from '../../ui/row.ts';
 import {errorText} from '../../../api/errors.ts';
 import {nudge} from '../../ui/glide.ts';
 import {whole} from '../../ui/whole.ts';
-import {deskSearch, placesMenu} from '../kit/places.ts';
+import {deskSearch, placeTabs} from '../kit/places.ts';
+import {writesInto} from '../kit/typing.ts';
 
 /** The profile as it stands (Home's state, see state.ts), for Home and the rail's own icon. */
 export const currentProfile = (): Profile => parse(getState('profile'));
@@ -60,21 +60,22 @@ export function home(ctx: Context): Node[] {
   const waits = h('div', {class: 'home-waits'}, lately(ctx), pluginArea(), agentCards((repo, issue) => {
     void import('../git/git.ts').then((g) => { g.showIssue(repo, issue.replace(/^issue\//, '')); void ctx.go('git'); });
   }));
-  const beside = h('div', {class: 'home-beside'}, repos, waits);
   const note = todoBox(todoPlans(ctx));
   // Home's own things are pieces on its desk: the person's (name and note), then the repos and what waits. They are
   // short, so they are set as words are (home.css): along, and what does not fit beside the last goes under it.
-  const own = h('div', {class: 'home-own'}, h('div', {class: 'home-person'}, header, ...unread), note);
-  const main = h('div', {class: 'home-main home-row'}, own, beside);
+  const cover = h('div', {class: 'home-cover place-index'}, h('div', {class: 'home-person'}, header, ...unread), repos);
+  const main = h('div', {class: 'home-main place-frame'}, cover, h('div', {class: 'home-paper place-paper'},
+    h('div', {class: 'home-own'}, note), waits));
+  writesInto(main, () => [...note.querySelectorAll<HTMLInputElement>('input.todo-title')].at(-1) ?? null);
   // The note and the slip are whole cells tall, whatever is written on them: what is under them stays on the grid.
   wholeCells(note);
   for (const slip of waits.children) wholeCells(slip as HTMLElement);
   // The names' ink stands on the column's left edge. Fixed rank does not shrink when a longer name is given.
   const edges = () => {
-    for (const el of beside.querySelectorAll<HTMLElement>('.home-repos .card-title')) inkEdge(el, 'left');
+    for (const el of repos.querySelectorAll<HTMLElement>('.home-repos .card-title')) inkEdge(el, 'left');
     alignName(header);
   };
-  new MutationObserver(edges).observe(beside, {childList: true, subtree: true, characterData: true});
+  new MutationObserver(edges).observe(repos, {childList: true, subtree: true, characterData: true});
   const sized = new ResizeObserver(edges);
   sized.observe(repos); sized.observe(header);
   return [portrait(main, ctx, listed)];
@@ -88,7 +89,7 @@ function portrait(main: HTMLElement, ctx: Context, listed: Promise<RepoSummary[]
     if (repos && !repos.some((r) => r.name === repo)) repo = repos[0]?.name ?? null;
   });
   const find = deskSearch(ctx, () => repo);
-  const places = placesMenu(layout, 'home', id => void ctx.go(id), {find, commands: () => {
+  const places = placeTabs(layout, 'home', id => void ctx.go(id), {find, commands: () => {
     const at = repo;
     return [
       {label: 'Remote', run: () => void ctx.go('remote')},
@@ -161,7 +162,7 @@ function recentRow(row: Recent, ctx: Context): RecentLine {
 function lately(ctx: Context): HTMLElement {
   const view = recentList();
   const box = h('section', {class: 'lately', 'aria-labelledby': 'lately-title', hidden: ''},
-    recentGlass(), h('h2', {id: 'lately-title'}, t('Recent activity')), view.element);
+    h('h2', {id: 'lately-title'}, t('Recent activity')), view.element);
   const show = (rows: Recent[] | undefined, reset = false) => {
     box.hidden = !rows?.length;
     view.show(rows?.map(row => recentRow(row, ctx)) ?? [], reset);

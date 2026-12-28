@@ -16,7 +16,7 @@ import {deskFile, renameIn, type DeskFile} from './desk-file.ts';
 import {asPath, isFile, wordAt} from './term-links.ts';
 import {deedsUnder, fileDeeds, moveFile, renaming, split, untitled} from '../kit/file-deeds.ts';
 import {openFolder} from './open-folder.ts';
-import {deskSearch, workPlaces, type ForgePlace} from '../kit/places.ts';
+import {deskSearch, placeTabs, type ForgePlace} from '../kit/places.ts';
 import {pointerMenu, type BesideOption} from './document-menu.ts';
 import {PromptPaper} from './prompt-paper.ts';
 import {turnPromptBay} from './prompt-bay.ts';
@@ -139,7 +139,7 @@ class Forge {
   private work: Bench;
   /** The repo worked on (the Prompt's, the desk on screen). */
   private now: {repo: string | null} = {repo: null};
-  private readonly switcher: ReturnType<typeof workPlaces>;
+  private readonly switcher: ReturnType<typeof placeTabs>;
   private readonly promptPaper: PromptPaper;
   private readonly promptKey: HTMLElement;
   private backGuide: ResizeObserver | undefined;
@@ -175,6 +175,7 @@ class Forge {
     this.work = bench({main: this.center, desk: true, reveal: (path, line, write) => this.revealAt(path, line, write),
       place: (path) => this.place(path), frame: (keys) => { if (this.now.repo) this.deskOf(this.now.repo).desk.frame(keys); },
       revealPrompt: () => this.promptWindow(true, false, true),
+      writing: () => this.placeInHand === 'Forge' ? this.desks.get(this.now.repo ?? "")?.desk.writes ?? null : null,
       promptVisible: () => this.promptOpen && this.center.dataset.hand === 'Prompt',
       termAway: () => {
         if (!this.promptOpen) return false;
@@ -208,13 +209,16 @@ class Forge {
       if (this.filesBeside.matches) this.selectPlace(this.placeInHand, false);
       else this.ctx.forgeFiles?.(null);
     }, {signal: this.listening.signal});
-    this.element.prepend(h('h1', {class: 'forge-title'}));
-    this.switcher = workPlaces(this.element, 'forge', (page) => { void ctx.go(page); },
-      deskSearch(ctx, () => this.now.repo), {
+    this.element.prepend(h('h1', {class: 'forge-title'}), h('div', {class: 'place-frame forge-frame', 'aria-hidden': 'true'}));
+    this.switcher = placeTabs(this.element, 'forge', (page) => { void ctx.go(page); },
+      {
+        find: deskSearch(ctx, () => this.now.repo),
         onCurrent: () => {
           // Choosing active Forge from a contextual view returns to writing on the same page.
+          if (!this.promptOpen && this.placeInHand === 'Forge') return false;
           if (this.promptOpen) this.promptWindow(false, true);
           if (this.placeInHand !== 'Forge') this.selectPlace('Forge');
+          return true;
         },
         commands: () => [
           ...(this.now.repo ? [
@@ -347,7 +351,7 @@ class Forge {
     this.placeBack();
     this.promptPaper.drop(); this.work.drop();
     this.listening.abort();
-    this.switcher.drop();
+    this.switcher.close();
     this.offChange();
     this.offKeys();
     for (const d of this.desks.values()) this.dropDesk(d);

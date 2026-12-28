@@ -15,43 +15,27 @@ body:has(> .page.page-inbox > .inbox-shell) > .rail { display: none; }
   --inbox-inset: calc(1.5 * var(--u));
   position: relative; width: 100%; max-width: none; height: 100%;
 }
-.inbox-shell :is(.forge-places-key, .forge-search-key) { background: var(--inbox-desk); color: var(--paper); }
-.inbox-shell .forge-places-key:focus-visible { outline-color: var(--paper); }
-.inbox-title { position: absolute; inset: var(--u) auto auto var(--inbox-edge); color: var(--paper); font: 700 var(--t-word)/var(--u) var(--sans); }
-.inbox-page {
-  position: absolute; inset: var(--inbox-top) auto auto var(--inbox-edge);
-  height: min(calc(23 * var(--u)), calc(100% - var(--inbox-top) - 38px));
-  display: grid; grid-template-columns: var(--inbox-index-width) var(--inbox-paper-width);
-  grid-template-rows: minmax(0, 1fr); column-gap: var(--inbox-gap);
-}
+.inbox-shell .forge-search-key { color: var(--nighthawks-desk-quiet); }
 /* A gate keeps the letter's position, not the older sheet and rail. Its actual actions still come from sign-in. */
-.inbox-gate { grid-column: 2; grid-row: 1; min-width: 0; overflow: auto; overscroll-behavior: contain; }
+.inbox-gate { padding: var(--u) var(--paper-end) var(--u) var(--paper-start); overflow: auto; overscroll-behavior: contain; }
 .inbox-gate > .sign-in-place { padding-block-start: 0; }
-.inbox-pending { margin: 0; color: var(--inbox-desk-quiet); line-height: var(--u); }
-.inbox-over {
-  display: flex; align-items: center; justify-content: flex-end;
-  position: absolute; inset: -36px 0 auto auto; height: 32px; color: var(--paper);
-}
+.inbox-pending { margin: 0; color: var(--sub); line-height: var(--u); }
+.inbox-over { margin-block-start: var(--u); }
 .inbox-deed {
   display: inline-block; padding: 0; border: 0; border-radius: 0; background: none; color: inherit; cursor: var(--cursor-hand);
   line-height: var(--u); text-decoration: underline; text-underline-offset: 2px; text-align: start;
 }
 .inbox-deed:disabled { color: var(--sub); cursor: var(--cursor-arrow); text-decoration: none; }
 .inbox-strong { font-weight: 700; }
-.inbox-over > .inbox-deed { min-height: 32px; }
-.inbox-over :focus-visible, .inbox-index :focus-visible, .inbox-paper-map :focus-visible { outline-color: var(--paper); }
-.inbox-index {
-  grid-row: 1; min-height: 0; min-width: 0; padding: 0 var(--s1) 0 var(--s4);
-  margin: 0 calc(-1 * var(--s1)) 0 calc(-1 * var(--s4)); overflow: auto;
-  color: var(--paper);
-}
+.inbox-paper-map :focus-visible { outline-color: var(--nighthawks-paper); }
+.inbox-index { min-width: 0; }
 .inbox-group > h2, .inbox-none, .inbox-index-error {
-  margin: var(--u) 0 0; color: var(--inbox-desk-quiet); font: 700 var(--t-inbox-meta)/var(--u) var(--sans);
+  margin: 0; color: var(--sub); font: 700 var(--t-inbox-meta)/var(--u) var(--sans);
 }
-.inbox-index-error { color: var(--paper); }
+.inbox-index-error { color: var(--ink); }
 .inbox-row {
   position: relative; display: block; border: 0; border-radius: 0; padding: 0; width: 100%;
-  text-align: start; background: none; color: var(--paper); cursor: var(--cursor-hand); line-height: var(--u);
+  text-align: start; background: none; color: var(--ink); cursor: var(--cursor-hand); line-height: var(--u);
 }
 .inbox-who { height: var(--u); display: block; }
 .inbox-first-line {
@@ -59,29 +43,22 @@ body:has(> .page.page-inbox > .inbox-shell) > .rail { display: none; }
   margin-inline-start: calc(-1 * var(--s1)); padding-inline: var(--s1); vertical-align: middle;
 }
 .inbox-person { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.inbox-first-line > time { flex: none; color: var(--inbox-desk-quiet); font: 400 var(--t-inbox-time)/var(--u) var(--mono); }
-.inbox-row[aria-current=true] .inbox-first-line { background: var(--ink); }
+.inbox-first-line > time { flex: none; color: var(--sub); font: 400 var(--t-inbox-time)/var(--u) var(--mono); }
 .inbox-row[aria-current=true] .inbox-person { font-weight: 700; }
 .inbox-row[aria-current=true] time { color: inherit; }
 .inbox-last {
-  display: block; margin-inline-start: var(--s3); color: var(--inbox-desk-quiet);
+  display: block; margin-inline-start: var(--s3); color: var(--sub);
   font: 400 var(--t-inbox-meta)/var(--u) var(--sans); overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
 }
 .inbox-dot {
   position: absolute; inset: 10px auto auto -12px; width: 4px; height: 4px;
-  border-radius: 50%; background: var(--paper);
+  border-radius: 50%; background: var(--ink);
 }
 
+.inbox-group + .inbox-group { margin-block-start: var(--u); }
 .inbox-thread {
-  grid-column: 2; grid-row: 1; display: grid; grid-template-rows: auto minmax(0, 1fr) auto;
-  min-width: 0; min-height: 0; padding-inline: var(--inbox-inset); overflow: hidden;
-  border-radius: var(--r-inbox-paper); outline: 1px solid var(--ink); outline-offset: -1px;
-  background-color: var(--paper); color: var(--ink); box-shadow: 6px 6px 0 var(--inbox-shadow);
-}
-/* Addressing and writing hold the same light as a conversation. An unopened request remains plain. */
-.inbox-thread:is([data-kind=recipient], [data-kind=letter]:has(> .inbox-messages):is([data-state=contact], [data-first-letter])) {
-  background-image: conic-gradient(var(--inbox-paper-grain) 25%, var(--paper) 25% 50%, var(--inbox-paper-grain) 50% 75%, var(--paper) 75%);
-  background-size: var(--s1) var(--s1);
+  display: grid; grid-template-rows: auto minmax(0, 1fr) auto; overflow: hidden;
+  padding-inline: var(--paper-start) var(--paper-end);
 }
 .inbox-thread:focus-visible { outline-offset: -1px; outline-width: 1px; }
 .inbox-thread ::selection { color: var(--ink); background: var(--slot); }
@@ -114,7 +91,7 @@ body:has(> .page.page-inbox > .inbox-shell) > .rail { display: none; }
 
 .inbox-footer {
   min-height: 80px; max-height: 50%; margin-block: 0 var(--u); padding-block-start: var(--s3);
-  border-top: 1px solid var(--rule); overflow: auto;
+  border-top: 1.5px solid var(--ink); overflow: auto;
 }
 .inbox-ask { color: var(--sub); }
 .inbox-ask-acts { display: flex; flex-wrap: wrap; column-gap: 26px; margin-block-start: var(--s2); color: var(--ink); }
@@ -130,8 +107,6 @@ body:has(> .page.page-inbox > .inbox-shell) > .rail { display: none; }
 .inbox-send-status { color: var(--sub); }
 .inbox-send-status:empty, .inbox-letter-error:empty, .inbox-address-error:empty { display: none; }
 
-/* The address slip ends after its one act. It is lifted out of the same place as a full letter. */
-.inbox-thread[data-kind=recipient] { max-block-size: calc(13 * var(--u)); }
 .inbox-recipient {
   --address-label: calc(2 * var(--u));
   align-self: start; display: grid; grid-template-columns: minmax(0, 1fr) 8ch;
@@ -178,10 +153,7 @@ body:has(> .page.page-inbox > .inbox-shell) > .rail { display: none; }
     --inbox-edge: var(--u); --inbox-top: calc(3 * var(--u));
     --inbox-paper-width: min(calc(34 * var(--u)), calc(100vw - 2 * var(--inbox-edge)));
   }
-  .inbox-page { grid-template-columns: var(--inbox-paper-width); }
-  :is(.inbox-thread, .inbox-gate) { grid-column: 1; }
-  .inbox-page[data-narrow=index] > .inbox-thread, .inbox-page[data-narrow=paper] > .inbox-index { display: none; }
-  .inbox-over { top: -52px; right: 86px; }
+  .inbox-page[data-narrow=index] > .inbox-thread, .inbox-page[data-narrow=paper] > .inbox-cover { display: none; }
   .inbox-index-key { display: block; position: absolute; inset: 4px 0 auto auto; font-size: var(--t-inbox-meta); }
 }
 @media (max-width: 519px) {

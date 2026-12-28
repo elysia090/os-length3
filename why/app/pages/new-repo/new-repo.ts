@@ -11,7 +11,7 @@ import {errorText} from '../../../api/errors.ts';
 import {mark} from '../../ui/icons.ts';
 import {menuItem} from '../kit/common.ts';
 import {deedsUnder} from '../kit/file-deeds.ts';
-import {deskSearch, placesMenu} from '../kit/places.ts';
+import {deskSearch, placeTabs} from '../kit/places.ts';
 import {liftLine, nudge, putAway, textAt} from '../../ui/glide.ts';
 import {caretIn} from '../../ui/caret.ts';
 import {wholeCells} from '../../ui/row.ts';
@@ -327,7 +327,7 @@ export function newRepo(ctx: Context): Node[] {
   // One box being born where Forge will lay the repo's README: the name its first line; under it what it is for (its
   // README's words); Create at its foot. Why a name cannot be is said over the box, after where it will stand, as a
   // desk box says its place.
-  const box = h('div', {class: 'nr-box', 'data-empty': t('name')},
+  const box = h('div', {class: 'nr-box place-paper', 'data-empty': t('name')},
     h('label', {class: 'sr-only', for: 'repo-name'}, t('Name')), name,
     // The rule for a name is heard with the field and seen only when it is broken (said over the box).
     h('span', {id: 'repo-name-rule', class: 'sr-only'}, t('Letters, digits, and . _ - (up to 64 chars)')),
@@ -340,7 +340,7 @@ export function newRepo(ctx: Context): Node[] {
   // rule) and Create at its foot. The name stands at the size of every name (a cell's capitals), never made smaller or
   // larger for its room: one that is longer than the line goes on past it, as a field's words do.
   box.insertBefore(card, actions);
-  const form = h('form', {class: 'new-repo', novalidate: ''}, label, box);
+  const form = h('form', {class: 'new-repo place-frame', novalidate: ''}, h('div', {class: 'place-index'}, label), box);
   // As tall as what is in it, to the grid's next line (as Home's note is): what is under it stays on the grid.
   wholeCells(box);
   // Said as it is written, not only once Create is pressed: why it cannot be, under the name, and where in it.
@@ -472,7 +472,7 @@ function writingDesk(form: HTMLElement, ctx: Context) {
     });
   };
   const find = deskSearch(ctx, () => repo);
-  const places = placesMenu(desk, 'new-repo', id => void ctx.go(id), {find, commands: () => {
+  const places = placeTabs(desk, 'new-repo', id => void ctx.go(id), {find, commands: () => {
     const at = repo;
     return [
       ...(ctx.placeCommands?.(['new-repo']) ?? []),

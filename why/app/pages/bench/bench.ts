@@ -1,5 +1,6 @@
 import {agentCards} from '../kit/agent-cards.ts';
 import {h} from '../../ui/dom.ts';
+import {writesInto, writing} from '../kit/typing.ts';
 import {t} from '../../../text/i18n.ts';
 import {mark, paneMark} from '../../ui/icons.ts';
 import {Box} from './box.ts';
@@ -55,28 +56,6 @@ function rowsOf(repo: string): Rows {
   let r = repoRows.get(repo);
   if (!r) repoRows.set(repo, r = new Rows(t('Prompt'), sessionFor(repo)));
   return r;
-}
-
-/** A letter typed with no Ctrl, Alt or ⌘ (a space is a button's), or the start of a conversion. */
-const letter = (e: KeyboardEvent) =>
-  !e.ctrlKey && !e.metaKey && !e.altKey && (e.key.length === 1 && e.key !== ' ' || e.key === 'Process');
-
-/**
- * Typed with the keyboard on nothing to write in (the rail just pressed to come here, the box let go of with
- * Escape): the letters go into the box, where things here are written, never into nothing. A space or Enter on a
- * button is that button's; a field, a menu, a card or File out keep theirs.
- */
-/** Whether the keyboard is in something written in (a field, a box of lines, a text made editable). */
-function writing(): boolean {
-  const at = document.activeElement as HTMLElement | null;
-  return !!at && (at.isContentEditable || at.matches('input, textarea, select'));
-}
-
-function intoBox(box: Box) {
-  const writes = writing();
-  // Something out over the page says so on what brought it out (its ⌄, the person's face, File): open, it is that one's.
-  const over = document.querySelector('[aria-expanded="true"]:not(.pane-toggle), .look, .tree.open');
-  if (!writes && !over && !box.prompt.disabled) box.prompt.focus();
 }
 
 /**
@@ -195,6 +174,8 @@ export function bench(parts: {strip?: HTMLElement; main: HTMLElement; reveal(pat
   /** A desk (Forge's): the box at the center's foot is the Prompt's own last line, and what the Prompt printed
    * stands on it while it is up (`terminal`: one box, a line tall at rest), over the desk's foot. */
   desk?: boolean;
+  /** On a desk: what the document in hand is written in. */
+  writing?: () => HTMLElement | null;
   /** On a desk: the terminal put away, back to the piece in the hand before it; false if it is not in the hand. */
   termAway?(): boolean;
   /** The desk reveals its terminal overlay before the existing box takes focus. */
@@ -325,6 +306,7 @@ export function bench(parts: {strip?: HTMLElement; main: HTMLElement; reveal(pat
   if (shown) measured(work, side, shown.element, box, reference);
   requestAnimationFrame(() => { work.dataset.shown = '1'; });
 
+  writesInto(work, () => parts.desk && !parts.promptVisible?.() ? parts.writing?.() ?? null : here().box.prompt);
   const keys = new AbortController();
   document.addEventListener('keydown', (event) => {
     // Only while this bench is on screen, and the page is not held under something over it; never a key a terminal's
@@ -336,8 +318,7 @@ export function bench(parts: {strip?: HTMLElement; main: HTMLElement; reveal(pat
     if (event.key === 'Escape' && !event.isComposing && terminal?.contains(at) && !terminal.querySelector('[data-raw]') &&
       parts.termAway?.()) { event.preventDefault(); return; }
     // On a desk, / on nothing to write in goes to the search on the band, as a page's / does.
-    if (tools && event.key === '/' && letter(event) && !writing()) { event.preventDefault(); find(); }
-    else if (letter(event) && (!parts.desk || parts.promptVisible?.())) intoBox(here().box);
+    if (tools && event.key === '/' && !event.ctrlKey && !event.metaKey && !event.altKey && !writing()) { event.preventDefault(); find(); }
     else if ((event.ctrlKey || event.metaKey) && !event.altKey && !event.isComposing) editorKey(event, here().box, pane, find, parts.desk ? toPrompt : () => { box.summon(); }, !parts.plainBand);
   }, {signal:keys.signal});
 

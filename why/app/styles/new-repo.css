@@ -10,16 +10,11 @@ body:has(> #page[data-place='new-repo'] > .new-repo-desk) > :is(.rail, .door) { 
   --nr-in: var(--u); --nr-edge: var(--places-start); --nr-shadow: var(--s1);
   --paper: var(--nighthawks-paper); --sub: var(--nighthawks-paper-sub); --rule: var(--nighthawks-rule); --ground: var(--nighthawks-ground);
   --slot: var(--nighthawks-paper-selected); --places-down: var(--nighthawks-shadow);
-  min-height: 100dvh; padding: calc(2 * var(--u)) var(--nr-edge);
+  min-height: 100dvh;
 }
 .new-repo-desk .forge-search-key { color: var(--nighthawks-desk-quiet); }
 .new-repo-desk .forge-search-key:is(:hover, :focus-visible) { color: var(--nighthawks-paper); }
-.place-left > .page[data-place='new-repo'] :is(.forge-places-key, .forge-search-key, .forge-places) { display: none; }
-.new-repo { display: grid; padding-block-end: var(--nr-keyboard-inset, 0px); grid-template-columns: minmax(0, 1fr); width: min(calc(24 * var(--u)), calc(100% - var(--nr-shadow))); width: min(calc(24 * var(--u)), round(down, 100% - var(--nr-shadow), var(--u))); }
-.nr-label {
-  display: flex; width: fit-content; max-width: 100%; min-height: var(--u); margin: 0; padding: 0;
-  background: var(--nighthawks-ground); color: var(--nighthawks-paper); font: 700 var(--t-word)/var(--u) var(--mono);
-}
+.nr-label { max-width: 100%; margin: 0; color: var(--ink); font: 700 var(--t-word)/var(--u) var(--mono); overflow-wrap: anywhere; }
 .nr-label > .nr-path { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .nr-label .bad-char { color: var(--del-tint); text-decoration-color: currentColor; }
 @media (max-width: 600px) {
@@ -29,9 +24,9 @@ body:has(> #page[data-place='new-repo'] > .new-repo-desk) > :is(.rail, .door) { 
    description comes down by the cells it takes; the sheet's top stays on the horizon. */
 .nr-box > .error { margin: var(--u) var(--nr-in) 0; font: 400 var(--t-word)/var(--u) var(--sans); }
 .nr-box > .error:empty { display: none; }
-.nr-box { position: relative; display: flex; flex-direction: column; min-width: 0; padding: var(--u) 0 calc(var(--u) + var(--to-grid, 0px));
-  --ground: var(--paper); background: var(--paper); border-radius: var(--r-sheet); outline: 1px solid var(--ink); outline-offset: -1px;
-  box-shadow: var(--nr-shadow) var(--nr-shadow) 0 var(--nighthawks-shadow); }
+.nr-box { display: flex; flex-direction: column; overflow: hidden auto; scrollbar-width: thin; padding: calc(1.5 * var(--u)) 0 var(--u);
+  --nr-in: var(--paper-start); }
+.nr-box > * { flex: none; }
 /* The name: a cell's capitals on the box's first line of the grid, its ink a cell in from the paper's edge. */
 .nr-name { display: block; box-sizing: content-box; width: calc(100% - 2 * var(--nr-in)); height: var(--t-head); min-width: 0;
   margin: calc(-.2043 * var(--u)) 0 calc(-.1713 * var(--u)); padding: 0 var(--nr-in); border: 0; background: transparent; color: var(--ink);
@@ -39,7 +34,7 @@ body:has(> #page[data-place='new-repo'] > .new-repo-desk) > :is(.rail, .door) { 
 .nr-name[aria-invalid] { color: var(--off); }
 /* Nothing written yet: the word for what goes there, in the rule's colour where the name will stand (not an example of
    one, and not the field's own words: the field holds nothing). */
-.nr-box:has(> .nr-name:invalid)::before { content: attr(data-empty); position: absolute; left: var(--nr-in); top: calc(var(--u) - .2043 * var(--u));
+.nr-box:has(> .nr-name:invalid)::after { content: attr(data-empty); position: absolute; left: var(--nr-in); top: calc(1.5 * var(--u) - .2043 * var(--u));
   pointer-events: none; font: 900 var(--t-head)/1 var(--display); letter-spacing: -.035em; color: var(--nighthawks-paper-thumb); }
 /* What it is for, a line under the name: the words written straight in it, on lines of a cell; the box grows with them. */
 .nr-box > .summary-box { flex: none; min-height: 0; margin: var(--u) 0 0; padding: 0 var(--nr-in); border: 0; border-radius: 0; background: transparent; }

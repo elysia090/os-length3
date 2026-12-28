@@ -29,27 +29,11 @@ body:has(> #page[data-place='git']) {
 .place-left > .page[data-place='git'] {
   background: var(--ground) var(--git-dots) 0 calc(-1 * var(--outer-top)) / var(--u) var(--u);
 }
-.git-layout .git-switch { --quiet: var(--edge); }
-.git-layout .git-switch .switch-line > button:is(:disabled, [aria-disabled='true']):not(:focus-visible) { color: var(--edge); }
-
-/* Ink follows the reading surface; the tag, history and controls outside the paper stay in desk ink. */
-.git-layout :is(.git-desk .issue-slot:is([aria-current='true'], .leaving) > .issue-card, .forge-menu, .band-tools) {
-  --ink: var(--git-paper-ink);
-  --sub: var(--git-paper-sub);
-  --quiet: var(--sub);
-  --edge: var(--rule);
-  --off: var(--nighthawks-paper-off);
-  --raised: var(--paper);
-  --slot: var(--nighthawks-paper-selected);
+.git-layout :is(.forge-menu, .band-tools) {
+  --ink: var(--git-paper-ink); --sub: var(--git-paper-sub); --quiet: var(--sub); --edge: var(--rule);
+  --off: var(--nighthawks-paper-off); --raised: var(--paper); --slot: var(--nighthawks-paper-selected);
 }
 .git-layout .band-tools { --ground: var(--paper); color: var(--ink); }
-.git-layout .git-desk .issue-slot:is([aria-current='true'], .leaving) > .issue-card {
-  box-shadow: var(--shade) var(--shade) 0 0 var(--git-shadow);
-}
-.git-layout .git-desk .issue-card .issue-name { color: var(--paper); }
-.git-layout .git-desk .issue-card .issue-name > i { color: var(--git-desk-sub); }
-/* Added/deleted lines in the merged list are already tinted, even though the list itself is on the desk. */
-.git-layout .done-diff .diff-line:is(.add, .del) { --sub: var(--git-paper-sub); color: var(--git-paper-ink); }
 
 /* (The desk's dotted ground, and nothing of the page cut at the rail's edge: its keys and main's sheet start left of it.) */
 .page.page-work[data-place='git'] { overflow: visible; }
@@ -63,26 +47,22 @@ body:has(> #page[data-place='git']) {
 /* (The Prompt's box hides nothing under it here: the desk's ground is the window's own, to its foot. Its strip of
    plain ground, half a window to either side, made the page that much wider than the window.) */
 .work.band-bench .dock::after { display: none; }
-/* Git's desk: from the desk's edge, its pieces' tops a cell under the band as on any desk. Set as words are in a
-   line (as Home's are): first main's own sheet, eight cells wide, where the repo's work is switched; two cells on,
-   the issues, a row of sheets; where the issues have not a piece's width beside main's sheet, they go under it, at
-   the desk's edge. (Before: by the window's width, under 1100 px.) */
-.git-flow.git-desk { position: relative; display: flex; flex-wrap: wrap; align-items: flex-start; align-content: flex-start; gap: calc(2 * var(--u)); margin-left: 0; padding: var(--u) calc(2 * var(--u)) calc(3 * var(--u)) 0; }
-/* Only the steps have their own rule: the folder key and main's file names are outside it. */
-.git-desk > .git-side { position: relative; display: grid; align-content: start; flex: none; width: calc(8 * var(--u));
-  padding-bottom: var(--to-grid, 0px); }
-.git-desk > .git-side.none { display: none; }
-.git-desk > .section { flex: 1 1 calc(24 * var(--u)); min-width: 0; margin-top: 0; }
-.git-desk > .git-side > .main-part { min-width: 0; margin: var(--u) 0 0; }
-.git-switch { padding: var(--u) 0; border-radius: var(--r-sheet); background: var(--ground);
-  outline: 1px solid var(--edge); outline-offset: -1px; }
+/* On the cover, the folder's repo and main's four steps; on the paper, the issue in hand, those after it a press or a
+   swipe along, and under it what was done. The paper is read down inside the folder. */
+.git-side { display: grid; align-content: start; gap: var(--u); }
+.git-side.none { visibility: hidden; }
+.git-side > .main-part { min-width: 0; margin: 0; }
+.git-side .switch-line { margin-inline: calc(-1 * var(--s3)); }
 .git-switch:empty { display: none; }
+.git-sheet { overflow: hidden auto; overscroll-behavior: contain; scrollbar-width: thin; scrollbar-color: var(--rule) transparent; }
+.git-sheet > * { margin-inline: var(--paper-start) var(--paper-end); }
+.git-sheet > .git-issues { margin-block-start: calc(3 * var(--u)); min-width: 0; }
 .switch-lines { display: grid; }
 .switch-line { position: relative; display: flex; min-height: var(--u); }
-.switch-line.next::before { content: ''; position: absolute; inset: 0 1px; background: var(--ink); pointer-events: none; }
+.switch-line.next::before { content: ''; position: absolute; inset: 0; border-radius: 3px; background: var(--ink); pointer-events: none; }
 /* The whole painted line is the step's one hit target. Keep the inset on its words, not around the button. */
 .git-switch .switch-line > :is(button, span) { position: relative; flex: 1; display: flex; align-items: center;
-  min-width: 0; min-height: var(--u); text-align: start; text-box: normal; margin: 0; padding: 0 var(--u);
+  min-width: 0; min-height: var(--u); text-align: start; text-box: normal; margin: 0; padding: 0 var(--s3);
   border: 0; border-radius: 0; background: none; box-shadow: none;
   font: 400 var(--t-word)/var(--u) var(--mono); color: var(--sub); white-space: nowrap; }
 .git-switch .switch-line > button { cursor: var(--cursor-hand); }
@@ -94,12 +74,12 @@ body:has(> #page[data-place='git']) {
 .git-switch .switch-line > button:focus-visible { outline: none; }
 .git-switch .switch-lines:has(.switch-line > button:focus-visible) .switch-line.next:not(:has(> button:focus-visible))::before { display: none; }
 .git-switch .switch-lines:has(.switch-line > button:focus-visible) .switch-line.next:not(:has(> button:focus-visible)) > :is(button, span) { font-weight: 400; color: var(--sub); }
-.git-switch .switch-line:has(> button:focus-visible)::before { content: ''; position: absolute; inset: 0 1px; background: var(--ink); pointer-events: none; }
+.git-switch .switch-line:has(> button:focus-visible)::before { content: ''; position: absolute; inset: 0; border-radius: 3px; background: var(--ink); pointer-events: none; }
 .git-switch .switch-line:has(> button:focus-visible) > button { font-weight: 700; color: var(--ground); }
 .switch-lines > .error { margin: 0 var(--u); font: 400 var(--t-word)/var(--u) var(--sans); color: var(--off); text-align: left; }
 .switch-lines > .error:empty { display: none; }
 /* A key's own menu, not a new piece of paper. No effect on the issue's geometry, fill or shadow. */
-.git-repo-picker { position: absolute; left: 0; top: calc(-1 * var(--u)); max-width: 100%;
+.git-repo-picker { position: relative; max-width: 100%;
   font: 400 var(--t-word)/var(--u) var(--mono); color: var(--sub); white-space: nowrap; }
 .git-repo-name, .git-repo-key, .git-repo-option-name { display: block; min-width: 0;
   overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -123,10 +103,7 @@ body:has(> #page[data-place='git']) {
    and has the shadow: from the first frame of the move to it, what the row moves to is seen as it moves), its first
    line written in its head in an issue title's letters, what it says empty quiet, and the repo it goes in at its foot,
    as a card says its repo. */
-.git-desk .issue-card.issue-new-card { background: var(--ground); color: var(--sub); box-shadow: none; }
-.git-desk .issue-slot[aria-current='true'] .issue-card.issue-new-card { background: var(--paper); color: var(--sub); box-shadow: var(--shade) var(--shade) 0 0 var(--ink); }
-.git-desk .issue-card.issue-new-card::after { box-shadow: none; border: 1px dashed var(--edge); }
-.git-desk .issue-slot:is([aria-current='true'], .leaving) .issue-card.issue-new-card::after { border: 0; box-shadow: inset 0 0 0 1px var(--ink); }
+.git-desk .issue-card.issue-new-card { color: var(--sub); }
 .git-desk .issue-new-card .issue-big-head.peek :is(h2, .issue-no), .git-desk .issue-new-card .issue-name { color: var(--sub); }
 .git-desk .issue-new-card .issue-name { font-weight: 400; }
 .git-desk .issue-new-card .issue-words { display: block; cursor: var(--cursor-text); }
@@ -140,28 +117,20 @@ body:has(> #page[data-place='git']) {
 /* The next shows two cells of itself, two cells off: room for its number at the words' size (#123). With the box in
    full at the row's edge, the room ahead of it is the two peeks and the shadow's cell (52 + 2 × peek), the room behind
    it the side and its gap (240): ahead the larger at every width (DESIGN §2, look room). */
-.git-desk .issue-column { --row-peek: calc(4 * var(--u)); --gap: calc(2 * var(--u)); }
+.git-desk .issue-column { --row-peek: calc(2 * var(--u)); --gap: calc(2 * var(--u)); }
 /* The row's map at the window's foot, from the desk's edge, as every row's is (shared.css .row-map). */
-.git-desk .issue-column > .row-map { position: fixed; left: calc(2 * var(--u)); bottom: calc(var(--u) / 2 + var(--foot)); }
+.git-desk .issue-column > .row-map { position: fixed; left: calc(var(--folder-left) + var(--index-width)); bottom: calc(var(--u) / 2 + var(--foot)); }
 .git-desk .issue-stage::before, .git-desk .issue-stage::after { display: none; }
-/* (A sheet's shadow lies a cell past it: the row is not cut before that.) */
-.git-desk .issue-stage { margin-right: calc(-1 * var(--u)); padding-right: var(--u); }
-.git-desk .issue-card { position: relative; padding: var(--u); border: 0; border-radius: var(--r-sheet); background: var(--ground); color: var(--sub); }
-.git-desk .issue-slot[aria-current='true'] .issue-card { padding: var(--u); background: var(--paper); color: var(--ink); box-shadow: var(--shade) var(--shade) 0 0 var(--ink); }
-/* A sheet's edge: one pixel of ink round it, over what it holds (the work's bands run to it). */
-.git-desk .issue-card::after { content: ''; position: absolute; inset: 0; border-radius: inherit; box-shadow: inset 0 0 0 1px var(--edge); pointer-events: none; }
-.git-desk .issue-slot[aria-current='true'] .issue-card::after { box-shadow: inset 0 0 0 1px var(--ink); }
-/* The piece the row slides away from stays as it was in the hand (paper, its ink edge, its shadow, its words) until it
-   is out at the row's edge, and is drawn in line on the ground there at once (issue-row.ts leave), as the place left
-   stays as it was while the world goes (DESIGN §8). Put down at the press, the row's only paper was the piece being
-   gone to, mostly out of sight: for the first frames of the move nothing white was there to see moving. */
-.git-desk .issue-slot.leaving .issue-card { padding: var(--u); background: var(--paper); color: var(--ink); box-shadow: var(--shade) var(--shade) 0 0 var(--ink); }
-.git-desk .issue-slot.leaving .issue-card::after { box-shadow: inset 0 0 0 1px var(--ink); }
-.git-desk .issue-slot.leaving .issue-card.issue-new-card { background: var(--paper); box-shadow: var(--shade) var(--shade) 0 0 var(--ink); }
+.git-desk .issue-stage { margin-right: calc(-1 * var(--paper-end)); padding-right: var(--paper-end); }
+/* An issue is the paper itself, not a sheet on it: its words, and for those not in hand a step quieter. */
+.git-desk .issue-card :is(.issue-words, .issue-box) { background: none; }
+.git-desk .issue-card { position: relative; padding: 0; border: 0; border-radius: 0; background: none; box-shadow: none; color: var(--sub); }
+.git-desk .issue-card::after { content: none; }
+.git-desk .issue-slot:is([aria-current='true'], .leaving) .issue-card { color: var(--ink); }
 .git-desk .issue-slot > :not(.issue-card) { margin-top: calc(2 * var(--u)); }
 /* Its name over its corner: its number and kind, and how it stands. */
 /* (Its line is the cell over the sheet's corner, 48 to 72 from the window's top: the world's, never in the band's row.) */
-.issue-name { position: absolute; left: calc(-1 * var(--u)); bottom: calc(100% + var(--u)); margin: 0; font: 700 var(--t-word)/var(--u) var(--mono); white-space: nowrap; color: var(--ink); }
+.issue-name { position: absolute; left: 0; bottom: calc(100% + var(--s3)); margin: 0; font: 700 var(--t-word)/var(--u) var(--mono); white-space: nowrap; color: var(--ink); }
 .issue-name > i { font-style: normal; color: var(--quiet); }
 .git-desk .issue-box { position: relative; display: grid; grid-template-columns: calc(12 * var(--u)) minmax(0, 1fr); gap: 0 var(--u); align-items: start; }
 .git-desk .issue-box.no-work { grid-template-columns: minmax(0, 1fr); }
@@ -314,12 +283,8 @@ body:has(> #page[data-place='git']) {
   .work.bench.band-bench > .bar { margin-left: 0; }
   /* (Nothing starts left of the page here, and the Prompt at the foot, wider than a phone, is cut at the page's edge.) */
   .page.page-work[data-place='git'], .work.bench.band-bench > .center { overflow-x: clip; }
-  .git-flow.git-desk { padding: var(--u) var(--u) calc(3 * var(--u)) 0; }
-  .git-desk > .git-side { width: auto; max-width: calc(8 * var(--u)); margin-right: var(--u); }
+  .git-side .switch-lines { display: flex; flex-wrap: wrap; gap: 0 var(--s1); }
   .git-desk .issue-column { --row-peek: var(--u); --gap: calc(var(--u) / 2); }
-  .git-desk .issue-slot[aria-current='true'] .issue-card { padding: var(--u); box-shadow: calc(var(--u) / 2) calc(var(--u) / 2) 0 0 var(--ink); }
-  /* (Its name over its corner starts at the sheet's edge here too: the sheet's margin is a cell on a narrow window.) */
-  .issue-name { left: calc(-1 * var(--u)); bottom: calc(100% + var(--u)); }
   .git-desk .issue-words { margin-bottom: var(--u); }
   .git-desk .issue-big-head:not(.peek) { min-height: 0; }
   .git-desk .issue-big-head:not(.peek) h2 { margin: 0; overflow-wrap: anywhere; }

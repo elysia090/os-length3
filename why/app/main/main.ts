@@ -141,7 +141,7 @@ const ctx: Context = {
   forgeFiles(repo, focus, index) { if (repo === null) fileTree.closeDesk(); else if (current === 'forge') fileTree.openDesk(repo, focus, index); },
   forgePlace(place) { return select('forge', false, false, place); },
   searchRepo(repo, origin, rejoin) {
-    if (!isWorkPage(current) && !(['home', 'inbox', 'server', 'runtime', 'new-repo'] as const).some((desk) => current === desk)) return;
+    if (!isWorkPage(current) && !(['home', 'inbox', 'server', 'runtime', 'new-repo', 'remote'] as const).some((desk) => current === desk)) return;
     ++asked;
     searchTrail.start(repo, current, origin ?? document.activeElement, rejoin);
   },
@@ -155,7 +155,7 @@ const ctx: Context = {
           else void select(id);
         },
       })),
-      ...((current === 'home' || current === 'runtime' || current === 'new-repo') ? [{label: 'File', run: (anchor: HTMLElement) => fileTree.open(true, anchor)}] : []),
+      ...((current === 'home' || current === 'runtime' || current === 'new-repo' || current === 'remote') ? [{label: 'File', run: (anchor: HTMLElement) => fileTree.open(true, anchor)}] : []),
       {label: 'Account', run: (anchor: HTMLElement) => me.openFrom(anchor)},
     ];
   },
@@ -369,7 +369,7 @@ function readAgain(id: PurposeId) {
 function draw(id: PurposeId, quiet: boolean, stepped = false) {
   const from = current, page = $('page');
   const fromKey = document.activeElement;
-  const followed = from !== id && !!fromKey?.matches('.forge-places-key') && page.contains(fromKey);
+  const followed = from !== id && !!fromKey?.closest('.place-tabs') && page.contains(fromKey);
   if (opened && from !== id) {
     if (followed) keyAt.add(from); else keyAt.delete(from);
   }

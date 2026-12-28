@@ -183,7 +183,7 @@ class Rail extends Part {
 
   private async usesPlaces() {
     const here = await this.page.locator('#page').getAttribute('data-place');
-    if (here !== 'home' && here !== 'forge' && here !== 'git' && here !== 'inbox' && here !== 'runtime' && here !== 'server' && here !== 'new-repo') return false;
+    if (here !== 'home' && here !== 'forge' && here !== 'git' && here !== 'inbox' && here !== 'runtime' && here !== 'server' && here !== 'new-repo' && here !== 'remote') return false;
     // A redraw (e.g. after changing language) can briefly show neither entrance. Do not fall back to a hidden rail.
     const corner = this.app.forge.placesKey;
     await expect(this.navigation.or(corner).filter({visible: true}).first()).toBeVisible();
@@ -195,10 +195,7 @@ class Rail extends Part {
     if (!await this.usesPlaces()) return this.button(place);
     if (place === 'remote' || place === 'file' || place === 'plugin' || place === 'new-repo')
       return (await this.app.forge.openTools()).getByRole('menuitem', {name: placeLabel(PLACES[place])});
-    const menu = this.app.forge.places;
-    if (!await menu.isVisible()) await this.app.forge.placesKey.click();
-    const name = placeLabel(PLACES[place]);
-    return menu.getByRole('menuitem', {name}).or(menu.getByRole('menuitemradio', {name}));
+    return this.app.forge.place(PLACES[place]);
   }
 
   async go(place: Place) {
@@ -328,8 +325,11 @@ class NewRepo extends Part {
 
 /** Forge: the band's keys and the search on the top line; under it the repo's desk, the terminal then the files in a row. */
 class Forge extends Part {
-  get placesKey() { return this.main.locator('button.forge-places-key[aria-haspopup=menu]:visible'); }
-  get places() { return this.main.getByRole('menu', {name: placeLabel('Places')}); }
+  /** The tab in hand: it opens its place's own tools. */
+  get placesKey() { return this.main.locator('button.forge-places-key[aria-current=page]:visible'); }
+  /** The folders' tabs, every place in sight. */
+  get places() { return this.main.getByRole('navigation', {name: placeLabel('Places')}); }
+  place(name: string) { return this.places.getByRole('button', {name: placeLabel(name)}); }
 
   async openTools() {
     const tools = this.main.locator('.forge-places[role="menu"]:visible').filter({has: this.page.getByRole('menuitem')});
@@ -342,8 +342,7 @@ class Forge extends Part {
     if (place === 'Prompt' || place === 'Files') {
       await (await this.openTools()).getByRole('menuitem', {name: placeLabel(place)}).click();
     } else {
-      if (!await this.places.isVisible()) await this.placesKey.click();
-      await this.places.getByRole('menuitemradio', {name: placeLabel(place)}).click();
+      await this.place(place).click();
     }
   }
 

@@ -11,13 +11,7 @@ body:has(> #page[data-place='server'] > .server-work) > :is(.rail, .door) { disp
   min-width: 0; width: 100%; height: 100dvh; max-width: none; margin: 0; padding: 0;
 }
 .page[data-place='server'] > .server-work {
-  --server-edge: calc(2 * var(--u));
-  --r-server-paper: 5px;
-  --server-paper-w: min(calc(32 * var(--u)), calc(100% - 20 * var(--u)));
-  --server-paper-h: min(calc(22 * var(--u)), calc(100dvh - 7 * var(--u)));
-  --server-paper-top: calc((100dvh - var(--server-paper-h)) / 2);
-  --server-paper-left: calc((100% - var(--server-paper-w)) / 2);
-  --server-inset: calc(2 * var(--u));
+  --server-inset: var(--paper-start);
   --server-head-top: calc(var(--u) + var(--s2)); --server-head-gap: 27px;
   /* The desk's established measure: index, metadata, words and the one title. */
   --t-server-control: 16px; --t-server-meta: 14px; --t-server-time: 13px;
@@ -25,24 +19,9 @@ body:has(> #page[data-place='server'] > .server-work) > :is(.rail, .door) { disp
   --places-down: var(--nighthawks-shadow);
   display: block; position: relative; width: 100%; max-width: none; height: 100%; overflow: visible;
 }
-.server-masthead { position: absolute; inset: 0 0 auto; height: calc(2 * var(--u)); }
-.server-masthead > h1 {
-  position: absolute; inset: 24px auto auto var(--server-edge); margin: 0; color: var(--nighthawks-paper);
-  font: 700 var(--t-server-control)/var(--u) var(--sans); background: var(--nighthawks-ground);
-}
-.server-masthead :is(.forge-places-key, .forge-search-key) { color: var(--nighthawks-desk-quiet); }
-.server-masthead :is(.forge-places-key, .forge-search-key):is(:hover, :focus-visible, [aria-expanded='true']) { color: var(--nighthawks-paper); }
-.place-left > .page[data-place='server'] :is(.forge-places-key, .forge-search-key, .forge-places) { display: none; }
-
-.server-center { height: 100%; }
-.server-sidebar {
-  --ground: var(--nighthawks-ground); --ink: var(--nighthawks-paper);
-  --sub: var(--nighthawks-desk-quiet); --edge: var(--nighthawks-desk-disabled);
-  position: absolute; z-index: 2;
-  inset: calc(var(--server-paper-top) + 49px) auto auto var(--server-edge);
-  width: min(calc(8 * var(--u)), calc(var(--server-paper-left) - var(--server-edge) - var(--u)));
-}
-.server-sidebar :focus-visible { outline-color: var(--nighthawks-paper); }
+.server-masthead .forge-search-key { color: var(--nighthawks-desk-quiet); }
+.server-masthead .forge-search-key:is(:hover, :focus-visible) { color: var(--nighthawks-paper); }
+.server-sidebar { z-index: 2; }
 .server-sidebar .server-held { padding-bottom: 0; }
 .server-sidebar .server-held > :is(.server-display-name, .server-display-label, .server-display-edit) { font-size: var(--t-server-control); }
 .server-sidebar .server-chooser { --server-choices-fit: 100%; }
@@ -51,7 +30,6 @@ body:has(> #page[data-place='server'] > .server-work) > :is(.rail, .door) { disp
 .server-sidebar .chip.server-naming { color: var(--ink); background: var(--ground); }
 .server-index {
   min-width: 0; padding-inline-start: 12px; margin-inline-start: -12px;
-  max-height: calc(var(--server-paper-h) - 2 * var(--u)); overflow: auto; scrollbar-width: thin;
 }
 .server-index > h2 { margin: 0; color: var(--sub); font: 700 var(--t-server-meta)/var(--u) var(--sans); background: var(--ground); }
 .server-topics { display: grid; margin: 0; padding: 0; list-style: none; min-width: 0; }
@@ -61,62 +39,33 @@ body:has(> #page[data-place='server'] > .server-work) > :is(.rail, .door) { disp
   text-align: start; cursor: var(--cursor-hand); overflow-wrap: anywhere;
 }
 .topic-key > span { display: inline; padding: 0 var(--s1); margin-inline-start: calc(-1 * var(--s1)); }
-.topic-key[aria-current='true'] > span { font-weight: 700; color: var(--nighthawks-paper); background: var(--nighthawks-paper-ink); }
+.topic-key[aria-current='true'] > span { font-weight: 700; }
 .topic-key.news::before {
   content: ''; position: absolute; left: -11px; top: 10px; width: 4px; height: 4px; border-radius: 50%;
-  background: var(--nighthawks-paper);
+  background: var(--ink);
 }
 .topic-key:is(:hover, :focus-visible), .topic-new[aria-current='true'] { color: var(--ink); }
 .topic-key:focus-visible { outline-offset: -1px; }
 .topic-new { margin-top: 9px; min-height: 32px; }
 
-.server-focus {
-  position: absolute; top: var(--server-paper-top); left: var(--server-paper-left);
-  width: var(--server-paper-w); height: var(--server-paper-h); min-width: 0;
-}
-.server-topic { position: relative; height: 100%; min-width: 0; }
+.server-topic { height: 100%; min-width: 0; }
 .server-topic:has(> .server-overline) { display: flex; flex-direction: column; }
-.server-topic:has(> .server-overline) > .server-paper { flex: 0 1 var(--server-paper-h); min-height: 360px; }
-/* The name and the switch are one row; the paper's top edge is its only upper rule. */
+.server-topic:has(> .server-overline) > .server-paper { flex: 1 1 0; }
+/* The topic's name and the switch of its face are the paper's first row. */
 .server-overline {
-  --ink: var(--nighthawks-paper); --sub: var(--nighthawks-desk-quiet);
-  display: grid; grid-template-columns: minmax(0, 1fr) calc(3 * var(--u));
-  align-items: baseline; align-content: end; gap: 0 var(--s3);
-  flex: none; min-height: var(--server-overline-space, 0px); padding-block-end: 2px;
+  display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: baseline; gap: 0 var(--s3); flex: none;
+  margin-inline: var(--paper-start) var(--paper-end); padding-block: var(--s4) var(--s3); border-block-end: 1px solid var(--rule);
 }
 .server-overline:has(> .topic-face-key[hidden]) { grid-template-columns: minmax(0, 1fr); }
 .server-overline > .topic-source { grid-column: 1 / -1; }
-@media (min-width: 1000px) and (min-height: 684px) {
-  .server-focus:has(> .server-topic:not([hidden]) > .server-overline) {
-    --server-name-floor: calc(3 * var(--u));
-    --server-overline-space: max(0px, calc(var(--server-paper-top) - var(--server-name-floor)));
-    top: var(--server-name-floor); height: calc(100% - var(--server-name-floor) - var(--u));
-  }
-  .server-center:has(.server-topic:not([hidden]) > .server-overline) > .server-sidebar {
-    /* Workshop's ink ends against the paper's border, as it did against the old rule. */
-    inset-block-start: calc(var(--server-paper-top) - var(--u) - 1px);
-  }
-}
 .topic-face-key {
   min-height: 27px; padding: 0; border: 0; border-radius: 0; background: none; color: inherit;
   font: 700 var(--t-server-control)/var(--u) var(--sans); cursor: var(--cursor-hand); white-space: nowrap;
 }
 .topic-face-key:is(:hover, :focus-visible):not(:disabled) { text-decoration: underline; text-underline-offset: 3px; }
 .topic-face-key:disabled { color: var(--nighthawks-paper-sub); cursor: var(--cursor-arrow); }
-:is(.server-paper, .server-sheet) {
-  --paper: var(--nighthawks-paper); --ground: var(--paper);
-  --ink: var(--nighthawks-paper-ink); --sub: var(--nighthawks-paper-sub);
-  --edge: var(--nighthawks-paper-thumb); --rule: var(--nighthawks-rule);
-  --slot: var(--nighthawks-paper-selected); --raised: var(--slot);
-  height: 100%; min-height: 0; margin: 0; border-radius: var(--r-server-paper); outline: 1px solid var(--ink); outline-offset: -1px;
-  background-color: var(--paper); box-shadow: 2px 4px 0 var(--nighthawks-shadow); color: var(--ink);
-}
+:is(.server-paper, .server-sheet) { height: 100%; min-height: 0; margin: 0; color: var(--ink); }
 .server-paper { display: flex; flex-direction: column; overflow: hidden; }
-.server-paper[data-material='topic'] {
-  --grain: var(--nighthawks-paper-grain);
-  background-image: conic-gradient(var(--grain) 25%, transparent 0 50%, var(--grain) 0 75%, transparent 0);
-  background-size: 4px 4px;
-}
 .server-sheet {
   padding: var(--u) var(--server-inset);
   overflow: hidden;
@@ -142,7 +91,7 @@ body:has(> #page[data-place='server'] > .server-work) > :is(.rail, .door) { disp
 .topic-source { color: var(--sub); font: 400 var(--t-server-meta)/var(--u) var(--mono); }
 .server-paper :is(.board-talk, .board-todo) {
   min-width: 0; min-height: 0; overflow: auto; overscroll-behavior: contain; scrollbar-gutter: stable;
-  margin-inline: var(--server-inset) calc(var(--server-inset) - 8px);
+  margin-inline: var(--paper-start) calc(var(--paper-end) - 8px);
   padding: 0 8px 0 0; font: 400 var(--t-server-word)/var(--u) var(--sans);
 }
 .server-paper :is(.board-talk, .board-todo):is(:hover, :focus-visible, .scrolling) { scrollbar-color: var(--edge) transparent; }
@@ -170,9 +119,9 @@ body:has(> #page[data-place='server'] > .server-work) > :is(.rail, .door) { disp
 }
 .server-paper .board-todo .todo-clear { min-height: var(--u); }
 .server-paper > .dock {
-  --server-dock-pad: 36px;
+  --server-dock-pad: var(--u);
   position: static; inset: auto; display: block; z-index: auto;
-  flex: none; max-width: none; padding: 9px 0 var(--server-dock-pad); margin: var(--u) var(--server-inset) 0;
+  flex: none; max-width: none; padding: 9px 0 var(--server-dock-pad); margin: 0 var(--paper-end) 0 var(--paper-start);
   border-top: 1px solid var(--rule); transform: none;
 }
 .server-paper > .dock:empty,
@@ -187,9 +136,8 @@ body:has(> #page[data-place='server'] > .server-work) > :is(.rail, .door) { disp
   padding-top: 10px; padding-bottom: calc(var(--server-dock-pad) - var(--s2)); border-top-width: 0;
 }
 .server-paper > .dock > form:is(.prompt, .prompt:focus-within) {
-  min-height: calc(26px + var(--s2)); padding-bottom: calc(var(--s2) - 1px); border-bottom: 1px solid var(--rule);
+  min-height: calc(26px + var(--s2)); padding-bottom: calc(var(--s2) - 1px); border-top: 1.5px solid var(--ink); padding-top: 11px;
 }
-.server-paper > .dock > form.prompt:focus-within { border-bottom-color: var(--ink); }
 .server-paper .prompt-in {
   flex: 1; min-height: var(--u); max-height: calc(3 * var(--u)); resize: none; padding: 0;
   overflow-y: auto; scrollbar-width: thin; font: 400 var(--t-server-word)/var(--u) var(--sans);
@@ -210,31 +158,11 @@ body:has(> #page[data-place='server'] > .server-work) > :is(.rail, .door) { disp
 .server-signed-out, .server-paper .board-body { padding: var(--u) var(--server-inset); }
 .board-ghost .board-faint { padding-inline: var(--server-inset); }
 
-@media (max-width: 999px), (max-height: 683px) {
-  .page[data-place='server'] > .server-work {
-    --server-edge: clamp(24px, 4vw, 40px); --server-inset: clamp(20px, 4vw, 36px);
-    --server-head-top: var(--u); --server-head-gap: var(--s4);
-    --t-server-word: var(--t-word); --t-server-title: min(34px, 9vw);
-    display: grid; grid-template-columns: minmax(0, 1fr); grid-template-rows: 62px minmax(0, 1fr);
-  }
-  .server-masthead { grid-row: 1; position: relative; }
-  .server-masthead > h1 { top: 20px; }
-  .server-center {
-    display: flex; flex-direction: column; height: auto; min-height: 0;
-    padding: 0 var(--server-edge) var(--u); overflow: auto;
-  }
-  .server-sidebar { position: relative; inset: auto; width: 100%; flex: none; margin-bottom: 35px; }
-  .server-sidebar .server-top:has(.server-chooser:not([hidden])) { margin-bottom: 4px; }
+@media (max-width: 999px) {
+  .page[data-place='server'] > .server-work { --t-server-word: var(--t-word); --t-server-title: min(34px, 9vw); }
   /* Keep New thread visible; only the topic names scroll on a narrow desk. */
-  .server-index { max-height: none; overflow: visible; }
-  .server-topics {
-    max-height: calc(4 * var(--u)); overflow: auto; scrollbar-width: thin;
-    padding-inline-start: 12px; margin-inline-start: -12px;
-  }
-  .server-focus { position: relative; inset: auto; flex: 1; width: 100%; height: auto; min-height: 360px; }
-  .server-center:has(.server-topic:not([hidden]) > .server-overline) > .server-sidebar { margin-bottom: var(--s3); }
-  .server-topic:has(> .server-overline) > .server-paper { flex-grow: 1; }
+  .server-topics { max-height: calc(4 * var(--u)); overflow: auto; scrollbar-width: thin; padding-inline-start: 12px; margin-inline-start: -12px; }
   :is(.server-paper .board-head, .server-overline) > h2 { line-height: 1.1; }
-  .server-paper > .dock { --server-dock-pad: var(--s4); margin-top: var(--s3); }
+  .server-paper > .dock { --server-dock-pad: var(--s3); }
   .board-create-foot { margin-bottom: var(--s4); }
 }

@@ -339,3 +339,21 @@ body {
   --forge-work-rule: #73817f;
   --forge-work-mark: #36413d;
 }
+
+/* The six places, each its own colour: its folder's and its tab's; the grain is the same colour a step down. Then the
+   three that mean one thing wherever they stand: the paper is what is said or written down (--nighthawks-paper), navy
+   what is one's own and still being written, yellow what is asked, to do or new. */
+:root {
+  --stock-home: #d7c55a; --stock-home-grain: #d0bf57;
+  --stock-forge: #2b4550; --stock-forge-grain: #2a434e;
+  --stock-git: #d0775a; --stock-git-grain: #ca7458;
+  --stock-server: #86a18d; --stock-server-grain: #829c89;
+  --stock-inbox: #cfa05c; --stock-inbox-grain: #c99b59;
+  --stock-runtime: #aaa393; --stock-runtime-grain: #a59e8f;
+  --stock-loose: #d8cfbb; --stock-loose-grain: #d2c9b5;
+  --mine: #1a272d; --mine-grain: #1e2b31; --mine-lit: #24363d; --mine-lit-grain: #283a41; --mine-deep: #152125; --mine-deep-grain: #192529;
+  --mine-edge: #4b5b60; --on-mine: #efece2; --on-mine-quiet: #a3b0b2; --off-mine: #ef9a84;
+  --asked: #dccb62; --asked-grain: #d5c45c; --on-asked-quiet: #574f2a;
+  --band: #272922; --band-grain: #2b2d26;
+  --stamp: #171615; --on-stamp: #efebe3; --on-desk: #ece6da; --on-desk-quiet: #c1beb0; --desk-cast: #1a1d17;
+}

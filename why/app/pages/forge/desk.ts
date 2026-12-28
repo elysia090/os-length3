@@ -9,6 +9,7 @@ import {t} from '../../../text/i18n.ts';
 import {mark} from '../../ui/icons.ts';
 import {ground} from '../../ui/row.ts';
 import {rowMap, type Piece} from '../../ui/row-desk.ts';
+import {letter} from '../kit/typing.ts';
 import {ahead, atRest, eased, GAP, GRID, next, PAD, planeWidth, restFor, row, SHADOW, tabbed, tallest, termHeight, TOP, turnedTo, turnTime, widthOn} from './desk-layout.ts';
 
 // A repo's desk, Forge's center: what is open lies in a row on dots, in the order it was opened, the terminal first;
@@ -49,9 +50,6 @@ const WAYS: Record<string, Way> = {ArrowLeft: 'left', ArrowRight: 'right'};
 /** Whether a key is a program's: one in a terminal reading each key as it comes (vi, less) has every key, as at a
  * terminal (its line says so, data-raw). */
 const theirs = (e: KeyboardEvent) => !!(e.target as Element | null)?.closest?.('[data-raw]');
-
-/** A letter typed with no Ctrl, Alt or ⌘ (a space is a button's, / the search's): with the keyboard on the desk, it goes into the piece in hand. */
-const letter = (e: KeyboardEvent) => !e.ctrlKey && !e.metaKey && !e.altKey && e.key.length === 1 && e.key !== ' ' && e.key !== '/';
 
 /** How long after the desk was last scrolled by hand it is taken to be let go of. */
 const REST_MS = 140;
@@ -594,6 +592,11 @@ export class Desk {
       const to = tabbed(this.#row, this.#held!, e.shiftKey);
       if (to && to !== this.#held) this.take(to, false);
     } else if (onDesk && letter(e)) this.#enter();
+  }
+
+  /** Where the piece in hand is written, for a letter typed on nothing. */
+  get writes(): HTMLElement | null {
+    return this.#held === null ? null : this.#boxes.get(this.#held)?.el.querySelector<HTMLElement>('textarea:not([readonly])') ?? null;
   }
 
   /** Into the piece in hand: the keyboard in it (a letter typed goes on in). */

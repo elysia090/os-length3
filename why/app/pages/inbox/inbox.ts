@@ -4,13 +4,14 @@ import {connection} from '../../../shipto/connection.ts';
 import * as inbox from '../../../shipto/inbox.ts';
 import {look, onNews} from '../../../shipto/news.ts';
 import {shortDay} from '../../../text/format.ts';
+import {writesInto} from '../kit/typing.ts';
 import {t} from '../../../text/i18n.ts';
 import {arrowKeys, h} from '../../ui/dom.ts';
 import {nudge, paced, still} from '../../ui/glide.ts';
 import {whole} from '../../ui/whole.ts';
 import type {Context} from '../kit/context.ts';
 import {takeNext} from '../kit/next.ts';
-import {deskSearch, placesMenu} from '../kit/places.ts';
+import {deskSearch, placeTabs} from '../kit/places.ts';
 import {goToPlan} from '../kit/plan-gate.ts';
 import {signInBox, signInLead, signInPlace} from '../kit/sign-in.ts';
 import {unreachedError, unreachedPlace} from '../kit/unreached.ts';
@@ -25,14 +26,14 @@ let kept: {scope: string; papers: InboxPapers} | null = null;
 
 export function inboxPage(ctx: Context): Node[] {
   // A place has one frame. Loading, signing in and reaching the Remote change what is on the desk, not the desk.
-  const desk = h('div', {class: 'inbox-page'});
+  const desk = h('div', {class: 'inbox-page place-frame'});
   const holder = h('div', {class: 'inbox-shell'}, h('h1', {class: 'inbox-title'}, t('Inbox')), desk);
   let shown: ReturnType<typeof showDesk> | null = null;
-  const menus = placesMenu(holder, 'inbox', id => void ctx.go(id), {find: deskSearch(ctx), commands: () => [
+  const menus = placeTabs(holder, 'inbox', id => void ctx.go(id), {find: deskSearch(ctx), commands: () => [
     ...(shown ? [{label: 'Your usernames', run: shown.showNames}] : []),
     ...(ctx.placeCommands?.(['server']) ?? []),
   ]});
-  const gate = (...nodes: Node[]) => desk.replaceChildren(h('div', {class: 'inbox-gate'}, ...nodes));
+  const gate = (...nodes: Node[]) => desk.replaceChildren(h('div', {class: 'inbox-cover place-index'}), h('div', {class: 'inbox-gate place-paper'}, ...nodes));
   let reading = 0;
   const paint = async () => {
     const asked = ++reading;
@@ -83,14 +84,14 @@ function showDesk(holder: HTMLElement, desk: HTMLElement, ctx: Context, me: inbo
   const newMessage = h('button', {type: 'button', class: 'inbox-deed', 'aria-label': t('New message')}, t('New message'), ' →');
   const back = h('button', {type: 'button', class: 'inbox-deed', hidden: ''}, '← ', t('Back'));
   const over = h('div', {class: 'inbox-over'}, newMessage, back);
-  const pane = h('section', {class: 'inbox-thread', tabindex: '-1', hidden: ''});
+  const pane = h('section', {class: 'inbox-thread place-paper', tabindex: '-1', hidden: ''});
   const names = h('div', {class: 'inbox-names', hidden: ''});
   const stub = addressStub(me, again, () => goToPlan(ctx), () => { names.hidden = true; });
   names.append(stub.holder);
   const showNames = () => { names.hidden = false; stub.open(); };
   const maps = paperSwitch(papers, (key) => key === recipientPaper ? t('New message') : t('Conversation with {who}', {who: name(key)}), (key) => void take(key));
 
-  desk.replaceChildren(rows, over, pane);
+  desk.replaceChildren(h('div', {class: 'inbox-cover place-index'}, rows, over), pane);
   holder.append(maps.element, names);
 
   const unread = (th: inbox.Thread) => th.unread > 0 && th.last.time > (readThrough.get(th.address) ?? -1);
@@ -172,6 +173,7 @@ function showDesk(holder: HTMLElement, desk: HTMLElement, ctx: Context, me: inbo
     void take(papers.active);
     if (restore) newMessage.focus({preventScroll: true});
   };
+  writesInto(desk, () => pane.querySelector<HTMLElement>('textarea, input'));
   back.addEventListener('click', () => closeRecipient());
   const keys = new AbortController();
   holder.addEventListener('keydown', (e) => {
