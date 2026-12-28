@@ -43,9 +43,9 @@
 .place-tabs > .desk-caption { display: contents; }
 .place-tabs :is(.place-tab, .forge-places-key) {
   position: relative; box-sizing: border-box; min-inline-size: 44px; block-size: 34px; padding: 4px var(--s4) 0;
-  border: var(--line); border-block-end: 0; border-radius: 9px 9px 0 0; color: var(--ink);
+  border: var(--line); border-block-end: 0; border-radius: var(--r-field) var(--r-field) 0 0; color: var(--ink);
   background: color-mix(in srgb, var(--stock) 88%, var(--nighthawks-ground));
-  font: 500 var(--t-word)/var(--u) var(--sans); white-space: nowrap; cursor: var(--cursor-hand);
+  font: 400 var(--t-word)/var(--u) var(--sans); white-space: nowrap; cursor: var(--cursor-hand);
   touch-action: manipulation; -webkit-tap-highlight-color: transparent;
 }
 .place-tabs [data-to='forge'] { color: var(--on-mine); }
@@ -93,7 +93,7 @@
 
 /* ---- The folder, its index and its paper ---- */
 .place-frame {
-  --face: var(--stock); --grain: var(--stock-grain); --ink: var(--stock-ink, #171615); --paper: var(--stock); --ground: var(--stock);
+  --face: var(--stock); --grain: var(--stock-grain); --ink: var(--stock-ink, var(--stamp)); --paper: var(--stock); --ground: var(--stock);
   --sub: color-mix(in srgb, var(--ink) 84%, var(--stock)); --quiet: var(--sub); --rule: color-mix(in srgb, var(--ink) 45%, var(--stock)); --edge: var(--rule);
   --slot: color-mix(in srgb, var(--ink) 12%, var(--stock)); --raised: var(--slot); --off: var(--ink);
   position: absolute; z-index: 0; inset: var(--folder-top) auto auto var(--folder-left); box-sizing: border-box;
@@ -116,17 +116,18 @@
 }
 /* The paper lies on its fellows: the edge of the sheet under it, with its own line, stands where a shadow would. */
 .place-paper {
-  --ink: #171615; --paper: var(--nighthawks-paper); --ground: var(--paper); --face: var(--paper); --grain: var(--nighthawks-paper-grain);
+  --ink: var(--stamp); --paper: var(--nighthawks-paper); --ground: var(--paper); --face: var(--paper); --grain: var(--nighthawks-paper-grain);
   --sub: var(--nighthawks-paper-sub); --quiet: var(--sub); --rule: var(--nighthawks-rule); --edge: var(--rule);
   --off: var(--nighthawks-paper-off); --slot: var(--nighthawks-paper-selected); --raised: var(--grain);
-  border: var(--line); border-radius: 3px; outline: 0; color: var(--ink); background: var(--grained);
+  border: var(--line); border-radius: var(--r-key); outline: 0; color: var(--ink); background: var(--grained);
   box-shadow: 4px 4px 0 -1px color-mix(in srgb, var(--grain) 88%, black), 4px 4px 0 var(--desk-cast);
 }
 /* Bound at the left: two holes through to the cover, either side of the middle. */
 @media (min-width: 1000px) {
   .place-paper.bound::before {
     content: ''; position: absolute; z-index: 1; inset: calc(50% - 68px) auto auto 11px; width: 16px; height: 124px; pointer-events: none;
-    --hole: radial-gradient(circle at 7px 7px, color-mix(in srgb, var(--stock) 72%, black) 6px, transparent 6.4px),
+    --hollow: color-mix(in srgb, var(--stock) 72%, black);
+    --hole: radial-gradient(circle at 7px 7px, var(--hollow) 6px, transparent 6.4px),
       radial-gradient(circle at 8px 8px, var(--stock) 7px, var(--desk-cast) 7.4px 8px, transparent 8.4px);
     background: var(--hole), var(--hole); background-size: 16px 16px; background-repeat: no-repeat;
     background-position: 0 0, 0 0, 0 100%, 0 100%;
@@ -157,7 +158,7 @@
 .index-row:is([aria-current='true'], [aria-selected='true']) { text-decoration: none; overflow: visible; }
 .index-row:is([aria-current='true'], [aria-selected='true']) > span:first-child {
   display: inline-block; max-width: 100%; box-sizing: content-box; margin-inline-start: calc(-1 * var(--s1)); padding-inline: var(--s1); line-height: 20px; vertical-align: top;
-  margin-block-start: 2px; overflow: hidden; text-overflow: ellipsis; border-radius: 1px; background: var(--stamp); color: var(--on-stamp); font-weight: 700;
+  margin-block-start: 2px; overflow: hidden; text-overflow: ellipsis; background: var(--stamp); color: var(--on-stamp); font-weight: 700;
 }
 .index-next { margin-block-start: var(--u); }
 /* New: a dot after the name. */
@@ -176,9 +177,9 @@
 
 /* A slip: a small paper lying on the paper. White is what is said, navy what is one's own, yellow what is asked. */
 .slip {
-  --ink: #171615; --face: var(--nighthawks-paper); --grain: var(--nighthawks-paper-grain); --paper: var(--face); --ground: var(--face);
+  --ink: var(--stamp); --face: var(--nighthawks-paper); --grain: var(--nighthawks-paper-grain); --paper: var(--face); --ground: var(--face);
   --sub: var(--nighthawks-paper-sub); --quiet: var(--sub); --rule: var(--nighthawks-rule);
-  box-sizing: border-box; padding: calc(var(--lead) - 1px) calc(var(--u) - 1px) calc(var(--foot-lead) - 1px); border: var(--line); border-radius: 3px;
+  box-sizing: border-box; padding: calc(var(--lead) - 1px) calc(var(--u) - 1px) calc(var(--foot-lead) - 1px); border: var(--line); border-radius: var(--r-key);
   color: var(--ink); background: var(--grained); box-shadow: var(--cast);
 }
 .slip.mine {

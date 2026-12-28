@@ -157,7 +157,7 @@ body:has(> #page[data-place='home'] > .home-portrait) > :is(.rail, .door) { disp
   display: grid; grid-template: auto minmax(0, 1fr) auto / minmax(0, 1fr); width: 100%; margin: 0; row-gap: var(--s1);
   scroll-margin-block-start: calc(2 * var(--u));
 }
-.home-repos-sec > h2 { margin: 0; color: var(--ink); font: 700 14px/var(--u) var(--sans); }
+.home-repos-sec > h2 { margin: 0; color: var(--ink); font: 700 var(--t-word)/var(--u) var(--sans); }
 .grid.home-repos {
   display: block; min-width: 0; inline-size: 100%;
   max-block-size: calc(12 * var(--u)); overflow: auto;
@@ -279,7 +279,7 @@ body:has(> #page[data-place='home'] > .home-portrait) > :is(.rail, .door) { disp
   --recent-rule: color-mix(in srgb, var(--ink) 12%, var(--recent-ground));
   --recent-action: color-mix(in srgb, var(--ink) 64%, var(--sub));
   position: relative; isolation: isolate; width: var(--home-rail-measure, var(--recent-measure)); max-width: 100%; padding-bottom: var(--to-grid, 0px); color: var(--sub); }
-.home-waits > .lately > h2 { margin: 0 0 var(--s2); font: 700 14px/var(--u) var(--sans); color: var(--ink); letter-spacing: 0; }
+.home-waits > .lately > h2 { margin: 0 0 var(--s2); font: 700 var(--t-word)/var(--u) var(--sans); color: var(--ink); letter-spacing: 0; }
 .home-waits > .lately[hidden], .home-recent-view [hidden] { display: none; }
 @container home-portrait (min-width: 1188px) {
   .home-waits > .lately { --recent-measure: calc(18 * var(--u)); }

@@ -75,8 +75,8 @@ body:has(> #page[data-place='runtime']) > .rail { display: none; }
 :is(.runtime-tabs, .remote-parts) { display: block; min-height: 0; align-self: start; }
 :is(.runtime-tabs, .remote-parts) .parts { flex-direction: column; align-items: flex-start; gap: 0; }
 :is(.runtime-tabs, .remote-parts) .part {
-  height: var(--u); margin-inline-start: calc(-1 * var(--s2)); padding: 0 var(--s2); border: 0; border-radius: 3px;
-  color: var(--ink); font-weight: 500;
+  height: var(--u); margin-inline-start: calc(-1 * var(--s2)); padding: 0 var(--s2); border: 0; border-radius: var(--r-key);
+  color: var(--ink); font-weight: 400;
 }
 :is(.runtime-tabs, .remote-parts) .part[aria-selected='true'] { font-weight: 700; }
 :is(.runtime-tabs, .remote-parts) .parts-on { display: none; }
