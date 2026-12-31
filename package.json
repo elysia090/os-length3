@@ -38,7 +38,7 @@
     "@tauri-apps/api": "~2.12.5",
     "better-auth": "^1.7.25",
     "drizzle-orm": "^0.45.4",
-    "hono": "^4.13.20"
+    "hono": "^5.0.6"
   },
   "overrides": {
     "@esbuild-kit/core-utils": {
