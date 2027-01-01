@@ -2,7 +2,7 @@
  * Ordinary uses consume expanded tokens; # and ## see unexpanded tokens. */
 #include "macros.h"
 enum { NAMED_PARAMS=PP_NAMED_PARAMS, ARG_SLOTS=NAMED_PARAMS+1, COMPACT_BODY_TOKENS=160,
-       BODY_TOKENS=COZAIC_WIDE_HOST?UINT8_MAX:COMPACT_BODY_TOKENS,
+       BODY_TOKENS=COZAIC_WIDE_HOST?1024:COMPACT_BODY_TOKENS,
        PLAN_TOKENS=COZAIC_PLAN_TOKENS, TAPE_TOKENS=COZAIC_MACRO_TOKENS, EXP_DEPTH=32, RESCAN_DEPTH=1024 };
 enum Kind {
     IDENTIFIER=PP_ATOM_NAME, NUMBER=PP_ATOM_NUMBER, LITERAL=PP_ATOM_QUOTE,
@@ -25,7 +25,7 @@ typedef struct {
 typedef MacroTokenLink Node;
 typedef struct { U32 head,tail; } List;
 typedef struct { U32 head; U8 trailing; } Expanded;
-typedef struct { U32 head; U8 leading,trailing,operands; } Paste;
+typedef struct { U32 head; U8 leading,trailing; uint16_t operands; } Paste;
 /* A cursor with both source and body replays a validated replacement
  * extent. An ordinary source cursor has no body; a Plan cursor no source. */
 typedef struct {
@@ -74,7 +74,7 @@ static U32 ntape;
 #define generated_bytes (cozaic_scratch.macros.generated)
 static U32 ngenerated;
 
-_Static_assert(ARG_SLOTS<=128&&PLAN_TOKENS<=65535&&BODY_TOKENS<=UINT8_MAX&&PP_MACRO_CAP%32==0,
+_Static_assert(ARG_SLOTS<=128&&PLAN_TOKENS<=65535&&PP_MACRO_CAP%32==0,
                "fixed template and active-set representation");
 _Static_assert(sizeof(Token)<=2*sizeof(void*)+8&&sizeof(Plan)==sizeof(void*)+8,
                "argument uses occupy existing plan bytes");
@@ -169,8 +169,9 @@ int pp_macro_same(const Replacement *r,const U8 *p,U32 n,int function_like){
     }
     return !c.reason&&!raw_token(&c,r->definition,&b,r->length,&y)&&!c.reason;
 }
+/* A pack is __VA_ARGS__, or by GNU's older form the name before '...'. */
 static int read_signature(Context *c,const U8*p,U32 *cursor,U32 end,
-                          Formal *params,Replacement *f){
+                          Formal *params,Formal *pack,Replacement *f){
     U32 a=*cursor+1,named=0;
     int variadic_mode=0;
     Token t;
@@ -198,15 +199,15 @@ static int read_signature(Context *c,const U8*p,U32 *cursor,U32 end,
         for(U32 i=0;i<named;i++)if(formal_matches(params[i],t.text,t.length)){
             fail(c,t.origin,"duplicate function macro parameter");return 0;
         }
-        params[named++]=(Formal){t.text,t.length};
+        const Formal name={t.text,t.length};
         if(!raw_token(c,p,&a,end,&t)){
             fail(c,a,"expected ')' after function macro parameters");return 0;
         }
+        if(ellipsis(t)){*pack=name;continue;}
+        params[named++]=name;
         if(punct(t,')'))break;
         if(!punct(t,',')){
-            fail(c,t.origin,ellipsis(t)?"GNU named variadic macro parameters are unsupported":
-                                      "expected ',' or ')' after function macro parameter");
-            return 0;
+            fail(c,t.origin,"expected ',' or ')' after function macro parameter");return 0;
         }
         if(!raw_token(c,p,&a,end,&t)){
             fail(c,a,"expected function macro parameter name");return 0;
@@ -365,16 +366,16 @@ static void literal_group(Replacement *r,const Plan *p){
 const char *pp_macro_define(const U8 *p,U32 a,U32 end,Replacement *out,U32 *bad,
                            int function_like,int hosted){
     Replacement f={.definition=p+a,.length=end-a};
-    Formal params[NAMED_PARAMS];
+    Formal params[NAMED_PARAMS],pack={(const U8 *)"__VA_ARGS__",sizeof "__VA_ARGS__"-1u};
     const U32 first=a;
     Context c={0};
     Token t;
-    if(function_like&&!read_signature(&c,p,&a,end,params,&f)){
+    if(function_like&&!read_signature(&c,p,&a,end,params,&pack,&f)){
         *bad=c.bad;return c.reason;
     }
     /* Normally build in the untouched tail. Near physical pressure,
      * stage one complete body to choose an extent after validation. */
-    const U32 body_limit=function_like&&hosted?BODY_TOKENS:COMPACT_BODY_TOKENS;
+    const U32 body_limit=hosted?BODY_TOKENS:COMPACT_BODY_TOKENS;
     const int staged=PLAN_TOKENS-nplans<body_limit;
     Plan trial[staged?body_limit:1u];
     Plan *const body=staged?trial:plans+nplans;
@@ -398,13 +399,15 @@ const char *pp_macro_define(const U8 *p,U32 a,U32 end,Replacement *out,U32 *bad,
         if(quote&&!raw_token(&c,p,&a,end,&t)){
             fail(&c,op,"macro '#' must precede a parameter");break;
         }
-        if(f.count==body_limit||live_plans+f.count==PLAN_TOKENS){
-            if(literal&&t.kind!=IDENTIFIER&&long_literal_tail(p,a,end,f.count+1u)){
-                /* Do not retire, publish or allocate a Plan row. The
-                 * whole normalized definition outlives the macro map. */
-                *out=(Replacement){.definition=f.definition,.length=f.length,.flags=PP_LITERAL_EXTENT};
-                return 0;
-            }
+        const int full=f.count==body_limit||live_plans+f.count==PLAN_TOKENS;
+        if(literal&&(full||f.count==COMPACT_BODY_TOKENS)&&t.kind!=IDENTIFIER&&
+           long_literal_tail(p,a,end,f.count+1u)){
+            /* Do not retire, publish or allocate a Plan row. The
+             * whole normalized definition outlives the macro map. */
+            *out=(Replacement){.definition=f.definition,.length=f.length,.flags=PP_LITERAL_EXTENT};
+            return 0;
+        }
+        if(full){
             fail(&c,first,function_like?"function macro template capacity exceeded":
                                        "object macro template capacity exceeded");break;
         }
@@ -412,7 +415,7 @@ const char *pp_macro_define(const U8 *p,U32 a,U32 end,Replacement *out,U32 *bad,
         if(t.kind==IDENTIFIER){
             literal=0;
             const enum PpVa special=pp_va_word(t.text,t.length);
-            if(special==PP_VA_ARGS&&variadic(&f))param=argument_slots(&f);
+            if(variadic(&f)&&formal_matches(pack,t.text,t.length))param=argument_slots(&f);
             else if(special!=PP_NOT_VA){fail(&c,t.origin,pp_va_error(special));break;}
             else for(U32 i=0;i<named;i++)if(formal_matches(params[i],t.text,t.length)){
                 param=i+1u;break;
@@ -719,7 +722,7 @@ static int prepare_pastes(Context *c,const Replacement *f,const Argument *args,Q
         }
         if(has_token(edge)&&!push(c,&list,edge))return 0;
         *out++=(Paste){.head=list.head,.leading=leading,.trailing=p->param?PAD_FENCE:0,
-                       .operands=(U8)(p-first+1)};
+                       .operands=(uint16_t)(p-first+1)};
     }
     return 1;
 }
@@ -880,7 +883,7 @@ HOST_NOINLINE static int substitute_arguments(Context *c,Stream *s,const Replace
     }
     /* Every paste run takes at least two body rows. The wide bound
      * still fits the operand count stored in each prepared paste. */
-    Paste pastes[fn->flags&PP_PASTE?BODY_TOKENS/2:1u];
+    Paste pastes[fn->flags&PP_PASTE?fn->count/2u+1u:1u];
     if((fn->flags&PP_PASTE)&&!prepare_pastes(c,fn,args,quotes,name.origin,pastes))return 0;
     const Cursor body={.body=fn,.expanded=expanded,.quotes=quotes,.pastes=pastes,.origin=name.origin};
     return rescan(c,s,fn,body,name,out,depth);

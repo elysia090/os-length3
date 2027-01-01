@@ -58,11 +58,14 @@ apply independently.
 | Physical input, combined / single file | 1 MiB / 768 KiB | 16 MiB / 12 MiB | 16 MiB / 12 MiB |
 | Expanded input | 128 KiB | 384 KiB | 4 MiB |
 | Token rows | 48,000 | 131,072 | 4 MiB + one EOF row |
+| Live macro bindings | 4,352 | 16,384 | 16,384 |
+| Tokens of one macro body | 160 | 1,024 | 1,024 |
+| Tokens of all macro bodies | 16,384 | 57,344 | 57,344 |
 | Staged machine text | 384 KiB | 448 KiB | 4 MiB |
 | Final ELF buffer | 512 KiB | 512 KiB | 4 MiB |
 
 The hosted modes share a 64-file table, at most 16 active include
-frames, 4,352 live macro bindings, and call and macro argument bounds.
+frames, and call and macro argument bounds.
 The actual constants and guards live in
 [`preprocess.c`](../src/preprocess/preprocess.c),
 [`macros.h`](../src/preprocess/macros.h),

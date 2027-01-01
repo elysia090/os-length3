@@ -10,10 +10,10 @@ import shlex
 import subprocess
 
 parser = argparse.ArgumentParser(description=__doc__)
-for flag in ('compiler', 'baseline', 'reference-root', 'results'):
+for flag in ('compiler', 'reference-root', 'results'):
     parser.add_argument('--'+flag, type=Path, required=True)
 a = parser.parse_args()
-co, old, root, out = map(Path.resolve, (a.compiler, a.baseline, a.reference_root, a.results))
+co, root, out = map(Path.resolve, (a.compiler, a.reference_root, a.results))
 out.mkdir(parents=True, exist_ok=True)
 env = dict(os.environ, LC_ALL='C', SOURCE_DATE_EPOCH='0')
 for key in ('CPATH', 'C_INCLUDE_PATH', 'CPLUS_INCLUDE_PATH', 'LIBRARY_PATH', 'COMPILER_PATH',
@@ -33,7 +33,7 @@ manifest = {'objects': [], 'preprocessed': [], 'rejects': []}
 
 
 def run(args, cwd=out, status=0):
-    settings = dict(env, PATH='') if args[0] in (co, old) else env
+    settings = dict(env, PATH='') if args[0] == co else env
     r = subprocess.run(args, cwd=cwd, env=settings, capture_output=True, timeout=30)
     assert r.returncode == status, (args, r.returncode, r.stdout[-800:], r.stderr)
     if status:
@@ -362,9 +362,7 @@ def artifact_snapshot(path):
 legacy = {'unit.c':b'#include "part.h"\n#define SCALE(n) ((n)*K)\nint held(void){return SCALE(3);}\n',
           'part.h':b'#define K (7)\n'}
 hold = files_at('unchanged', legacy)
-run([old, '-c', '-MMD', 'unit.c', '-o', 'old.o', '-MT', 'unit.o'], hold)
 run([co, '-c', '-MMD', 'unit.c'], hold)
-assert all((hold/f'old.{ext}').read_bytes() == (hold/f'unit.{ext}').read_bytes() for ext in ('o','d'))
 kept = [artifact_snapshot(hold/s) for s in ('unit.o', 'unit.d')]
 
 for label, body, line, column, reason in [

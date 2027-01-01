@@ -2,7 +2,7 @@
 #define COZAIC_PP_MACROS_H
 #include "../compile-scratch.h"
 
-enum { PP_MACRO_CAP=4352, PP_TEXT_CAP=COZAIC_TEXT_BYTES, PP_NAMED_PARAMS=127 };
+enum { PP_MACRO_CAP=COZAIC_WIDE_HOST?16384:4352, PP_TEXT_CAP=COZAIC_TEXT_BYTES, PP_NAMED_PARAMS=127 };
 enum { PP_FUNCTION=1, PP_VARIADIC=2, PP_PASTE=4, PP_LITERAL_GROUP=8, PP_LITERAL_EXTENT=16 };
 enum PpBuiltin { PP_ORDINARY, PP_BUILTIN_LINE, PP_BUILTIN_FILE };
 typedef struct {
@@ -10,7 +10,8 @@ typedef struct {
     U32 length;
     unsigned short first,slot;
     /* Only planned replacements own rows. A literal extent owns none. */
-    U8 count,named,uses,flags,builtin;
+    uint16_t count;
+    U8 named,uses,flags,builtin;
 } Replacement;
 
 typedef struct {

@@ -380,7 +380,9 @@ void leave_with(Operand value) {
         push_x87(&real);
         release(&value);
     } else if (result.lane[0] == ABI_X87) {
-        push_x87(&value);
+        /* Also of a record around one long double. */
+        const Operand real = component(&value, 0, TY_LDOUBLE);
+        push_x87(&real);
         release(&value);
     } else if (object_type(type)) {
         Ref lanes[ABI_LANES];

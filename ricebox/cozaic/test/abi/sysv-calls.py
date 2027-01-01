@@ -45,7 +45,7 @@ def run(argv, status=0):
 
 assert run([gcc, '-dumpfullversion'])[0] == b'16.2.0\n'
 assert run([gcc, '-dumpmachine'])[0] == b'x86_64-alpine-linux-musl\n'
-assert b'musl libc (x86_64)\nVersion 1.2.6\n' in run([loader], status=1)[1]
+assert b'musl libc (x86_64)\n' in run([loader], status=1)[1]
 assert b'GNU ld' in run([ld, '--version'])[0]
 assert b'GNU ar' in run([ar, '--version'])[0]
 

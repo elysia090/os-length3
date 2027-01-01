@@ -490,8 +490,8 @@ jobs:
           npm ci
           node ricebox/distribution/verification/commands.ts why/app/public/webroot target/root-open/root --jobs 4 --check
 
-  # Cozaic: what it accepts and refuses, its programs against the system's compiler, and a minute of hostile ones
-  # with the sanitizers.
+  # Cozaic: what it accepts and refuses, its programs against the system's compiler and its headers and calls against
+  # the pinned root's GCC, and a minute of hostile programs with the sanitizers.
   cozaic:
     name: Cozaic
     runs-on: ubuntu-24.04
@@ -503,20 +503,33 @@ jobs:
       - name: Build
         run: |
           command -v wasm-ld || { sudo apt-get update && sudo apt-get install --yes --no-install-recommends clang lld; }
-          sh ricebox/cozaic/build.sh "$RUNNER_TEMP/cozaic"
-      - name: The language, the command line and the objects
+          for profile in compact wide large; do
+            COZAIC_NATIVE_PROFILE=$profile sh ricebox/cozaic/build.sh "$RUNNER_TEMP/cozaic/$profile"
+          done
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+      - name: The pinned root, for its headers and its GCC
+        run: |
+          command -v musl-gcc || sudo apt-get install --yes --no-install-recommends musl
+          node why/build/fetch-root.ts "$RUNNER_TEMP/fetched"
+          mkdir "$RUNNER_TEMP/unpacked"
+          tar --zstd -xf "$RUNNER_TEMP"/fetched/*.tar.zst -C "$RUNNER_TEMP/unpacked"
+      - name: The command line, the preprocessor, the language and the objects
         working-directory: ricebox/cozaic/test
         run: |
-          python3 language/check.py --compiler "$RUNNER_TEMP/cozaic/cozaic"
-          python3 preprocess/file-index.py --compiler "$RUNNER_TEMP/cozaic/cozaic"
           python3 cli/cli.test.py
-          python3 abi/run.py --cozaic "$RUNNER_TEMP/cozaic/cozaic" --header --report "$RUNNER_TEMP/cozaic-abi"
+          python3 run.py --compact "$RUNNER_TEMP/cozaic/compact" --wide "$RUNNER_TEMP/cozaic/wide" \
+            --large "$RUNNER_TEMP/cozaic/large" --reference-root "$RUNNER_TEMP/unpacked/root"
+          python3 abi/run.py --cozaic "$RUNNER_TEMP/cozaic/compact/cozaic" --header --report "$RUNNER_TEMP/cozaic-abi"
       - name: Random programs against the system's compiler
         working-directory: ricebox/cozaic/test/random
         run: |
           for generator in generate loops nests towers flow memory calls; do
-            python3 compare.py --cozaic "$RUNNER_TEMP/cozaic/cozaic" --generator "$generator.py" --count 100
+            python3 compare.py --cozaic "$RUNNER_TEMP/cozaic/compact/cozaic" --generator "$generator.py" --count 100
           done
+          python3 compare.py --cozaic "$RUNNER_TEMP/cozaic/compact/cozaic" --generator records.py --mixed --count 200
+          python3 directives.py --cozaic "$RUNNER_TEMP/cozaic/wide/cozaic" --count 500
       - name: Hostile programs
         run: python3 ricebox/cozaic/test/random/hostile.py --seconds 60 --first "$GITHUB_RUN_NUMBER" --keep "$RUNNER_TEMP/hostile"
       - if: failure()

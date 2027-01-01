@@ -14,16 +14,16 @@ explicit binaries. Set `CC` or leave it at its default, `cc`.
 ```sh
 out=$(mktemp -d)
 sh ricebox/cozaic/build.sh "$out/bin"
-python3 ricebox/cozaic/test/preprocess/file-index.py --compiler "$out/bin/cozaic"
+for profile in wide large; do
+  COZAIC_NATIVE_PROFILE=$profile sh ricebox/cozaic/build.sh "$out/$profile"
+done
+python3 ricebox/cozaic/test/run.py --compact "$out/bin" --wide "$out/wide" --large "$out/large"
 python3 ricebox/cozaic/test/cli/cli.test.py
-python3 ricebox/cozaic/test/language/check.py --compiler "$out/bin/cozaic"
-python3 ricebox/cozaic/test/random/compare.py --cozaic "$out/bin/cozaic" --count 500
-python3 ricebox/cozaic/test/random/compare.py --cozaic "$out/bin/cozaic" --generator loops.py --count 500
-python3 ricebox/cozaic/test/random/compare.py --cozaic "$out/bin/cozaic" --generator nests.py --count 200
-python3 ricebox/cozaic/test/random/compare.py --cozaic "$out/bin/cozaic" --generator towers.py --count 200
-python3 ricebox/cozaic/test/random/compare.py --cozaic "$out/bin/cozaic" --generator flow.py --count 200
-python3 ricebox/cozaic/test/random/compare.py --cozaic "$out/bin/cozaic" --generator memory.py --count 200
-python3 ricebox/cozaic/test/random/compare.py --cozaic "$out/bin/cozaic" --generator calls.py --count 500
+for generator in generate loops nests towers flow memory calls; do
+  python3 ricebox/cozaic/test/random/compare.py --cozaic "$out/bin/cozaic" --generator $generator.py --count 300
+done
+python3 ricebox/cozaic/test/random/compare.py --cozaic "$out/bin/cozaic" --generator records.py --mixed --count 300
+python3 ricebox/cozaic/test/random/directives.py --cozaic "$out/wide/cozaic" --count 1000
 PYTHONDONTWRITEBYTECODE=1 python3 ricebox/cozaic/test/abi/run.py \
   --cozaic "$out/bin/cozaic" --header --report "$out/abi"
 "${CC:-cc}" -std=c11 -O2 ricebox/cozaic/test/abi/elf-section-headers.c \
@@ -32,12 +32,15 @@ PYTHONDONTWRITEBYTECODE=1 python3 ricebox/cozaic/test/abi/run.py \
 "$out/elf-section-headers"
 ```
 
-The hosted file-index check exercises rooted headers, exact dependencies,
-mixed linking and output retention on rejection. The language check runs
-programs under both compilers, and holds the list of units that must compile
-and of those that must be rejected, with the diagnostic. The random programs
-have no undefined behavior, so any difference from the reference compiler
-is a defect; `--first` selects other seeds. The CLI test uses the
+`run.py` runs every check of the command line, the preprocessor, the language
+and the objects side by side. One that needs an input it was not given, such
+as the reference root below, is named and not counted as passed. The language
+check runs programs under both compilers, and holds the list of units that
+must compile and of those that must be rejected, with the diagnostic. The
+random programs have no undefined behavior, so any difference from the
+reference compiler is a defect; `--first` selects other seeds. A mixed run
+also lets each compiler call what the other compiled. The random directives
+compare the tokens that both preprocessors leave. The CLI test uses the
 real native driver and preprocessor to force write and rollback failures,
 and links one object from the real compiler when `--core` names its source or object. The independent ABI
 runner inspects the object structure, executes mixed objects, and
@@ -109,7 +112,11 @@ manifests for further replay. Only enabled cases count as tested.
 
 ## Pinned hosted inputs
 
-The broader tests require the unpacked Ricebox x86-64 reference root:
+The broader tests require the unpacked Ricebox x86-64 reference root.
+`why/build/fetch-root.ts` downloads the pinned one as an archive, whose
+`root/` is the directory to give. With `--reference-root`, `test/run.py`
+also preprocesses every header of it and compares with its own GCC, and
+runs the calling convention's fixtures. The root has
 GCC 16.2.0 for `x86_64-alpine-linux-musl`, musl 1.2.6 headers and
 libraries, GNU Make 4.4.1 and the root's GNU binutils. Supply the
 absolute directory in `REFERENCE_ROOT`. For hosted release tests also

@@ -107,7 +107,7 @@ for variant in baseline candidate; do
 done
 
 python3 test/preprocess/expansion-and-includes.py \
-  --compiler "$work/candidate/cozaic" --baseline "$work/baseline/cozaic" \
+  --compiler "$work/candidate/cozaic" \
   --reference-root "$reference" --results "$work/cpp"
 python3 test/perf/preprocessing-corpus.py \
   --reference-root "$reference" --cpp-artifacts "$work/cpp" --out "$work/corpus"

@@ -317,3 +317,9 @@ int f(const char *p){return *;}
 void take(void);void f(void){take("x");}
 //// 1:36: error: zero-length arrays are not supported
 enum { Name=0 }; int f(void){int a[Name];return 0;}
+//// 1:9: error: pragmas that change a record's layout are unsupported
+#pragma pack(push,1)
+struct S { char a; int b; };
+//// 1:9: error: pragmas that change a symbol are unsupported
+#pragma weak f
+int f(void){return 0;}
