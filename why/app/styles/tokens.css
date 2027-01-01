@@ -1,168 +1,70 @@
-/* The tokens every value comes from (why/docs/DESIGN.md §3, Measures): colours, faces, sizes, spaces, corners, the pace of moves, the
-   pointers. */
-/* Tokens and components from why/docs/DESIGN.md §3 to §5. Every value below comes from a
-   token; nothing is set by eye in one place only. Six colours, 1px lines,
-   no shadows, blur, glow or gradients, but in the one place that is a thing of
-   its own: the Prompt up as a screen, a terminal's (its glass and light below).
-   The pointer, standing over the window rather than in it, has the small soft
-   shadow a pointer has (--cursor-*). */
+/* Every colour, face, size and space the OS has (why/docs/DESIGN.md). A value is written here once and nowhere else;
+   what a surface gives its own words and marks is at the foot of this sheet. */
 :root {
-  --ground: #dcd9d4;
-  /* The desk's ground and Home's: a dot every 24 px. As the camera stands back the pitch closes with what lies on the
-     ground (desk.ts, ui/camera.ts), each dot kept whole, a pixel and a bit across: drawn smaller with it, a dot falls
-     between the pixels and is not drawn at all. */
-  --dots: radial-gradient(circle, #959390 1.5px, transparent 1.9px);
-  --ink: #171615;
-  --rule: #9b9995;
-  --sub: #545250;
-  --edge: #6e6d6a;
-  --raised: #e6e3de;
-  /* The one surface tone besides the ground: a sheet, which is only ever what is worked on (a file, the TODO, the
-     issue or board in hand, Inbox's box, what the search found; Runtime's box, read rather than worked in, stays on the ground). Everything else (the rail, the band,
-     heads, the pane, figures, cards that lead somewhere) stands on the ground itself; a sheet's edge is the line. */
-  --paper: #fdfaf4;
-  /* What is pressed into the desk rather than laid on it (a key of the band, the search's slot, the place of the
-     rail one is at): a tone under the ground, soft at the corner. Paper's corner is a sheet's (--r-sheet). */
-  --slot: #cac7c3;
-  /* The frame at rest (DESIGN §4, quiet): the rail's and the band's marks and words, and their lines. A permanent mark
-     over the picture is kept faint, and the frame is that: ink only on the place one is in and on what the hand is on
-     (the pointer, the keyboard, the search being written in), as a piece is ink only in the hand. */
-  --frame: var(--sub);
-  --frame-edge: var(--edge);
-  /* Words that only say how many or where: quieter than --sub, never for what is read to be acted on. */
-  --quiet: #817f7c;
-  /* The TODO's note, the one coloured sheet Home has. */
-  --note: #f2cf52;
-  /* On the note, what is not yet written (the line to write the next in). */
-  --note-quiet: #817133;
-  /* The terminal's light: its key's mark on the band, its words on the screen. */
-  --green: #a4eac8;
-  /* The grid everything on the desk is set on: its dots stand a cell apart, one in the middle of each. */
-  --u: 24px;
-  /* Three marks that say one thing each: a step done, a line marked in a diff, a repo off. Each a small family, deep
-     and a little muted, so it sits in the greys rather than floating over them as a bright one does, yet holds as an
-     accent: the mark itself, the words in it (a step darker, to read small), and the ground of a line (a tint, not
-     the mark thinned). */
-  --done: #0e7c5e;
-  --add: #13684f;
-  --add-tint: #d7eadc;
-  --marker: #ecca5f;
-  --marker-soft: #f4e5bb;
-  /* Dark enough that `ground` words on it (a removal held, its button red) read at 4.5:1. */
-  --off: #7f2b3c;
-  --del: #883146;
-  --del-tint: #efd6d4;
-  /* A fourth soft tint, a sky's, beside the three marks' (marker-soft, add-tint, del-tint): only for telling people
-     apart by their round initial, so it means nothing else. */
-  --sky-tint: #d3dce7;
-  /* The Agent's own line, round its pill: a blue, the one colour nothing else here is drawn in. */
-  --agent: #20426e;
+  /* The desk, and what is written straight on it. */
+  --desk: #3a3d36; --desk-dot: #4c4e48; --on-desk: #ece6da; --on-desk-quiet: #c1beb0; --desk-ring: #5f6259;
+  /* Words, and words that say less. */
+  --ink: #171615; --ink-quiet: #514e49;
+  /* The one line and the one shadow. */
+  --cast: #1a1d17;
+  /* Paper: what is read, and every ordinary key. Lit: a line pointed at, in hand, pressed. */
+  --paper: #efebe3; --paper-grain: #e3ded5; --paper-bright: #f6f3ec;
+  --lit: #d5cfc3; --lit-soft: #ded8cd; --lit-down: #cbc4b6; --hair: #bdb7ad;
+  /* Navy: what is one's own, and where one writes. */
+  --navy: #1a272d; --navy-grain: #1e2b31; --navy-lit: #24363d; --navy-lit-grain: #283a41; --navy-foot: #152125; --navy-foot-grain: #192529;
+  --on-navy: #efece2; --on-navy-quiet: #a3b0b2; --navy-hair: #4b5b60; --navy-number: #98a5a3; --navy-sign: #8fb59a;
+  /* The six places, each its folder's and its tab's; the grain is the same colour a step down. */
+  --home: #d7c55a; --home-grain: #d0bf57; --home-quiet: #4d4516; --home-rule: #c0ae4b;
+  --forge: #2b4550; --forge-grain: #2a434e; --forge-quiet: #b4bfbf; --forge-stroke: #7f949b;
+  --git: #d0775a; --git-grain: #ca7458; --git-quiet: #3f231a;
+  --server: #86a18d; --server-grain: #829c89; --server-quiet: #2b352e;
+  --inbox: #cfa05c; --inbox-grain: #c99b59; --inbox-quiet: #3f3016;
+  --runtime: #aaa393; --runtime-grain: #a59e8f; --runtime-quiet: #383530;
+  --loose: #d8cfbb; --loose-grain: #d2c9b5; --loose-quiet: #4a463c;
+  /* Home's band. */
+  --band: #272922; --band-grain: #2b2d26;
+  /* Green moves the work on. Red is set aside, failed or new: in words, as a dot, and on navy. */
+  --green: #13684f; --green-lit: #177358; --green-down: #0f5a45;
+  --red: #a5301c; --red-dot: #b23a26; --red-on-navy: #f3a893;
+  /* What was looked for, where it was found. */
+  --found: #e3c14f;
+  /* What a change took away and what it put there. */
+  --del: #883146; --del-tint: #efd6d4; --del-deep: #e6babe; --add: #13684f; --add-tint: #d7eadc; --same: #45423c;
+  /* A talk already read. */
+  --read: #5c5850;
+  /* The sixteen colours a program names, on navy: six hues, each at one contrast (7.2), the bright ones a step past it. */
+  --ansi-0: #98a5a3; --ansi-1: #f1a396; --ansi-2: #87c593; --ansi-3: #d0b46e; --ansi-4: #8db9f3; --ansi-5: #dda4d7; --ansi-6: #60c6cb; --ansi-7: #efece2;
+  --ansi-8: #a3b0b2; --ansi-9: #ffbfb2; --ansi-10: #a5ddb0; --ansi-11: #e7cd8f; --ansi-12: #aad3ff; --ansi-13: #f4c0ee; --ansi-14: #86dee3; --ansi-15: #f6f3ec;
 
   --sans: system-ui, -apple-system, 'Segoe UI', 'Noto Sans JP', 'Hiragino Sans', sans-serif;
   --mono: ui-monospace, 'SF Mono', Consolas, 'Noto Sans Mono', monospace;
   --display: 'Inter Display', 'Display JP', var(--sans);
-  /* Three sizes, one, two and four times, and no others (DESIGN §3, after Vignelli: two on a page, heads twice the
-     text): every word, written, read or said beside, and a person's initial in their mark; a name, its capitals a
-     cell tall (the display face's are .727 of its size); the shot's one large thing, its capitals two cells. What says
-     less is said quieter (its value) or in the other weight, never smaller: a smaller size reads slower (a small
-     letter under a fifth of a degree), and a line's number set smaller does not stand on its line's baseline. */
+  /* A line is a cell tall, and everything stands on cells. Three sizes: words, a heading whose capitals are a cell tall,
+     and the one large thing, two. What says less is said quieter, never smaller. */
+  --u: 24px;
   --t-word: 17px; --t-head: calc(var(--u) / .727); --t-voice: calc(2 * var(--u) / .727);
-  --s1: 4px; --s2: 8px; --s3: 12px; --s4: 16px; --s5: 24px; --s6: 40px;
-  /* Places are rounded squares, actions are round, fields are slightly rounded; a sheet (a file's, the terminal's,
-     File's tree, Home's note) has one corner between a field's and a place's; a key of the band is small and drawn in
-     line, and tight at the corner (at a sheet's corner the three read slack). */
-  --r-key: 4px; --r-field: 8px; --r-sheet: 10px;
-  /* What is pressed is a key: one corner for all of them (the band's keys, a sheet's, a chosen part). A pill is the
-     shape of every other interface's button, taken without being asked what it means here; it meant nothing.
-     Round is a person's mark (their seal) and a dot, and nothing else. */
-  --r-round: var(--r-key); --r-mark: 50%;
-  /* (Four corners and no others, DESIGN §3: what was a place's or a card's own is a sheet's.) */
-  --r-place: var(--r-sheet);
-  /* A card of rows: a row's corner plus the room between them. */
-  --r-card: var(--r-sheet);
-  /* Heights: a pressable thing, a row in a list, a place in the rail. */
-  /* (A key, wherever it is, is the frame's square, 36 px, in a field of two cells: DESIGN §3, whole cells.) */
-  --h-control: 36px; --h-row: 32px; --h-place: 48px;
-  /* The prompt box's height (one line of body text, its padding and edge): the foot line the rail's person sits on. */
-  --prompt-h: calc(2 * var(--u));
-  --icon: 24px; --stroke: 1.6px;
-  /* The one law every move of the OS follows (ui/law.ts, where it is derived and tested): a thing moved goes as a
-     hand moves it and stops it, off at once, most of the way in the first third of its time, then settling with no
-     bounce (--spring: a critically damped spring, sampled every twentieth of its time; where a browser knows no
-     such curve, the nearest Bezier). Its time is a quarter of a second for a thing that comes or goes where it is
-     (--move), and up to 420 ms for a whole way (--slide: the world to another place, the desk along its row). What
-     answers the hand (a hover's light, a press, a colour) is not a move: it is there in 90 ms (--motion), and a
-     thing put away is gone in that again and a half (--leave). Every length is its own times --pace. */
-  --pace: 1;
-  --spring: cubic-bezier(.2, 0, 0, 1);
-  --motion: calc(90ms * var(--pace)); --move: calc(250ms * var(--pace)); --slide: calc(420ms * var(--pace));
-  --leave: calc(130ms * var(--pace));
-  /* The Prompt's screen: how long it takes to come up out of the box's pill (running along the line for the first part
-     of it, then rising) and to go back down into it (sinking to the line for the first part, then running back), and
-     how each part moves. Along, it slows into the line's end; it rises fast off the line, landing a touch past; it
-     sinks as a thing let go, moving from the first frame and gathering, and runs on into the pill at that speed,
-     braking hard there, which gives under it as it is caught (bench.ts). */
-  --prompt-up: var(--slide); --prompt-up-line: .38; --prompt-down: var(--move); --prompt-down-line: .42;
-  --prompt-along: var(--spring); --prompt-rise: var(--spring);
-  --prompt-sink: var(--spring); --prompt-back: var(--spring);
-  /* (The names the sheets knew the law by before it was one: how a thing lands, how one comes out of another.) */
-  --land: var(--spring); --pop-in: var(--spring);
-  /* Lines are 1px; the file being worked on is drawn a little heavier. */
-  --line-work: 1.5px;
-  /* The two lines that frame the work, the rail's and the right pane's: one weight, in ink, top line to foot. */
-  --line-frame: 1px;
-  /* A sheet's shadow on a desk: half a cell right and down, whatever the sheet (one light). */
-  --shade: calc(var(--u) / 2);
-  /* A page's column on a desk: a half screen's width (thirty-two cells of a 1536 px screen's sixty-four) less the
-     frame's two and a cell at the window's edge. A window half a screen wide shows it whole; a whole screen, two. */
-  --col: calc(29 * var(--u));
-  /* Everything, rail included, sits a little inward from the window's edges,
-     against the instinct to run to them. */
-  --outer: 6px;
-  /* Less room above than below, so the weight of everything sits a little high. */
-  --outer-top: var(--outer);
-  --outer-bottom: var(--outer);
-  /* What of the window's height is less than a cell, under the frame's foot. The ground's dots are the world's, set
-     from the window's top; the frame's foot is set from its edge: in a window not a whole number of cells tall the
-     foot's line (the person's mark, the row's map, every sheet standing to the foot) was that much off the grid, a row
-     of dots through a map's bars or a few pixels under a sheet's edge. Left under the foot, it brings them onto the
-     grid's lines, and the window's last pixels are ground, as the frame's every edge is. */
-  --foot: mod(100vh, var(--u));
-  --inner-h: calc(100vh - var(--outer-top) - var(--outer-bottom) - var(--foot));
-  /* The top line pages start on. */
-  --top-line: 0px;
-  /* The band's row: three cells at the window's top, the room the band's keys stand in (the desk's pieces start
-     under it). */
-  --keys: calc(var(--key) + var(--outer));
-  /* A key of the band (Home's, a desk's) is two cells tall, at the top of the keys' row; a counter's name stands on
-     the keys' own middle line, so the top row is one line from page to page. */
-  --key: var(--rail-place);
-  --band: calc(var(--top-line) + (var(--key) - var(--h-row)) / 2);
-  /* The rail starts one place below the top line, so Home is not first off the mark. */
-  --rail-top: 0px;
-  /* Rail: 12px from the window's side to the icons, 18px from the icons to its line. */
-  --rail-line-gap: 18px;
-  --rail: calc(var(--rail-place) + var(--outer));
-  /* A place of the rail, and the person's key at its foot: three cells square. */
-  --rail-place: 36px;
-  /* The skeleton every page is set on. Sideways, two edges from the rail's line: what is on the top line (the band's
-     tools, Git's and Server's chips) a step in, and a page's own things a place further in, one x on every page
-     whatever the window's width. Down, rows as the rail's are, a place tall and a step between, the first a step
-     (s3) under the top line's row: a page's first line (its name, its parts, a heading) stands in the first, level
-     with the rail's first place, and its first box starts on the second. (A window too short for the rail's steps
-     closes the rail up, and a phone's rail is closer set, rail.css; the pages keep these rows, one page as another.) */
-  --band-left: var(--u);
-  --body-left: var(--u);
-  /* A row of keys or a heading's row: two cells, on every window (a key's field, DESIGN §3), whatever the rail's place is. */
-  --row: calc(2 * var(--u)); --row-step: 0px;
-  /* The OS's own pointers, drawn as the window is: ink, a paper edge round it with its joins round, and under it a
-     soft small shadow, the one a pointer has as it stands over the window rather than in it. Each is a 27 px SVG
-     (under 32, which no browser turns away), its hotspot (the arrow's tip, the finger's, the I-beam's middle), and
-     the keyword it stands for, there if the picture is not. Chromium draws an SVG pointer at the screen's own
-     scale, so with their straight edges on whole pixels these are sharp at 1x and 2x, and 4/3 has a drawing of its
-     own (below); WebKit draws it at 1x and enlarges it, a little soft on a 2x screen but its size. Not
-     image-set(): Chromium draws its choice soft, and WebKit at twice the size. The film draws these same
-     pictures. */
+  /* Four spaces: inside a mark, between things, round words, between parts. */
+  --s1: 4px; --s2: 12px; --s3: 24px; --s4: 48px;
+  /* Two corners: a folder's, and a paper's and key's. A dot is round. */
+  --r-folder: 8px; --r-paper: 4px; --r-dot: 50%;
+  /* What answers the hand is there at once; what goes somewhere follows one curve (ui/law.ts). */
+  --pace: 1; --motion: calc(90ms * var(--pace)); --spring: cubic-bezier(.2, 0, 0, 1);
+
+  /* The folder: whole cells, so the dots, the grain and the squares keep one phase with the lines. */
+  --folder-width: min(calc(56 * var(--u)), round(down, calc(100vw - 4 * var(--u)), var(--u)));
+  --folder-top: calc(2 * var(--u)); --folder-left: max(calc(2 * var(--u)), round(down, calc((100vw - var(--folder-width)) / 2), var(--u)));
+  --folder-height: max(calc(14.5 * var(--u)), calc(round(down, calc(100dvh - 4.25 * var(--u)), var(--u)) + var(--s2)));
+  /* The index is nine cells wide; half a cell of the cover shows round a paper and stands between any two things. */
+  --index: calc(9 * var(--u)); --lip: var(--s2);
+  /* What stands beside the main column is thirteen cells and a half wide. */
+  --beside: calc(13.5 * var(--u));
+  /* From a paper's edge to its first line's box, and from its last line's box to its other edge: n lines are 24n + 36. */
+  --lead: 19px; --foot-lead: 17px;
+  --line: 1px solid var(--cast);
+  --cast-folder: 8px 8px 0 var(--cast); --cast-paper: 4px 4px 0 var(--cast); --cast-key: 2px 2px 0 var(--cast);
+
+  /* The OS's own pointers: ink, a paper edge round it and a small soft shadow under it, each a 27 px picture with its
+     hotspot and the keyword it stands for. */
   --cursor-arrow: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='27' height='27'%3E%3Cdefs%3E%3Cg id='b'%3E%3Cpath d='M13.64 13.41L3.2 3.2Q3 3 3 3.28L3 17.9Q3 18.7 3.59 18.16L6.35 15.62Q6.75 15.25 6.97 15.75L8.98 20.23Q9.35 21.05 10.17 20.69L10.93 20.36Q11.75 20 11.4 19.17L9.44 14.46Q9.25 14 9.75 14L13.4 14Q14.25 14 13.64 13.41Z'/%3E%3C/g%3E%3Cfilter id='s' x='-1' y='-1' width='3' height='3'%3E%3CfeDropShadow dx='0' dy='.75' stdDeviation='.85' flood-color='%232c2a27' flood-opacity='.32'/%3E%3C/filter%3E%3C/defs%3E%3Cg filter='url(%23s)'%3E%3Cg fill='%23f9f8f5' stroke='%23f9f8f5' stroke-width='2' stroke-linejoin='round' stroke-linecap='round'%3E%3Cuse href='%23b'/%3E%3C/g%3E%3Cg fill='%232c2a27'%3E%3Cuse href='%23b'/%3E%3C/g%3E%3C/g%3E%3C/svg%3E") 3 3, default;
   --cursor-hand: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='27' height='27'%3E%3Cdefs%3E%3Cg id='b'%3E%3Cpath d='M10 3C11.1 3 12 3.9 12 5L12 12.5C12 13.6 11.1 14.5 10 14.5C8.9 14.5 8 13.6 8 12.5L8 5C8 3.9 8.9 3 10 3Z'/%3E%3Cpath d='M13.5 8C14.33 8 15 8.67 15 9.5L15 13.5C15 14.33 14.33 15 13.5 15C12.67 15 12 14.33 12 13.5L12 9.5C12 8.67 12.67 8 13.5 8Z'/%3E%3Cpath d='M16.45 9L16.55 9C17.35 9 18 9.65 18 10.45L18 14.05C18 14.85 17.35 15.5 16.55 15.5L16.45 15.5C15.65 15.5 15 14.85 15 14.05L15 10.45C15 9.65 15.65 9 16.45 9Z'/%3E%3Cpath d='M19 11C19.55 11 20 11.45 20 12L20 15C20 15.55 19.55 16 19 16C18.45 16 18 15.55 18 15L18 12C18 11.45 18.45 11 19 11Z'/%3E%3Cpath d='M10.6 11.5L16.4 11.5C18.39 11.5 20 13.11 20 15.1L20 18.4C20 20.39 18.39 22 16.4 22L10.6 22C8.61 22 7 20.39 7 18.4L7 15.1C7 13.11 8.61 11.5 10.6 11.5Z'/%3E%3Cpath d='M5.93 11.3L8.61 13.4C9.32 13.96 9.45 14.99 8.89 15.71C8.33 16.43 7.29 16.56 6.57 16L3.89 13.9C3.18 13.34 3.05 12.31 3.61 11.59C4.17 10.87 5.21 10.74 5.93 11.3Z'/%3E%3C/g%3E%3Cfilter id='s' x='-1' y='-1' width='3' height='3'%3E%3CfeDropShadow dx='0' dy='.75' stdDeviation='.85' flood-color='%232c2a27' flood-opacity='.32'/%3E%3C/filter%3E%3C/defs%3E%3Cg filter='url(%23s)'%3E%3Cg fill='%23f9f8f5' stroke='%23f9f8f5' stroke-width='2' stroke-linejoin='round' stroke-linecap='round'%3E%3Cuse href='%23b'/%3E%3C/g%3E%3Cg fill='%232c2a27'%3E%3Cuse href='%23b'/%3E%3C/g%3E%3Cpath d='M11.5 9V12.6M14.5 11V12.9M17.5 12V13.6' fill='none' stroke='%23f9f8f5' stroke-width='1' stroke-linecap='round'/%3E%3C/g%3E%3C/svg%3E") 10 3, pointer;
   --cursor-text: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='27' height='27'%3E%3Cdefs%3E%3Cfilter id='s' x='-1' y='-1' width='3' height='3'%3E%3CfeDropShadow dx='0' dy='.75' stdDeviation='.85' flood-color='%232c2a27' flood-opacity='.32'/%3E%3C/filter%3E%3C/defs%3E%3Cg filter='url(%23s)'%3E%3Cg fill='%23f9f8f5' stroke='%23f9f8f5' stroke-width='2' stroke-linejoin='round' stroke-linecap='round'%3E%3Cpath d='M8.9 4C10.9 4 12 4.5 12 6.3V17.7C12 19.5 10.9 20 8.9 20M15.1 4C13.1 4 12 4.5 12 6.3M15.1 20C13.1 20 12 19.5 12 17.7' fill='none' stroke-width='4'/%3E%3C/g%3E%3Cg fill='%232c2a27'%3E%3Cpath d='M8.9 4C10.9 4 12 4.5 12 6.3V17.7C12 19.5 10.9 20 8.9 20M15.1 4C13.1 4 12 4.5 12 6.3M15.1 20C13.1 20 12 19.5 12 17.7' fill='none' stroke='%232c2a27' stroke-width='2' stroke-linecap='round'/%3E%3C/g%3E%3C/g%3E%3C/svg%3E") 12 12, text;
@@ -174,8 +76,7 @@
   --cursor-col-resize: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='27' height='27'%3E%3Cdefs%3E%3Cg id='b'%3E%3Cpath d='M11 16.5L11 7.5Q11 7 11.5 7L12.5 7Q13 7 13 7.5L13 16.5Q13 17 12.5 17L11.5 17Q11 17 11 16.5Z'/%3E%3Cpath d='M6.61 15.21L3.72 12.32Q3.4 12 3.72 11.68L6.61 8.79Q7 8.4 7 8.95L7 15.05Q7 15.6 6.61 15.21Z'/%3E%3Cpath d='M10 11L7 11L7 13L10 13Z'/%3E%3Cpath d='M17.39 15.21L20.28 12.32Q20.6 12 20.28 11.68L17.39 8.79Q17 8.4 17 8.95L17 15.05Q17 15.6 17.39 15.21Z'/%3E%3Cpath d='M14 11L17 11L17 13L14 13Z'/%3E%3C/g%3E%3Cfilter id='s' x='-1' y='-1' width='3' height='3'%3E%3CfeDropShadow dx='0' dy='.75' stdDeviation='.85' flood-color='%232c2a27' flood-opacity='.32'/%3E%3C/filter%3E%3C/defs%3E%3Cg filter='url(%23s)'%3E%3Cg fill='%23f9f8f5' stroke='%23f9f8f5' stroke-width='2' stroke-linejoin='round' stroke-linecap='round'%3E%3Cuse href='%23b'/%3E%3C/g%3E%3Cg fill='%232c2a27'%3E%3Cuse href='%23b'/%3E%3C/g%3E%3C/g%3E%3C/svg%3E") 12 12, col-resize;
   --cursor-row-resize: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='27' height='27'%3E%3Cdefs%3E%3Cg id='b'%3E%3Cpath d='M16.5 11L7.5 11Q7 11 7 11.5L7 12.5Q7 13 7.5 13L16.5 13Q17 13 17 12.5L17 11.5Q17 11 16.5 11Z'/%3E%3Cpath d='M15.21 6.61L12.32 3.72Q12 3.4 11.68 3.72L8.79 6.61Q8.4 7 8.95 7L15.05 7Q15.6 7 15.21 6.61Z'/%3E%3Cpath d='M11 10L11 7L13 7L13 10Z'/%3E%3Cpath d='M15.21 17.39L12.32 20.28Q12 20.6 11.68 20.28L8.79 17.39Q8.4 17 8.95 17L15.05 17Q15.6 17 15.21 17.39Z'/%3E%3Cpath d='M11 14L11 17L13 17L13 14Z'/%3E%3C/g%3E%3Cfilter id='s' x='-1' y='-1' width='3' height='3'%3E%3CfeDropShadow dx='0' dy='.75' stdDeviation='.85' flood-color='%232c2a27' flood-opacity='.32'/%3E%3C/filter%3E%3C/defs%3E%3Cg filter='url(%23s)'%3E%3Cg fill='%23f9f8f5' stroke='%23f9f8f5' stroke-width='2' stroke-linejoin='round' stroke-linecap='round'%3E%3Cuse href='%23b'/%3E%3C/g%3E%3Cg fill='%232c2a27'%3E%3Cuse href='%23b'/%3E%3C/g%3E%3C/g%3E%3C/svg%3E") 12 12, row-resize;
 }
-/* A screen at 4/3 (1440 x 900 drawn on 1920 x 1200): the same pointers with their straight edges on its pixels and the
-   paper edge two of them wide. */
+/* A screen at 4/3 (1440 x 900 drawn on 1920 x 1200): the same pointers with their straight edges on its pixels. */
 @media (min-resolution: 1.3dppx) and (max-resolution: 1.36dppx) {
   :root {
     --cursor-arrow: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='27' height='27'%3E%3Cdefs%3E%3Cg id='b'%3E%3Cpath d='M13.65 13.65L3.2 3.2Q3 3 3 3.28L3 17.9Q3 18.7 3.59 18.16L6.35 15.62Q6.75 15.25 6.97 15.75L8.98 20.23Q9.35 21.05 10.17 20.69L10.93 20.36Q11.75 20 11.39 19.17L9.45 14.71Q9.25 14.25 9.75 14.25L13.4 14.25Q14.25 14.25 13.65 13.65Z'/%3E%3C/g%3E%3Cfilter id='s' x='-1' y='-1' width='3' height='3'%3E%3CfeDropShadow dx='0' dy='.75' stdDeviation='.85' flood-color='%232c2a27' flood-opacity='.32'/%3E%3C/filter%3E%3C/defs%3E%3Cg filter='url(%23s)'%3E%3Cg fill='%23f9f8f5' stroke='%23f9f8f5' stroke-width='3' stroke-linejoin='round' stroke-linecap='round'%3E%3Cuse href='%23b'/%3E%3C/g%3E%3Cg fill='%232c2a27'%3E%3Cuse href='%23b'/%3E%3C/g%3E%3C/g%3E%3C/svg%3E") 3 3, default;
@@ -193,170 +94,36 @@
 @supports (transition-timing-function: linear(0, 1)) {
   :root { --spring: linear(0, 0.062, 0.192, 0.338, 0.477, 0.596, 0.694, 0.771, 0.831, 0.877, 0.911, 0.937, 0.955, 0.969, 0.979, 0.986, 0.991, 0.994, 0.997, 0.999, 1); }
 }
-
-/* App materials are not global .everyday controls. The desks opt in to this shared paint, including
-   departing papers that keep their light during a Places change. The dots are opaque over this ground. */
-body {
-  --nighthawks-ground: #3a3d36;
-  --nighthawks-dot: #4c4e48;
-  --nighthawks-dots: radial-gradient(circle, var(--nighthawks-dot) 1.5px, transparent 1.9px);
-  --nighthawks-paper: #efebe3;
-  --nighthawks-paper-grain: #e3ded5;
-  --nighthawks-paper-ink: var(--ink);
-  --nighthawks-paper-sub: #514e49;
-  --nighthawks-paper-thumb: #837d71;
-  --nighthawks-rule: #a9a49b;
-  --nighthawks-desk-quiet: #c1beb0;
-  --nighthawks-desk-disabled: #726e65;
-  --nighthawks-paper-selected: #ded3bb;
-  --nighthawks-paper-off: var(--off);
-  --nighthawks-shadow: #1a1d17;
-  /* Forge's active writing material also belongs to the Search field. */
-  --forge-work-face: #1a272d;
-  --forge-work-grain: #1e2b31;
-  --forge-work-ink: var(--nighthawks-paper);
-  --forge-work-quiet: #b2a48f;
-  --home-repo-delete: #f87b78;
+/* Under the frame's own width the folder has the window. */
+@media (max-width: 999px) {
+  :root { --folder-left: 8px; --folder-width: calc(100vw - 20px); --folder-height: calc(100dvh - var(--folder-top) - 16px); --lip: 8px; }
 }
 
-/* Home and Forge Search share their paper and pigments without recoloring either desk. */
-.search-screen:is(.search-on-home, .search-on-forge) {
-  --search-results-paper: #e8e6e3;
-  --search-results-grain: #dcdad7;
-  --search-results-selection: #afaba0;
-  --search-results-selected-line: #4a4742;
-  --search-results-mark: #cea239;
+/* ---- What each surface gives its words: --words, --quiet, --warn, the stamp of where one is, and its own face ---- */
+body { --words: var(--on-desk); --quiet: var(--on-desk-quiet); --warn: var(--red-on-navy); --stamp: var(--on-desk); --on-stamp: var(--ink); --caret-ink: var(--on-desk); --hair-here: var(--desk-ring); }
+[data-to], [data-place] { --cover-words: var(--ink); --cover-warn: var(--red); --cover-stamp: var(--ink); --cover-on-stamp: var(--paper); }
+[data-to='home'], [data-place='home'] { --stock: var(--home); --stock-grain: var(--home-grain); --stock-quiet: var(--home-quiet); }
+[data-to='forge'], [data-place='forge'] {
+  --stock: var(--forge); --stock-grain: var(--forge-grain); --stock-quiet: var(--forge-quiet);
+  --cover-words: var(--on-navy); --cover-warn: var(--red-on-navy); --cover-stamp: var(--paper); --cover-on-stamp: var(--ink);
 }
-
-/* The portrait owns its note's stock, on screen as well as on the departing page. */
-.home-portrait { --home-note: #d7c55a; --home-note-grain: #d1bf54; }
-
-/* Forge's document table: the same light on an unraised desk and one sheet in hand.
-   These colors do not replace the app's general palette or the Prompt's colors. */
-:is(body.forge-place:has(> #page .desk-room[data-place='Forge']),
-    .place-left > .page[data-place='forge']:has(.desk-room[data-place='Forge'])) {
-  --ground: var(--nighthawks-ground);
-  --dots: var(--nighthawks-dots);
-  --paper: var(--nighthawks-paper);
-  --sub: var(--nighthawks-paper-sub);
-  --quiet: var(--sub);
-  --rule: var(--nighthawks-rule);
-  --raised: #ded9d0;
-  --slot: var(--nighthawks-paper-selected);
-  --edge: var(--nighthawks-desk-disabled);
-  --forge-desk-text: var(--nighthawks-desk-quiet);
-  --forge-desk-grain: #43463e;
-  --forge-paper-grain: var(--nighthawks-paper-grain);
-  --forge-paper-edge: #68655c;
-  --forge-paper-shade: var(--nighthawks-shadow);
-  --forge-paper-thumb: var(--nighthawks-paper-thumb);
-  --forge-prompt-idle: #aba799;
+[data-to='git'], [data-place='git'] { --stock: var(--git); --stock-grain: var(--git-grain); --stock-quiet: var(--git-quiet); --cover-warn: var(--ink); }
+[data-to='server'], [data-place='server'] { --stock: var(--server); --stock-grain: var(--server-grain); --stock-quiet: var(--server-quiet); }
+[data-to='inbox'], [data-place='inbox'] { --stock: var(--inbox); --stock-grain: var(--inbox-grain); --stock-quiet: var(--inbox-quiet); }
+[data-to='runtime'], [data-place='runtime'] { --stock: var(--runtime); --stock-grain: var(--runtime-grain); --stock-quiet: var(--runtime-quiet); }
+[data-to='remote'], [data-place='remote'] { --stock: var(--loose); --stock-grain: var(--loose-grain); --stock-quiet: var(--loose-quiet); }
+.place-tab { --words: var(--cover-words); }
+.place-frame {
+  --face: var(--stock); --grain: var(--stock-grain); --words: var(--cover-words); --quiet: var(--stock-quiet); --warn: var(--cover-warn);
+  --stamp: var(--cover-stamp); --on-stamp: var(--cover-on-stamp); --caret-ink: var(--cover-words); --hair-here: var(--stock-quiet);
 }
-
-/* This desk's approved light. The dots below are the solid composition of the original dot ink at 20%
-   over the desk (not another translucent level or key light). */
-:is(body:has(> .page.page-inbox > .inbox-shell), .place-left > .page.page-inbox:has(> .inbox-shell)) {
-  --inbox-desk: var(--nighthawks-ground);
-  --inbox-dots: radial-gradient(circle, #4c4e47 1.1px, transparent 1.8px);
-  --inbox-paper: var(--nighthawks-paper);
-  --inbox-paper-grain: var(--nighthawks-paper-grain);
-  --inbox-muted: var(--nighthawks-paper-sub);
-  --inbox-rule: var(--nighthawks-rule);
-  --inbox-desk-quiet: var(--nighthawks-desk-quiet);
-  --inbox-map-idle: var(--nighthawks-desk-disabled);
-  --inbox-selection: var(--nighthawks-paper-selected);
-  --inbox-shadow: var(--nighthawks-shadow);
-  --r-inbox-paper: 5px;
-  /* The letter's own words and quiet metadata, not new type sizes for the other desks. */
-  --t-inbox-time: 13px;
-  --t-inbox-meta: 14px;
-  --t-inbox-write: 18px;
-  --t-inbox-words: 20px;
-  --t-inbox-compact-title: 30px;
-  --t-inbox-title: 38px;
+.place-paper, .slip, .menu {
+  --face: var(--paper); --grain: var(--paper-grain); --words: var(--ink); --quiet: var(--ink-quiet); --warn: var(--red);
+  --stamp: var(--ink); --on-stamp: var(--paper); --caret-ink: var(--ink); --hair-here: var(--hair);
+  --lit-here: var(--lit); --lit-soft-here: var(--lit-soft); --lit-down-here: var(--lit-down);
 }
-
-/* The Forge file index uses the same text scale as an Inbox sender and its excerpt. */
-.file-tree[data-forge-index] {
-  --forge-index-ink: #e5d5b8;
-  --forge-index-quiet: #d4c3a8;
-  --t-file-index-detail: 14px;
-}
-
-/* The Forge Prompt's frame keeps its material when its departing page is copied. */
-:is(body.forge-place, .place-left > .page[data-place='forge']) {
-  --prompt-edge: #242424;
-  --prompt-face: #edeae5;
-  --prompt-grain: #e9e6e1;
-  --prompt-ink: #1b1b1b;
-  --prompt-quiet: #505050;
-  --prompt-rule: #a5a5a5;
-  --prompt-ansi-black: #303030;
-  --prompt-ansi-red: #963928;
-  --prompt-ansi-green: #1d6444;
-  --prompt-ansi-yellow: #78551b;
-  --prompt-ansi-blue: #344d91;
-  --prompt-ansi-magenta: #854075;
-  --prompt-ansi-cyan: #1d666e;
-  --prompt-ansi-bright-black: #606060;
-  --prompt-ansi-bright-red: #ae3420;
-  --prompt-ansi-bright-green: #19764c;
-  --prompt-ansi-bright-yellow: #7d570d;
-  --prompt-ansi-bright-blue: #305cae;
-  --prompt-ansi-bright-magenta: #8c4687;
-  --prompt-ansi-bright-cyan: #126e7a;
-  --prompt-cast: #1a1d17;
-  --prompt-band: #e8e4df;
-  --prompt-band-edge: #686868;
-  --prompt-band-highlight: #fcfaf7;
-  --prompt-band-side: #f5f2ee;
-  --prompt-rail-idle: #a6a6a6;
-  --prompt-rail-light: #faf7f3;
-  --prompt-rail-active: #575757;
-  --prompt-rail-hot: #727272;
-  --prompt-focus: #666;
-  --prompt-turn: #3a3a3a;
-  --prompt-turn-disabled: #a4a4a4;
-  --prompt-turn-hot: #d0cbc5;
-  --prompt-turn-hot-ink: #151515;
-  --prompt-face-edge: #a9a6a2;
-  --prompt-frame-body: color-mix(in srgb, #657473 70%, var(--prompt-band));
-  --r-prompt-frame: 3px;
-  --prompt-face-shade: #b0ada8;
-  --prompt-face-light: #f8f5f1;
-  --prompt-scroll-track: #dad6d1;
-  --prompt-scroll-edge: #b3afa9;
-  --prompt-scroll-thumb: #9b9b9b;
-  --prompt-scroll-trim: #d3cfca;
-  --prompt-scroll-active: #646464;
-  --prompt-scroll-hot: #cac5bf;
-  --prompt-scroll-focus: #6b6b6b;
-}
-
-
-/* The ruling and selection of Forge's active work face. */
-:is(body.forge-place, .place-left > .page[data-place='forge']) {
-  --forge-work-rule: #73817f;
-  --forge-work-mark: #36413d;
-}
-
-/* The six places, each its own colour: its folder's and its tab's; the grain is the same colour a step down. Then the
-   three that mean one thing wherever they stand: the paper is what is said or written down (--nighthawks-paper), navy
-   what is one's own and still being written, yellow what is asked, to do or new. */
-:root {
-  --stock-home: #d7c55a; --stock-home-grain: #d0bf57;
-  --stock-forge: #2b4550; --stock-forge-grain: #2a434e;
-  --stock-git: #d0775a; --stock-git-grain: #ca7458;
-  --stock-server: #86a18d; --stock-server-grain: #829c89;
-  --stock-inbox: #cfa05c; --stock-inbox-grain: #c99b59;
-  --stock-runtime: #aaa393; --stock-runtime-grain: #a59e8f;
-  --stock-loose: #d8cfbb; --stock-loose-grain: #d2c9b5;
-  --mine: #1a272d; --mine-grain: #1e2b31; --mine-lit: #24363d; --mine-lit-grain: #283a41; --mine-deep: #152125; --mine-deep-grain: #192529;
-  --mine-edge: #4b5b60; --on-mine: #efece2; --on-mine-quiet: #a3b0b2; --off-mine: #f3a893;
-  /* Red sets aside, fails or is new; green moves the work on; a line under the hand, and one pressed. */
-  --red: #a5301c; --red-dot: #b23a26; --green-key: #13684f; --green-key-lit: #177358; --green-key-down: #0f5a45;
-  --nighthawks-paper-lit: #f6f3ec; --lit: #d5cfc3; --lit-down: #cbc4b6; --lit-post: #d9d3c8;
-  --found: #e3c14f; --home-grid: #c0ae4b; --home-quiet: #4d4516; --inbox-quiet: #3f3016;
-  --band: #272922; --band-grain: #2b2d26;
-  --stamp: #171615; --on-stamp: #efebe3; --on-desk: #ece6da; --on-desk-quiet: #c1beb0; --desk-cast: #1a1d17;
+.mine {
+  --face: var(--navy); --grain: var(--navy-grain); --words: var(--on-navy); --quiet: var(--on-navy-quiet); --warn: var(--red-on-navy);
+  --stamp: var(--paper); --on-stamp: var(--ink); --caret-ink: var(--on-navy); --hair-here: var(--navy-hair);
+  --lit-here: var(--navy-lit); --lit-soft-here: var(--navy-lit); --lit-down-here: var(--navy-lit-grain); color-scheme: dark;
 }
