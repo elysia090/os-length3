@@ -12,6 +12,7 @@ const route = new Uint8Array([0,97,115,109,1,0,0,0,
   ...section(7,[4,...name('memory'),2,0,...name('cowboy_passed'),0,0,...name('cowboy_answer'),0,1,...name('cowboy_line'),0,2]),
   ...section(10,[3,...vec([0,0x41,0,0x0b]),...vec([0,0x41,0,0x0b]),...vec([0,0x41,2,0x0b])]),
   ...section(11,[1,0,0x41,0,0x0b,2,120,10])]);
+const turn = () => new Promise<void>(go => setImmediate(go));
 function guest() {
   return {onwrote: null as (()=>void)|null, onroom: null as (()=>void)|null, closed:false, gone:false,
     openedCount:0, closedCount:0, ends:0, refusedCode:0, received:[] as number[], pending:[new Uint8Array([7])],
@@ -25,7 +26,7 @@ test('synchronous open drains safely and half-close still permits final close', 
   net.connect(far,{ip:new Uint8Array([1,2,3,4]),port:80});
   assert.deepEqual(sent,[7]); assert.equal(fins,1);
   heard.bytes(new Uint8Array([8])); assert.deepEqual(far.received,[8]);
-  far.closed=true; far.onwrote!(); far.onwrote!();
+  far.closed=true; far.onwrote!(); far.onwrote!(); await turn();
   assert.equal(closes,1); heard.bytes(new Uint8Array([9])); heard.ended();
   assert.deepEqual(far.received,[8]); assert.equal(far.ends,0);
 });
@@ -38,7 +39,7 @@ test('synchronous failure releases the returned link and ignores late success',a
 test('cancel before delayed open cannot revive the connection',async()=>{
   const far=guest();let heard!:Heard;let closes=0;
   const net=await outside(route,(_,h)=>{heard=h;return {send(){},finish(){},close(){closes++;}};});
-  net.connect(far,{ip:new Uint8Array([1,2,3,4]),port:80});far.closed=true;far.onwrote!();heard.opened();heard.bytes(new Uint8Array([9]));heard.ended();
+  net.connect(far,{ip:new Uint8Array([1,2,3,4]),port:80});far.closed=true;far.onwrote!();await turn();heard.opened();heard.bytes(new Uint8Array([9]));heard.ended();
   assert.equal(closes,1);assert.equal(far.openedCount,0);assert.deepEqual(far.received,[]);assert.equal(far.ends,0);
 });
 class Wire {
@@ -66,7 +67,16 @@ test('synchronous send failure stops draining the guest',async()=>{
   const far=guest();far.pending.push(new Uint8Array([9]));let closes=0;let sends=0;
   const net=await outside(route,(_,h)=>{h.opened();return {send(){sends++;h.failed(104);},finish(){},close(){closes++;}};});
   net.connect(far,{ip:new Uint8Array([1,2,3,4]),port:80});
-  assert.equal(sends,1);assert.equal(closes,1);assert.equal(far.pending.length,1);
+  assert.equal(sends,1);assert.equal(closes,1);assert.equal(far.closedCount,1);
+});
+test('what the guest writes in one turn is carried as one message, in order, and its end after it',async()=>{
+  const far=guest();far.pending=[];const said:(number[]|'end')[]=[];
+  const net=await outside(route,(_,h)=>{h.opened();return {send(b){said.push([...b]);},finish(){said.push('end');},close(){}};});
+  net.connect(far,{ip:new Uint8Array([1,2,3,4]),port:80});
+  for(const b of [1,2,3]){far.pending.push(new Uint8Array([b]));far.onwrote!();}
+  assert.deepEqual(said,[]);await turn();assert.deepEqual(said,[[1,2,3]]);
+  far.pending.push(new Uint8Array([4]));far.onwrote!();far.gone=true;far.onwrote!();
+  await turn();assert.deepEqual(said,[[1,2,3],[4],'end']);
 });
 test('relay rejects bytes after FIN and ignores callbacks after failure',t=>{
   const original=globalThis.WebSocket;globalThis.WebSocket=Wire as any;t.after(()=>{globalThis.WebSocket=original;});

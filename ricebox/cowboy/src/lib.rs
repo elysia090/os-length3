@@ -1,9 +1,8 @@
 //! cowboy: links out of a box and between boxes, decided where the box runs, so that almost all of it is done on
 //! the device and what a service is left to do costs next to nothing.
 //!
-//! A link is a stream of bytes between two ends. A box's sockets are calls (sods answers them), so there are no
-//! packets here: no TCP to run a second time, no frame to parse on the way. What is here is what decides how a link
-//! is made, and it asks nothing of anyone to decide it:
+//! A link is a stream of bytes between two ends. The machine's frames are turned into streams before they come here
+//! (../host/wire.ts). What is here is what decides how a link is made, and it asks nothing of anyone to decide it:
 //!
 //!   names.rs   a name asked for (DNS) is answered here, with an address of cowboy's own, kept beside the name: a
 //!              connection is then known by the name it was meant for. No resolver is asked, no packet leaves

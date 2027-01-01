@@ -34,6 +34,20 @@ export type Dial = (where: string, heard: Heard) => Link;
 
 interface Cowboy { memory: WebAssembly.Memory; cowboy_passed(): number; cowboy_answer(len: number): number; cowboy_line(address: number, port: number): number }
 
+/** All the guest sent and nobody took yet, as one piece. */
+function everything(far: Far): Uint8Array {
+  const first = far.take();
+  let next = first.length ? far.take() : first;
+  if (!next.length) return first;
+  const parts = [first];
+  let length = first.length;
+  for (; next.length; next = far.take()) { parts.push(next); length += next.length; }
+  const all = new Uint8Array(length);
+  let at = 0;
+  for (const part of parts) { all.set(part, at); at += part.length; }
+  return all;
+}
+
 /** The outside, answered by cowboy: `module` is cowboy as wasm, `dial` carries a link. */
 export async function outside(module: WebAssembly.Module | BufferSource, dial: Dial): Promise<Outside> {
   const made = module instanceof WebAssembly.Module ? module : await WebAssembly.compile(module);
@@ -48,7 +62,6 @@ export async function outside(module: WebAssembly.Module | BufferSource, dial: D
       const n = cowboy.cowboy_answer(bytes.length);
       if (!n) return;
       reply(passed().slice(1024, 1024 + n));
-     
     },
     connect(far: Far, to) {
       // (IPv6 has no way yet: cowboy gives no name such an address)
@@ -72,8 +85,17 @@ export async function outside(module: WebAssembly.Module | BufferSource, dial: D
         if (over || !link) return;
         if (far.closed) { over = true; waiting.length = 0; link.close(); return; }
         if (!open || sentEnd) return;
-        while (!over) { const b = far.take(); if (!b.length) break; link.send(b); }
+        const bytes = everything(far);
+        if (bytes.length) link.send(bytes);
         if (!over && far.gone) { sentEnd = true; link.finish(); }
+      };
+      // A link is carried a message at a time, and a carrier works for each: what the machine writes in one turn of
+      // its own goes as one.
+      let asked = false;
+      const soon = () => {
+        if (asked) return;
+        asked = true;
+        queueMicrotask(() => { asked = false; take(); });
       };
       link = dial(where, {
         opened: () => { if (over || open) return; if (far.closed) { over = true; link?.close(); return; } open = true; far.opened(); take(); },
@@ -83,7 +105,7 @@ export async function outside(module: WebAssembly.Module | BufferSource, dial: D
       });
       // A dial may report success or failure before returning its link.
       if (over) { link.close(); return; }
-      far.onwrote = take;
+      far.onwrote = soon;
       far.onroom = () => { if (!over && (waiting.length || ended)) { give(); } };
       take();
     },
