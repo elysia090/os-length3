@@ -5,6 +5,7 @@
 //! of them and keeps the host pointer in a local. The others test only that
 //! local. It is zero if the range did not fit one granted page, and every
 //! owner call clears it, so it never outlives the grant it came from.
+//! Nothing known in front of a CALL holds behind it: the callee ran between.
 use super::*;
 
 /// Locals set aside for the pointers of groups alive at the same time.
@@ -133,6 +134,23 @@ impl Path {
     }
 }
 
+/// Who ran before the block behind a call is reached.
+#[derive(PartialEq, Eq)]
+enum Behind {
+    /// Code outside the region: nothing is known any more.
+    Callee,
+    /// The region itself. Its RET has the edge with what holds there.
+    Inside,
+}
+
+/// Whether the edge to operation `k` is the one behind the call `op`.
+fn behind(op: &crate::jit::region::Operation, k: u32) -> Option<Behind> {
+    if !matches!(op.rule.instruction, Instruction::Call(_) | Instruction::Indirect(true, _))
+        || matches!(op.taken, Target::Inside(j) if j == k)
+        || !matches!(op.fallthrough, Target::Inside(j) if j == k) { return None; }
+    Some(if matches!(op.taken, Target::Inside(_)) { Behind::Inside } else { Behind::Callee })
+}
+
 impl Shared {
     /// An owner that runs laps at an `offered` latch may change anything.
     pub(super) fn analyze(plan: &Plan, labels: &Labels, offered: impl Fn(usize) -> bool) -> Self {
@@ -146,9 +164,9 @@ impl Shared {
         for j in 0..blocks {
             again[j] |= labels.enters[block(j)[0]];
             let tail = *block(j).last().unwrap();
-            for k in plan.inside(tail) {
-                let k = labels.rank[k as usize] as usize;
-                again[k] |= k <= j || offered(tail);
+            for to in plan.inside(tail) {
+                let k = labels.rank[to as usize] as usize;
+                again[k] |= k <= j || offered(tail) || behind(&plan.operations[tail], to) == Some(Behind::Callee);
             }
         }
         let mut groups: Vec<Group> = Vec::new();
@@ -178,9 +196,10 @@ impl Shared {
                 }
                 path.step(op, &mut fresh);
             }
-            for k in plan.inside(*block(j).last().unwrap()) {
-                let k = labels.rank[k as usize] as usize;
-                if k <= j { continue; }
+            let tail = *block(j).last().unwrap();
+            for to in plan.inside(tail) {
+                let k = labels.rank[to as usize] as usize;
+                if k <= j || behind(&plan.operations[tail], to).is_some() { continue; }
                 match &mut entry[k] {
                     Some(other) => other.meet(&path, &mut fresh),
                     none => *none = Some(path.clone()),

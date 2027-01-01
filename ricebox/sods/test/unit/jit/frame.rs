@@ -114,6 +114,32 @@ fn a_single_return_prepays_complete_laps() {
 }
 
 #[test]
+fn nothing_known_before_a_call_holds_behind_it() {
+    use super::{shared::Shared, stack_address, Exit, ExitKind, Instruction, Labels, Operand, Plan, Target, Width};
+    use crate::{jit::region::Operation, exec::rules::Rule};
+    // A lap calls out of the region and then writes two words of its frame.
+    let write = |at| Instruction::Mov(Width::Byte, Operand::Memory(stack_address(at)), Operand::Immediate(0));
+    let outside = Target::Outside(Exit { pc: 90, kind: ExitKind::Cold });
+    let op = |pc, ins, taken, other| Operation { pc, rule: Rule::new(ins, 1), taken, fallthrough: other };
+    let plan = Plan {
+        entry: 0, dependencies: vec![], handoffs: 0, fanout: Vec::new(), tree: true,
+        operations: vec![
+            op(0, Instruction::Call(89), outside, Target::Inside(1)),
+            op(1, write(28), Target::Inside(2), outside),
+            op(2, write(20), Target::Inside(3), outside),
+            op(3, Instruction::Jump(-4), Target::Inside(0), outside),
+        ],
+    };
+    let layout = Labels::new(&plan, false, Some(&mut vec![]), false);
+    assert!(!layout.enters[1], "the region goes on in place, without a dispatch");
+    let shared = Shared::analyze(&plan, &layout, |_| false);
+    assert!(shared.sites[0].is_none(), "the return address is checked on its own");
+    let (first, second) = (shared.sites[1].unwrap(), shared.sites[2].unwrap());
+    assert_eq!((first.range, first.offset), (Some(9), 8));
+    assert_eq!((second.range, second.offset, second.slot), (None, 0, first.slot));
+}
+
+#[test]
 fn a_long_fallthrough_only_encodes_one_budget_test() {
     use super::{Exit, ExitKind, Instruction, Labels, Plan, Target};
     use crate::{jit::region::{Operation, OBSERVED_LIMIT}, exec::rules::Rule};

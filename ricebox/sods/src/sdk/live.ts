@@ -3,6 +3,7 @@
 import type {Engine} from './engine.ts';
 import {STOP} from './engine.ts';
 import type {EngineExports} from './abi.ts';
+import {turns} from './turn.ts';
 
 export interface LiveOptions {
   signal?: AbortSignal;
@@ -35,12 +36,8 @@ export function live(e: EngineExports, cpu: Pick<Engine, 'run' | 'compilePending
   async function run({signal, idle, between, slice = 8}: LiveOptions = {}) {
     if (running) throw new Error('the machine is running');
     running = true;
-    const channel = new MessageChannel();
     // Other tasks of this thread, such as its messages, run in between.
-    const others = () => new Promise<void>(resolve => {
-      channel.port1.onmessage = () => resolve();
-      channel.port2.postMessage(0);
-    });
+    const others = turns();
     let origin = performance.now(), base = units(), budget = 250_000, turn = origin;
     const catchUp = () => {
       const now = performance.now(), due = base + BigInt(Math.floor((now - origin) * rate)), at = units();
@@ -79,12 +76,12 @@ export function live(e: EngineExports, cpu: Pick<Engine, 'run' | 'compilePending
           const spent = performance.now() - start;
           budget = Math.max(50_000, Math.min(1 << 28, Math.floor(budget * Math.min(2, slice / Math.max(spent, 0.1)))));
         }
-        if (performance.now() - turn >= slice / 2) { await others(); turn = performance.now(); }
+        if (performance.now() - turn >= slice / 2) { await others.next(); turn = performance.now(); }
       }
     } finally {
       running = false;
       signal?.removeEventListener('abort', wake);
-      channel.port1.close();
+      others.close();
     }
   }
   return {run, wake};
