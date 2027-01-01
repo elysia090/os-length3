@@ -38,6 +38,8 @@ export interface GuestProgram {
 export interface GuestBoot extends Pick<LinuxBoot, 'image' | 'ramBytes'> { init: Uint8Array }
 /** A machine saved while no program ran, and what it had open. */
 export interface SavedGuest extends SavedMachine { handles: [number, string][] }
+/** The same to start from: its code may be compiled already. */
+type StartedGuest = Omit<SavedGuest, 'code'> & {code: SavedMachine['code'] | WebAssembly.Module};
 /** What it is given: its root, the directory it keeps and, if it has a network, its card. */
 export interface GuestParts { root: FileTree; kept: FileTree; network?: Device }
 
@@ -53,7 +55,7 @@ const INPUT_CHUNK = 4096; // one interactive chunk per frame, like guest output
 const encoder = new TextEncoder(), decoder = new TextDecoder();
 const COMMAND = 'console=ttyS0 quiet nokaslr mitigations=off pci=conf1 panic=-1';
 
-export async function openGuest(compiler: Compiler, start: GuestBoot | SavedGuest, parts: GuestParts, events: GuestEvents) {
+export async function openGuest(compiler: Compiler, start: GuestBoot | StartedGuest, parts: GuestParts, events: GuestEvents) {
   const root = virtioFiles({name: 'root', tree: parts.root, readOnly: true});
   const kept = virtioFiles({name: 'work', tree: parts.kept});
   let send!: (bytes: Uint8Array) => void;
@@ -186,9 +188,19 @@ export async function openGuest(compiler: Compiler, start: GuestBoot | SavedGues
       if (next !== undefined) { data[1] = 1; wanted = next; new DataView(data.buffer).setUint32(EPOCH_OFFSET, next, true); }
       tell('K', data);
     },
-    /** Copy the machine while no program runs. */
-    async save(): Promise<SavedGuest> {
+    /** What the guest knows of the files it is lent goes, but for the directories it has mounted: they may be others
+     * from here on. While no program runs. */
+    async forget(): Promise<void> {
       await ready.promise;
+      if (ended) throw new Error('a program is running');
+      ready = Promise.withResolvers();
+      ready.promise.catch(() => {});
+      frame('D');
+      await ready.promise;
+    },
+    /** Copy the machine while no program runs. The copy may be lent other files. */
+    async save(): Promise<SavedGuest> {
+      await this.forget();
       if (ended) throw new Error('a program is running');
       const resume = Promise.withResolvers<void>();
       held = resume.promise;

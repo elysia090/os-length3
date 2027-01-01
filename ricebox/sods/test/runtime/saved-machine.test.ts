@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import {test} from 'node:test';
 import {resumeMachine, startMachine} from '../../src/sdk/index.ts';
 import {STOP} from '../../src/sdk/engine.ts';
+import {carriedAlone, linkedModule, unpackLinked} from '../../src/sdk/linked.ts';
 import {module} from './support.ts';
 import {longMode, ramBytes} from './long-mode.ts';
 
@@ -167,4 +168,19 @@ test('later batches keep earlier compiled slots and a snapshot includes both', a
       assert.equal(copy.resources().compilations, 0);
     } finally { copy.discard(); }
   } finally { cpu.discard(); }
+});
+
+test('regions that link to nothing are saved whole beside those that do', async () => {
+  const machine = await startMachine(module, {image, ramBytes});
+  try {
+    await advance(machine, 120_000n);
+    const bodies = unpackLinked(machine.save().code);
+    assert(bodies.length > 0);
+    const alone = [Uint8Array.of(0, 97, 115, 109, 1, 0, 0, 0), Uint8Array.of(0, 97, 115, 109, 1, 0, 0, 0, 0, 1, 0)];
+    for (const list of [bodies, []]) {
+      const code = linkedModule(list, alone);
+      assert.deepEqual(carriedAlone(new WebAssembly.Module(code)), alone);
+      assert.deepEqual(unpackLinked(code), list);
+    }
+  } finally { machine.discard(); }
 });

@@ -13,6 +13,8 @@ const MB = 1e6;
 /** What a cold first Prompt may fetch at most, as it comes over the wire: the machine (4.7 MB, its kernel 3.2), what its
  * shell reads of the root (1.2 MB) and the root's index (0.2 MB, which is fetched when a repo is opened and not before). */
 const BUDGET = 6.2 * MB;
+/** What is brought once its shell waits, for the next visit to go on from: the machine saved after it has started. */
+const SAVED = 9 * MB;
 
 test.describe('the first Prompt', {tag: '@slow'}, () => {
   test.skip(!process.env.SELFTEST_SLOW, '@slow: SELFTEST_SLOW=1 runs it');
@@ -45,8 +47,15 @@ test.describe('the first Prompt', {tag: '@slow'}, () => {
         .filter((e) => e.startTime >= t && /\/(webroot|userland|root)\//.test(e.name)).map((e) => ({url: new URL(e.name).pathname, bytes: e.transferSize})), since);
       await Promise.all(sample.pending);
       const all = [...page, ...sample.got.filter((g) => g.url.includes('/packs/'))];
-      return {ms, bytes: all.reduce((n, g) => n + g.bytes, 0), requests: all.length, largest: [...all].sort((a, b) => b.bytes - a.bytes).slice(0, 6)};
+      const ahead = all.filter(g => saved.has(g.url)), waited = all.filter(g => !saved.has(g.url)), sum = (of: Response[]) => of.reduce((n, g) => n + g.bytes, 0);
+      return {ms, bytes: sum(waited), ahead: sum(ahead), requests: waited.length, largest: [...waited].sort((a, b) => b.bytes - a.bytes).slice(0, 6)};
     };
+    const saved = new Set(await app.page.evaluate(async () => {
+      const r = await fetch('/webroot/warm.json');
+      if (!r.ok) return [];
+      const {state, code} = await r.json();
+      return [state, code].map(({path}) => `/webroot/${path}`);
+    }));
     // make already opens Forge and starts preparing the Prompt. Include that
     // work in cold, just as warm includes preparation triggered by reload.
     const cold = await first(async () => {
@@ -68,6 +77,7 @@ test.describe('the first Prompt', {tag: '@slow'}, () => {
     console.log(`first Prompt: ${said}`);
     if (process.env.FIRST_PROMPT_OUT) writeFileSync(process.env.FIRST_PROMPT_OUT, said);
     expect(cold.bytes, said).toBeLessThan(BUDGET);
-    expect(warm.bytes, said).toBeLessThan(cold.bytes);
+    expect(cold.ahead, said).toBeLessThan(SAVED);
+    expect(warm.bytes + warm.ahead, said).toBeLessThan(cold.bytes);
   });
 });

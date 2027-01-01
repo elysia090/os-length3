@@ -9,7 +9,7 @@ import {existsSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync, writ
 import {basename, join} from 'node:path';
 import {withCompression} from './compression-pool.ts';
 import {packOf} from '../format/pack.ts';
-import {PARTS, readMachine} from '../format/machine.ts';
+import {PARTS, readMachine, WARM} from '../format/machine.ts';
 import {buildMachine, putBlob} from './machine.ts';
 import {readTarball} from '../host/node/tar.ts';
 import {sha256} from '../host/node/hash.ts';
@@ -140,7 +140,9 @@ const about = {
 };
 writeFileSync(join(out, 'webroot.json'), `${JSON.stringify(about, null, 2)}\n`);
 
-// Artifacts a previous distribution left here, and this one does not name, go (only names this script makes).
+// Artifacts a previous distribution left here, and this one does not name, go (only names this script makes), and
+// the machine saved with it (../deployment/warm.ts).
+rmSync(join(out, WARM), {force: true});
 const keep = new Set([indexPath, 'webroot.json', ...packList.map((p) => `packs/${p.name}`), ...PARTS.map(name => machine[name].path)]);
 for (const f of readdirSync(out)) if (/^index-[0-9a-f]{64}\.json$/.test(f) && !keep.has(f)) rmSync(join(out, f));
 for (const [dir, re] of [['packs', /^[0-9a-f]{64}\.pack$/], ['blobs', /^[0-9a-f]{64}\.bin$/]] as const) {

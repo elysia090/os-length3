@@ -23,7 +23,7 @@ export function readyGuest(wanted: () => boolean): void {
   if (!archive) return;
   const {root} = archive;
   void rootHere().then(here => {
-    if (!here.native && wanted()) void root.load().then(webroot => { if (wanted()) root.readyWorker(webroot); }, () => {});
+    if (!here.native && wanted()) void Promise.all([root.load(), boxOf('', [])]).then(([webroot, box]) => { if (wanted()) root.readyWorker(webroot, rehearsed(box)); }, () => {});
   }, () => {});
 }
 
@@ -57,6 +57,14 @@ const boxOf = (repo: string, more: [string, string][]) => core<Box>('prompt_bund
   lang: currentLang(), told: {term: 'xterm-256color', zone: zone(), more: [['COLORTERM', 'truecolor'], ...more]},
   lent: {root: '/', written: true, uid: 0, gid: 0}, screen: [SCREEN.cols, SCREEN.rows], dir: BOX,
 });
+/** The same box to run ahead: its shell reads its settings and, with no terminal, ends at once. */
+function rehearsed({config, words}: Box): Box {
+  const asked = JSON.parse(config);
+  asked.process.terminal = false;
+  delete asked.process.consoleSize;
+  asked.process.env.push('HISTFILE=');
+  return {config: JSON.stringify(asked), words};
+}
 /** What the Worker is told to start: its box, the person's settings and the repo's copy. */
 export function startMessage(repo: string, copy: Awaited<ReturnType<typeof snapshot>>, box: Box): Start {
   return {type: 'start', box, files: [...dotfiles.asFiles(), ...copy.files], dirs: copy.dirs, mirror: `/root/${repo}`,
@@ -149,6 +157,7 @@ export class GuestShell implements Shell {
       case 'waiting':
         this.holds = {...this.holds, memory: data.memory ?? 0, spare: data.held?.spare ?? 0};
         this.#tell.waits(data.for, data.ms);
+        archive?.root.keepSaved();
         break;
       case 'exit': this.#end({how: 'exit', code: data.status >> 8}); break;
       case 'error': this.#end({how: 'halt', why: data.message.split('\n')[0]}); break;

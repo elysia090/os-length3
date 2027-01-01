@@ -33,7 +33,7 @@ Object.assign(globalThis, {location: {href: 'http://fixture/'}, Worker: class {
   }
 }});
 const part = (name: string) => read(`${parts}/${name}`);
-const machine = {compiler: await WebAssembly.compile(part('compiler')), decoder: part('decoder'), kernel: part('kernel'), init: part('init'), muk: part('muk')};
+const machine = {compiler: await WebAssembly.compile(part('compiler')), decoder: part('decoder'), muk: part('muk'), start: {kernel: part('kernel'), init: part('init')}};
 let worker: NodeWorker;
 try { worker = root.worker({root: {index: {codec: 'zstd', packs: [], dirs: [], links: [], files: []}, url: 'file:///'}, machine}) as unknown as NodeWorker; }
 finally { globalThis.Worker = OriginalWorker; }

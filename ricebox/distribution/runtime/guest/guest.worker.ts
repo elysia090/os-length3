@@ -15,8 +15,12 @@ import type {Packed} from '../../format/mount.ts';
 export interface Ready {
   type: 'ready';
   root: {index: Packed; url: string};
-  /** The machine's parts; its compiler as the page compiled it. */
-  machine: Omit<MachineBytes, 'compiler'> & {compiler: WebAssembly.Module};
+  /** The machine's parts, its compiler as the page compiled it; and what it starts from: a kernel and its first
+   * program, or a machine saved after they had started. */
+  machine: Pick<MachineBytes, 'decoder' | 'muk'> & {compiler: WebAssembly.Module;
+    start: Pick<MachineBytes, 'kernel' | 'init'> | {state: Blob; code: WebAssembly.Module; handles: SavedGuest['handles']}};
+  /** A box run and gone before the first is asked for, so that the browser has compiled what starting one runs. */
+  rehearsal?: Start['box'];
 }
 /** A box and what lies in the root beside the packs. */
 export interface Start {
@@ -59,7 +63,7 @@ function fail(error: unknown): void {
 }
 
 const RAM = 512 << 20;
-const INTERRUPT = 2;
+const INTERRUPT = 2, KILL = 9;
 
 /** Past so much on its way to the page and not yet taken in there, what writes to the terminal waits. */
 const MOST = 1 << 20;
@@ -93,8 +97,10 @@ function lineEnded(bytes: Uint8Array): boolean {
   return false;
 }
 let epoch = 0;
+/** What a rehearsal says is for no one, and it goes as soon as the box itself is asked for. */
+let quietly = false, awaited = false, cutShort: (() => void) | null = null;
 function show(bytes: Uint8Array, fd = 1): void {
-  if (!bytes.length) return;
+  if (!bytes.length || quietly) return;
   // A page that shows a line run as ended has what it wrote.
   report(lineEnded(bytes));
   // Its own copy where it is a part of a larger one, so it can be handed over.
@@ -104,12 +110,15 @@ function show(bytes: Uint8Array, fd = 1): void {
   post({type: 'output', fd, bytes, epoch}, [bytes.buffer as ArrayBuffer]);
 }
 
-async function open({root: {index, url}, machine}: Ready, saved?: SavedGuest): Promise<Opened> {
+async function open({root: {index, url}, machine, rehearsal}: Ready): Promise<Opened> {
+  const from = machine.start, state = 'state' in from ? from.state.arrayBuffer() : null;
   const root = packedTree(index, packReader(index, url, {range, digest: sha256, decode: await openDecoder(machine.decoder)}));
   const kept = new FileTree();
   root.tree.put(`${BOX}/muk`, machine.muk, 0o755);
   const full = () => { if (onItsWay > MOST) return new Promise<void>(resolve => { room = resolve; }); };
-  const guest = await openGuest(machine.compiler, saved ?? {image: machine.kernel as Uint8Array<ArrayBuffer>, init: machine.init, ramBytes: RAM}, {root: root.tree, kept}, {
+  const start = 'state' in from ? {...from, state: new Uint8Array(await state!)}
+    : {image: from.kernel as Uint8Array<ArrayBuffer>, init: from.init, ramBytes: RAM};
+  const guest = await openGuest(machine.compiler, start, {root: root.tree, kept}, {
     output(bytes, at) {
       epoch = at;
       show(echo ? echo.shown(bytes) : bytes);
@@ -125,6 +134,18 @@ async function open({root: {index, url}, machine}: Ready, saved?: SavedGuest): P
   });
   void guest.done.then(() => { if (guest.failure) fail(guest.failure); });
   await guest.ready();
+  if (rehearsal) {
+    root.tree.put(`${BOX}/config.json`, new TextEncoder().encode(rehearsal.config));
+    quietly = true;
+    const ended = guest.run({argv: [`${BOX}/muk`, ...rehearsal.words], terminal: false});
+    guest.end();
+    cutShort = () => guest.signal(KILL);
+    if (awaited) cutShort();
+    await ended;
+    cutShort = null;
+    await guest.forget();
+    quietly = false;
+  }
   return {guest, root, kept};
 }
 
@@ -183,7 +204,9 @@ self.onmessage = ({data}: MessageEvent<Posted>) => {
   }
   if (!opened) { fail(new Error('No guest is ready')); return; }
   if (data.type === 'start') {
-    if (mirror || sent) { fail(new Error('A guest is started once')); return; }
+    if (awaited) { fail(new Error('A guest is started once')); return; }
+    awaited = true;
+    cutShort?.();
     turn = turn.then(async () => { void start(await opened!, data).catch(fail); }).catch(fail);
   } else turn = turn.then(() => act(data)).catch(fail);
 };

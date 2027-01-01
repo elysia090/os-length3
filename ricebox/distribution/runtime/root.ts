@@ -1,7 +1,7 @@
 // A root as a page runs it: its index and its machine fetched, checked and kept, and the Workers that run it
 // (guest/guest.worker.ts). What is the product's, the product says (RootConfig).
 import {blobAsset, readReleaseIndex, releaseIndexAsset, type About, type Blob, type Index, type StoredBlob} from '../format/manifest.ts';
-import {PARTS, readMachine, type MachineAssets} from '../format/machine.ts';
+import {readMachine, readWarm, WARM, type MachineAssets, type WarmAssets} from '../format/machine.ts';
 import {createAssetCache} from './release/cache.ts';
 import {download as fetchFile, Fatal, type Check, type Options} from './release/download.ts';
 import {trackTransfers, type AssetProgress, type Stage} from './release/progress.ts';
@@ -42,14 +42,15 @@ export function createRoot(config: RootConfig) {
     return () => watchers.delete(watch);
   }
 
-  /** Release metadata for views that also support an application with no installed root. */
-  async function about(): Promise<About | null> {
-    const r = await fetch(`${BASE}webroot.json`, {cache: 'no-cache'});
-    // This build carries none (a server without it answers 404, or with the page itself).
+  /** A description beside the root that a build may not carry (a server without it answers 404, or with the page itself). */
+  async function carried<T>(name: string): Promise<T | null> {
+    const r = await fetch(`${BASE}${name}`, {cache: 'no-cache'});
     if (r.status === 404 || !r.headers.get('content-type')?.includes('json')) { await r.body?.cancel(); return null; }
-    if (!r.ok) throw new Fatal(`webroot.json: ${r.status}`);
-    return await r.json() as About;
+    if (!r.ok) throw new Fatal(`${name}: ${r.status}`);
+    return await r.json() as T;
   }
+  /** Release metadata for views that also support an application with no installed root. */
+  const about = () => carried<About>('webroot.json');
 
   /** A download's check, off the page's thread: the bytes joined are the download's own, lent. */
   const offThread: Check = bytes => checked(bytes, false, true);
@@ -63,8 +64,9 @@ export function createRoot(config: RootConfig) {
     return bytes;
   }
   /** A blob unpacked. A copy is, as what was fetched may be on its way to be kept. */
-  async function unpacked(blob: Blob, progress?: AssetProgress): Promise<Uint8Array> {
-    const {bytes} = await checked(await stored(blobAsset(blob), progress), true, false);
+  const unpacked = async (blob: Blob, progress?: AssetProgress) => unpack(blob, await stored(blobAsset(blob), progress));
+  async function unpack(blob: Blob, packed: Uint8Array): Promise<Uint8Array> {
+    const {bytes} = await checked(packed, true, false);
     if (bytes.length !== blob.bytes) throw new Fatal(`webroot: ${blob.path} is not what its index says`);
     return bytes;
   }
@@ -99,18 +101,29 @@ export function createRoot(config: RootConfig) {
   const load = (): Promise<Webroot> => (loading ??= (async () => {
     checker(); // started now rather than at the first check
     const about = await described<About>('webroot.json');
-    const index = await readIndex(about);
+    const [index, saved] = await Promise.all([readIndex(about), carried<WarmAssets>(WARM)]);
     // A root released before it carried a machine is served with one beside it.
     const machine = readMachine(index.machine ?? await described<MachineAssets>('machine.json'));
-    const progress = trackTransfers(PARTS.map(name => machine[name]), tell);
+    const warm = saved && readWarm(saved, machine), {compiler, decoder, kernel, init, muk} = machine;
+    // Larger than what starts the same machine, so the first visit does not wait for it.
+    const savedBlobs = warm ? [warm.state, warm.code] : [];
+    const here = await Promise.all(savedBlobs.map(({path, sha256}) => kept(`${BASE}${path}`, sha256)));
+    const [state, code] = here, goesOn = warm && state && code;
+    later = goesOn ? [] : savedBlobs;
+    const needed = [compiler, decoder, muk, ...(goesOn ? [] : [kernel, init])];
+    const progress = trackTransfers(needed, tell);
     try {
-      const part = (name: keyof MachineAssets) => unpacked(machine[name], progress.forBlob(machine[name]));
-      const [compiler, decoder, kernel, init, muk] = await Promise.all([
-        part('compiler').then(bytes => WebAssembly.compile(bytes as BufferSource)), part('decoder'), part('kernel'), part('init'), part('muk')]);
-      const live = new Set([about.index.path, ...PARTS.map(name => machine[name].path)].map(path => whole(`${BASE}${path}`)));
+      const part = (blob: Blob) => unpacked(blob, progress.forBlob(blob));
+      const compiled = async (bytes: Promise<Uint8Array>) => WebAssembly.compile(await bytes as BufferSource);
+      const start = goesOn ? Promise.all([unpack(warm.state, state), compiled(unpack(warm.code, code))])
+          // Held by the browser, not by the page: each Worker reads its own copy.
+          .then(([state, code]) => ({state: new globalThis.Blob([state as BlobPart]), code, handles: warm.handles}))
+        : Promise.all([part(kernel), part(init)]).then(([kernel, init]) => ({kernel, init}));
+      const parts = await Promise.all([compiled(part(compiler)), part(decoder), part(muk), start]);
+      const live = new Set([about.index, ...needed, ...savedBlobs].map(({path}) => whole(`${BASE}${path}`)));
       void forgetOthers(url => live.has(url));
       tell({at: 'ready'});
-      return {about, root: {index, url: new URL(BASE, location.href).href}, machine: {compiler, decoder, kernel, init, muk}};
+      return {about, root: {index, url: new URL(BASE, location.href).href}, machine: {compiler: parts[0], decoder: parts[1], muk: parts[2], start: parts[3]}};
     } finally { progress.stop(); }
   })().catch(error => {
     loading = null;
@@ -118,16 +131,27 @@ export function createRoot(config: RootConfig) {
     throw error;
   }));
 
+  /** The saved machine's blobs, where this visit had to start one itself. */
+  let later: Blob[] = [];
+  /** Fetch them for the next visit, when nothing waits for the network. */
+  function keepSaved(): void {
+    const blobs = later;
+    later = [];
+    const {connection} = navigator as Navigator & {connection?: {saveData?: boolean}};
+    if (!connection?.saveData) for (const blob of blobs) void stored(blobAsset(blob)).catch(() => {});
+  }
+
   /** A Worker with the root's machine started in it. */
-  function worker({root, machine}: Omit<Webroot, 'about'>): Worker {
+  function worker({root, machine}: Omit<Webroot, 'about'>, rehearsal?: Box): Worker {
     const made = new Worker(new URL('./guest/guest.worker.ts', import.meta.url), {type: 'module'});
-    made.postMessage({type: 'ready', root, machine} satisfies Ready);
+    made.postMessage({type: 'ready', root, machine, rehearsal} satisfies Ready);
     return made;
   }
   // One machine may wait, started, for the box it will run.
   const spare = readyWorkerSlot();
-  return {watchLoad, about, keptWebroot, rootIndex, load, worker,
-    readyWorker(root: Webroot) { if (!spare.current) spare.put(worker(root)); },
+  return {watchLoad, about, keptWebroot, rootIndex, load, worker, keepSaved,
+    /** Ready a machine, and have it run a box like the one it will be asked for. */
+    readyWorker(root: Webroot, rehearsal?: Box) { if (!spare.current) spare.put(worker(root, rehearsal)); },
     /** The machine readied, or none. */
     takeReady: spare.take,
   };

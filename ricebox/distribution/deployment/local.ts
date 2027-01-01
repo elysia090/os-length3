@@ -5,7 +5,7 @@ import {join,posix,resolve} from 'node:path';
 import {gunzipSync,zstdDecompressSync} from 'node:zlib';
 import {checkPacks,checkedRange} from '../format/pack.ts';
 import {blobAsset,releaseIndexAsset,readReleaseIndex,type About,type Index,type Blob} from '../format/manifest.ts';
-import {PARTS,readMachine,type MachineAssets,type MachineBytes} from '../format/machine.ts';
+import {PARTS,readMachine,readWarm,WARM,type MachineAssets,type MachineBytes} from '../format/machine.ts';
 import {sha256,digest} from '../host/node/hash.ts';
 
 type IndexFile = Index['files'][number];
@@ -76,7 +76,7 @@ export function visitDistributionAssets(directory: string, {base = 'ricebox', ma
   if (!(maxAssetBytes > 0)) throw new Error('ricebox: maxAssetBytes must be positive');
   const root = resolve(directory);
   const read = (name: string, digest?: string, size?: number) => {
-    if (!/^(?:webroot\.json|machine\.json|index-[0-9a-f]{64}\.json|packs\/[0-9a-f]{64}\.pack|blobs\/[0-9a-f]{64}\.bin)$/.test(name)) {
+    if (!/^(?:(?:webroot|machine|warm)\.json|index-[0-9a-f]{64}\.json|packs\/[0-9a-f]{64}\.pack|blobs\/[0-9a-f]{64}\.bin)$/.test(name)) {
       throw new Error(`ricebox: invalid distribution asset ${name}`);
     }
     const parts = name.split('/');
@@ -114,6 +114,10 @@ export function visitDistributionAssets(directory: string, {base = 'ricebox', ma
   else if (existsSync(join(root, 'machine.json'))) machine = readMachine(JSON.parse(asset('machine.json').toString('utf8')));
   else throw new Error('ricebox: the distribution has no machine to run in');
   for (const name of PARTS) blob(machine[name]);
+  if (existsSync(join(root, WARM))) {
+    const {state, code} = readWarm(JSON.parse(asset(WARM).toString('utf8')), machine);
+    blob(state), blob(code);
+  }
   // The pack checker asks its size before reading its ranges and finishes that
   // pack before asking for another. The size-checked buffer is the only reader.
   let current: {name: string; bytes: Buffer} | undefined, nextPack = 0;

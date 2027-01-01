@@ -16,6 +16,16 @@ const bodies = new WeakMap<WebAssembly.Module, LinkedBody>();
 export function rememberLinked(module: WebAssembly.Module, body: LinkedBody) { bodies.set(module, body); }
 export function linkedBody(module: WebAssembly.Module) { return bodies.get(module); }
 
+/** A region without links numbers its imports its own way, so it stays a module by itself. */
+const ALONE = 'sods.alone.v1';
+const whole = new WeakMap<WebAssembly.Module, Bytes>();
+export function rememberAlone(module: WebAssembly.Module, bytes: Bytes) { whole.set(module, bytes.slice()); }
+export function aloneBytes(module: WebAssembly.Module) { return whole.get(module); }
+/** The modules `linkedModule` carried along. */
+export function carriedAlone(module: WebAssembly.Module): Bytes[] {
+  return WebAssembly.Module.customSections(module, ALONE).map(bytes => new Uint8Array(bytes));
+}
+
 /** Reads a module from `at` on. */
 function reader(bytes: Uint8Array, at: number) {
   const number = () => {
@@ -59,8 +69,8 @@ export function unpackLinked(bytes: Uint8Array): LinkedBody[] {
   while (r.at < bytes.length) {
     const id = bytes[r.at++], length = number(), end = r.at + length;
     if (id === 0) {
-      take(number());
-      for (let n = number(); n; n--) {
+      const name = String.fromCharCode(...take(number()));
+      if (name === 'metadata.code.branch_hint') for (let n = number(); n; n--) {
         const index = number(), from = r.at;
         for (let k = number(); k; k--) { number(); take(number()); }
         hints.set(index, bytes.slice(from, r.at) as Bytes);
@@ -111,13 +121,14 @@ export function placeLinked(module: WebAssembly.Module, count: number, owner: Li
   return Array.from({length: count}, (_, i) => exports['r' + i] as Function);
 }
 
-/** The module `placeLinked` accepts. It names nothing of its engine. */
-export function linkedModule(list: readonly LinkedBody[]): Bytes {
+/** The module `placeLinked` accepts, with `alone` carried in it. It names nothing of its engine. */
+export function linkedModule(list: readonly LinkedBody[], alone: readonly Bytes[] = []): Bytes {
   const parts: ArrayLike<number>[] = [[0, 0x61, 0x73, 0x6d, 1, 0, 0, 0]];
   const section = (id: number, content: ArrayLike<number>[]) => {
     parts.push([id, ...u(content.reduce((n, part) => n + part.length, 0))], ...content);
   };
-  if (!list.length) return Uint8Array.from(parts[0]!);
+  for (const module of alone) section(0, [text(ALONE), module]);
+  if (!list.length) return joined(parts);
   const shared = (name: 'lookup' | 'strings') => list.find(body => body[name])?.[name] ?? unused;
   section(1, [u(types.length), ...types]);
   section(2, [u(6), imports]);
@@ -128,7 +139,9 @@ export function linkedModule(list: readonly LinkedBody[]): Bytes {
   const [first, ...rest] = list.map(body => body.code);
   const code = [first!, list[0]!.link, shared('lookup'), shared('strings'), ...rest].map(body => [u(body.length), body]);
   section(10, [u(code.length), ...code.flat()]);
-
+  return joined(parts);
+}
+function joined(parts: readonly ArrayLike<number>[]): Bytes {
   const bytes = new Uint8Array(parts.reduce((n, part) => n + part.length, 0));
   let at = 0;
   for (const part of parts) { bytes.set(part, at); at += part.length; }

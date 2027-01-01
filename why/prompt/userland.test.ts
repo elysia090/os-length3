@@ -44,12 +44,14 @@ test("a Prompt is given the whole root by its index, and the machine that runs i
   assert.deepEqual(webroot.root, {index, url: 'http://page.test/webroot/'});
   const machine = readMachine(index.machine);
   assert.ok(webroot.machine.compiler instanceof WebAssembly.Module);
-  for (const name of ['decoder', 'kernel', 'init', 'muk'] as const) {
-    assert.deepEqual(new Uint8Array(gunzipSync(readFileSync(join(out, machine[name].path)))), webroot.machine[name]);
+  const {start, compiler: _, ...rest} = webroot.machine;
+  assert.ok('kernel' in start);
+  for (const [name, bytes] of Object.entries({...rest, ...start}) as [keyof typeof machine, Uint8Array][]) {
+    assert.deepEqual(new Uint8Array(gunzipSync(readFileSync(join(out, machine[name].path)))), bytes);
   }
   // What a first Prompt waits for: no pack, as the Worker reads those when programs open them.
   assert.deepEqual([...new Set(asked)].sort(),
-    [...new Set(['webroot.json', about.index.path, ...PARTS.map(name => machine[name].path)])].map(path => `/webroot/${path}`).sort());
+    [...new Set(['webroot.json', 'warm.json', about.index.path, ...PARTS.map(name => machine[name].path)])].map(path => `/webroot/${path}`).sort());
 });
 
 test('webroot.json names what why is: the version and the root digest why/prompt/roots/pins.rs pins, and the index by its digest', () => {

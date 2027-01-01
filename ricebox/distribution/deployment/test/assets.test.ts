@@ -4,6 +4,7 @@ import {writeFileSync,readFileSync,rmSync,symlinkSync} from 'node:fs';
 import {join} from 'node:path';
 import {createHash} from 'node:crypto';
 import {distributionAssets} from '../assets.ts';
+import {warmOf} from '../../format/machine.ts';
 import {fixture} from './fixture.ts';
 
 test('connects only manifest-listed assets, no secrets or product paths', t => {
@@ -33,6 +34,13 @@ test('a root without a machine needs one beside it', t => {
   assert.ok(distributionAssets(root).has('ricebox/machine.json'));
   rmSync(join(root, machine.muk.path));
   assert.throws(() => distributionAssets(root), /ENOENT/);
+});
+test('a saved machine goes with its root, and only with the machine it is of', t => {
+  const {root, machine} = fixture(t), write = (of: string[]) => writeFileSync(join(root, 'warm.json'), JSON.stringify({of, state: machine.kernel, code: machine.muk, handles: [[1, '/']]}));
+  write(warmOf(machine));
+  assert.ok(distributionAssets(root).has('ricebox/warm.json'));
+  write(['another']);
+  assert.throws(() => distributionAssets(root), /of another one/);
 });
 test('refuses symbolic links and path escape declarations', t => {
   const {root, machine: {compiler}} = fixture(t);

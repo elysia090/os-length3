@@ -7,6 +7,7 @@ import {bootScript} from '../build/boot.ts';
 import {buildCoreWasm, coreWasmPath} from '../build/core-wasm.ts';
 import {systemWebroot} from '../build/system-webroot.ts';
 import {completeRoot} from '../../ricebox/distribution/build/machine.ts';
+import {warmRoot} from '../../ricebox/distribution/deployment/warm.ts';
 import {DEFAULT_REMOTE, headersOf, webPolicy} from '../shipto/policy.ts';
 import {shipped} from '../shipto/release-pins.ts';
 
@@ -94,13 +95,16 @@ const coreWasm = (): Plugin => ({
 
 /**
  * The machine the root runs in, beside the web root: made from this source tree when the root was released
- * without one (the desktop runs the root on its own Linux).
+ * without one (the desktop runs the root on its own Linux). Then the same machine saved after it ran the Prompt's
+ * shell, which a page goes on from.
  */
 const machine = (): Plugin => ({
   name: 'why-machine',
-  buildStart() {
+  async buildStart() {
     const web = resolve(TOP, 'why/app/public', 'webroot');
-    if (!system && HOST === 'web' && existsSync(resolve(web, 'webroot.json'))) completeRoot(web);
+    if (system || HOST !== 'web' || !existsSync(resolve(web, 'webroot.json'))) return;
+    completeRoot(web);
+    await warmRoot(web, ['/bin/bash', '--noediting', '--rcfile', '/etc/length3/shrc', '-i']);
   },
 });
 
