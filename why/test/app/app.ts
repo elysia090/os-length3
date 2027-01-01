@@ -104,10 +104,9 @@ export class App {
   }
 
   /**
-   * Answer an ask with `yes`: a deed that comes under the pointer holds still a moment (so a double
-   * click cannot answer it), so it is pressed until the ask (`ask`) is gone. Pressed again soon: the
-   * moment is half a second (SETTLE, why/app/pages/kit/common.ts), and a press it takes disables the deed
-   * until it is done, so a press while it is being done waits for it rather than doing it twice.
+   * Answer an ask with `yes`, pressed until the ask (`ask`) is gone: a press that could be the second of a double one is
+   * not taken (`doubled`, why/app/pages/kit/common.ts). One that is taken disables the key until the deed is done, so a
+   * press meanwhile waits for it rather than doing it twice.
    */
   async answer(yes: Locator, ask: Locator) {
     await expect(async () => {

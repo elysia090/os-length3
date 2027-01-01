@@ -120,6 +120,21 @@ test('a press doubled by a shaky hand does not answer what it only just asked', 
   await expect(app.home.repo('garden')).toHaveCount(0);
 });
 
+test('pressed again and again, faster than a press that is taken for a doubled one, it answers', async ({app}) => {
+  await app.newRepo.make('garden');
+  await app.rail.go('home');
+  await app.home.of(app.home.repo('garden'));
+  await app.home.line('Delete').click();
+  const sure = app.home.slip.getByRole('button', {name: 'Delete', exact: true}), at = (await sure.boundingBox())!;
+  // On the slip, right over the key: the next press is the second of a double one, and those after it are not.
+  await app.page.mouse.click(at.x + 8, at.y - 6);
+  for (let i = 0; i < 4 && await sure.isVisible(); i++) {
+    await app.page.mouse.click(at.x + 8, at.y + 8);
+    await app.page.waitForTimeout(300);
+  }
+  await expect(app.home.repo('garden')).toHaveCount(0);
+});
+
 test('Escape puts away what is out, one thing at a time, and the keyboard is where it was', async ({app}) => {
   await app.newRepo.make('garden');
   await app.rail.go('home');
