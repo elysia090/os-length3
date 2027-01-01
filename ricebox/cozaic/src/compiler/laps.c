@@ -689,7 +689,10 @@ static int evaluate_statements(U32 list) {
             const Local *local = locals + n->value;
             Form f;
             if (!evaluate_as(initializers[n->a - 1u].node, local->ty, &f)) return 0;
-            set_place(find_place(variable(n->value)), &f);
+            /* One that has its address taken is memory, which a transfer leaves out. */
+            Location *place = find_place(variable(n->value));
+            if (!place) return 0;
+            set_place(place, &f);
             break;
         }
         case S_IF: {

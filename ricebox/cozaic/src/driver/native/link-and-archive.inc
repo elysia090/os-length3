@@ -56,7 +56,6 @@ static bool link_artifact(Target *target,bool archive,unsigned elf_type) {
     bool ok=length>=0&&valid;
     if(length<0)syserr("read link result for",target->path);
     else if(!valid)fprintf(stderr,"cozaic: unexpected link result format for '%s'\n",target->path);
-    if(ok&&fsync(fd)<0)ok=syserr("flush link result for",target->path);
     if(ok&&fstat(fd,&target->staged)<0)ok=syserr("inspect link result for",target->path);
     if(close(fd)<0&&ok)ok=syserr("close link result for",target->path);
     return ok;

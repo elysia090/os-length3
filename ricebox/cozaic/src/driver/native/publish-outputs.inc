@@ -66,7 +66,6 @@ static bool stage(Target *t, const Target *other, const unsigned char *p, size_t
     bool ok=true;
     if(fstat(fd,&t->staged)<0) ok=syserr("inspect staged output for",t->path);
     if(ok&&!write_all(fd,p,n)) ok=syserr("write staged output for",t->path);
-    if(ok&&fsync(fd)<0) ok=syserr("flush staged output for",t->path);
     if(ok) {
         struct stat completed;
         if(fstat(fd,&completed)<0) ok=syserr("recheck staged output for",t->path);

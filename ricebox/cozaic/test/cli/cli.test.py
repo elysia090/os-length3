@@ -16,9 +16,9 @@ passed=[]
 with tempfile.TemporaryDirectory(prefix='cozaic-cli-test-') as path:
  p=Path(path);w=p/'work';w.mkdir(); build=lambda *spec:subprocess.run([CC,*HOST_FLAGS,*map(str,spec)],check=True,cwd=p)
  b=p/'cozaic';build(CLI,*PREPROCESS,D/'stub-core.c','-o',b)
- r=p/'cozaic-fault-rename';f=p/'cozaic-fault-sync'
- for exe,rename,sync in [(r,2,0),(f,0,2)]:
-  build(f'-DFAIL_RENAME={rename}',f'-DFAIL_SYNC={sync}',CLI,*PREPROCESS,D/'stub-core.c',D/'faults.c','-Wl,--wrap=renameat2','-Wl,--wrap=fsync','-o',exe)
+ r=p/'cozaic-fault-rename';f=p/'cozaic-fault-write'
+ for exe,rename,write in [(r,2,0),(f,0,2)]:
+  build(f'-DFAIL_RENAME={rename}',f'-DFAIL_WRITE={write}',CLI,*PREPROCESS,D/'stub-core.c',D/'faults.c','-Wl,--wrap=renameat2','-Wl,--wrap=write','-o',exe)
  def run(*argv,exe=b,cwd=w):return subprocess.run([exe,*map(str,argv)],cwd=cwd,timeout=4,capture_output=True,env={**os.environ,'LC_ALL':'C'})
  def assertstatus(ret,code,part=None):
   assert ret.returncode==code,(ret.args,ret.returncode,ret.stderr)
@@ -67,10 +67,10 @@ with tempfile.TemporaryDirectory(prefix='cozaic-cli-test-') as path:
   inode=(w/'keep.d').stat().st_ino
   assertstatus(run(*want,exe=extra),1,b'Input/output error');assert (w/'keep.o').read_bytes()==b'OLD-OBJ';assert (w/'keep.d').read_bytes()==b'OLD-DEP';assert (w/'keep.d').stat().st_ino==inode;no_scratch()
  assertstatus(run('-c','diag.c','-o','new.o','-MMD',exe=r),1,b'Input/output error');assert not (w/'new.o').exists() and not (w/'new.d').exists();no_scratch()
- passed.append('injected second fsync/rename failures restore original object/sidecar, including originally absent pair')
+ passed.append('injected second write/rename failures restore original object/sidecar, including originally absent pair')
  # Fatal failure of both the second publication and the rollback: prove the
  # previously existing dependency inode is kept in its recoverable staging name.
- x=p/'cozaic-fault-flush-and-restore';build('-DFAIL_RENAME=2','-DFAIL_SYNC=0','-DFAIL_ROLLBACK=3',CLI,*PREPROCESS,D/'stub-core.c',D/'faults.c','-Wl,--wrap=renameat2','-Wl,--wrap=fsync','-o',x)
+ x=p/'cozaic-fault-restore';build('-DFAIL_RENAME=2','-DFAIL_WRITE=0','-DFAIL_ROLLBACK=3',CLI,*PREPROCESS,D/'stub-core.c',D/'faults.c','-Wl,--wrap=renameat2','-Wl,--wrap=write','-o',x)
  wd=w/'failed-rollback';wd.mkdir();(wd/'diag.c').write_bytes(b'PASS\n');(wd/'keep.o').write_bytes(b'OLD-OBJ');(wd/'keep.d').write_bytes(b'OLD-DEP');orig_inode=(wd/'keep.d').stat().st_ino
  assertstatus(run(*want,cwd=wd,exe=x),1,b'previous destination retained in staging file');kept=list(wd.glob('.cozaic-*.tmp'));assert len(kept)==1 and kept[0].stat().st_ino==orig_inode and kept[0].read_bytes()==b'OLD-DEP';assert (wd/'keep.o').read_bytes()==b'OLD-OBJ';
  # Only files made by this disposable test, not a user's artifact.
