@@ -1,17 +1,16 @@
-import {searchScreen, type ResultPlace} from '../pages/bench/search/screen.ts';
+import {searchScreen, type ResultPlace} from '../pages/search/screen.ts';
 import {pageVeil} from '../ui/page-veil.ts';
 import {onRenamed, rekey} from '../../repo/repos.ts';
 
 /** Search is a real history step of one desk, not a permanent purpose or shared URL. */
 interface Visit {
   repo: string | null; origin: string | null; place: string; query: string;
-  carry: () => void; seat: ((repo: string) => void) | null; result: ResultPlace | null;
+  carry: () => void; result: ResultPlace | null;
 }
 interface Desk { element: HTMLElement; hidden: string | null }
 interface Trail {
   surfaces(): HTMLElement[];
   files(repo: string): string[];
-  seat(repo: string): ((name: string) => void) | null;
   restore(repo: string | null, place: string): void;
   open(repo: string, path: string, line: number, words: string): void;
   name(): void;
@@ -70,7 +69,7 @@ export class SearchTrail {
     if (this.live) return;
     const id = `${this.here}:${++this.next}`;
     this.visits.set(id, {repo, origin: repo, place, query: (repo && this.queries.get(repo)) || '',
-      carry: keep(origin, rejoin), seat: repo && place === 'forge' ? this.way.seat(repo) : null, result: null});
+      carry: keep(origin, rejoin), result: null});
     if (this.visits.size > 24) this.visits.delete(this.visits.keys().next().value!);
     history.pushState({place, search: id}, '');
     this.enter(id);
@@ -135,7 +134,6 @@ export class SearchTrail {
     const visit = restore ? this.visits.get(id) : null;
     if (visit) {
       this.way.restore(visit.origin, visit.place);
-      if (visit.origin) visit.seat?.(visit.origin);
       visit.carry();
     }
   }

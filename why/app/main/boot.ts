@@ -17,11 +17,8 @@
     var r = e.reason;
     failed.push(r && r.message ? r.message : String(r));
   });
-  // The app draws the rail as its script runs, and its script has run once the page has loaded.
-  function started(): boolean {
-    var tabs = document.getElementById('rail-tabs');
-    return !!(tabs && tabs.children.length) || !document.getElementById('rail-tabs');
-  }
+  // The app says so as its script runs, and its script has run once the page has loaded.
+  function started(): boolean { return /(^|\s)started(\s|$)/.test(document.documentElement.className); }
   function say(): void {
     if (started()) return;
     // The app's code still on its way (start.ts marks the page so until it has run, or failed): asked again later.

@@ -7,7 +7,7 @@ import {diffFiles} from '../kit/diff-view.ts';
 import {clock, cut, LAND, paced, putAway, still, unfold} from '../../ui/glide.ts';
 import {justClosed, justMerged, reopenIssue, resize, type IssueEvents, type RepoState} from './issue.ts';
 import type {Laid} from '../../../repo/git-state.ts';
-import {kindWords} from '../kit/todo-list.ts';
+import {kindWords} from '../kit/kinds.ts';
 import {errorText} from '../../../api/errors.ts';
 import {busy, held} from './held.ts';
 

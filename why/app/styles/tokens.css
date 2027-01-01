@@ -352,8 +352,11 @@ body {
   --stock-runtime: #aaa393; --stock-runtime-grain: #a59e8f;
   --stock-loose: #d8cfbb; --stock-loose-grain: #d2c9b5;
   --mine: #1a272d; --mine-grain: #1e2b31; --mine-lit: #24363d; --mine-lit-grain: #283a41; --mine-deep: #152125; --mine-deep-grain: #192529;
-  --mine-edge: #4b5b60; --on-mine: #efece2; --on-mine-quiet: #a3b0b2; --off-mine: #ef9a84;
-  --asked: #dccb62; --asked-grain: #d5c45c; --on-asked-quiet: #574f2a;
+  --mine-edge: #4b5b60; --on-mine: #efece2; --on-mine-quiet: #a3b0b2; --off-mine: #f3a893;
+  /* Red sets aside, fails or is new; green moves the work on; a line under the hand, and one pressed. */
+  --red: #a5301c; --red-dot: #b23a26; --green-key: #13684f; --green-key-lit: #177358; --green-key-down: #0f5a45;
+  --nighthawks-paper-lit: #f6f3ec; --lit: #d5cfc3; --lit-down: #cbc4b6; --lit-post: #d9d3c8;
+  --found: #e3c14f; --home-grid: #c0ae4b; --home-quiet: #4d4516; --inbox-quiet: #3f3016;
   --band: #272922; --band-grain: #2b2d26;
   --stamp: #171615; --on-stamp: #efebe3; --on-desk: #ece6da; --on-desk-quiet: #c1beb0; --desk-cast: #1a1d17;
 }

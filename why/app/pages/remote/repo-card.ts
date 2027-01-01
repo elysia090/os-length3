@@ -1,4 +1,4 @@
-import {heldPromptRepos} from '../bench/prompt/sessions.ts';
+import {heldPromptRepos} from '../prompt/sessions.ts';
 import {h} from '../../ui/dom.ts';
 import {ago, bytes, day} from '../../../text/format.ts';
 import {t, tn} from '../../../text/i18n.ts';

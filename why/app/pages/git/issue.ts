@@ -1,4 +1,4 @@
-import {kindWords} from '../kit/todo-list.ts';
+import {kindWords} from '../kit/kinds.ts';
 import {h} from '../../ui/dom.ts';
 import {arrive, cut, LAND, lift, type Lifted, morph, nudge, paced, putAway, still} from '../../ui/glide.ts';
 import * as git from '../../../repo/history.ts';

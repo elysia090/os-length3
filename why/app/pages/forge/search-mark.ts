@@ -41,10 +41,10 @@ export function searchMark(area: HTMLTextAreaElement, port: HTMLElement, line: n
   const match = foundWord(area.value, query, line);
   if (!match) return null;
   const {from, to, start} = match, before = area.value.slice(0, to);
-  const word = h('mark', {class: 'desk-match', 'data-line': String(match.line)}, area.value.slice(from, to));
+  const word = h('mark', {class: 'file-match', 'data-line': String(match.line)}, area.value.slice(from, to));
   // Invisible prefix keeps the textarea's tab stops and character spacing, even well along a scrolled line.
-  const row = h('span', {class: 'desk-match-row'}, h('span', {class: 'desk-match-prefix'}, area.value.slice(start, from)), word);
-  const clip = h('div', {class: 'desk-match-layer', 'aria-hidden': 'true'}, row);
+  const row = h('span', {class: 'file-match-row'}, h('span', {class: 'file-match-prefix'}, area.value.slice(start, from)), word);
+  const clip = h('div', {class: 'file-match-layer', 'aria-hidden': 'true'}, row);
   area.after(clip);
   const listen = new AbortController();
   let top = 0;
@@ -85,7 +85,7 @@ export function searchMark(area: HTMLTextAreaElement, port: HTMLElement, line: n
 export function searchPreview(pre: HTMLElement, port: HTMLElement, line: number, query: string): PaperMark | null {
   const text = pre.textContent ?? '', match = foundWord(text, query, line);
   if (!match) return null;
-  const word = h('mark', {class: 'desk-match', 'data-line': String(match.line)}, text.slice(match.from, match.to));
+  const word = h('mark', {class: 'file-match', 'data-line': String(match.line)}, text.slice(match.from, match.to));
   pre.replaceChildren(text.slice(0, match.from), word, text.slice(match.to));
   const field = pre.getBoundingClientRect(), ink = word.getBoundingClientRect();
   if (ink.left < field.left || ink.right > field.right) {

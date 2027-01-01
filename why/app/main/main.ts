@@ -1,32 +1,25 @@
-import {activateOnPress} from '../ui/press.ts';
-import {h} from '../ui/dom.ts';
 import {setWindowTitle} from '../../api/tauri.ts';
-import {icon} from '../ui/icons.ts';
-import {placeholder} from '../pages/kit/common.ts';
-import type {ForgePlace} from '../pages/kit/places.ts';
 import type {Context, Writing} from '../pages/kit/context.ts';
-import {currentProfile, home, startEditing} from '../pages/home/home.ts';
-import {Me} from '../pages/me/me.ts';
-import {FileTree} from '../pages/file/tree.ts';
+import {home} from '../pages/home/home.ts';
 import {onRenamed} from '../../repo/repos.ts';
 import {begin} from '../../shipto/lifecycle.ts';
 import {writeLeftBack} from '../../prompt/copy/write-back.ts';
 import {afterPromptRecovery} from './prompt-recovery.ts';
 import {keepFocus} from '../ui/focus.ts';
-import {onPlugins, pluginsOpen, setPluginsOpen} from '../host/plugins.ts';
 import {learnHome} from '../../shipto/inbox.ts';
-import {begin as lookForNews, look, marks, news, onNews} from '../../shipto/news.ts';
+import {begin as lookForNews, look} from '../../shipto/news.ts';
 import {about, claim, connection, enterWith, holdAsk, justSignedIn, mayAsk, onConnection, onReach, remoteAway, signInFailed} from '../../shipto/connection.ts';
 import {cameBackFromStripe, isPaidTier} from '../../shipto/plan.ts';
 import {every} from '../../api/runs.ts';
-import {heldInvite, holdInvite, inviteIn, openBoards} from '../../shipto/servers.ts';
+import {heldInvite, holdInvite, inviteIn} from '../../shipto/servers.ts';
 import {getState, loadState, onState} from '../../home/state.ts';
 import {inEffect} from '../../home/dotfiles.ts';
 import {NAME as LOOK, wear} from '../ui/look.ts';
 import {onLang, t, useLang} from '../../text/i18n.ts';
-import {depth, doorOf, isFar, isWorkPage, placeDistance, placeOf, RAIL, purpose, restorePurpose, stepPurpose, type PurposeId} from '../host/purposes.ts';
-import {glide, morph, stage, stopStage, stopTravel, travel, where, type Carry} from '../ui/glide.ts';
+import {placeName, restorePlace, type PurposeId} from '../host/places.ts';
 import {letGo, touch} from '../ui/touch.ts';
+import {closeMenu} from '../pages/kit/menu.ts';
+import {settle} from '../pages/kit/undone.ts';
 import {clearings} from '../ui/clearing.ts';
 import {menusOnGrid} from '../ui/on-grid.ts';
 import {waysOut} from '../ui/way-out.ts';
@@ -37,22 +30,21 @@ import {optical} from '../ui/optical.ts';
 import {scrollbars} from '../ui/scrollbars.ts';
 import {SearchTrail} from './search-trail.ts';
 
+// boot.js says the app could not start unless it hears this.
+document.documentElement.classList.add('started');
+
 const PURPOSE_KEY = 'why.os.purpose';
 const REPO_KEY = 'why.os.repo';
 /** The file last read in Forge, and its repo: where Home says the person left off. */
 const FILE_KEY = 'why.os.file';
 
 const $ = (id: string) => document.getElementById(id)!;
-const tabs = new Map<PurposeId, HTMLButtonElement>();
 let current: PurposeId = 'home';
 /** Whether a page has been drawn yet: before the first, the page holds only what says the scripts did not run. */
 let opened = false;
 /** Who is in (the Remote and the account), as the page was last drawn for them. */
 const whoIsIn = () => { const c = connection(); return c ? `${c.url}\n${c.user ?? ''}` : null; };
 let wasIn: string | null = null;
-/** The plug's state in the rail, said again whenever the page or the plugin area changes. */
-let plugState = () => {};
-
 function load(key: string): string | null {
   try { return localStorage.getItem(key); } catch { return null; }
 }
@@ -72,7 +64,6 @@ let forgeOf: typeof import('../pages/forge/forge.ts') | null = null;
 const BRING: Partial<Record<PurposeId, () => Promise<Drawn>>> = {
   'forge': () => import('../pages/forge/forge.ts').then((m) => { forgeOf = m; return m.forge; }),
   'git': () => import('../pages/git/git.ts').then((m) => m.git),
-  'new-repo': () => import('../pages/new-repo/new-repo.ts').then((m) => m.newRepo),
   'runtime': () => import('../pages/runtime/runtime.ts').then((m) => m.runtime),
   'remote': () => import('../pages/remote/remote.ts').then((m) => m.remote),
   'inbox': () => import('../pages/inbox/inbox.ts').then((m) => m.inboxPage),
@@ -95,12 +86,9 @@ function brought(id: PurposeId): Promise<void> | null {
 }
 
 let openRepo = load(REPO_KEY);
-/** The file Forge's center is reading. */
-let readingPath: string | null = null;
 const searchTrail = new SearchTrail({
-  surfaces: () => [$('page'), $('door'), fileTree.element, document.querySelector<HTMLElement>('body > .rail')!],
+  surfaces: () => [$('page')],
   files: repo => forgeOf?.searchPaths(repo) ?? [],
-  seat: repo => forgeOf?.searchSeat(repo) ?? null,
   restore(repo, place) {
     if (repo && place === 'forge' && current === 'forge' && openRepo !== repo) forgeOf?.showInForge(repo, '');
   },
@@ -108,7 +96,7 @@ const searchTrail = new SearchTrail({
     searchTrail.leave(false);
     // Even in Forge, opening a match is a new step. Back can read this same search again.
     if (current === 'forge') history.pushState({place: 'forge'}, '');
-    openRepoFrom(document.activeElement, repo, path, line > 0 ? {match: words} : 'resume', undefined, line, undefined, true);
+    openRepoFrom(document.activeElement, repo, path, line > 0 ? {match: words} : 'resume', line);
   },
   name: () => named(),
 });
@@ -116,48 +104,24 @@ const searchTrail = new SearchTrail({
  * `name` opened in Forge (see Context.openRepo), `keyboard` where the keyboard was when it was asked: read then, not
  * once Forge's code has come, so a keyboard put elsewhere meanwhile is not taken back (forge.ts revealNext).
  */
-function openRepoFrom(keyboard: Element | null, name: string, path: string, write: Writing, grownFrom: Element | undefined, line: number, carried: Carry | undefined, quiet = false) {
+function openRepoFrom(keyboard: Element | null, name: string, path: string, write: Writing, line: number) {
   const bringing = brought('forge');
-  if (bringing) { void bringing.then(() => openRepoFrom(keyboard, name, path, write, grownFrom, line, carried, quiet)); return; }
+  if (bringing) { void bringing.then(() => openRepoFrom(keyboard, name, path, write, line)); return; }
   const f = forgeOf!;
   if (current === 'forge' && f.showInForge(name, path, write, line)) return;
   ctx.remember(name);
   f.revealNext(path, write, line, keyboard);
-  // Pressed on its card or its row (or made from a form, which says so), the repo grows from there into its box in Forge.
-  const from = grownFrom?.isConnected ? grownFrom.getBoundingClientRect()
-    : pressedOn?.isConnected && performance.now() - pressedAt < 1500 ? pressedOn.getBoundingClientRect() : null;
-  pressedOn = null;
-  select('forge', quiet || !!from && morph(from, () => document.querySelector<HTMLElement>(`.col[data-repo="${CSS.escape(name)}"]:not([hidden]) .file`),
-    340, '', 40, grownFrom?.isConnected ? carried : undefined));
+  void select('forge');
 }
 
 const ctx: Context = {
-  // Server, like File, is laid over the page rather than being one.
   go: (id) => select(id),
-  openRepo(name, path = '', write = false, grownFrom, line = 0, carried) { openRepoFrom(document.activeElement, name, path, write, grownFrom, line, carried); },
-  remember(name) { openRepo = name; save(REPO_KEY, name); fileTree.mark(name); },
-  reading(path) { readingPath = path; if (current === 'forge') fileTree.markFile(openRepo, path); },
+  openRepo(name, path = '', write = false, line = 0) { openRepoFrom(document.activeElement, name, path, write, line); },
+  remember(name) { openRepo = name; save(REPO_KEY, name); },
   leftAt(repo, path, at) { save(FILE_KEY, JSON.stringify({repo, path, at, time: Date.now()})); },
-  forgeFiles(repo, focus, index) { if (repo === null) fileTree.closeDesk(); else if (current === 'forge') fileTree.openDesk(repo, focus, index); },
-  forgePlace(place) { return select('forge', false, false, place); },
   searchRepo(repo, origin, rejoin) {
-    if (!isWorkPage(current) && !(['home', 'inbox', 'server', 'runtime', 'new-repo', 'remote'] as const).some((desk) => current === desk)) return;
     ++asked;
     searchTrail.start(repo, current, origin ?? document.activeElement, rejoin);
-  },
-  placeCommands(omit) {
-    return [
-      ...RAIL.filter(p => p.id !== 'file' && !omit.includes(p.id)).map(({id, label}) => ({
-        label,
-        onPress: id !== 'plugin',
-        run: (anchor: HTMLElement) => {
-          if (id === 'plugin') togglePlugins(anchor);
-          else void select(id);
-        },
-      })),
-      ...((current === 'home' || current === 'runtime' || current === 'new-repo' || current === 'remote') ? [{label: 'File', run: (anchor: HTMLElement) => fileTree.open(true, anchor)}] : []),
-      {label: 'Account', run: (anchor: HTMLElement) => me.openFrom(anchor)},
-    ];
   },
   get repo() { return openRepo; },
   get leftOff() {
@@ -179,17 +143,6 @@ onRenamed((from, to) => {
   if (was?.repo === from) save(FILE_KEY, JSON.stringify({...was, repo: to}));
 });
 
-// File lays the tree of "/" over the page; it never replaces the page. A
-// file chosen there is the one to work on: the tree goes and the caret is in it.
-const fileTree = new FileTree({
-  choose: (repo, path, file) => { if (file && !fileTree.onDesk) fileTree.close(); ctx.openRepo(repo, path, file); },
-  closedDesk: () => forgeOf?.closeFiles(),
-  current: () => (current === 'forge' ? openRepo : null),
-  currentFile: () => (current === 'forge' ? readingPath : null),
-});
-document.body.append(fileTree.element);
-fileTree.element.addEventListener('focusin', () => { if (fileTree.onDesk) forgeOf?.takeFilesPane(); });
-fileTree.element.addEventListener('pointerdown', () => { if (fileTree.onDesk) forgeOf?.takeFilesPane(); });
 // A control drawn again or held while its deed runs gives the keyboard back, never to the body (focus.ts).
 keepFocus();
 touch();
@@ -203,133 +156,30 @@ scrollbars();
 // once what Home keeps is read, and again whenever the dotfiles move. With none, the page is as its sheets have it.
 const worn = () => { wear(inEffect()[LOOK]); };
 onState((key) => { if (key === 'dotfiles' || key === 'trusted') worn(); });
-function pluginKey(anchor?: HTMLElement) {
-  // A choice made on another desk leaves its corner behind; that desk's key may still be kept, but out of sight.
-  if (anchor?.isConnected && !anchor.closest('[inert]') && anchor.getClientRects().length) return anchor;
-  return $('page').querySelector<HTMLElement>('.home-portrait .forge-places-key') ?? tabs.get('plugin');
-}
-
-function togglePlugins(anchor: HTMLElement) {
-  if (current !== 'home') {
-    // Forge and Git are all desk now. Home has the area, even when there is nothing installed to put in it.
-    void select('home');
-    setPluginsOpen(true);
-  } else setPluginsOpen(!pluginsOpen());
-  pluginKey(anchor)?.focus({preventScroll: true});
-}
-
-// On the key or in the opened area, Escape puts the area away and returns to the visible way in.
-// When the Places menu itself is open, its capturing Escape closes the menu first.
-document.addEventListener('keydown', (event) => {
-  if (event.key !== 'Escape' || event.isComposing || event.defaultPrevented || current !== 'home' || !pluginsOpen()) return;
-  const at = event.target, key = pluginKey();
-  const area = $('page').querySelector('.home-portrait .plugins:not([hidden])');
-  if (!(at instanceof Node) || !(key?.contains(at) || area?.contains(at))) return;
-  event.preventDefault();
-  setPluginsOpen(false);
-  key?.focus({preventScroll: true});
-});
-
-function railButton(id: PurposeId): HTMLButtonElement {
-  const p = purpose(id), button = document.createElement('button');
-  button.type = 'button';
-  button.id = `purpose-${id}`;
-  button.className = id === 'new-repo' ? 'rail-item rail-new' : 'rail-item';
-  button.setAttribute('aria-label', t(p.label));
-  button.append(icon(id), h('span', {class: 'rail-tag', 'aria-hidden': 'true'}, t(p.label)));
-  if (id === 'file') {
-    fileTree.attach(button);
-  } else if (id === 'server') {
-    activateOnPress(button, () => { void select(id); });
-    // Signed out, what its page shows first is asked as the pointer comes onto it, a moment before the press: the
-    // page drawn takes that answer (servers.ts), not waiting on one of its own.
-    button.addEventListener('pointerenter', () => { if (!connection()) void openBoards().catch(() => {}); });
-  } else if (id === 'plugin') {
-    // The area is out only on Home; on another page it is kept for coming back.
-    plugState = () => button.setAttribute('aria-expanded', String(pluginsOpen() && current === 'home'));
-    plugState();
-    onPlugins(() => plugState());
-    button.addEventListener('click', () => togglePlugins(button));
-  } else {
-    // A place in the rail is a link to a page, the one shown marked current; File and Server open over it. Pressed
-    // with a mouse it goes as the button goes down, as a browser's tab does: on the click, the page stood still for
-    // the press's length (some 80 ms and more) before the pan set off. A touch keeps the click (it may be a scroll).
-    activateOnPress(button, () => { void select(id); });
-  }
-  button.addEventListener('keydown', (event) => {
-    const next = stepPurpose(id, event.key);
-    if (next === null) return;
-    event.preventDefault();
-    // Arrows move along the rail; passing File or Server only focuses it. The keyboard stays on the
-    // rail, after whatever the page just drawn asks for (New repo's name), until Enter or Tab goes in.
-    if (next !== 'file' && next !== 'plugin') select(next);
-    tabs.get(next)?.focus();
-    queueMicrotask(() => tabs.get(next)?.focus());
-  });
-  tabs.set(id, button);
-  return button;
-}
-
-/**
- * The door: at the head of the band, the way from a place to its far side (Home to the Remote, Server
- * to Inbox) and, in the same spot, the way back. It is the window's, not the page's: one key at the desk's corner on
- * the band's row, the page's own band (where it has one) going on from it. It says what waits where it leads.
- */
-const door = h('button', {type: 'button', id: 'door', class: 'door', hidden: ''}) as HTMLButtonElement;
-door.addEventListener('click', () => { const to = doorOf(current); if (to) void select(to); });
-document.body.append(door);
-function hang() {
-  const to = doorOf(current);
-  door.hidden = !to;
-  document.body.classList.toggle('has-door', !!to);
-  if (!to) return;
-  if (door.dataset.to !== to) { door.dataset.to = to; door.replaceChildren(icon(to)); }
-  const away = to === 'remote' && remoteAway(), unread = to === 'inbox' && marks(news()).inbox;
-  door.classList.toggle('away', away);
-  door.classList.toggle('news', unread);
-  door.setAttribute('aria-label', away ? t('Cannot connect to Remote') : unread ? t('Unread messages in Inbox') : t(purpose(to).label));
-  // (A page with a band of its own: the band goes on from the door, the two one bar.)
-  door.classList.toggle('with-bar', !![...document.querySelectorAll('#page .band-tools')].some((b) => b.getClientRects().length));
-}
-
-/** What a repo was last opened from (its card, its row in File), to grow from. */
-let pressedOn: HTMLElement | null = null;
-let pressedAt = 0;
-document.addEventListener('pointerdown', (event) => {
-  const el = (event.target as HTMLElement | null)?.closest<HTMLElement>('.card.repo, .tree-row');
-  if (el) { pressedOn = el; pressedAt = performance.now(); }
-}, true);
-
 /** Newer navigation supersedes unresolved loading; animation never delays the destination or input. */
 let asked = 0;
 /** `id` gone to; `stepped`, by Back or Forward (the window's history is already there: no new step). */
-function select(id: PurposeId, quiet = false, stepped = false, place?: ForgePlace): Promise<void> {
+function select(id: PurposeId, stepped = false): Promise<void> {
   const bringing = brought(id), mine = ++asked;
-  if (bringing) return bringing.then(() => { if (mine === asked) return select(id, quiet, stepped, place); });
+  if (bringing) return bringing.then(() => { if (mine === asked) return select(id, stepped); });
   searchTrail.leave(false);
-  me.leavePlaces();
-  if (current === 'forge' && id !== 'forge') { fileTree.closeDesk(); forgeOf?.leaveForge(); }
+  closeMenu();
+  settle();
   letGo($('page'));
-  stopStage($('page'));
-  stopTravel($('page'));
-  if (id === 'forge' && place) forgeOf?.placeNext(place);
-  draw(id, quiet, stepped);
+  draw(id, stepped);
   return Promise.resolve();
 }
 
 /**
  * The places gone to are the window's history, as a link's are (a place in the rail is one): Back, however it is
  * asked (the browser's, the mouse's side button, a phone's edge, Alt+← or ⌘[), goes to the place before, and Forward
- * to the one after, with the world's move the way the places lie, as any going there does (DESIGN §14, back). Each
- * place gone to is one step; the place one is at, pressed, is none. Before, the places were not in the history: Back
- * left the OS altogether, from wherever it had been gone through. The address is not changed by it: a place is not a
+ * to the one after. The address is not changed by it: a place is not a
  * page to send to another, and what the address carries is asked once (an invitation, a key) and taken out.
  */
 window.addEventListener('popstate', (event) => {
   const state = event.state as {place?: unknown; search?: unknown} | null;
   if (typeof state?.place !== 'string' || !opened) return;
-  // New repo isn't the place for a fresh session, but it is a live history entry with a draft and selection.
-  const id = state.place === 'new-repo' ? state.place : restorePurpose(state.place), search = searchTrail.step(state.search);
+  const id = restorePlace(state.place), search = searchTrail.step(state.search);
   if (search === null) searchTrail.leave(id === current);
   if (id === current) {
     if (search !== null) searchTrail.enter(search);
@@ -337,7 +187,7 @@ window.addEventListener('popstate', (event) => {
     // Git is redrawn after a result opens Forge; use the desk that actually started Search, not the result's repo.
     const origin = search !== null && id === 'git' ? searchTrail.origin(search) : null;
     if (origin && origin !== openRepo) ctx.remember(origin);
-    void select(id, search !== null, true).then(() => {
+    void select(id, true).then(() => {
       if (search !== null && current === id && history.state?.search === search) searchTrail.enter(search);
     });
   }
@@ -347,7 +197,7 @@ window.addEventListener('popstate', (event) => {
 const readTo = new Map<PurposeId, number>();
 /** A step chosen from the frame leaves its keyboard there on return, not in a closed menu. */
 const keyAt = new Set<PurposeId>();
-const placeKey = (page: HTMLElement) => [...page.querySelectorAll<HTMLButtonElement>('.forge-places-key')]
+const placeKey = (page: HTMLElement) => [...page.querySelectorAll<HTMLButtonElement>('.place-tab[aria-current]')]
   .find(key => !key.closest('[hidden], [inert]'));
 
 /**
@@ -366,19 +216,13 @@ function readAgain(id: PurposeId) {
   grows.observe($('page'));
 }
 
-function draw(id: PurposeId, quiet: boolean, stepped = false) {
+function draw(id: PurposeId, stepped = false) {
   const from = current, page = $('page');
   const fromKey = document.activeElement;
   const followed = from !== id && !!fromKey?.closest('.place-tabs') && page.contains(fromKey);
   if (opened && from !== id) {
     if (followed) keyAt.add(from); else keyAt.delete(from);
   }
-  // Adjacent main pages share a single sideways move. A jump across the row commits directly, without
-  // a false sense of adjacency or any intervening page. Contextual navigation keeps its own direction.
-  const distance = placeDistance(from, id);
-  const jump = distance !== null && Math.abs(distance) > 1;
-  const direction = distance === null ? Math.sign(depth(id) - depth(from)) || (isFar(id) || id === 'git' ? 1 : -1) : Math.sign(distance);
-  const arrived = !opened || quiet || jump || from === id ? null : travel(page, direction);
   // The page left keeps where it was read to; the one come to starts at its top, never where the last was read to.
   const doc = document.scrollingElement;
   if (opened && from !== id && doc) { readTo.set(from, doc.scrollTop); doc.scrollTop = 0; }
@@ -387,11 +231,7 @@ function draw(id: PurposeId, quiet: boolean, stepped = false) {
   opened = true;
   // Who is in, as the first page is drawn for them (onConnection draws it again only for another).
   if (first) wasIn = whoIsIn();
-  // Where the ink is: the page's own place, or the one whose tree, servers or area is out over it.
-  const inkWas = where(inked(expanded()));
   current = id;
-  document.body.classList.toggle('forge-place', id === 'forge');
-  document.body.classList.toggle('work-places', isWorkPage(id));
   // A step in the window's history: the first place the OS opens on is the step it is at (read again after a reload,
   // it is that one still); every other place gone to, a step on from it (unless Back or Forward came to it).
   if (first) {
@@ -400,38 +240,20 @@ function draw(id: PurposeId, quiet: boolean, stepped = false) {
     history.replaceState(state, '');
   }
   else if (from !== id && !stepped) history.pushState({place: id}, '');
-  for (const [tabId, tab] of tabs) {
-    // (A place's far side is in that place: its icon is the one lit.)
-    const selected = tabId === placeOf(id);
-    if (tabId !== 'file' && tabId !== 'plugin') { if (selected) tab.setAttribute('aria-current', 'page'); else tab.removeAttribute('aria-current'); }
-    tab.tabIndex = selected ? 0 : -1;
-  }
-  // (A place's far side has no icon to be named by: it is named in words.)
-  if (id === 'home' || id === 'runtime' || id === 'new-repo' || isFar(id) || isWorkPage(id)) { $('page').removeAttribute('aria-labelledby'); $('page').setAttribute('aria-label', t(purpose(id).label)); }
-  else { $('page').removeAttribute('aria-label'); $('page').setAttribute('aria-labelledby', `purpose-${id}`); }
+  page.setAttribute('aria-label', placeName(id));
   named();
-  const shown = render();
-  hang();
+  void render();
   if (from !== id) {
     readAgain(id);
     if ((followed || stepped && keyAt.has(id)) && (document.activeElement === document.body || document.activeElement === fromKey))
       placeKey(page)?.focus({preventScroll: true});
   }
-  plugState();
-  if (id !== 'new-repo') save(PURPOSE_KEY, id);
-  // The first content surface arrives whole, once it is (render): without delaying the frame or staggering its data.
-  if (first && !quiet) { void shown.then(() => stage($('page'), 1)); return; }
-  if (from !== id) {
-    // The rail's ink says where the window is. The page comes from its side of the world.
-    const tab = tabs.get(placeOf(id));
-    if (!jump) glide(inkWas, tab?.getAttribute('aria-current') ? tab : null, $('rail-tabs'), 'var(--r-place)', 220);
-    arrived?.();
-  }
+  save(PURPOSE_KEY, id);
 }
 
 /** The page's name where the host lists it (a tab, history, the window list): the place, then the OS. */
 const named = () => {
-  document.title = `${t(searchTrail.open ? 'Search' : purpose(current).label)} · why*`;
+  document.title = `${searchTrail.open ? t('Search') : placeName(current)} · why*`;
   // The app's window is named the same in the host's window list (a browser's tab already is); not renamed, it keeps the OS's name.
   void setWindowTitle(document.title).catch(() => {});
 };
@@ -452,13 +274,9 @@ function render(): Promise<void> {
     return drawnLater;
   }
   const page = $('page');
-  page.classList.toggle('page-work', current === 'forge' || current === 'git' || current === 'server');
   page.dataset.place = current;
-  page.classList.toggle('page-inbox', current === 'inbox');
-  fileTree.mark(current === 'forge' ? openRepo : null);
-  fileTree.markFile(current === 'forge' ? openRepo : null, current === 'forge' ? readingPath : null);
   const drawn = pages[current];
-  const [nodes, read] = drawing(() => drawn ? drawn(ctx) : placeholder(current));
+  const [nodes, read] = drawing(() => drawn!(ctx));
   // Forge, once made, stays in the document, hidden while another page shows: a text box taken out
   // of the document loses its Undo, so what was written there can still be taken back on return.
   const kept = forgeOf?.keptForge() ?? null;
@@ -466,7 +284,6 @@ function render(): Promise<void> {
   if (kept && kept.parentNode !== page) page.prepend(kept);
   page.append(...nodes.filter((n) => n !== kept));
   if (kept) kept.hidden = current !== 'forge';
-  me.paint();
   // The first page the OS opens on is not seen until what it reads is in: the frame alone until then, then the page
   // whole at once, never a piece at a time (a name standing in for another, "Loading…", a box with nothing in it yet).
   const mine = ++drawnAs;
@@ -482,74 +299,8 @@ function render(): Promise<void> {
   });
 }
 
-const me = new Me(ctx, currentProfile, {editProfile: () => startEditing(ctx)});
-$('rail-me').append(me.element);
-
-$('rail-tabs').append(...RAIL.map((p) => railButton(p.id)));
-
-// Where the window is short the places scroll in a box of their own (rail.css), whose edge would cut a place's name
-// off: there the name stands in the window, beside the place under the pointer or the keyboard, which says where.
-const tagAt = (e: Event) => {
-  const b = e.target instanceof Element ? e.target.closest<HTMLElement>('.rail-item') : null;
-  if (!b) return;
-  const r = b.getBoundingClientRect();
-  b.style.setProperty('--tag-x', `${r.right}px`);
-  b.style.setProperty('--tag-y', `${r.top + r.height / 2}px`);
-};
-$('rail-tabs').addEventListener('pointerover', tagAt);
-$('rail-tabs').addEventListener('focusin', tagAt);
-/** The rail's places out over the page now (File's tree, Server's servers beside the rail, the plug's area). */
-const expanded = () => new Set<HTMLElement>([...tabs.values()].filter((b) => b.getAttribute('aria-expanded') === 'true'));
-/** The one place the rail's ink is on: the one out over the page, else the page's own; none while two are out (each
- * is inked). */
-function inked(out: Set<HTMLElement>): HTMLElement | null {
-  if (out.size > 1) return null;
-  const [one] = out;
-  return one ?? [...tabs.values()].find((b) => b.getAttribute('aria-current')) ?? null;
-}
-// File's tree, Server's servers or the plug's area out or away: the ink goes from where it was to where it is, as it
-// does between pages, rather than one fading out as the other fills (the page's icon, its fill fading, would be ink
-// on ink a moment).
-new MutationObserver((records) => {
-  const now = expanded(), before = new Set(now), seen = new Set<Node>();
-  for (const r of records) {
-    if (seen.has(r.target)) continue;
-    seen.add(r.target);
-    if (r.oldValue === 'true') before.add(r.target as HTMLElement); else before.delete(r.target as HTMLElement);
-  }
-  const from = inked(before), to = inked(now);
-  if (from && to && from !== to) glide(from.getBoundingClientRect(), to, $('rail-tabs'), 'var(--r-place)', 220);
-}).observe($('rail-tabs'), {subtree: true, attributes: true, attributeFilter: ['aria-expanded'], attributeOldValue: true});
-// The rail's name, in the language the OS starts in (index.html has the English).
-document.querySelector('.rail')?.setAttribute('aria-label', t('Purposes'));
-// The Remote not answering is said in one place, on the Remote's own: a red dot, and its name says why.
-// Something come in and not seen yet is said the same way on Inbox and Server: a dot in the colour
-// of the place (ink, or ground on ink when it is current), gone once it is seen.
-const railName = (id: PurposeId): string => {
-  // (What is to be seen at a place's far side is said on the place's own icon: the far side has none.)
-  // (The place's own name first: it is still the way there.)
-  const name = t(purpose(id).label);
-  if (id === 'home' && remoteAway()) return `${name} · ${t('Cannot connect to Remote')}`;
-  if (id === 'server' && marks(news()).inbox) return `${name} · ${t('Unread messages in Inbox')}`;
-  if (id === 'server' && marks(news()).server) return t('New posts in server');
-  return name;
-};
-const mark = (id: PurposeId) => {
-  const b = tabs.get(id);
-  if (!b) return;
-  b.classList.toggle('away', id === 'home' && remoteAway());
-  b.classList.toggle('news', id === 'server' && (marks(news()).inbox || marks(news()).server));
-  const label = railName(id);
-  b.setAttribute('aria-label', label);
-  const tag = b.querySelector('.rail-tag');
-  if (tag) tag.textContent = label;
-  hang();
-};
-const reach = () => mark('home');
-onNews(() => mark('server'));
 let askAgain: {stop(): void} | null = null;
 onReach(() => {
-  reach();
   // Signed in, sync's own looking finds the Remote again; signed out, nothing asks, so this does: in view, less often
   // each time it is still away (remote.ts mayAsk), and slower while nobody is at it.
   askAgain?.stop();
@@ -564,12 +315,10 @@ onConnection(() => {
   const now = whoIsIn(), same = now !== null && now === wasIn && !!connection()?.user;
   if (wasIn !== now) searchTrail.forget();
   wasIn = now;
-  if (current === 'remote') me.paint(); else if (opened && !same) void render();
+  if (current !== 'remote' && opened && !same) void render();
 });
-// Changing the language redraws the page and the rail's names in place.
+// Changing the language redraws the page in place.
 onLang(() => {
-  for (const id of tabs.keys()) mark(id);
-  document.querySelector('.rail')?.setAttribute('aria-label', t('Purposes'));
   named();
   // The language taken up as the OS starts comes before its first page, which is drawn in it once chosen.
   if (opened) void render();
@@ -652,7 +401,7 @@ if (asking.has('device')) {
     void learnHome();
     // Resolve the destination before the first draw. An invite is an entry to Server,
     // not a trip through the previous desk while Server's code is still arriving.
-    const firstDesk = select(heldInvite() ? 'server' : restorePurpose(load(PURPOSE_KEY)));
+    const firstDesk = select(heldInvite() ? 'server' : restorePlace(load(PURPOSE_KEY)));
     // Busy until what the Remote has is taken in and the page drawn from it (the first look). Signed out, that look
     // reads the repos' names alone, and what shows where a repo stands follows it (onSync): the page drawn as the OS
     // opened is the page, not drawn whole a second time.
@@ -679,7 +428,7 @@ if (asking.has('device')) {
 }
 window.addEventListener('focus', () => {
   // Not before the first page is drawn (the window comes back focused from a provider before it is chosen).
-  void loadState().then(() => { void useLang(getState('lang')); if (!opened) return; if (current === 'home') void render(); else me.paint(); });
+  void loadState().then(() => { void useLang(getState('lang')); if (!opened) return; if (current === 'home') void render(); });
 });
 // An invitation's link opened in a tab already showing the app (pasted into its address) changes only
 // the fragment: it is taken the same way, and Server's page opens afresh at its board.

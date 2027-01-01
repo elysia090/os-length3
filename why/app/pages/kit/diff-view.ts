@@ -4,7 +4,7 @@ import {t, tn} from '../../../text/i18n.ts';
 import {askFoot, SETTLE} from './common.ts';
 import {errorText} from '../../../api/errors.ts';
 import {shownPath} from '../../../repo/issues.ts';
-import {kindLine} from './todo-list.ts';
+import {kindLine} from './kinds.ts';
 
 /**
  * A file of a diff as it is called: an issue's file is the issue (issue/001.md is #1), every other file its path.

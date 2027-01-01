@@ -22,7 +22,7 @@ async function ready(): Promise<void> {
   })));
 }
 
-// boot.js says the app could not start once the page has loaded with no rail drawn; while the app's code is still
+// boot.js says the app could not start once the page has loaded and the app has not run; while the app's code is still
 // on its way (a slow line), the page is marked so, and boot.js waits for it. Should it fail, boot.js hears why.
 const root = document.documentElement;
 root.classList.add('loading');
