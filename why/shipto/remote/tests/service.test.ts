@@ -1705,7 +1705,7 @@ test('News: what came in that one has not seen, one\'s own only; a board read so
   assert.equal((await s.call('POST', `/v1/servers/${sid}/people`, {token: ren, body: {address: 'mio@length3.test'}})).status, 201);
   const mine = await s.call('POST', `/v1/boards/${bid}/posts`, {token: ren, body: {body: 'mine'}});
   assert.deepEqual((await news(ren)).boards, []);
-  assert.deepEqual((await news(mio)).boards, [{id: bid, server: sid, post: mine.json.id}]);
+  assert.deepEqual((await news(mio)).boards, [{id: bid, server: sid, post: mine.json.id, seen: ''}]);
   assert.deepEqual((await news(kai)).boards, []);
   // Read so far: by its people only, a post's id, and forward only.
   const seen = (t: string, post: unknown) => s.call('POST', `/v1/boards/${bid}/seen`, {token: t, body: {post}});
@@ -1714,7 +1714,7 @@ test('News: what came in that one has not seen, one\'s own only; a board read so
   assert.equal((await seen(mio, mine.json.id)).status, 204);
   assert.deepEqual((await news(mio)).boards, []);
   const next = await s.call('POST', `/v1/boards/${bid}/posts`, {token: ren, body: {body: 'and then'}});
-  assert.deepEqual((await news(mio)).boards, [{id: bid, server: sid, post: next.json.id}]);
+  assert.deepEqual((await news(mio)).boards, [{id: bid, server: sid, post: next.json.id, seen: mine.json.id}]);
   assert.equal((await seen(mio, next.json.id)).status, 204);
   // Another device that read less, later, takes nothing back.
   assert.equal((await seen(mio, mine.json.id)).status, 204);
@@ -1724,6 +1724,48 @@ test('News: what came in that one has not seen, one\'s own only; a board read so
   assert.equal((await news(mio)).boards.length, 1);
   await s.call('DELETE', `/v1/boards/${bid}`, {token: ren});
   assert.deepEqual((await news(mio)).boards, []);
+});
+
+test('A post taken down answers nothing and is put back within a day, by whoever may take it down', async () => {
+  const s = await service();
+  const ren = await s.start('Ren'), mio = await s.start('Mio');
+  await named(s, [ren, 'ren'], [mio, 'mio']);
+  await accept(s, ren, 'mio'); await accept(s, mio, 'ren');
+  const made = await s.call('POST', '/v1/servers', {token: ren, body: {name: 'Trip', board: 'plan'}});
+  const sid = made.json.id as string, bid = (made.json.boards as {id: string}[])[0].id;
+  await s.call('POST', `/v1/servers/${sid}/people`, {token: ren, body: {address: 'mio@length3.test'}});
+  const p = (await s.call('POST', `/v1/boards/${bid}/posts`, {token: ren, body: {body: 'The west gate'}})).json.id as string;
+  const read = async () => ((await s.call('GET', `/v1/boards/${bid}/posts`, {token: mio})).json.posts as {id: string}[]).map((x) => x.id);
+  const back = (token: string) => s.call('POST', `/v1/boards/${bid}/posts/${p}/back`, {token});
+  assert.equal((await back(ren)).status, 410);
+  assert.equal((await s.call('DELETE', `/v1/boards/${bid}/posts/${p}`, {token: ren})).status, 204);
+  assert.deepEqual(await read(), []);
+  assert.deepEqual((await s.call('GET', '/v1/news', {token: mio})).json.boards, []);
+  assert.deepEqual((await s.call('GET', '/v1/search?q=gate', {token: ren})).json.posts, []);
+  assert.equal((await s.call('DELETE', `/v1/boards/${bid}/posts/${p}`, {token: ren})).status, 404);
+  assert.equal((await back(mio)).status, 410);
+  assert.equal((await back(ren)).json.id, p);
+  assert.deepEqual(await read(), [p]);
+});
+
+test('Search: every word, in any order and case, among one\'s own boards and messages only', async () => {
+  const s = await service();
+  const ren = await s.start('Ren'), mio = await s.start('Mio'), kai = await s.start('Kai');
+  await named(s, [ren, 'ren'], [mio, 'mio'], [kai, 'kai']);
+  const made = await s.call('POST', '/v1/servers', {token: ren, body: {name: 'Trip', board: 'plan'}});
+  const bid = (made.json.boards as {id: string}[])[0].id;
+  for (const body of ['Is the West gate shut?', 'The east lock sticks', '100% of it']) await s.call('POST', `/v1/boards/${bid}/posts`, {token: ren, body: {body}});
+  await s.call('POST', '/v1/inbox/messages', {token: mio, body: {to: 'ren', body: 'The gate to the west was open'}});
+  const look = async (token: string, q: string) => {
+    const r = (await s.call('GET', `/v1/search?q=${encodeURIComponent(q)}`, {token})).json as unknown as {posts: {body: string; name: string; room: string}[]; messages: {address: string; mine: boolean}[]};
+    return [r.posts.map((x) => x.body), r.messages.map((x) => x.address)];
+  };
+  assert.deepEqual(await look(ren, 'gate WEST'), [['Is the West gate shut?'], ['mio@length3.test']]);
+  assert.deepEqual(await look(mio, 'gate west'), [[], ['ren@length3.test']]);
+  assert.deepEqual(await look(kai, 'gate'), [[], []]);
+  assert.deepEqual(await look(ren, '0%'), [['100% of it'], []]);
+  assert.deepEqual(await look(ren, 'g'), [[], []]);
+  assert.equal((await s.call('GET', '/v1/search?q=gate')).status, 401);
 });
 
 test('Asked into a server from the Inbox: in once they accept the one who asked, while that one is still in it', async () => {

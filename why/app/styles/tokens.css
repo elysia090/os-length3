@@ -2,22 +2,22 @@
    what a surface gives its own words and marks is at the foot of this sheet. */
 :root {
   /* The desk, and what is written straight on it. */
-  --desk: #3a3d36; --desk-dot: #4c4e48; --on-desk: #ece6da; --on-desk-quiet: #c1beb0; --desk-ring: #5f6259;
+  --desk: #3a3d36; --desk-dot: #4c4e48; --on-desk: #e8e9e0; --on-desk-quiet: #c1beb0; --desk-ring: #5f6259;
   /* Words, and words that say less. */
   --ink: #171615; --ink-quiet: #514e49;
   /* The one line and the one shadow. */
   --cast: #1a1d17;
   /* Paper: what is read, and every ordinary key. Lit: a line pointed at, in hand, pressed. */
-  --paper: #efebe3; --paper-grain: #e3ded5; --paper-bright: #f6f3ec;
-  --lit: #d5cfc3; --lit-soft: #ded8cd; --lit-down: #cbc4b6; --hair: #bdb7ad;
+  --paper: #eaebe4; --paper-grain: #dddfd6; --paper-bright: #f3f4ee;
+  --lit: #cfd1c6; --lit-soft: #d8dad0; --lit-down: #c5c7bb; --hair: #b7b9ae;
   /* Navy: what is one's own, and where one writes. */
   --navy: #1a272d; --navy-grain: #1e2b31; --navy-lit: #24363d; --navy-lit-grain: #283a41; --navy-foot: #152125; --navy-foot-grain: #192529;
-  --on-navy: #efece2; --on-navy-quiet: #a3b0b2; --navy-hair: #4b5b60; --navy-number: #98a5a3; --navy-sign: #8fb59a;
+  --on-navy: #ebece4; --on-navy-quiet: #a3b0b2; --navy-hair: #4b5b60; --navy-number: #98a5a3; --navy-sign: #8fb59a;
   /* The six places, each its folder's and its tab's; the grain is the same colour a step down. */
   --home: #d7c55a; --home-grain: #d0bf57; --home-quiet: #4d4516; --home-rule: #c0ae4b;
   --forge: #2b4550; --forge-grain: #2a434e; --forge-quiet: #b4bfbf; --forge-stroke: #7f949b;
-  --git: #d0775a; --git-grain: #ca7458; --git-quiet: #3f231a;
-  --server: #86a18d; --server-grain: #829c89; --server-quiet: #2b352e;
+  --git: #c26a5e; --git-grain: #bc655a; --git-quiet: #1a0d0c;
+  --server: #86a18d; --server-grain: #829c89; --server-quiet: #222b25;
   --inbox: #cfa05c; --inbox-grain: #c99b59; --inbox-quiet: #3f3016;
   --runtime: #aaa393; --runtime-grain: #a59e8f; --runtime-quiet: #383530;
   --loose: #d8cfbb; --loose-grain: #d2c9b5; --loose-quiet: #4a463c;
@@ -25,7 +25,7 @@
   --band: #272922; --band-grain: #2b2d26;
   /* Green moves the work on. Red is set aside, failed or new: in words, as a dot, and on navy. */
   --green: #13684f; --green-lit: #177358; --green-down: #0f5a45;
-  --red: #a5301c; --red-dot: #b23a26; --red-on-navy: #f3a893;
+  --red: #a12e1b; --red-dot: #b23a26; --red-on-navy: #f3a893;
   /* What was looked for, where it was found. */
   --found: #e3c14f;
   /* What a change took away and what it put there. */
@@ -33,8 +33,8 @@
   /* A talk already read. */
   --read: #5c5850;
   /* The sixteen colours a program names, on navy: six hues, each at one contrast (7.2), the bright ones a step past it. */
-  --ansi-0: #98a5a3; --ansi-1: #f1a396; --ansi-2: #87c593; --ansi-3: #d0b46e; --ansi-4: #8db9f3; --ansi-5: #dda4d7; --ansi-6: #60c6cb; --ansi-7: #efece2;
-  --ansi-8: #a3b0b2; --ansi-9: #ffbfb2; --ansi-10: #a5ddb0; --ansi-11: #e7cd8f; --ansi-12: #aad3ff; --ansi-13: #f4c0ee; --ansi-14: #86dee3; --ansi-15: #f6f3ec;
+  --ansi-0: #98a5a3; --ansi-1: #f1a396; --ansi-2: #87c593; --ansi-3: #d0b46e; --ansi-4: #8db9f3; --ansi-5: #dda4d7; --ansi-6: #60c6cb; --ansi-7: #ebece4;
+  --ansi-8: #a3b0b2; --ansi-9: #ffbfb2; --ansi-10: #a5ddb0; --ansi-11: #e7cd8f; --ansi-12: #aad3ff; --ansi-13: #f4c0ee; --ansi-14: #86dee3; --ansi-15: #f3f4ee;
 
   --sans: system-ui, -apple-system, 'Segoe UI', 'Noto Sans JP', 'Hiragino Sans', sans-serif;
   --mono: ui-monospace, 'SF Mono', Consolas, 'Noto Sans Mono', monospace;

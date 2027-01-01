@@ -1,249 +1,113 @@
 /* Six places, six folders of one size on the desk, their tabs in one row. The one in hand is in front and whole, its tab
    grown out of its cover; of the next there is a sliver of edge. On the cover, down its left and in its own colour,
-   stands what one chooses among; what one reads and writes lies beside it on paper. Every thing is drawn with one thin
-   line and casts its shadow down and right. Words are a cell apart on the cover and on the paper alike, on the same
-   baselines, and nothing of the folder moves from one place to the next. */
-:root {
-  /* Whole cells, so the desk's dots, the grain and the squares keep one phase with the lines. */
-  --folder-width: min(calc(64 * var(--u)), round(down, calc(100vw - 4 * var(--u)), var(--u)));
-  --folder-top: calc(2 * var(--u)); --folder-left: max(calc(2 * var(--u)), round(down, calc((100vw - var(--folder-width)) / 2), var(--u)));
-  --folder-height: max(calc(14.5 * var(--u)), calc(round(down, calc(100dvh - 4.25 * var(--u)), var(--u)) + var(--s3)));
-  /* The index is nine cells; round the paper the cover shows half a cell. Half a cell stands between any two things. */
-  --index: calc(9 * var(--u)); --lip: calc(var(--u) / 2);
-  /* What stands beside the main column is thirteen cells and a half wide, and the main column ends half a cell before. */
-  --beside: calc(13.5 * var(--u));
-  /* From a paper's edge to its first line's box, and from its last line's box to its other edge. */
-  --lead: 19px; --foot-lead: 17px;
-  --line: 1px solid var(--desk-cast);
-  --cast-folder: var(--s2) var(--s2) 0 var(--desk-cast); --cast: var(--s1) var(--s1) 0 var(--desk-cast); --cast-key: 2px 2px 0 var(--desk-cast);
-}
-@media (max-width: 999px) {
-  :root { --folder-left: var(--s2); --folder-width: calc(100vw - 2 * var(--folder-left) - var(--s1)); --folder-height: calc(100dvh - var(--folder-top) - var(--s4)); --lip: var(--s2); }
-}
+   stands what one chooses among; what one reads and writes lies beside it on paper. Words are a cell apart on the cover
+   and on the paper alike, on the same baselines, and nothing of the folder moves from one place to the next. */
 
 /* A face larger than a line has the grain under it: two pixels of a step's difference, in one phase with the page. */
-.place-tabs .forge-places-key, .place-frame, .place-paper, .slip, .menu {
-  --grained: conic-gradient(var(--grain) 25%, var(--face) 0 50%, var(--grain) 0 75%, var(--face) 0) 0 0 / var(--s1) var(--s1);
+.place-tab, .place-frame, .place-paper, .slip, .menu, .grained {
+  --grained: conic-gradient(var(--grain) 25%, var(--face) 0 50%, var(--grain) 0 75%, var(--face) 0) 0 0 / 4px 4px;
 }
-[data-to='home'], [data-place='home'] { --stock: var(--stock-home); --stock-grain: var(--stock-home-grain); }
-[data-to='forge'], [data-place='forge'] { --stock: var(--stock-forge); --stock-grain: var(--stock-forge-grain); --stock-ink: var(--on-mine); --stock-stamp: var(--on-mine); --stock-on-stamp: var(--stamp); }
-[data-to='git'], [data-place='git'] { --stock: var(--stock-git); --stock-grain: var(--stock-git-grain); }
-[data-to='server'], [data-place='server'] { --stock: var(--stock-server); --stock-grain: var(--stock-server-grain); }
-[data-to='inbox'], [data-place='inbox'] { --stock: var(--stock-inbox); --stock-grain: var(--stock-inbox-grain); }
-[data-to='runtime'], [data-place='runtime'] { --stock: var(--stock-runtime); --stock-grain: var(--stock-runtime-grain); }
-:is([data-to='new-repo'], [data-to='remote'], [data-place='new-repo'], [data-place='remote']) { --stock: var(--stock-loose); --stock-grain: var(--stock-loose-grain); }
 
 /* ---- The row of tabs ---- */
-.place-tabs {
-  position: fixed; z-index: 19; inset: var(--s4) auto auto calc(var(--folder-left) + var(--lip));
-  display: flex; align-items: flex-start; gap: var(--s1); height: 32px;
-}
-.place-tabs > .desk-caption { display: contents; }
-.place-tabs :is(.place-tab, .forge-places-key) {
-  position: relative; box-sizing: border-box; inline-size: calc(4 * var(--u)); block-size: 32px; padding: 3px 0 0;
-  border: var(--line); border-block-end: 0; border-radius: var(--r-field) var(--r-field) 0 0; color: var(--stamp);
-  background: color-mix(in srgb, var(--stock) 88%, var(--nighthawks-ground));
-  font: 400 var(--t-word)/var(--u) var(--sans); text-align: center; white-space: nowrap; cursor: var(--cursor-hand);
+.place-tabs { position: fixed; z-index: 19; inset: 16px auto auto calc(var(--folder-left) + var(--s2)); display: flex; gap: var(--s1); height: 32px; }
+.place-tab {
+  position: relative; width: 96px; height: 32px; padding: 3px 0 0; border: var(--line); border-block-end: 0; border-radius: var(--r-folder) var(--r-folder) 0 0;
+  background: color-mix(in srgb, var(--stock) 88%, var(--desk)); color: var(--words); font: 400 var(--t-word)/var(--u) var(--sans); text-align: center; white-space: nowrap;
   touch-action: manipulation; -webkit-tap-highlight-color: transparent;
 }
-.place-tabs [data-to='forge'] { color: var(--on-mine); }
 /* From the window's top to the cover is a tab's to press. */
-.place-tabs :is(.place-tab, .forge-places-key)::before { content: ''; position: absolute; inset: -17px -3px 0; }
-@media (hover: hover) { .place-tabs .place-tab:hover { background: color-mix(in srgb, var(--stock) 86%, white); } }
-.place-tabs .place-tab:active { background: color-mix(in srgb, var(--stock) 80%, black); }
-.place-tabs :is(.place-tab, .forge-places-key):focus-visible { outline: 2px solid currentColor; outline-offset: -6px; }
-.place-tabs .forge-places-key {
-  --face: var(--stock); --grain: var(--stock-grain); z-index: 1; block-size: 33px; background: var(--grained); font-weight: 700; touch-action: pan-y pinch-zoom;
-}
+.place-tab::before { content: ''; position: absolute; inset: -17px -3px 0; }
+@media (hover: hover) { .place-tab:not([aria-current]):hover { background: color-mix(in srgb, var(--stock) 86%, white); } }
+.place-tab:not([aria-current]):active { background: color-mix(in srgb, var(--stock) 80%, black); }
+.place-tab:focus-visible { outline: 2px solid currentColor; outline-offset: -6px; }
+.place-tab[aria-current] { --face: var(--stock); --grain: var(--stock-grain); z-index: 1; height: 33px; background: var(--grained); font-weight: 700; touch-action: pan-y pinch-zoom; }
 /* Its two shoulders, where the tab's edge runs out into the cover's. */
-.forge-places-key > .places-label::before, .forge-places-key > .places-label::after {
+.place-tab[aria-current] > .places-label::before, .place-tab[aria-current] > .places-label::after {
   content: ''; position: absolute; inset-block-end: 0; width: 9px; height: 9px; pointer-events: none;
-  background: radial-gradient(circle at var(--shoulder) 0, transparent 8px, var(--desk-cast) 8.4px 9px, var(--stock) 9.4px);
+  background: radial-gradient(circle at var(--shoulder) 0, transparent 8px, var(--cast) 8.4px 9px, var(--stock) 9.4px);
 }
-.forge-places-key > .places-label::before { inset-inline-end: 100%; --shoulder: 0; }
-.forge-places-key > .places-label::after { inset-inline-start: 100%; --shoulder: 100%; }
+.place-tab[aria-current] > .places-label::before { inset-inline-end: 100%; --shoulder: 0; }
+.place-tab[aria-current] > .places-label::after { inset-inline-start: 100%; --shoulder: 100%; }
 /* The first tab stands half a cell from the folder's own round corner: its shoulder there is half as large. */
-.forge-places-key[data-to='home'] > .places-label::before {
-  width: 4px; height: 4px; background: radial-gradient(circle at 0 0, transparent 3px, var(--desk-cast) 3.4px 4px, var(--stock) 4.4px);
-}
+.place-tab[aria-current][data-to='home'] > .places-label::before { width: 4px; height: 4px; background: radial-gradient(circle at 0 0, transparent 3px, var(--cast) 3.4px 4px, var(--stock) 4.4px); }
 /* Something not seen: a red dot with the paper's ring, here and wherever else. */
-.place-tabs .places-news::after, .unread::after, .unread-dot {
-  content: ''; box-sizing: content-box; width: var(--s2); height: var(--s2); border-radius: 50%; background: var(--red-dot); box-shadow: 0 0 0 1.5px var(--nighthawks-paper);
-}
-.place-tabs .places-news::after { position: absolute; inset: 8px 8px auto auto; }
+.places-news::after, .unread::after, .unread-dot { content: ''; box-sizing: content-box; width: 8px; height: 8px; border-radius: var(--r-dot); background: var(--red-dot); box-shadow: 0 0 0 1.5px var(--paper); }
+.places-news::after { position: absolute; inset: 8px 8px auto auto; }
 .unread::after, .unread-dot { display: inline-block; margin-inline-start: var(--s2); vertical-align: 1px; }
-.place-left .place-tabs, .place-left .forge-search-key { display: none; }
-/* The lens ends where a paper's words do, on the tabs' line, and is as tall as their letters. */
-.forge-search-key {
-  position: fixed; z-index: 19; box-sizing: border-box; display: grid; place-items: center; width: 44px; height: 44px; padding: 0; border: 0;
-  inset: 8px auto auto calc(var(--folder-left) + var(--folder-width) - var(--lip) - var(--u) - 31px);
-  border-radius: var(--r-key); background: none; color: var(--on-desk-quiet); cursor: var(--cursor-hand);
+/* The lens ends where a paper's words do, on the tabs' line. */
+.place-lens {
+  position: fixed; z-index: 19; display: grid; place-items: center; width: 44px; height: 44px; padding: 0; border: 0; border-radius: var(--r-paper); background: none; color: var(--on-desk-quiet);
+  inset: 8px auto auto calc(var(--folder-left) + var(--folder-width) - 67px); -webkit-tap-highlight-color: transparent;
 }
-.forge-search-key .mark { width: 18px; height: 18px; stroke-width: calc(2 * 24 / 18); }
-.forge-search-key:is(:hover, :focus-visible) { color: var(--on-desk); }
+@media (hover: hover) { .place-lens:hover { color: var(--on-desk); } }
+.place-lens:is(:focus-visible, :active) { color: var(--on-desk); }
 
 /* ---- The folder, its index and its paper ---- */
 .place-frame {
-  --face: var(--stock); --grain: var(--stock-grain); --ink: var(--stock-ink, var(--stamp)); --paper: var(--stock); --ground: var(--stock);
-  --sub: color-mix(in srgb, var(--ink) 84%, var(--stock)); --quiet: var(--sub); --rule: color-mix(in srgb, var(--ink) 45%, var(--stock)); --edge: var(--rule);
-  --slot: color-mix(in srgb, var(--ink) 12%, var(--stock)); --raised: var(--slot); --off: var(--ink);
-  --here: var(--stock-stamp, var(--stamp)); --on-here: var(--stock-on-stamp, var(--on-stamp));
-  position: absolute; z-index: 0; inset: var(--folder-top) auto auto var(--folder-left); box-sizing: border-box;
-  width: var(--folder-width); height: var(--folder-height); min-width: 0; min-height: 0; max-width: none; margin: 0; padding: 0;
-  border: var(--line); border-radius: var(--r-field); outline: 0; color: var(--ink); background: var(--grained);
-  font: 400 var(--t-word)/var(--u) var(--sans);
+  --behind: var(--home);
+  position: absolute; z-index: 0; inset: var(--folder-top) auto auto var(--folder-left); width: var(--folder-width); height: var(--folder-height);
+  border: var(--line); border-radius: var(--r-folder); background: var(--grained); color: var(--words); font: 400 var(--t-word)/var(--u) var(--sans);
   /* Its own shadow, and the edge of the folder behind it. */
-  box-shadow: var(--cast-folder), 6px -4px 0 -1px var(--behind), 6px -4px 0 var(--desk-cast);
-  --behind: var(--stock-home);
+  box-shadow: var(--cast-folder), 6px -4px 0 -1px var(--behind), 6px -4px 0 var(--cast);
 }
-[data-place='home'] .place-frame { --behind: var(--stock-forge); }
-[data-place='forge'] .place-frame { --behind: var(--stock-git); }
-[data-place='git'] .place-frame { --behind: var(--stock-server); }
-[data-place='server'] .place-frame { --behind: var(--stock-inbox); }
-[data-place='inbox'] .place-frame { --behind: var(--stock-runtime); }
+[data-place='home'] .place-frame { --behind: var(--forge); }
+[data-place='forge'] .place-frame { --behind: var(--git); }
+[data-place='git'] .place-frame { --behind: var(--server); }
+[data-place='server'] .place-frame { --behind: var(--inbox); }
+[data-place='inbox'] .place-frame { --behind: var(--runtime); }
 /* Where the place's work lies: beside the index, half a cell of the cover round it; insets are from inside the line. */
-.place-room, .place-paper {
-  position: absolute; box-sizing: border-box; min-width: 0; min-height: 0; margin: 0;
-  inset: calc(var(--lip) - 1px) calc(var(--lip) - 1px) calc(var(--lip) - 1px) calc(var(--index) - 1px);
-}
-.place-paper, .slip, .menu {
-  --ink: var(--stamp); --paper: var(--nighthawks-paper); --ground: var(--paper); --face: var(--paper); --grain: var(--nighthawks-paper-grain);
-  --sub: var(--nighthawks-paper-sub); --quiet: var(--sub); --rule: var(--nighthawks-rule); --edge: var(--rule);
-  --off: var(--red); --slot: var(--lit); --raised: var(--lit); --here: var(--stamp); --on-here: var(--on-stamp);
-  border: var(--line); border-radius: var(--r-key); outline: 0; color: var(--ink); background: var(--grained); box-shadow: var(--cast);
-}
+.place-room, .place-paper { position: absolute; inset: calc(var(--lip) - 1px) calc(var(--lip) - 1px) calc(var(--lip) - 1px) calc(var(--index) - 1px); min-width: 0; min-height: 0; }
+.place-paper, .slip, .menu { border: var(--line); border-radius: var(--r-paper); background: var(--grained); color: var(--words); box-shadow: var(--cast-paper); }
+.slip { padding: calc(var(--lead) - 1px) calc(var(--s3) - 1px) calc(var(--foot-lead) - 1px); font: 400 var(--t-word)/var(--u) var(--sans); }
+/* What is written on is one's own from the moment it is pointed at: it comes a step lighter. */
+@media (hover: hover) { .slip.mine.writes:not(:focus-within):hover { --face: var(--navy-lit); --grain: var(--navy-lit-grain); } }
 
-/* What is chosen among: names one under another on the cover, under the place's own name, which stands on the paper's
-   first line and is said no louder than they are, so the one thing large is on the paper. The one in hand is stamped
-   (black on a light cover, paper on the navy), and what one makes next is last, after a line's gap. */
+/* A heading: its capitals are a cell tall; the one large thing of a place, two. Its first line's box stands a cell high. */
+.head { display: block; font: 900 var(--t-head)/36px var(--display); letter-spacing: -.03em; word-spacing: .06em; overflow-wrap: anywhere; text-wrap: balance; }
+.head.large { font-size: var(--t-voice); line-height: 72px; letter-spacing: -.045em; }
+
+/* What is chosen among: names one under another on the cover, under the place's own name. The one in hand is stamped, and
+   what one makes next is last, after a line's gap. */
 .place-index {
-  position: absolute; box-sizing: border-box; inset: 30px auto var(--lip) 0; width: calc(var(--index) - 1px);
-  padding: 0 var(--s3) 0 calc(var(--u) - 1px); overflow: hidden auto; scrollbar-width: none;
-  color: var(--ink); font: 400 var(--t-word)/var(--u) var(--sans); text-align: start;
+  position: absolute; inset: 30px auto var(--lip) 0; width: calc(var(--index) - 1px); padding: 0 var(--s2) 0 calc(var(--s3) - 1px); overflow: hidden auto; scrollbar-width: none;
 }
-.index-name { margin: 0 0 var(--u); min-height: var(--u); color: var(--ink); font: 700 var(--t-word)/var(--u) var(--sans); overflow-wrap: anywhere; }
+.index-name { display: block; max-width: 100%; min-height: var(--u); margin: 0 0 var(--u); padding: 0; border: 0; background: none; color: var(--words); font: 700 var(--t-word)/var(--u) var(--sans); text-align: start; overflow-wrap: anywhere; }
+.index-name > .mark { width: 12px; height: 12px; margin-inline-start: 8px; stroke-width: 4; vertical-align: 0; }
 .index-row {
-  position: relative; display: block; box-sizing: border-box; width: 100%; min-height: var(--u); margin: 0; padding: 0;
-  border: 0; border-radius: 0; outline: 0; background: none; color: var(--ink); font: 400 var(--t-word)/var(--u) var(--sans); text-align: start;
-  white-space: nowrap; cursor: var(--cursor-hand); -webkit-tap-highlight-color: transparent;
+  position: relative; display: block; width: 100%; min-height: var(--u); padding: 0; border: 0; outline: 0; background: none; color: var(--words);
+  font: 400 var(--t-word)/var(--u) var(--sans); text-align: start; white-space: nowrap; -webkit-tap-highlight-color: transparent;
 }
 /* The stamp keeps the name where it stood: the black comes out round it. Pointed at, only its outline is drawn. */
 .index-word {
-  display: inline-block; box-sizing: border-box; max-width: calc(100% + 2 * var(--s1)); height: 20px; margin: 2px 0 2px calc(-1 * var(--s1)); padding-inline: var(--s1);
+  display: inline-block; max-width: calc(100% + 2 * var(--s1)); height: 20px; margin: 2px 0 2px calc(-1 * var(--s1)); padding-inline: var(--s1);
   overflow: hidden; text-overflow: ellipsis; line-height: 20px; vertical-align: top;
 }
-@media (hover: hover) { .index-row:hover > .index-word { box-shadow: inset 0 0 0 1px var(--ink); } }
-.index-row:is(:focus-visible, [aria-expanded='true']) > .index-word { box-shadow: inset 0 0 0 1px var(--ink); }
-.index-row:is([aria-current='true'], [aria-selected='true'], :active) > .index-word { background: var(--here); color: var(--on-here); box-shadow: none; }
-.index-row:is([aria-current='true'], [aria-selected='true']) > .index-word { font-weight: 700; }
-.index-row:is([aria-current='true'], [aria-selected='true']):focus-visible > .index-word { outline: 1px solid var(--ink); outline-offset: 1px; }
+.index-word:has(> .index-cut) { display: inline-flex; }
+.index-cut { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.index-word > .index-cut + span { flex: none; }
+@media (hover: hover) { .index-row:hover > .index-word, .index-name:hover > .index-word { box-shadow: inset 0 0 0 1px var(--words); } }
+:is(.index-row, .index-name):is(:focus-visible, [aria-expanded='true']) > .index-word, .index-line:has(> .more-key[aria-expanded='true']) > .index-row > .index-word { box-shadow: inset 0 0 0 1px var(--words); }
+.index-name:focus-visible { outline: 0; }
+.index-row:is([aria-current='true'], [aria-current='page'], [aria-selected='true'], :active) > .index-word { background: var(--stamp); color: var(--on-stamp); box-shadow: none; }
+.index-row:is([aria-current='true'], [aria-current='page'], [aria-selected='true']):focus-visible > .index-word { outline: 1px solid var(--words); outline-offset: 1px; }
 .index-next { margin-block-start: var(--u); }
-/* What more can be done with a line: after its words, while it is pointed at or has the keyboard. */
-.index-line { position: relative; display: flex; align-items: flex-start; min-width: 0; min-height: var(--u); }
+.index-said { color: var(--words); overflow-wrap: anywhere; }
+/* A line, and what more can be done with it: after its words, while it is pointed at or has the keyboard. */
+.index-line { position: relative; display: flex; min-width: 0; min-height: var(--u); padding-inline-start: calc(var(--s2) * var(--deep, 0)); }
 .index-line > .index-row { flex: 0 1 auto; width: auto; min-width: 0; max-width: 100%; }
 .index-line > .index-row > .index-word { max-width: calc(100% + var(--s1)); }
-.more-key {
-  flex: none; display: inline-grid; place-items: center; width: calc(var(--u) + var(--s2)); height: var(--u); margin: 0; padding: 0; border: 0; border-radius: var(--r-key);
-  background: none; color: inherit; cursor: var(--cursor-hand);
-}
-.more-key > .mark { width: 18px; height: 18px; stroke-width: 3.4; }
-@media (hover: hover) and (pointer: fine) { :is(.index-line, .has-more):not(:hover, :focus-within) > .more-key[aria-expanded='false'] { opacity: 0; } }
+.index-line.carried { color: var(--quiet); }
+.index-line.taking > .index-row > .index-word { box-shadow: inset 0 0 0 1px var(--words); }
+.index-line.taken > .index-row { color: var(--warn); }
+.index-taken { margin-inline-start: var(--s2); color: var(--warn); }
+.more-key { flex: none; display: inline-grid; place-items: center; width: 32px; height: var(--u); padding: 0; border: 0; border-radius: var(--r-paper); background: none; color: inherit; }
+.more-key > .mark { stroke-width: 3.4; }
+.more-key:focus-visible { outline-offset: -2px; }
+@media (hover: hover) and (pointer: fine) { :is(.index-line, .has-more):not(:hover, :focus-within) .more-key[aria-expanded='false'] { opacity: 0; } }
 /* The several held open, and which is in front: strokes at the index's foot, on the paper's last line. */
-.index-strokes { position: absolute; inset: auto auto 39px calc(var(--u) - 1px); display: flex; gap: var(--s1); align-items: center; }
-.index-strokes > * {
-  position: relative; box-sizing: border-box; width: 40px; height: var(--s1); padding: 0; border: 0; border-radius: 0; background: color-mix(in srgb, var(--ink) 42%, var(--stock)); cursor: var(--cursor-hand);
-}
+.index-strokes { position: absolute; inset: auto auto 39px calc(var(--s3) - 1px); display: flex; gap: var(--s1); max-width: calc(var(--index) - 36px); }
+.index-strokes > * { position: relative; flex: 0 1 40px; width: 40px; min-width: 8px; height: 4px; padding: 0; border: 0; background: color-mix(in srgb, var(--words) 42%, var(--stock)); }
 .index-strokes > ::before { content: ''; position: absolute; inset: -10px -2px; }
-.index-strokes > [aria-current='true'] { background: var(--ink); }
-@media (hover: hover) { .index-strokes > :hover { background: var(--ink); } }
-.index-strokes > :focus-visible { outline: 2px solid var(--ink); outline-offset: 3px; }
-
-/* A slip: a paper lying on the cover. White is what is said, navy what is one's own to write. */
-.slip { box-sizing: border-box; padding: calc(var(--lead) - 1px) calc(var(--u) - 1px) calc(var(--foot-lead) - 1px); font: 400 var(--t-word)/var(--u) var(--sans); }
-.mine {
-  --face: var(--mine); --grain: var(--mine-grain); --ink: var(--on-mine); --sub: var(--on-mine-quiet); --quiet: var(--sub); --rule: var(--mine-edge); --paper: var(--mine); --ground: var(--mine);
-  --slot: var(--mine-lit); --raised: var(--mine-lit); --edge: var(--mine-edge); --off: var(--off-mine); --here: var(--on-mine); --on-here: var(--stamp); color-scheme: dark;
-}
-/* What is written on is one's own from the moment it is pointed at: it comes a step lighter. */
-@media (hover: hover) { .slip.mine.writes:not(:focus-within):hover { --face: var(--mine-lit); --grain: var(--mine-lit-grain); } }
-
-/* A key: paper with its line and its shadow. Pressed, it goes down onto its shadow at once. Green moves the work on, red
-   words set it aside, everything else is plain. */
-.key {
-  box-sizing: border-box; display: inline-block; height: 32px; min-width: 0; margin: 0; padding: 3px 11px; border: var(--line); border-radius: var(--r-key);
-  background: var(--nighthawks-paper); color: var(--stamp); box-shadow: var(--cast-key); font: 700 var(--t-word)/var(--u) var(--sans); white-space: nowrap;
-  cursor: var(--cursor-hand); -webkit-tap-highlight-color: transparent;
-}
-@media (hover: hover) { .key:hover:not(:disabled) { background: var(--nighthawks-paper-lit); } }
-.key:active:not(:disabled), .key[aria-pressed='true'] { translate: 2px 2px; box-shadow: none; background: var(--lit); }
-.key:focus-visible { outline: 2px solid var(--ink); outline-offset: 3px; }
-.key.go { background: var(--green-key); color: var(--nighthawks-paper); }
-@media (hover: hover) { .key.go:hover:not(:disabled) { background: var(--green-key-lit); } }
-.key.go:active:not(:disabled) { background: var(--green-key-down); }
-.key.gone { color: var(--red); }
-.key:disabled { color: var(--nighthawks-paper-sub); box-shadow: none; cursor: default; }
-/* Pressed words that lead somewhere are underlined, wherever they stand. */
-.leads {
-  display: inline; margin: 0; padding: 0; border: 0; border-radius: 0; background: none; color: inherit; font: inherit; text-align: start;
-  text-decoration: underline 1px; text-underline-offset: 4px; cursor: var(--cursor-hand); -webkit-tap-highlight-color: transparent;
-}
-@media (hover: hover) { .leads:hover { text-decoration-thickness: 2px; } }
-.leads:focus-visible { outline: 2px solid currentColor; outline-offset: 3px; }
-.leads:active { text-decoration-thickness: 2px; }
-
-/* ---- What can be done with a thing: a slip beside it, its first line level with the thing's own ---- */
-.menu {
-  position: fixed; inset: auto; box-sizing: border-box; z-index: 40; width: calc(9 * var(--u)); margin: 0; padding: calc(var(--lead) - 1px) 0 calc(var(--foot-lead) - 1px);
-  max-height: calc(100dvh - 2 * var(--u)); overflow: hidden auto; scrollbar-width: none; font: 400 var(--t-word)/var(--u) var(--sans);
-}
-.menu > :is(.menu-line, .menu-said) { padding-inline: calc(var(--u) - 1px); }
-.menu-line {
-  display: block; box-sizing: border-box; width: 100%; min-height: var(--u); margin: 0; border: 0; border-radius: 0; outline: 0; background: none;
-  color: var(--ink); font: 400 var(--t-word)/var(--u) var(--sans); text-align: start; cursor: var(--cursor-hand);
-}
-.menu-line:is(:hover, :focus):not(:disabled) { background: var(--lit); }
-.menu-line:active:not(:disabled) { background: var(--lit-down); }
-.menu-line:disabled { color: var(--sub); cursor: default; }
-.menu-line.gone { color: var(--red); }
-.menu-line.apart { margin-block-start: var(--u); }
-.menu-line[aria-checked='true'] > .index-word { background: var(--here); color: var(--on-here); font-weight: 700; }
-.menu-said { margin: 0; color: var(--sub); overflow-wrap: anywhere; }
-.menu-said.error { color: var(--red); }
-.menu-keys { display: flex; flex-wrap: wrap; gap: var(--s3); margin-block-start: calc(var(--u) - var(--s1)); padding: 0 calc(var(--u) - 1px) var(--s1); }
-@media (pointer: coarse) { .menu-line { min-height: calc(2 * var(--u)); } .menu-line.apart { margin-block-start: 0; } }
-
-/* A name being written, where it stands: the black is just the part one writes, the rest of the line keeps its place. */
-.name-in {
-  box-sizing: border-box; display: inline-block; min-width: calc(2 * var(--s2)); max-width: calc(100% + var(--s1)); height: 20px; margin: 2px 0 2px calc(-1 * var(--s1)); padding: 0 var(--s1); border: 0; border-radius: 0; outline: 0;
-  background: var(--here); color: var(--on-here); caret-color: var(--on-here); font: 700 var(--t-word)/20px var(--sans); vertical-align: top; white-space: pre; overflow: hidden;
-}
-.name-in::selection { background: var(--on-here); color: var(--here); }
-.name-taken { color: var(--red); }
-.place-frame[data-place='forge'] .name-taken, [data-place='forge'] .place-index .name-taken { color: var(--off-mine); }
-/* Taken away, and the way back, where it stood. */
-.undone { color: var(--sub); }
-.undone > .leads { margin-inline-start: var(--s3); color: var(--ink); font-weight: 700; }
-/* What did not go through, where it stands, and the way to try again. */
-.failed { color: var(--red); }
-.failed > .leads { margin-inline-start: var(--s2); color: var(--ink); font-weight: 700; }
-
-/* ---- Under the frame's own width: the tabs whole while they fit, the index a strip over the paper ---- */
-@media (max-width: 999px) {
-  .place-tabs { inset-inline-start: calc(var(--folder-left) + var(--s2)); }
-}
-@media (max-width: 719px) {
-  /* No room for six names: the one in hand keeps its own, the others their colour, first to last. */
-  .place-tabs { inset-inline-end: calc(var(--folder-left) + 48px); }
-  .place-tabs .place-tab { flex: 0 1 44px; min-inline-size: 0; overflow: hidden; }
-  .place-tabs .place-tab > span { position: absolute; clip-path: inset(50%); }
-  .place-tabs > .desk-caption > .forge-places-key { flex: 0 0 calc(4 * var(--u)); }
-}
-
-/* ---- Every place on the same desk ---- */
-:is(body:has(> #page .place-frame), .place-left > .page:has(.place-frame)) {
-  background: var(--nighthawks-ground) var(--nighthawks-dots) 0 0 / var(--u) var(--u);
-}
-body:has(> #page .place-frame) { padding: 0; grid-template-columns: minmax(0, 1fr); }
-body:has(> #page .place-frame) > :is(.rail, .door) { display: none; }
-body:has(> #page .place-frame) > #page { grid-column: 1; width: 100%; max-width: none; margin: 0; padding: 0; }
-.place-frame .clearing { background: none; padding-right: 0; margin-right: 0; }
+.index-strokes > [aria-current='true'] { background: var(--words); }
+@media (hover: hover) { .index-strokes > :hover { background: var(--words); } }
+.index-strokes > :focus-visible { outline: 2px solid var(--words); outline-offset: 3px; }

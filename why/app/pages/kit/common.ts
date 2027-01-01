@@ -1,69 +1,15 @@
 import {h} from '../../ui/dom.ts';
 import {errorText} from '../../../api/errors.ts';
 import {t} from '../../../text/i18n.ts';
-import {icon, mark, type MarkName} from '../../ui/icons.ts';
 import {arrive, glide, pop, where} from '../../ui/glide.ts';
 import {readTime} from '../../ui/law.ts';
 import {wayOut} from '../../ui/way-out.ts';
 import {purpose, RAIL, type PurposeId} from '../../host/purposes.ts';
 
-export function pageHead(id: PurposeId, describe = true): HTMLElement {
-  const p = purpose(id);
-  const mark = icon(id);
-  inkAtEdge(mark);
-  return h('div', {class: 'page-head'}, mark, h('h1', {}, t(p.label)), describe ? h('p', {}, t(p.role)) : null);
-}
-
-/**
- * `svg` drawn a little left, by the room its drawing leaves inside its square at the left (each icon its own, two
- * to four pixels), so that its ink, not its square, stands at the edge the page's words and boxes start at under it.
- * What it moves it gives back on its right: the title stands where every page's does, not a pixel or two apart.
- */
-function inkAtEdge(svg: SVGSVGElement) {
-  requestAnimationFrame(() => {
-    const vb = svg.viewBox.baseVal, w = svg.getBoundingClientRect().width;
-    const shape = svg.querySelector<SVGGraphicsElement>('path, circle, rect, line, polyline');
-    if (!svg.isConnected || !vb?.width || !w || !shape) return;
-    const inset = (svg.getBBox().x - vb.x - (parseFloat(getComputedStyle(shape).strokeWidth) || 0) / 2) * (w / vb.width);
-    if (inset > 0) svg.style.margin = `0 ${inset.toFixed(1)}px 0 ${-inset.toFixed(1)}px`;
-  });
-}
-
-/**
- * A row of a menu of deeds (a repo's gear, a file's): its mark at its left, as a context menu has one; a deed that
- * cannot be undone (`gone`) in `off` red, after a rule (`menuRule`). What cannot be done here is not offered at all:
- * the menu says what can be, not why the rest cannot.
- */
-export function menuItem(label: string, name: MarkName, gone = false): HTMLButtonElement {
-  const m = mark(name);
-  m.classList.add('pop-icon');
-  return h('button', {type: 'button', class: gone ? 'pop-item pop-gone' : 'pop-item', role: 'menuitem'}, m, h('span', {}, label)) as HTMLButtonElement;
-}
-/** The rule a menu's deeds that cannot be undone stand after. */
-export const menuRule = () => h('div', {class: 'pop-rule', role: 'separator'});
-
-/**
- * The answers under something being written or asked: what declines or
- * goes back at the left, what goes on at the right (the primary one last),
- * as every box ends. `no` may be absent; then the right stands alone.
- */
+/** The keys under something written or asked: what goes on first, the way out after it (Escape presses it, ui/way-out.ts). */
 export function answers(no: Node | null, ...yes: (Node | null)[]): HTMLElement {
-  return h('div', {class: 'answers'}, no, h('span', {class: 'grow'}), ...yes);
+  return h('div', {class: 'keys answers'}, ...yes, no instanceof HTMLElement && no.tagName === 'BUTTON' ? wayOut(no) : no);
 }
-
-/**
- * The foot of an ask made in `box` after `from` was pressed: the deed goes on
- * on the side it was pressed (the next step under the pointer), Not now on
- * the other. Measured before the box gives way to the ask.
- */
-export function askFoot(from: Element, box: Element): (no: Node, yes: Node) => HTMLElement {
-  const a = from.getBoundingClientRect(), b = box.getBoundingClientRect();
-  const left = a.width > 0 && a.left + a.width / 2 < b.left + b.width / 2;
-  // (What declines is the ask's way out: Escape presses it, ui/way-out.ts.)
-  return (no, yes) => h('div', {class: 'card-foot'}, ...(left ? [yes, h('span', {class: 'grow'}), wayOutIf(no)] : [wayOutIf(no), h('span', {class: 'grow'}), yes]));
-}
-/** A button that declines, marked as the way out; anything else as it is. */
-const wayOutIf = (no: Node) => (no instanceof HTMLElement && no.tagName === 'BUTTON' ? wayOut(no) : no);
 
 /**
  * `b` does `f` when pressed, held while it runs, so a second press does
@@ -99,11 +45,6 @@ export function copying(el: HTMLElement, text: string) {
  * of a double click would land on it: it holds still this long after showing.
  */
 export const SETTLE = 500;
-
-/** A page whose surface is not built yet: what it will hold, plainly. */
-export function placeholder(id: PurposeId): Node[] {
-  return [pageHead(id), h('div', {class: 'empty'}, t(purpose(id).detail))];
-}
 
 /**
  * A page in parts: the section headings are the switch, and only the part

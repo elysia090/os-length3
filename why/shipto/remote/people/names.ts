@@ -19,6 +19,8 @@ import {ago, refuse, type Db} from '../serve/request.ts';
 import {address, home, principalCode, repoPublic, user} from '../db/schema.ts';
 
 export const HOLD = 30 * 86_400_000;
+/** How long a post taken down is held, to be put back by whoever took it down. */
+export const POST_HOLD = 86_400_000;
 /** A principal's name before @ (schema.ts's `re.name`, as Postgres checks it). */
 export const NAME = /^[a-z0-9][a-z0-9._-]{1,30}$/;
 

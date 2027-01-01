@@ -289,6 +289,8 @@ export const newer = (id: string, member: boolean, after: string, limit = 30) =>
 export const range = (id: string, member: boolean, oldest: string, newest: string) => call<Read>(`${posts(id, member)}?limit=100&from=${oldest}&to=${newest}`);
 export const post = (id: string, body: string) => call<Post>(`/v1/boards/${id}/posts`, send('POST', {body}));
 export const takeDown = (id: string, post: string) => call<void>(`/v1/boards/${id}/posts/${post}`, send('DELETE'));
+/** Put back as it was, within a day. */
+export const putPostBack = (id: string, post: string) => call<Post>(`/v1/boards/${id}/posts/${post}/back`, send('POST'));
 
 // ---- repos: who sees each (why/shipto/remote/repos/seen.ts) ----
 /** Only its owner, the servers it is shown in, or everyone. */

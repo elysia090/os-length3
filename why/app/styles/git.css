@@ -1,10 +1,1 @@
-/* Git: its band of repos and its column, the issues listed, an issue written. */
-.work-act { margin-top: var(--s3); }
-.work-act .line-in { flex: 1; }
-/* An issue's title written over where it is read (issue-form.ts retitle): a line of ink under it, as a name written
-   over is underlined, and nothing else drawn. */
-.issue-retitle { outline: none; box-shadow: 0 1.5px 0 var(--ink); caret-color: var(--ink); cursor: text; user-select: text; }
-.empty p + p { margin-top: var(--s2); }
-/* What is only on the Remote, each with a press to fetch it, as Runtime's column. */
-.fetch-list { display: grid; gap: var(--s2); }
-.fetch-row { display: flex; align-items: center; justify-content: space-between; gap: var(--s5); color: var(--ink); }
+/* */

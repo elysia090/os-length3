@@ -34,7 +34,8 @@
 //   DELETE /v1/boards/ID/todos/TID
 //   GET    /v1/boards/ID/posts               ?before= | ?after= | ?from=&to=
 //   POST   /v1/boards/ID/posts               {body}
-//   DELETE /v1/boards/ID/posts/PID           its writer's, or the server owner's
+//   DELETE /v1/boards/ID/posts/PID           its writer's, or the server owner's; held a day
+//   POST   /v1/boards/ID/posts/PID/back      put back by whoever may take it down, until then
 //   POST   /v1/boards/ID/seen                {post}: read so far (news.ts tells what came past it)
 //   GET    /v1/boards/ID/archive             ?from=&to=&todo=0|1&talk=0|1: markdown
 //   GET    /v1/boards/ID/guests              its invitations out and its guests
@@ -50,7 +51,7 @@
 
 import {and, asc, desc, eq, gt, gte, inArray, isNull, lt, lte, sql} from 'drizzle-orm';
 import type {Context, Hono} from 'hono';
-import {claim, codeOf, HOLD, liveAddress, NAME, nameFor, serverAddress, shownAs, takeDown} from '../people/names.ts';
+import {claim, codeOf, HOLD, liveAddress, NAME, nameFor, POST_HOLD, serverAddress, shownAs, takeDown} from '../people/names.ts';
 import type {Plans} from '../plan/plan.ts';
 import {hmacHex} from '../serve/keys.ts';
 import {addressOf, ago, body, insertWhere, lock, ms, qualified, refuse, rows, slowDown, throttled, type Db, type Vars} from '../serve/request.ts';
@@ -470,7 +471,7 @@ export function servers(d: ServerDeps, v1: Hono<Vars>, app: Hono<Vars>) {
     const [before, after, from, to] = ['before', 'after', 'from', 'to'].map(at);
     // One more than asked says whether there is more past the page.
     const list: Post[] = await db.select().from(talk)
-      .where(and(eq(talk.boardId, b.id), before ? lt(talk.id, before) : undefined, after ? gt(talk.id, after) : undefined,
+      .where(and(eq(talk.boardId, b.id), isNull(talk.goneAt), before ? lt(talk.id, before) : undefined, after ? gt(talk.id, after) : undefined,
         from ? gte(talk.id, from) : undefined, to ? lte(talk.id, to) : undefined))
       .orderBy(after ? asc(talk.id) : desc(talk.id)).limit(limit + 1);
     return {posts: list.slice(0, limit).map(shape(me, owner)), more: list.length > limit};
@@ -489,7 +490,7 @@ export function servers(d: ServerDeps, v1: Hono<Vars>, app: Hono<Vars>) {
     const text = typeof r?.body === 'string' ? r.body.trim() : '';
     if (!text || text.length > SERVER.body) return c.json({error: 'Post cannot exceed 2000 characters'}, 400);
     const whose = who.userId ? eq(talk.userId, who.userId) : eq(talk.guestId, who.guestId!);
-    const row = {id: postId(), boardId: b.id, userId: who.userId ?? null, guestId: who.guestId ?? null, by: who.by, body: text};
+    const row = {id: postId(), boardId: b.id, userId: who.userId ?? null, guestId: who.guestId ?? null, by: who.by, body: text, goneAt: null};
     // Counted and written under the writer's lock (and a guest's under the board's guests' too): posts at once
     // are counted one by one, so the hour's limits hold.
     await db.transaction(async (tx: Db) => {
@@ -515,8 +516,17 @@ export function servers(d: ServerDeps, v1: Hono<Vars>, app: Hono<Vars>) {
     const me = c.get('userId');
     const at = await mine(c.req.param('id'), me) ?? notMine();
     const whose = at.owner ? undefined : eq(talk.userId, me);
-    const taken = await db.delete(talk).where(and(eq(talk.id, c.req.param('pid')), eq(talk.boardId, at.b.id), whose)).returning({id: talk.id});
+    const taken = await db.update(talk).set({goneAt: sql`now()`}).where(and(eq(talk.id, c.req.param('pid')), eq(talk.boardId, at.b.id), isNull(talk.goneAt), whose)).returning({id: talk.id});
     return taken.length ? c.body(null, 204) : c.json({error: 'Post not found in your history'}, 404);
+  });
+
+  v1.post('/boards/:id/posts/:pid/back', async (c) => {
+    const me = c.get('userId');
+    const at = await mine(c.req.param('id'), me) ?? notMine();
+    const whose = at.owner ? undefined : eq(talk.userId, me);
+    const [back] = await db.update(talk).set({goneAt: null})
+      .where(and(eq(talk.id, c.req.param('pid')), eq(talk.boardId, at.b.id), sql`${talk.goneAt} > ${ago(POST_HOLD)}`, whose)).returning() as Post[];
+    return back ? c.json(shape(me, !!at.owner)(back)) : c.json({error: 'Retention period expired'}, 410);
   });
 
   // Read so far, by one of its people: the newest post they have had on screen. It only goes forward,
@@ -548,7 +558,7 @@ export function servers(d: ServerDeps, v1: Hono<Vars>, app: Hono<Vars>) {
     if (q.talk !== '0') {
       const at2 = (k: string) => (q[k] && ID.test(q[k]) ? q[k] : null);
       const [from, to] = [at2('from'), at2('to')];
-      const list: Post[] = await db.select().from(talk).where(and(eq(talk.boardId, at.b.id), from ? gte(talk.id, from) : undefined, to ? lte(talk.id, to) : undefined))
+      const list: Post[] = await db.select().from(talk).where(and(eq(talk.boardId, at.b.id), isNull(talk.goneAt), from ? gte(talk.id, from) : undefined, to ? lte(talk.id, to) : undefined))
         .orderBy(asc(talk.id)).limit(most);
       out.push('## Discussion', '');
       let day = '', held = 0;

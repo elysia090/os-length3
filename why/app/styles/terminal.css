@@ -1,54 +1,30 @@
-/* What a Prompt runs and prints: its lines, its head, how it ended, a line as it was run. */
-
-/* Terminal output; input comes from the prompt box */
-.term { display: grid; grid-template-rows: auto minmax(0, 1fr) auto; min-height: 0; gap: var(--s2); margin-top: var(--s2); }
-/* Each part keeps its row when another is empty and hidden. */
-.term > p { grid-row: 1; }
-.term-out { grid-row: 2; }
-/* What the running line is doing, under its output; empty while it is quick. */
-.term-activity { grid-row: 3; display: flex; align-items: center; gap: var(--s2); min-height: 0; }
-.term-activity:empty { display: none; }
-/* Ended: its power switch where the prompt stood, and how it ended after it, the last thing under its output
-   (session.ts sayEnded); what happened wraps in its own room, so the line is no taller. */
-.term-end { display: flex; align-items: center; gap: var(--s2); margin-top: var(--s2); font: var(--t-word)/var(--u) var(--sans); white-space: normal; }
-.term-end > span { min-width: 0; overflow-wrap: anywhere; color: var(--sub); }
-.screen .term-end > span { color: var(--term-quiet); }
-/* The switch the size of the line's letters, off quiet as SSH's (ended is a rest, not a fault). */
-.term-end > .power { --knob: 10px; --inset: 2px; --travel: 14px; --grow: 3px; width: 30px; height: 16px; }
-/* Its ring as fine as the switch is small (the keys go to it once the prompt line goes, session.ts sayEnded). */
-.term-end > .power:focus-visible { outline-width: 1px; outline-offset: 2px; }
-/* Ended, its output stays to be read, a step quieter (its plain words; what a program coloured keeps its colour); how
-   it ended, and its switch, are not. */
-.term.ended > .term-out > :not(.term-end) { color: var(--term-quiet, var(--sub)); }
-.small-button { min-height: var(--h-control); padding: 0 var(--s3); font-size: var(--t-word); }
-.term-out { position: relative; margin: 0; overflow: auto; min-height: 0; font: var(--t-word)/var(--u) var(--mono); white-space: pre-wrap; overflow-wrap: anywhere; }
+/* What a Prompt runs and prints, on navy: its lines, what the line running is doing, how it ended. */
+.term { flex: 1; min-width: 0; min-height: 0; display: flex; flex-direction: column; }
+.term-out { flex: 1; min-height: 0; margin: 0; padding: 18px var(--s3) var(--s3) 71px; overflow: hidden auto; overscroll-behavior: contain; font: 400 var(--t-word)/var(--u) var(--mono); white-space: pre-wrap; overflow-wrap: anywhere; tab-size: 8; }
 /* A block of lines off the screen is not laid out or painted: as tall as it was last drawn, or as its rows (output.ts). */
-.term-out > .term-lines { content-visibility: auto; contain-intrinsic-block-size: auto 1lh; }
-
-@media (prefers-reduced-motion: reduce) {
-  *, *::before, *::after { transition: none !important; animation: none !important; }
-}
-
-/* The terminal's sixteen colours, as programs name them, under the one light (DESIGN §3, colour; why/build/styles/light.ts
-   writes them): the six hues at equal steps round the wheel, at one lightness and one chroma from the light's neutral,
-   so they mix to it and none is louder than another; read on paper, the bright ones a step more ink; black and white
-   the OS's own greys ("white" the edge's, so it is seen). The rest of xterm's 256, and colours given as red, green and
-   blue, as they are. */
-:root {
-  --ansi-0: var(--ink); --ansi-1: #874b42; --ansi-2: #3a663d; --ansi-3: #71591b; --ansi-4: #4b5b88; --ansi-5: #784e73;
-  --ansi-6: #07656f; --ansi-7: var(--edge); --ansi-8: var(--quiet); --ansi-9: #64362e; --ansi-10: #294a2b; --ansi-11: #524110;
-  --ansi-12: #364265; --ansi-13: #593855; --ansi-14: #014a51; --ansi-15: var(--sub);
-}
-/* The line under way, drawn again as it changes (output.ts). */
+.term-lines { content-visibility: auto; contain-intrinsic-block-size: auto 1lh; }
 .term-live { white-space: pre-wrap; }
-/* A whole-screen program's screen (vt-view.ts): its rows as the terminal has them, never wrapped, the cursor a block. */
-.vt-screen { display: block; white-space: pre; }
-.vt-row { display: block; height: 1.6em; overflow: hidden; }
-.vt-cursor { background: var(--ink); color: var(--paper); }
-/* While a program reads each key as it comes, the box's line is not shown: the keys go to it, and its screen has the
-   cursor. The line keeps the keyboard, in the window's corner, so what is typed never has the page scrolled to it. */
-form.prompt[data-raw] { position: fixed; left: 0; top: 0; width: 1px; height: 1px; overflow: hidden; opacity: 0; pointer-events: none; }
-.term.raw > .term-activity { display: none; }
-/* What is typed kept out of sight (a password asked for, ECHO put out): a dot for each letter, as a password field. */
-form.prompt[data-hushed] .prompt-in { -webkit-text-security: disc; }
-@supports not (-webkit-text-security: disc) { form.prompt[data-hushed] .prompt-in { color: transparent; } }
+.term-activity { display: flex; align-items: center; gap: var(--s2); padding: 0 var(--s3) var(--s2) 71px; color: var(--quiet); font-family: var(--sans); }
+.term-activity:empty, .term.raw > .term-activity { display: none; }
+.term-end { display: flex; align-items: center; gap: var(--s2); margin-block-start: var(--u); font-family: var(--sans); white-space: normal; color: var(--quiet); }
+.term.ended > .term-out > :not(.term-end) { color: var(--quiet); }
+/* A whole-screen program's screen: its rows as the terminal has them, never wrapped, the cursor a block. */
+.vt-screen { display: block; white-space: pre; --vt-bg: var(--navy); --vt-fg: var(--on-navy); }
+.vt-row { display: block; height: var(--u); overflow: hidden; }
+.vt-cursor { background: var(--on-navy); color: var(--navy); }
+/* A file's path printed there leads to the file. */
+::highlight(term-file) { text-decoration: underline 1px; text-underline-offset: 4px; }
+.term-linking { cursor: var(--cursor-hand); }
+
+/* The Agent's paper: what it was asked, what it did, a line a step, and its words. */
+.agent-term { min-width: 0; min-height: 0; display: flex; flex-direction: column; outline: 0; }
+.agent-asked { font-family: var(--sans); font-weight: 700; }
+.agent-step { display: block; width: 100%; padding: 0; border: 0; background: none; color: var(--quiet); font: inherit; text-align: start; }
+@media (hover: hover) { .agent-step:hover { color: var(--words); } }
+.agent-step:focus-visible { color: var(--words); }
+.agent-words { margin-block: var(--u); font-family: var(--sans); white-space: normal; }
+.agent-words > * + * { margin-block-start: var(--u); }
+.agent-words pre { overflow-x: auto; font-family: var(--mono); }
+.agent-prompt { padding: 0 var(--s3) var(--s3) 71px; font: 400 var(--t-word)/var(--u) var(--mono); white-space: pre-wrap; }
+.agent-prompt > .ps { color: var(--navy-sign); }
+.agent-cur { display: inline-block; width: 2px; height: 20px; background: var(--navy-sign); vertical-align: -4px; }

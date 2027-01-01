@@ -8,8 +8,8 @@ import {api, connection, mayAsk, reading} from './connection.ts';
 import {lookAt} from './looks.ts';
 import {every} from '../api/runs.ts';
 
-/** As the Remote says it: each board with the newest post on it by someone else. */
-export interface News { inbox: number; boards: {id: string; server: string; post: string}[] }
+/** As the Remote says it: each board with the newest post on it by someone else, and how far one has read it. */
+export interface News { inbox: number; boards: {id: string; server: string; post: string; seen?: string}[] }
 
 export const NONE: News = {inbox: 0, boards: []};
 /** How often it is looked for while the window is in view. */
