@@ -62,7 +62,7 @@ test('nothing is see-through: what says less is said by its own colour', () => {
   assert.deepEqual(wrong.map(named), []);
 });
 
-test('a shadow is hard: no blur in it, and no shadow on words (§3)', () => {
+test('a shadow is hard: no blur in it, and no shadow on words', () => {
   const length = /^(-?[\d.]+(px|em|rem)?|var\(--(shade|s\d|u|line[\w-]*)\)|calc\(.*\))$/;
   const soft = of('box-shadow').filter((s) => s.value !== 'none' && layers(s.value).some((l) => {
     const n = words(l).filter((w) => w !== 'inset' && length.test(w));
@@ -91,7 +91,7 @@ test('pointed at is a mouse\'s alone, the keyboard is shown the same, and presse
   assert.deepEqual(wrong, []);
 });
 
-test('two weights, 400 and 700, and the display face\'s 900 (§3)', () => {
+test('two weights, 400 and 700, and the display face\'s 900', () => {
   const weight = /^(400|700|900|normal|bold|inherit)$/;
   const wrong = [
     ...of('font-weight').filter((s) => !weight.test(s.value)),
@@ -100,7 +100,7 @@ test('two weights, 400 and 700, and the display face\'s 900 (§3)', () => {
   assert.deepEqual(wrong.map(named), []);
 });
 
-test('a corner is a key\'s, a field\'s or a sheet\'s, or round (§3)', () => {
+test('a corner is a key\'s, a field\'s or a sheet\'s, or round', () => {
   const corner = (w: string) => /^(0|50%|inherit|var\(--r-[\w-]+\)|calc\(.*\))$/.test(w);
   const wrong = of('border-radius').filter((s) => !words(s.value).filter((w) => w !== '/').every(corner));
   assert.deepEqual(wrong.map(named), []);
@@ -122,7 +122,7 @@ function code(dir: string): {at: string; text: string}[] {
   });
 }
 
-test('nothing waits on a pointer: no tooltip, no title (§7)', () => {
+test('nothing waits on a pointer: no tooltip, no title', () => {
   const wrong: string[] = [];
   for (const {at, text} of ['pages', 'ui', 'main', 'host'].flatMap((d) => code(join(APP, d)))) {
     text.split('\n').forEach((line, i) => {

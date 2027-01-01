@@ -11,7 +11,7 @@
 .person-name { min-width: 24px; max-width: 100%; outline: 0; background: var(--desk); box-shadow: 0 0 0 2px var(--desk); text-wrap: balance; }
 .person-name:not(:focus) { display: -webkit-box; overflow: hidden; -webkit-box-orient: vertical; -webkit-line-clamp: 2; padding-block-end: 6px; margin-block-end: -6px; }
 .person.large > .person-name { white-space: nowrap; }
-.person > .more-key { position: absolute; inset: auto -12px 9px auto; width: var(--u); }
+.person > .more-key { position: absolute; inset: auto calc(6px - var(--s3)) 9px auto; width: var(--u); }
 .person.large > .more-key { inset-block-end: 15px; }
 .person-said { flex: 1 0 100%; color: var(--warn); font: 400 var(--t-word)/var(--u) var(--sans); letter-spacing: 0; }
 .person-said:empty { display: none; }
@@ -21,7 +21,7 @@
   background: linear-gradient(var(--home-rule) 1px, transparent 1px) 0 0 / var(--u) var(--u) local, linear-gradient(90deg, var(--home-rule) 1px, transparent 1px) 12px 0 / var(--u) var(--u) local;
 }
 .home-sheet { --lit-soft-here: var(--home-grain); min-width: 0; padding: var(--s4) 0 36px; }
-.home-beside { width: var(--beside); display: grid; gap: var(--s3); margin: 36px 0 36px var(--s3); }
+.home-beside { width: var(--beside); display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--s3); margin: 36px 0 36px var(--s3); }
 .home-beside:not(:has(> :not([hidden], :empty))) { display: none; }
 .index-line.away > .index-row { color: var(--over); }
 

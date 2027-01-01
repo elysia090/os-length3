@@ -107,7 +107,7 @@ export class AgentTerm implements Flow {
   #toFoot() {
     const out = this.#out, foot = out.scrollHeight - out.clientHeight;
     if (foot - out.scrollTop < 1) return;
-    out.scrollTo({top: foot}); // (at once, DESIGN §8)
+    out.scrollTo({top: foot}); // (at once: nothing one reads is moved slowly)
   }
 
   #add(el: HTMLElement): HTMLElement {

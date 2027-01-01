@@ -10,8 +10,9 @@ import {rootCommand} from './paths.ts';
 // its shell reads, not the root. @slow, as the Prompt's other tests.
 
 const MB = 1e6;
-/** What a cold first Prompt may fetch at most: the index (1.3 MB), the machine (5 MB, its kernel 3.5), the files its shell reads. */
-const BUDGET = 6 * MB;
+/** What a cold first Prompt may fetch at most, as it comes over the wire: the machine (4.7 MB, its kernel 3.2), what its
+ * shell reads of the root (1.2 MB) and the root's index (0.2 MB, which is fetched when a repo is opened and not before). */
+const BUDGET = 6.2 * MB;
 
 test.describe('the first Prompt', {tag: '@slow'}, () => {
   test.skip(!process.env.SELFTEST_SLOW, '@slow: SELFTEST_SLOW=1 runs it');

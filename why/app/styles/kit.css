@@ -46,6 +46,9 @@
 .apart { margin-block-start: var(--u); }
 .menu-line[aria-checked='true'] { font-weight: 700; }
 .menu-said { overflow-wrap: anywhere; }
+.slip-in { display: block; width: calc(100% - 2 * (var(--s3) - 1px)); height: var(--u); margin: 0 calc(var(--s3) - 1px); padding: 0; border: 0; border-radius: 0; background: none; box-shadow: 0 1px 0 var(--hair-here); color: var(--words); caret-color: var(--caret-ink); }
+.slip-in:focus { outline: 0; box-shadow: 0 2px 0 var(--words); }
+.slip-in::placeholder { color: var(--quiet); }
 .menu-said.error { color: var(--warn); }
 .menu-keys { display: flex; flex-wrap: wrap; gap: var(--s2); margin-block-start: 20px; padding: 0 calc(var(--s3) - 1px) var(--s1); }
 .menu:has(> .menu-keys) { width: calc(12 * var(--u)); }
@@ -103,7 +106,7 @@ button.task-box[data-down] { background: var(--lit-down-here); }
 .task-gone { display: block; padding-inline-start: var(--u); }
 
 /* What the agent brings: a slip each. */
-.agent-cards { display: grid; gap: var(--s2); }
+.agent-cards { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--s2); }
 .agent-card h3 { font-weight: 700; }
 .agent-where { color: var(--quiet); }
 .agent-acts { display: flex; flex-wrap: wrap; align-items: center; gap: var(--s2); margin-block-start: 20px; padding-block-end: var(--s1); }

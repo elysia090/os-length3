@@ -185,7 +185,7 @@ export function planView(p: Plan, now = Date.now(), lang = 'en'): PlanView {
   const free = p.free ?? a;
   const plain = !paid && !(p.status === 'canceled' && p.ends && p.ends <= now) && p.status !== 'past_due' && p.status !== 'unpaid';
   const line = paid
-    ? p.graceUntil ? t('Payment failed · Paid access valid until {date}', {date: day(p.graceUntil)})
+    ? p.graceUntil ? t('Payment failed. Paid access valid until {date}', {date: day(p.graceUntil)})
       : p.ends ? t('Expires on {date}', {date: day(p.ends)})
       : p.renews ? t('Renews on {date}', {date: day(p.renews)}) : t('Paid (Auto-renews)')
     : p.status === 'canceled' && p.ends && p.ends <= now ? t('Ended on {date}; existing data is preserved.', {date: day(p.ends)})

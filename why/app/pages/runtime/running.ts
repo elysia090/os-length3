@@ -23,7 +23,7 @@ export function running(ctx: Context): HTMLElement {
   const facts = (s: Prompt) => {
     const run = s.commandPending ? s.runs.findLast((r) => r.ms === null) : undefined;
     return {line: s.stopping ? t('Stopping…') : !s.running ? t('Starting…') : s.preparing ? t('Setting up…') : run?.line.trim() ?? '', since: run ? since(Date.now() - run.started) : '',
-      holds: s.running ? [tn('{n} program', '{n} programs', s.processes), ...(s.memory ? [bytes(s.memory)] : [])].join(', ') : ''};
+      holds: s.running ? [...(s.processes ? [tn('{n} program', '{n} programs', s.processes)] : []), ...(s.memory ? [bytes(s.memory)] : [])].join(', ') : ''};
   };
   const paint = () => {
     if (!first && !element.isConnected) { for (const stop of [...watched.values(), off]) stop(); watched.clear(); clearInterval(clock); return; }

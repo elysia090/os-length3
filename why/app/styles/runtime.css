@@ -1,5 +1,5 @@
 /* What this device holds and runs: the largest word is how much, the rule under each thing is its share of it. */
-.running { display: grid; gap: var(--s3); }
+.running { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--s3); }
 .running:empty { display: none; }
 .run-head { display: flex; align-items: start; }
 .run-head > .key { height: 28px; margin: -2px 0 -2px auto; padding-block: 1px; border-color: transparent; box-shadow: none; }

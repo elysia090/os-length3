@@ -3,6 +3,7 @@ import {t} from '../../../text/i18n.ts';
 import {errorText} from '../../../api/errors.ts';
 import {agentKey, forgetAgentKey, giveAgentKey, onAgentKey, type Shown} from '../../../device/agent-key.ts';
 import {isNative} from '../../../api/host.ts';
+import {wrong} from '../kit/common.ts';
 import {openMenu} from '../kit/menu.ts';
 
 /** The one key the Agent answers with, whoever made the model it opens: given in a line, shown by its two ends once it is kept. */
@@ -37,8 +38,7 @@ function given(): Node[] {
     try { await giveAgentKey(field.value); } catch (e) {
       use.disabled = field.disabled = false;
       said.className = 'failed';
-      said.textContent = e instanceof TypeError ? t('The Agent does not answer.') : errorText(e);
-      field.focus();
+      wrong(field, said.textContent = e instanceof TypeError ? t('The Agent does not answer.') : errorText(e));
     } finally { clearTimeout(slow); }
   };
   use.addEventListener('click', () => void go());

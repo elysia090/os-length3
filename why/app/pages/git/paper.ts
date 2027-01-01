@@ -9,6 +9,7 @@ import {laidOut} from '../../../repo/git-state.ts';
 import {closedBy, issueName, numberOf, saveIssue, setClosed, writeIssue, type Issue} from '../../../repo/issues.ts';
 import {issueStore} from '../../../repo/issue-store.ts';
 import {agentsOn, harnessName, lineOf, onAgents} from '../../../repo/agents.ts';
+import {wrong} from '../kit/common.ts';
 import type {Context} from '../kit/context.ts';
 import {nameIn, writeName} from '../kit/name-in.ts';
 import {diff} from '../kit/diff.ts';
@@ -95,11 +96,11 @@ export function mainSheet(ways: SheetWays, issues: readonly Issue[], s: RepoStat
   const commit = h('button', {type: 'submit', class: 'key go'}, t('Commit')) as HTMLButtonElement, failed = h('p', {class: 'write-said failed', role: 'alert'});
   const form = h('form', {class: 'write slip mine writes', novalidate: ''}, words, commit, failed);
   words.value = commitWords.get(ways.repo) ?? '';
-  words.addEventListener('input', () => { commitWords.set(ways.repo, words.value); words.removeAttribute('aria-invalid'); failed.textContent = ''; });
+  words.addEventListener('input', () => { commitWords.set(ways.repo, words.value); failed.textContent = ''; });
   form.addEventListener('submit', async (e) => {
     e.preventDefault();
     if (commit.disabled) return;
-    if (!words.value.trim()) { failed.textContent = t('Say what changed first.'); words.setAttribute('aria-invalid', 'true'); words.focus(); return; }
+    if (!words.value.trim()) { wrong(words, failed.textContent = t('Say what changed first.')); return; }
     commit.disabled = true;
     try { await history.cut(ways.repo, null, words.value, '', 'main'); commitWords.delete(ways.repo); words.value = ''; words.blur(); ways.again(); }
     catch (x) { failed.textContent = errorText(x); commit.disabled = false; words.focus(); }

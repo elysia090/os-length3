@@ -4,6 +4,8 @@
 /* A block of lines off the screen is not laid out or painted: as tall as it was last drawn, or as its rows (output.ts). */
 .term-lines { content-visibility: auto; contain-intrinsic-block-size: auto 1lh; }
 .term-live { white-space: pre-wrap; }
+/* The prompt the shell waits at is said once: by the line one writes at. */
+.shell .term-live.waits { display: none; }
 .term-status { padding: 19px var(--s3) 0 var(--s4); color: var(--quiet); }
 .term-status:empty { display: none; }
 .term-activity { display: flex; align-items: center; gap: var(--s2); padding: 0 var(--s3) var(--s2) var(--s4); color: var(--quiet); font-family: var(--sans); }

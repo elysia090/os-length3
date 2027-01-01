@@ -518,7 +518,7 @@ class Runtime extends Slip {
   get room() { return this.main.locator('.place-room'); }
   repo(name: string) { return this.room.locator('.ledger-row', {has: this.page.getByRole('button', {name, exact: true})}).first(); }
   async deeds(name: string) { return this.of(this.repo(name)); }
-  get running() { return this.main.getByRole('region', {name: 'Running'}); }
+  get running() { return this.main.getByRole('list', {name: 'Running', exact: true}); }
   async stopPrompts() {
     await this.open('Storage');
     const stop = this.running.getByRole('button', {name: /^Stop/});

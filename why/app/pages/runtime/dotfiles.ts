@@ -7,10 +7,14 @@ import {NAME as LOOK, worn} from '../../ui/look.ts';
 import {indexLine, newLine, type IndexLine} from '../kit/index-line.ts';
 import {Taken} from '../kit/name-in.ts';
 import {toUndo, undone} from '../kit/undone.ts';
-import {allSessions} from '../prompt/sessions.ts';
+import {allSessions, type Prompt} from '../prompt/sessions.ts';
 
 /** How long after the last letter a dotfile is kept (every device of one's has it then). */
 const REST = 800;
+
+/** The Prompts running since before a dotfile was last changed here: they have it from their next start. */
+const behind = new WeakSet<Prompt>();
+const outdate = () => { for (const [, s] of allSessions()) if (s.running) behind.add(s); };
 
 /** What every Prompt starts with: one's dotfiles by name, and the one in hand on one's own paper. Written, they are kept. */
 export function dotfilesPage(): Node[] {
@@ -34,7 +38,7 @@ export function dotfilesPage(): Node[] {
     if (!unsaved || !current) return;
     unsaved = false;
     const name = current, words = text.value;
-    try { await dotfiles.save(name, words); say(); } catch (e) {
+    try { await dotfiles.save(name, words); outdate(); say(); } catch (e) {
       unsaved = true;
       const again = h('button', {type: 'button', class: 'leads'}, t('Try again'));
       again.addEventListener('click', () => void keep());
@@ -43,15 +47,15 @@ export function dotfilesPage(): Node[] {
   };
   /** What there is to know of the one in hand: changed elsewhere and not run here yet, what runs without it, what of a look is left out. */
   const say = () => {
-    const held = dotfiles.waiting(), live = allSessions().filter(([, s]) => s.running), out: Node[] = [];
+    const held = dotfiles.waiting(), live = allSessions().filter(([, s]) => s.running && behind.has(s)), out: Node[] = [];
     if (held.length) {
       const take = h('button', {type: 'button', class: 'leads'}, t('Use them here')) as HTMLButtonElement;
-      take.addEventListener('click', async () => { take.disabled = true; try { await dotfiles.take(held); paint(); } catch (e) { take.disabled = false; out[0]!.appendChild(h('span', {class: 'failed'}, ` ${errorText(e)}`)); } });
+      take.addEventListener('click', async () => { take.disabled = true; try { await dotfiles.take(held); outdate(); paint(); } catch (e) { take.disabled = false; out[0]!.appendChild(h('span', {class: 'failed'}, ` ${errorText(e)}`)); } });
       out.push(h('p', {}, tn('{list} was changed on another device and is not used here yet.', '{list} were changed on another device and are not used here yet.', held.length, {list: held.join(', ')}), ' ', take));
     }
-    if (live.length && current) {
+    if (live.length) {
       const again = h('button', {type: 'button', class: 'leads'}, t('Start again'));
-      again.addEventListener('click', () => { for (const [, s] of live) s.restart(); said.replaceChildren(); });
+      again.addEventListener('click', () => { for (const [, s] of live) { behind.delete(s); s.restart(); } say(); });
       out.push(h('p', {}, tn('{list} runs with what it started with.', '{list} run with what they started with.', live.length, {list: live.map(([repo]) => repo).join(', ')}), ' ', again));
     }
     if (current === LOOK) for (const {line, why} of worn(text.value).left.slice(0, 8)) out.push(h('p', {class: 'muted'}, line ? t('Line {n} is left out: {reason}', {n: line, reason: why}) : why));

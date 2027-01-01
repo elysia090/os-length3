@@ -101,6 +101,8 @@ function openRepoFrom(keyboard: Element | null, name: string, path: string, writ
 let wanted: {place: PurposeId; at: string[]} | null = null;
 /** How the page on screen brings out another of its things. */
 let shows: ((at: string[]) => void) | null = null;
+/** Where Back or Forward went while the page on screen was not ready to say so. */
+let late: string[] | null = null;
 const same = (a: unknown, b: readonly string[]) => Array.isArray(a) && a.length === b.length && a.every((x, i) => x === b[i]);
 /** A place, and a thing in it, as the address says it: #/git/field-notes/3.md */
 const addressOf = (place: string, at: readonly string[] = []) => `#/${[place, ...at].map(encodeURIComponent).join('/')}`;
@@ -123,6 +125,7 @@ const ctx: Context = {
   wanted() { const was = wanted; wanted = null; return was?.place === current ? was.at : null; },
   holds(at, show, instead = false) {
     shows = show;
+    if (late) { const to = late; late = null; if (!same(to, at)) { show(to); return; } }
     const state = history.state as {place?: unknown; at?: unknown} | null;
     if (state?.place !== current || same(state.at, at)) return;
     const next = {...state, at: [...at]};
@@ -210,7 +213,7 @@ window.addEventListener('popstate', (event) => {
   if (search === null) searchTrail.leave(id === current);
   const at = Array.isArray(state.at) ? state.at.filter((x): x is string => typeof x === 'string') : null;
   if (id === current) {
-    if (search !== null) searchTrail.enter(search); else if (at) shows?.(at);
+    if (search !== null) searchTrail.enter(search); else if (at) { if (shows) shows(at); else late = at; }
   } else {
     wanted = at && {place: id, at};
     void select(id, true).then(() => {
@@ -271,7 +274,7 @@ function draw(id: PurposeId, stepped = false) {
     history.replaceState(state, '', wanted ? undefined : addressOf(id, Array.isArray(state.at) ? state.at : []));
   }
   else if (from !== id && !stepped) history.pushState({place: id}, '', addressOf(id));
-  if (from !== id) shows = null;
+  if (from !== id) { shows = null; late = null; }
   page.setAttribute('aria-label', placeName(id));
   named();
   void render();

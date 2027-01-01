@@ -78,7 +78,7 @@ button.room-people:is(:focus-visible, [data-down]) { text-decoration: underline 
 .room-held { display: grid; gap: var(--u); }
 .room-said:empty { display: none; }
 .room-columns { position: absolute; inset: calc(2 * var(--u)) -8px -8px 0; display: flex; gap: var(--s3); overflow: hidden auto; }
-.room-column { display: grid; flex: 0 1 calc(23 * var(--u)); gap: var(--s3); align-content: start; min-width: 0; padding-block-end: 8px; }
+.room-column { display: grid; grid-template-columns: minmax(0, 1fr); flex: 0 1 calc(23 * var(--u)); gap: var(--s3); align-content: start; min-width: 0; padding-block-end: 8px; }
 .room-column:last-child { padding-inline-end: 8px; }
 .room-column .keys { margin-block-start: 20px; padding-block-end: var(--s1); }
 .guest-link:not(:empty) { margin-block-start: var(--u); }

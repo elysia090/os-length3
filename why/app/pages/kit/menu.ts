@@ -4,7 +4,7 @@ import {keepNear} from '../../ui/near.ts';
 import {wayOut} from '../../ui/way-out.ts';
 import {errorText} from '../../../api/errors.ts';
 import {t} from '../../../text/i18n.ts';
-import {SETTLE} from './common.ts';
+import {doubled} from './common.ts';
 
 // What can be done with a thing, or what a name chooses among: one slip, the same for every thing. It comes out beside
 // what it is about, its first line level with that thing's own line, and takes the keyboard. A line does its one deed
@@ -145,9 +145,9 @@ export function openMenu(at: HTMLElement | Point, label: string, lines: readonly
       const error = h('p', {class: 'menu-said error', role: 'alert'});
       const no = wayOut(h('button', {type: 'button', class: 'key'}, t('Cancel')) as HTMLButtonElement);
       const does = (word: string, then: () => unknown, c = '') => {
-        const b = h('button', {type: 'button', class: `key ${c}`}, word) as HTMLButtonElement, shown = performance.now();
-        b.addEventListener('click', async () => {
-          if (b.disabled || performance.now() - shown < SETTLE) return;
+        const b = h('button', {type: 'button', class: `key ${c}`}, word) as HTMLButtonElement;
+        b.addEventListener('click', async (e) => {
+          if (b.disabled || doubled(e)) return;
           for (const x of [yes, less, no]) if (x) x.disabled = true;
           error.textContent = '';
           try { await then(); menu.close(true); } catch (e) {
@@ -176,6 +176,8 @@ export function openMenu(at: HTMLElement | Point, label: string, lines: readonly
 
   element.addEventListener('keydown', (e) => {
     if (e.isComposing) return;
+    // A key held down chose the line; it does not answer what the line then asks.
+    if (e.repeat && (e.key === 'Enter' || e.key === ' ') && (e.target as Element).matches('button')) { e.preventDefault(); return; }
     const all = rows(), i = all.indexOf(document.activeElement as HTMLButtonElement);
     const next = e.key === 'ArrowDown' || e.key === 'ArrowRight' ? (i + 1) % all.length
       : e.key === 'ArrowUp' || e.key === 'ArrowLeft' ? (i <= 0 ? all.length : i) - 1

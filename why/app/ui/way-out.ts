@@ -1,4 +1,4 @@
-// Escape is the way out (DESIGN §14, close). Of a menu, of the tree, of a thing called up: each says so where it is
+// Escape is the way out. Of a menu, of the tree, of a thing called up: each says so where it is
 // made. Of an ask (a name to write out before a repo goes, a deed to say yes to, a field to name a thing in): its
 // Cancel, wherever the ask is, so Escape is never the one key that does nothing in the one place a person most wants
 // out. Each ask's Cancel is marked as its way out once, where it is made (wayOut); Escape with the keyboard in the ask

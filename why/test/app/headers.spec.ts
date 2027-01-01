@@ -8,11 +8,11 @@ test('the app runs under its header policy, and another page that frames it gets
   expect(answer.headers()['content-security-policy']).toContain("frame-ancestors 'none'");
   expect(answer.headers()['x-frame-options']).toBe('DENY');
   // The app itself ran under it: it is drawn, and nothing it did was refused by the policy.
-  await expect(app.main).toBeVisible();
+  await expect(app.rail.button('home')).toBeVisible();
   const refused: string[] = [];
   page.on('console', (m) => { if (/Content Security Policy/i.test(m.text())) refused.push(m.text()); });
   await page.reload();
-  await expect(app.main).toBeVisible();
+  await expect(app.rail.button('home')).toBeVisible();
   expect(refused).toEqual([]);
 
   // Another page (here, one with no origin of its own) frames the device-approval page: it stays empty.

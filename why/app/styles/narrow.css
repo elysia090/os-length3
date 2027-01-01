@@ -126,7 +126,7 @@
   .home-main > .place-index { order: 3; padding: 0 17px var(--s4); overflow: visible; }
   .band-title { inset-inline-start: 17px; }
   .person > .more-key, .person.large > .more-key { position: relative; inset: auto; width: calc(2 * var(--u)); height: 36px; }
-  .person { flex-wrap: nowrap; max-width: 100%; }
+  .person, .person.large { flex-wrap: nowrap; max-width: 100%; }
   .person:has(> .person-said:not(:empty)) { flex-wrap: wrap; }
   .person-name:not(:focus) { display: block; overflow: visible; }
   .person-name { max-width: calc(100% - 2 * var(--u)); background: none; box-shadow: none; }

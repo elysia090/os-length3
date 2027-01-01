@@ -374,6 +374,10 @@ const cancelled = (e: unknown) => (e as {name?: string}).name === 'NotAllowedErr
 /** This device's authenticator holds a passkey for this account already (the Remote listed it to be left out). */
 const madeAlready = (e: unknown) => (e as {name?: string}).name === 'InvalidStateError';
 
+const keyed = new Set<() => void>();
+/** Hear when a passkey was added here. */
+export function onPasskey(fn: () => void): () => void { keyed.add(fn); return () => keyed.delete(fn); }
+
 /** Add a passkey for this device to the account it is signed in to. */
 export async function addPasskey(name = deviceName()): Promise<void> {
   const {startRegistration} = await webauthn();
@@ -387,6 +391,7 @@ export async function addPasskey(name = deviceName()): Promise<void> {
   });
   await json('/api/auth/passkey/verify-registration', {method: 'POST', body: JSON.stringify({response, name})});
   cameIn('passkey');
+  for (const fn of [...keyed]) fn();
 }
 
 /**

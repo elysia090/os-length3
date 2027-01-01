@@ -5,7 +5,7 @@ import {t} from '../../../text/i18n.ts';
 import {flush, look, remoteAll} from '../../../shipto/lifecycle.ts';
 import * as account from '../../../shipto/connection.ts';
 import {freeOff} from '../../../device/space.ts';
-import {SETTLE} from '../kit/common.ts';
+import {doubled, wrong} from '../kit/common.ts';
 import {pressing} from '../kit/remote-parts.ts';
 import {errorText} from '../../../api/errors.ts';
 
@@ -68,12 +68,11 @@ async function confirm(o: OffAsk, {verb, says, act}: What, check: () => void) {
   const {go, no, row} = keys(verb), error = h('p', {class: 'menu-said error', role: 'alert'});
   const name = h('input', {class: 'slip-in', 'aria-label': t('Repo name'), placeholder: o.repo, autocomplete: 'off', autocapitalize: 'off', spellcheck: 'false'}) as HTMLInputElement;
   let none: boolean | null = null;
-  const shown = performance.now();
   no.addEventListener('click', o.back);
-  go.addEventListener('click', () => {
-    if (performance.now() - shown < SETTLE) return;
+  go.addEventListener('click', (e) => {
+    if (doubled(e)) return;
     void pressing(go, error, async () => {
-      if (name.value !== o.repo) { name.focus(); throw new Error(t('Write “{repo}” to go on.', {repo: o.repo})); }
+      if (name.value !== o.repo) { const why = t('Write “{repo}” to go on.', {repo: o.repo}); wrong(name, why); throw new Error(why); }
       check();
       none ??= (await account.passkeys())?.length === 0;
       // Made once: pressed again after the passkey step was stopped, the passkey made is the one used.

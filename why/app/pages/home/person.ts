@@ -48,7 +48,7 @@ export function person(ctx: Context): HTMLElement {
   let standsIn = false;
   const writing = () => document.activeElement === name;
   // The largest word of the index as long as it has the room; else as large as every other place's name.
-  const fit = () => { element.classList.add('large'); element.classList.toggle('large', name.scrollWidth <= element.clientWidth); };
+  const fit = () => { element.classList.add('large'); element.classList.toggle('large', name.scrollWidth <= name.clientWidth + 1); };
   const room = new ResizeObserver(() => { if (element.isConnected) fit(); else room.disconnect(); });
   const user = () => account.user || currentProfile().handle;
   const paint = () => {

@@ -1,5 +1,6 @@
 import {h} from '../../ui/dom.ts';
 import {nudge} from '../../ui/motion.ts';
+import {wrong} from './common.ts';
 import {errorText} from '../../../api/errors.ts';
 import {t} from '../../../text/i18n.ts';
 
@@ -53,13 +54,12 @@ export function nameIn(was: string, ways: NameWays): HTMLElement {
       going = false;
       if (leaving || !element.isConnected) { over = true; ways.back(false); return; }
       ways.refused?.(errorText(e), e);
-      field.setAttribute('aria-invalid', 'true');
-      field.focus();
+      wrong(field, errorText(e));
       nudge(element);
     } finally { element.removeAttribute('aria-busy'); }
   };
   field.addEventListener('beforeinput', (e) => { if (going) e.preventDefault(); });
-  field.addEventListener('input', () => { field.removeAttribute('aria-invalid'); ways.refused?.(null); ways.written?.(said()); });
+  field.addEventListener('input', () => { ways.refused?.(null); ways.written?.(said()); });
   field.addEventListener('paste', (e) => {
     e.preventDefault();
     const text = (e.clipboardData?.getData('text/plain') ?? '').replace(/\s+/g, ' '), range = getSelection()?.getRangeAt(0);

@@ -121,7 +121,7 @@ export function css(s: Style): string {
     if (fg !== -1) parts.push(`color: ${colour(fg)}`);
     if (bg !== -1) parts.push(`background: ${colour(bg)}`);
   }
-  // The OS's two weights (DESIGN §3): bold is the other one.
+  // The OS's two weights (why/docs/DESIGN.md): bold is the other one.
   if (s.flags & F.bold) parts.push('font-weight: 700');
   // Dim is what programs mean by bright black, the least a word is read at (why/build/styles/light.ts), never see-through (a grey
   // the light has not); a colour given keeps its colour.

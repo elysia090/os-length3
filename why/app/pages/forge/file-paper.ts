@@ -392,7 +392,7 @@ export function filePaper(repo: string, path: string, actions: PaperActions = {}
   if (shared) bind(shared); else void load();
 
   /**
-   * Only real lines past the lower third call for room to write ahead of the last line (DESIGN §2). The fitted
+   * Only real lines past the lower third call for room to write ahead of the last line. The fitted
    * textarea measures text, not empty paper.
    */
   function stand(area: HTMLTextAreaElement) {
@@ -402,7 +402,7 @@ export function filePaper(repo: string, path: string, actions: PaperActions = {}
   /** How wide a letter of the file is (it is set in the mono face): measured once. */
   let letter = 0;
   /**
-   * The line in hand kept out of the third of the world it goes towards (DESIGN §2, look room): its foot no lower than
+   * The line in hand kept out of the third of the world it goes towards (room to look ahead): its foot no lower than
    * the lower third line as it is written on, its top no higher than the upper third line going back (while there is
    * more above), by turning the sheet a whole line at a time, at once, as a typewriter's platen turns a line under the
    * hand; and along a line that runs on past the sheet, its next fifteen letters in sight ahead of the caret (as many as

@@ -69,7 +69,7 @@ export default {
   'Renews on {date}': '{date}に自動更新',
   'Expires on {date}': '{date}に終了',
   'Paid (Auto-renews)': '有料プラン（自動更新）',
-  'Payment failed · Paid access valid until {date}': '決済に失敗しました · {date}まで有料プラン有効',
+  'Payment failed. Paid access valid until {date}': '決済に失敗しました。有料プランは{date}まで使えます',
   'Payment failed; reverted to Free plan until resolved.': '決済に失敗しました。支払いが完了するまで無料プランが適用されます。',
   'Ended on {date}; existing data is preserved.': '{date}に終了しました。作成済みのデータはそのまま保持されます。',
   'Includes {repos}, {bytes} Remote storage, and 1 username': 'Remote に{repos}、{bytes}、ユーザー名1つまで保持可能',

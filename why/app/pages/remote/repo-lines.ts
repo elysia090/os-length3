@@ -7,7 +7,7 @@ import * as servers from '../../../shipto/servers.ts';
 import {free} from '../../../device/space.ts';
 import type {Freed} from '../../../api/host.ts';
 import {errorText} from '../../../api/errors.ts';
-import {heldPromptRepos, promptHolds, repoPromptGuard} from '../prompt/sessions.ts';
+import {heldPromptRepos, promptHolds, repoPromptGuard, type RepoPromptGuard} from '../prompt/sessions.ts';
 import {freeName} from '../kit/make-repo.ts';
 import type {Menu, MenuLine} from '../kit/menu.ts';
 import {askOff} from './repo-off.ts';
@@ -62,8 +62,9 @@ export function repoLines(ctx: Context, repo: string, w: RepoLinesWays): MenuLin
     catch (e) { menu.say(errorText(e)); }
     finally { menu.element.removeAttribute('aria-busy'); }
   };
-  const deleteHere = async () => {
-    await repoPromptGuard(repo).release(true);
+  /** What ran as it was asked is stopped; something started since keeps the repo. */
+  const deleteHere = async (asked: RepoPromptGuard) => {
+    await asked.release(true);
     await store.deleteRepo(repo, heldPromptRepos());
     forget(repo);
   };
@@ -86,9 +87,9 @@ export function repoLines(ctx: Context, repo: string, w: RepoLinesWays): MenuLin
       w.changed();
     })}] : []),
     {word: t('Delete'), deed: 'delete', gone: true, stay: true, held: busy, go: (menu: Menu) => {
-      const done = () => { menu.close(true); w.changed(); };
-      if (there) askOff({repo, kind: there.off ? 'discard' : 'delete', here, put: menu.hold, back: () => menu.close(true), done, after: async () => { if (here) await deleteHere(); }});
-      else menu.ask({says: [t('Deletes {repo} and everything in it. There is no other copy.', {repo})], verb: t('Delete'), act: async () => { await deleteHere(); w.changed(); }});
+      const done = () => { menu.close(true); w.changed(); }, asked = repoPromptGuard(repo);
+      if (there) askOff({repo, kind: there.off ? 'discard' : 'delete', here, put: menu.hold, back: () => menu.close(true), done, after: async () => { if (here) await deleteHere(asked); }});
+      else menu.ask({says: [t('Deletes {repo} and everything in it. There is no other copy.', {repo})], verb: t('Delete'), act: async () => { await deleteHere(asked); w.changed(); }});
     }},
   ];
 }

@@ -2,7 +2,7 @@ import {h} from '../../ui/dom.ts';
 import {ago} from '../../../text/format.ts';
 import {t, tn} from '../../../text/i18n.ts';
 import {errorText} from '../../../api/errors.ts';
-import {every} from '../../../api/runs.ts';
+import {coalesced, every} from '../../../api/runs.ts';
 import * as account from '../../../shipto/connection.ts';
 import * as inbox from '../../../shipto/inbox.ts';
 import {plan as readPlan} from '../../../shipto/plan.ts';
@@ -19,7 +19,7 @@ const group = (word: string) => h('h3', {class: 'ledger-group'}, word);
 export function signInPage(ctx: Context): HTMLElement {
   const add = button(account.deedsHere() ? t('Add a passkey') : t('Add a passkey in the browser')), said = h('p', {class: 'ledger-said', role: 'status'}), failed = h('p', {class: 'failed', role: 'alert'});
   const {element, head, under, rows} = ledger(add, said, failed);
-  const again = async () => {
+  const again = coalesced(async () => {
     const ways = await account.about();
     if (ways.enter) { head.textContent = t('By a link'); under.textContent = t('You came in by the link you were given, for 24 hours.'); add.hidden = true; return; }
     const [keys, linked, me] = await Promise.all([account.passkeys(), account.linked(), inbox.me().catch(() => null)]);
@@ -46,9 +46,12 @@ export function signInPage(ctx: Context): HTMLElement {
         return ledgerRow(known(p), b, t('Not linked'));
       }),
       ...(me ? [group(t('Names')), ...me.addresses.map((a) => ledgerRow(inbox.shown(a.address), null, a.lapsed ? h('p', {class: 'failed'}, t('Its domain no longer points to this Remote.')) : t('People write to you here'))), ownDomain(ctx, again)] : []));
-  };
-  add.addEventListener('click', () => void pressing(add, failed, async () => { if (account.deedsHere()) { await account.addPasskey(); await again(); } else await atSignIn(said, again); }));
-  void again().catch((e: unknown) => { failed.textContent = errorText(e); });
+  });
+  add.addEventListener('click', () => void pressing(add, failed, async () => { if (account.deedsHere()) await account.addPasskey(); else await atSignIn(said, again); }));
+  const read = () => void again().catch((e: unknown) => { failed.textContent = errorText(e); });
+  read();
+  // Added beside the repos, one may come here before it is.
+  const off = account.onPasskey(() => { if (element.isConnected) read(); else off(); });
   return element;
 }
 

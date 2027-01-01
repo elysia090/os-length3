@@ -89,7 +89,7 @@ pub enum Fact {
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum On { Page, Todo, Repo, Issue, RemoteRepo, Path, Thing, Board, Thread }
 
-/// Where a deed sits among a thing's deeds (DESIGN.md §3, "Where a deed
+/// Where a deed sits among a thing's deeds ("Where a deed
 /// sits"): what the thing is for first, then the rest, then what goes
 /// against it or leaves it.
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug)]

@@ -19,5 +19,17 @@ export function copying(el: HTMLElement, text: string) {
   el.addEventListener('click', () => { void (navigator.clipboard?.writeText(text) ?? Promise.reject(new Error('none'))).then(() => say(t('Copied')), () => say(t('Not copied'))); });
 }
 
-/** What asks first comes up under the pointer: the second press of a double one is let fall this long. */
-export const SETTLE = 500;
+/** What was written in `field` cannot be taken: it stays, the keyboard with it, and the field itself says why until it is written in again. */
+export function wrong(field: HTMLElement, why: string) {
+  field.setAttribute('aria-invalid', 'true');
+  field.setAttribute('aria-description', why);
+  field.addEventListener('input', () => { field.removeAttribute('aria-invalid'); field.removeAttribute('aria-description'); }, {once: true});
+  field.focus();
+}
+
+/** The press before this one, and this one. */
+let before = {at: -Infinity, x: 0, y: 0}, press = before;
+document.addEventListener('click', (e) => { if (e.detail) { before = press; press = {at: e.timeStamp, x: e.clientX, y: e.clientY}; } }, {capture: true});
+/** Whether `e` is the second press of a double one. What is asked before a deed comes up under the hand that asked for
+ * it: that press is not the answer. Anywhere else, and from the keyboard, an answer is taken as soon as it is given. */
+export const doubled = (e: MouseEvent): boolean => e.detail > 0 && press.at - before.at < 500 && Math.hypot(press.x - before.x, press.y - before.y) < 24;

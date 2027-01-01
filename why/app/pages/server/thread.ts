@@ -10,6 +10,7 @@ import {shown as named} from '../../../shipto/inbox.ts';
 import * as servers from '../../../shipto/servers.ts';
 import {Drafts} from '../../../home/drafts.ts';
 import * as todo from '../../../home/todo.ts';
+import {wrong} from '../kit/common.ts';
 import {todoList, type TodoList} from '../kit/todo-list.ts';
 import {writeSlip} from '../kit/write-slip.ts';
 import type {Context} from '../kit/context.ts';
@@ -137,7 +138,7 @@ function joinAs(b: Shown, code: string, ways: ThreadWays) {
     error.textContent = '';
     try { await servers.guestJoin(b, code, name.value); ways.again(); } catch (e) {
       join.disabled = false;
-      error.textContent = errorText(e);
+      wrong(name, error.textContent = errorText(e));
       // An invitation that opens nothing is let go: asking again with it cannot help.
       if (e instanceof RemoteError && e.status === 403) { servers.dropInvite(); name.disabled = join.disabled = true; }
     }

@@ -94,11 +94,30 @@ test('Back goes to the thing before, Forward to the one after, and never out of 
   await expect(app.forge.editor('a.md')).toBeVisible();
   await app.page.goForward();
   await expect(app.forge.editor('README.md')).toBeVisible();
+  // Twice at once, the second before the place come to is ready, is two steps too.
+  await app.rail.go('runtime');
+  await app.page.evaluate(async () => {
+    history.back();
+    await new Promise((went) => { addEventListener('popstate', went, {once: true}); });
+    history.back();
+  });
+  await expect(app.forge.editor('a.md')).toBeVisible();
   // An address kept among one's own links opens where it was.
   await app.page.goto('about:blank');
   await app.page.goto('/#/forge/garden/a.md');
   await app.settled();
   await expect(app.forge.editor('a.md')).toBeVisible();
+});
+
+test('a press doubled by a shaky hand does not answer what it only just asked', async ({app}) => {
+  await app.newRepo.make('garden');
+  await app.rail.go('home');
+  await app.home.of(app.home.repo('garden'));
+  await app.home.line('Delete').dblclick();
+  await expect(app.home.slip).toContainText('There is no other copy.');
+  const sure = app.home.slip.getByRole('button', {name: 'Delete', exact: true}), at = (await sure.boundingBox())!;
+  await app.page.mouse.dblclick(at.x + 8, at.y + 8);
+  await expect(app.home.repo('garden')).toHaveCount(0);
 });
 
 test('Escape puts away what is out, one thing at a time, and the keyboard is where it was', async ({app}) => {
