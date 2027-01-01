@@ -1886,3 +1886,9 @@ void wout(unsigned long *);
 void wout(unsigned long *);
 ////
 volatile union {unsigned long wide; int short_one;};
+////
+unsigned declared_and_addressed(unsigned n) {
+    unsigned s = 0;
+    for (unsigned i = 0;; i++)
+        for (unsigned j = 0;; j++) s + &j;
+}

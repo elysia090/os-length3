@@ -490,6 +490,42 @@ jobs:
           npm ci
           node ricebox/distribution/verification/commands.ts why/app/public/webroot target/root-open/root --jobs 4 --check
 
+  # Cozaic: what it accepts and refuses, its programs against the system's compiler, and a minute of hostile ones
+  # with the sanitizers.
+  cozaic:
+    name: Cozaic
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Build
+        run: |
+          command -v wasm-ld || { sudo apt-get update && sudo apt-get install --yes --no-install-recommends clang lld; }
+          sh ricebox/cozaic/build.sh "$RUNNER_TEMP/cozaic"
+      - name: The language, the command line and the objects
+        working-directory: ricebox/cozaic/test
+        run: |
+          python3 language/check.py --compiler "$RUNNER_TEMP/cozaic/cozaic"
+          python3 preprocess/file-index.py --compiler "$RUNNER_TEMP/cozaic/cozaic"
+          python3 cli/cli.test.py
+          python3 abi/run.py --cozaic "$RUNNER_TEMP/cozaic/cozaic" --header --report "$RUNNER_TEMP/cozaic-abi"
+      - name: Random programs against the system's compiler
+        working-directory: ricebox/cozaic/test/random
+        run: |
+          for generator in generate loops nests towers flow memory calls; do
+            python3 compare.py --cozaic "$RUNNER_TEMP/cozaic/cozaic" --generator "$generator.py" --count 100
+          done
+      - name: Hostile programs
+        run: python3 ricebox/cozaic/test/random/hostile.py --seconds 60 --first "$GITHUB_RUN_NUMBER" --keep "$RUNNER_TEMP/hostile"
+      - if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: hostile
+          path: ${{ runner.temp }}/hostile
+          if-no-files-found: ignore
+
   # cowboy: its Rust by itself (names answered on the device, the way to an address, a relay's one line), then as
   # wasm with a real program: the pinned root's curl in the machine in node, asking a name and reaching a server by it.
   cowboy:

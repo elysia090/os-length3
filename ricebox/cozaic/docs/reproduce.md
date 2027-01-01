@@ -45,6 +45,22 @@ checks no-op and selective Make rebuilds. The section-header test compares
 serialized bytes with an independent writer at each capacity in its
 fixture. None of these checks times the compiler.
 
+## Hostile programs
+
+A page compiles what someone typed, in one process that lives on. This gives
+it programs that are wrong in every way: the tests' own, cut, joined and
+altered, with more of whatever reaches new code. It needs GCC with its
+sanitizers, and starts with a program that must compile, whose object must
+come out the same after each batch.
+
+```sh
+python3 ricebox/cozaic/test/random/hostile.py --seconds 60 --keep "$out/hostile"
+```
+
+A fault, a program that takes seconds and anything left behind are defects.
+Five minutes on four cores try about 1.5 million programs, of which a tenth
+compile.
+
 ## Native and Wasm hosts
 
 The module must produce the same bytes and the same diagnostics as the CLI.

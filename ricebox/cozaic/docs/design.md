@@ -48,7 +48,8 @@ and the browser module use the same C implementation to produce that object.
    new object. The Worker copies a successful span before transferring it.
    The CLI stages the object and optional depfile only after compilation
    succeeds. It checks input aliases and applies its publication and
-   rollback rules; this is not a promise of crash-atomic multi-file writes.
+   rollback rules; this is not a promise of crash-atomic multi-file writes,
+   nor does it wait for the disk: an output can be made again.
 
 ## Representation invariants
 

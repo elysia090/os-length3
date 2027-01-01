@@ -12,13 +12,15 @@ output. The same sources are also built with GCC at `-O0`, `-O1` and `-O2`.
 
 | Library | Text, Cozaic | Text, `-O1` | Compile, Cozaic | Compile, `-O1` |
 | --- | ---: | ---: | ---: | ---: |
-| zlib, 15 units | 88,910 B | 76,901 B | 97 ms | 1,387 ms |
-| Lua, 32 units | 188,584 B | 202,034 B | 241 ms | 3,890 ms |
-| SQLite, 1 unit | 673,681 B | 762,531 B | 168 ms | 12,689 ms |
+| zlib, 15 units | 88,910 B | 76,901 B | 61 ms | 1,387 ms |
+| Lua, 32 units | 188,584 B | 202,034 B | 168 ms | 3,890 ms |
+| SQLite, 1 unit | 673,681 B | 762,531 B | 173 ms | 12,689 ms |
 
 Each time is the fastest of seven rounds (five for SQLite) in which the
 programs took turns, on a shared 4-CPU virtual machine at 2.1 GHz. Compile
-times are one serial pass and include process start. Expect single runs to
+times are one serial pass and include process start: 1.9 ms for a unit of one
+line. They grow with the unit, not faster: twice the functions, statements,
+branches, loops or cases take at most twice the time. Expect single runs to
 vary by about a tenth.
 
 ## Cost of a lap
