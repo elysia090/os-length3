@@ -83,6 +83,18 @@ from this tree. A root released without a machine is served with one in
 `machine.json`. See [execution and file ownership](../../docs/runtime-foundation.md)
 for what each part does.
 
+`deployment/warm.ts` starts that machine, runs a shell in it three times and
+saves it beside the root in `warm.json`. A page that has the saved machine
+goes on from there: it starts no kernel, and has what starting a shell runs
+translated already. The saved machine is larger than what starts one, so a
+first visit starts its own, and fetches the saved one for the next visit once
+the shell waits for input. The saved machine belongs to one compiler, kernel
+and first program, and knows nothing of the root's files.
+
+```sh
+node ricebox/distribution/deployment/warm.ts WEB_ROOT --shell /bin/bash -i
+```
+
 The kernel is Linux built from its pinned source by
 [`build-session.sh`](../sods/linux/build-session.sh), which needs a C compiler,
 make, flex, bison, bc, xz and libelf's headers. The compiler needs Rust with the Wasm target, and the

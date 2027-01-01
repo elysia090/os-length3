@@ -41,7 +41,7 @@ function release(correct: boolean) {
   return assets;
 }
 
-type Frame = {type: string; path?: string; what?: Uint8Array; root?: {url: string}; machine?: Record<string, unknown>;
+type Frame = {type: string; rehearsal?: {config: string}; path?: string; what?: Uint8Array; root?: {url: string}; machine?: Record<string, unknown>;
   box?: {config: string; words: string[]}; files?: {path: string; bytes: Uint8Array}[]; mirror?: string; cols?: number; rows?: number; drawsInput?: boolean; saves?: boolean; sig?: number; flush?: number};
 
 test('the shell in the page: its root checked, its copy whole, what is saved on either side in the other, its end', {timeout: 20_000}, async t => {
@@ -74,14 +74,14 @@ test('the shell in the page: its root checked, its copy whole, what is saved on 
   });
   const {REMOTE_URL} = await import('../../shipto/connection.ts');
   const {store} = await import('../../repo/repos.ts');
-  const {GuestShell} = await import('./guest.ts');
+  const {GuestShell, readyGuest} = await import('./guest.ts');
   const base = `${REMOTE_URL}/webroot/`;
   let assets = release(false);
   t.mock.method(globalThis, 'fetch', async (input: string | URL | Request) => {
     const url = input instanceof Request ? input.url : String(input);
     assert.ok(url.startsWith(base), `unexpected network request ${url}`);
     const path = url.slice(base.length), body = assets.get(path);
-    assert.ok(body, path);
+    if (!body) { assert.equal(path, 'warm.json'); return new Response(null, {status: 404}); }
     return new Response(new Uint8Array(body), {headers: {'content-type': path.endsWith('.json') ? 'application/json' : 'application/octet-stream', 'content-length': String(body.length)}});
   });
   const workers: Guest[] = [];
@@ -179,4 +179,14 @@ test('the shell in the page: its root checked, its copy whole, what is saved on 
   broken.guest.says({type: 'output-boundary', sentBytes: 0});
   broken.guest.says({type: 'output', bytes: letter, epoch: 0});
   assert.deepEqual(broken.ends.map(e => e.end.how), ['halt']);
+
+  // A machine readied runs a box like a Prompt's ahead, with none of the person's in it, and is the one a shell takes.
+  const before = workers.length;
+  readyGuest(() => true);
+  while (workers.length === before) await after(5);
+  const {args, terminal, env} = JSON.parse(workers.at(-1)!.frames[0]!.rehearsal!.config).process;
+  assert.deepEqual([args, terminal, env.some((v: string) => v.startsWith('KEY='))], [config.process.args, false, false]);
+  const readied = await open();
+  assert.deepEqual([workers.length, readied.guest.heard.slice(0, 2)], [before + 1, ['ready', 'start']]);
+  await readied.shell.stop();
 });

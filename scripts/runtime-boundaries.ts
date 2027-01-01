@@ -14,7 +14,8 @@ const program = 'ricebox/distribution/runtime/program', packedFile = program + '
 const sodsTypes = new Set([SODS_USERSPACE_TYPES, ...['acknowledged-output', 'mapped', 'write-ticket'].map(name => `ricebox/sods/src/${name}.d.mts`)]);
 const inside = (path: string, root: string) => path.startsWith(root + '/');
 /** A root's programs run from Node: what the page's Worker is made of, in this process. */
-const nodeGuest = 'ricebox/distribution/deployment/guest.ts', nodeRun = 'ricebox/distribution/deployment/run.ts';
+const nodeGuest = 'ricebox/distribution/deployment/guest.ts', nodeRun = 'ricebox/distribution/deployment/run.ts',
+  nodeWarm = 'ricebox/distribution/deployment/warm.ts';
 /** Who starts a machine, or gives one its files or its devices. */
 const machine = new Set([SODS_MACHINE_ENTRY, SODS_TREE_ENTRY]);
 const usesMachine = new Set(['ricebox/distribution/runtime', 'ricebox/distribution/verification', 'ricebox/cowboy/host']);
@@ -33,6 +34,7 @@ const hostImports: Record<string, readonly string[]> = {
   'ricebox/distribution/verification/stage-system-prompt.ts': ['node:child_process','node:crypto','node:fs','node:os','node:path','node:url','node:util'],
   'ricebox/distribution/deployment/guest.ts': ['node:fs','node:fs/promises','node:path'],
   'ricebox/distribution/deployment/run.ts': ['node:fs','node:path'],
+  'ricebox/distribution/deployment/warm.ts': ['node:fs','node:path','node:url'],
   'ricebox/distribution/build/machine.ts': ['node:child_process','node:crypto','node:fs','node:path','node:url','node:zlib'],
   'ricebox/distribution/build/system-worker.ts': ['node:fs','node:path','esbuild'],
   'ricebox/distribution/build/npm.ts': ['node:fs','node:path','node:url','node:util'],
@@ -66,8 +68,8 @@ export function allowed(from: string, specifier: string): boolean {
   if (inside(target, program) && !inside(from, program)) return false;
   if (target === RICEBOX_PLATFORM_ENTRY) return owner === 'ricebox/distribution/runtime' || owner === 'ricebox/host';
   if (inside(target, owner)) return true;
-  if (from === nodeGuest && inside(target, 'ricebox/distribution/runtime')) return true;
-  if (from === nodeRun && target === 'ricebox/distribution/build/machine.ts') return true;
+  if ((from === nodeGuest || from === nodeWarm) && inside(target, 'ricebox/distribution/runtime')) return true;
+  if ((from === nodeRun || from === nodeWarm) && target === 'ricebox/distribution/build/machine.ts') return true;
   if (machine.has(target)) return usesMachine.has(owner) || from === nodeGuest || from === nodeRun;
   if (owner === 'ricebox/distribution/verification') return ['ricebox/distribution/format','ricebox/distribution/deployment','ricebox/distribution/host/node','ricebox/distribution/runtime'].some(root => inside(target,root)) || target === 'ricebox/distribution/build/machine.ts';
   if (owner === 'ricebox/distribution/integrations') return inside(target, 'ricebox/distribution/build') || inside(target, 'ricebox/distribution/deployment');

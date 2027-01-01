@@ -1,7 +1,7 @@
 // Which programs of a root the browser's Prompt can run: each one (every executable under /usr/bin, /usr/sbin and
 // /usr/libexec, BusyBox's applets by their links) is run once with `--version` in a box in the machine a page runs
 // (../deployment/guest.ts, here in Node, the root read from its packs), and once in the same box on this computer's
-// kernel, and the two are compared. One muk makes both boxes of one config.json (`bundle` below: its own /, /dev,
+// kernel, and the two are compared. One muk makes both boxes of one config.json (../deployment/bundle.ts: its own /, /dev,
 // /proc, /tmp and /root, no network but its loopback, root of a user namespace of its own).
 //
 //   runs     the same exit status and output as native (or, as native, no end).
@@ -19,6 +19,7 @@ import {mkdtempSync, rmSync, writeFileSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join, resolve} from 'node:path';
 import {fileURLToPath} from 'node:url';
+import {bundle} from '../deployment/bundle.ts';
 import {distributionTree, startGuest} from '../deployment/guest.ts';
 import {openDistribution} from '../deployment/local.ts';
 import type {Index} from '../format/manifest.ts';
@@ -28,31 +29,6 @@ import {BOX} from '../runtime/guest/box.ts';
 export interface Ran { status: number | null; stdout: string; stderr: string; error: string | null; ms: number }
 export interface Asked { web: string; path: string; args: string[]; env?: string[] }
 
-/** What a userns root may do in a box here: what a container is given by default, less the making of devices. */
-const CAPS = ['CHOWN', 'DAC_OVERRIDE', 'FSETID', 'FOWNER', 'NET_RAW', 'SETGID', 'SETUID', 'SETFCAP', 'SETPCAP', 'NET_BIND_SERVICE', 'SYS_CHROOT', 'KILL', 'AUDIT_WRITE'].map((c) => `CAP_${c}`);
-/**
- * A box of the root at `root` for one program: the config.json `muk run` is given, the same on both kernels
- * (but for where the root is, and which of the host's users its root is). As a Prompt's: the root read-only, its
- * own /dev and terminals, /proc of its own processes, /tmp and /root empty and its own, no network but loopback.
- */
-export function bundle(root: string, argv: string[], env: string[], uid = 0, gid = 0): string {
-  const tmpfs = (at: string, mode: string) => ({destination: at, type: 'tmpfs', source: 'tmpfs', options: ['nosuid', 'nodev', `mode=${mode}`]});
-  return JSON.stringify({
-    ociVersion: '1.0.2',
-    process: {args: argv, env, cwd: '/root', capabilities: {bounding: CAPS, effective: CAPS, permitted: CAPS}, noNewPrivileges: true},
-    root: {path: root, readonly: true},
-    mounts: [
-      {destination: '/proc', type: 'proc', source: 'proc'},
-      {destination: '/dev', type: 'tmpfs', source: 'tmpfs', options: ['nosuid', 'strictatime', 'mode=755', 'size=65536k']},
-      {destination: '/dev/pts', type: 'devpts', source: 'devpts', options: ['nosuid', 'noexec', 'newinstance', 'ptmxmode=0666', 'mode=0620']},
-      tmpfs('/tmp', '1777'), tmpfs('/root', '700'),
-    ],
-    linux: {
-      namespaces: ['pid', 'network', 'ipc', 'uts', 'mount', 'user'].map((type) => ({type})),
-      uidMappings: [{containerID: 0, hostID: uid, size: 1}], gidMappings: [{containerID: 0, hostID: gid, size: 1}],
-    },
-  });
-}
 /** One thing compared: a program's --version, or a line of sh. */
 interface Item { name: string; what: string; path: string; args: string[]; expected?: string }
 type Exit = number | string | null;
@@ -120,7 +96,7 @@ export function machineMuk(web: string): {file: string; done: () => void} {
  */
 export function nativeBox(muk: string, rootDir: string, argv: string[], env: string[]): {cmd: string; argv: string[]; done: () => void} {
   const dir = mkdtempSync(join(tmpdir(), 'webroot-box-')), root = resolve(rootDir), uid = process.getuid?.() ?? 0, gid = process.getgid?.() ?? 0;
-  writeFileSync(join(dir, 'config.json'), bundle(root, argv, env, uid, gid));
+  writeFileSync(join(dir, 'config.json'), bundle(root, argv, env, {uid, gid}));
   return {cmd: muk, argv: ['run', '--lend', root, ...(uid === 0 ? ['--ids', '0-0'] : []), '-b', dir, 'box'], done: () => rmSync(dir, {recursive: true, force: true})};
 }
 

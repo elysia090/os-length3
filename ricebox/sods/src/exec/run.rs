@@ -26,7 +26,6 @@ impl Engine {
     /// The observed graph and the placements of starts serve only that, and
     /// they are most of the engine's memory. Both fill again on demand.
     pub(crate) fn forget_evidence(&mut self) {
-        if self.replays.number() == 0 { return; }
         self.code.forget_evidence();
         for window in std::iter::once(&mut self.window).chain(&mut self.recent) {
             window.graph.forget_evidence();

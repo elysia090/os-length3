@@ -2,7 +2,7 @@ import {memoryBridge,bindingNames,memoryBindings,type MemoryObserver} from './ma
 import type {EngineExports, StopCode} from './abi.ts';
 import type {Bytes, OutputSink, ProcessInput} from './contracts.ts';
 import {CATALOG_TRANSFER,localModules,type PreparationCache} from './learning.ts';
-import {linkedBody,readLinked,rememberLinked,linkedModule,packLinked,placeLinked, unpackLinked,type LinkedBody} from './linked.ts';
+import {linkedBody,readLinked,rememberLinked,linkedModule,packLinked,placeLinked,unpackLinked,rememberAlone,aloneBytes,carriedAlone,type LinkedBody} from './linked.ts';
 import type {WorkSnapshot} from './work.ts';
 import type {MappedContext, MappedSpace} from '../mapped.d.mts';
 import type {UserMemory} from '../../userspace.d.mts';
@@ -17,7 +17,7 @@ interface EngineOptions {
   saved?: SavedTable & {module: WebAssembly.Module; code?: Bytes};
 }
 /** The translated part of the function table, in the order of its module. */
-export interface SavedTable { length: number; slots: readonly number[]; free: readonly number[] }
+export interface SavedTable { length: number; slots: readonly number[]; alone: readonly number[]; free: readonly number[] }
 // The host handles these resident ABI stops. All other codes keep their diagnostics.
 export const STOP = Object.freeze({
   budget: 0, exit: 1, compile: 6, syscall: 10, catalog: 11, cutRefused: 12, halt: 13, device: 15,
@@ -208,17 +208,25 @@ export function attach(e: EngineExports, {realtimeMilliseconds = Date.now, priva
   // Live linked regions by table slot. Each body moves from loose to
   // packed at most once, and a released slot can be reused in either set.
   const packed = new Map<number, LinkedBody>(), loose = new Map<number, LinkedBody>();
+  // Regions that link to nothing keep their own module.
+  const alone = new Map<number, Uint8Array<ArrayBuffer>>();
   // The slots of a saved machine's code that still hold it.
   const inherited = new Set<number>(saved?.slots);
   let boundAt = 0n;
   const regionImports = {memory, table: e.__indirect_function_table, target: e.sods_region_target!,
     read: e.sods_region_read, stack: e.sods_region_stack, effect: e.sods_region_effect!};
+  function instantiate(module: WebAssembly.Module) {
+    const scoped = e.sods_region_scoped_read && hasScopedRead(module);
+    return new WebAssembly.Instance(module, {engine: {...regionImports, ...(scoped && {read: e.sods_region_scoped_read!})}}).exports;
+  }
   if (saved) {
     // The memory this engine was given already names these slots.
     e.__indirect_function_table.grow(saved.length - e.__indirect_function_table.length);
-    placeLinked(saved.module, saved.slots.length, regionImports).forEach((region, i) => {
-      e.__indirect_function_table.set(saved.slots[i]!, region);
-      ownedSlots.add(saved.slots[i]!);
+    const place = (slot: number, region: Function) => { e.__indirect_function_table.set(slot, region); ownedSlots.add(slot); };
+    placeLinked(saved.module, saved.slots.length, regionImports).forEach((region, i) => place(saved.slots[i]!, region));
+    carriedAlone(saved.module).forEach((bytes, i) => {
+      place(saved.alone[i]!, instantiate(new WebAssembly.Module(bytes)).run as Function);
+      alone.set(saved.alone[i]!, bytes);
     });
     freeSlots.push(...saved.free);
   }
@@ -228,6 +236,7 @@ export function attach(e: EngineExports, {realtimeMilliseconds = Date.now, priva
     packed.delete(slot);
     loose.delete(slot);
     inherited.delete(slot);
+    alone.delete(slot);
     freeSlots.push(slot);
   }
   function drainReleased() {
@@ -303,6 +312,7 @@ export function attach(e: EngineExports, {realtimeMilliseconds = Date.now, priva
       const body = readLinked(source);
       const module = await new WebAssembly.Module(source);
       if (body) rememberLinked(module, body);
+      else if (privateRegion) rememberAlone(module, source);
       compilations++;
       onCompiled?.();
       return module;
@@ -334,22 +344,20 @@ export function attach(e: EngineExports, {realtimeMilliseconds = Date.now, priva
           if(!sameRequest())return false;
           check?.();
           if(retained && e.sods_retain_preparation?.(request,retained)!==1)learning!.refused();
-          const scoped=e.sods_region_scoped_read && hasScopedRead(compiled);
-          const region=new WebAssembly.Instance(compiled,{engine:{memory,
-            table:e.__indirect_function_table, target:e.sods_region_target!,
-            read:scoped?e.sods_region_scoped_read!:e.sods_region_read,stack:e.sods_region_stack,effect:e.sods_region_effect!}});
+          const region=instantiate(compiled);
           check?.();
           const slot=freeSlots.length?freeSlots.pop()!:e.__indirect_function_table.grow(1);
           // No slot is installed during native compilation. Only the exact
           // Rust reply can make this owner-private slot callable.
-          e.__indirect_function_table.set(slot,region.exports.run as Function);
+          e.__indirect_function_table.set(slot,region.run as Function);
           ownedSlots.add(slot);
           // An older artifact or owner starts at the normal entry cursor.
-          const bind=e.sods_bind_cursor && region.exports.resume===region.exports.run?e.sods_bind_cursor:e.sods_bind;
+          const bind=e.sods_bind_cursor && region.resume===region.run?e.sods_bind_cursor:e.sods_bind;
           // A throwing bind retains the slot until engine retirement.
           if(bind(request,slot)===1){
-            const body=linkedBody(compiled);
+            const body=linkedBody(compiled), own=aloneBytes(compiled);
             if(body){loose.set(slot,body);boundAt=e.sods_work(workIndex.replayUnits);}
+            else if(own)alone.set(slot,own);
             drainReleased();return true;
           }
           release(slot);
@@ -389,10 +397,10 @@ export function attach(e: EngineExports, {realtimeMilliseconds = Date.now, priva
     const bodies = inherited.size ? unpackLinked(saved!.code!) : [];
     const live = [...saved?.slots.flatMap((slot, i) => inherited.has(slot) ? [[slot, bodies[i]!] as const] : []) ?? [],
       ...packed, ...loose];
-    if (live.length !== ownedSlots.size) throw new Error('this engine holds code it cannot save');
+    if (live.length + alone.size !== ownedSlots.size) throw new Error('this engine holds code it cannot save');
     return {
-      table: {length: e.__indirect_function_table.length, slots: live.map(([slot]) => slot), free: [...freeSlots]},
-      code: linkedModule(live.map(([, body]) => body)),
+      table: {length: e.__indirect_function_table.length, slots: live.map(([slot]) => slot), alone: [...alone.keys()], free: [...freeSlots]},
+      code: linkedModule(live.map(([, body]) => body), [...alone.values()]),
     };
   }
   const advance = copiedRun ? (fuel: number) => copiedRun(fuel, 0, snapshotSlot) : e.sods_run;

@@ -12,11 +12,11 @@
 // (why/app/vite.config.ts).
 import {spawnSync} from 'node:child_process';
 import {createHash} from 'node:crypto';
-import {existsSync, mkdirSync, readdirSync, readFileSync, renameSync, statSync, writeFileSync} from 'node:fs';
+import {existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync} from 'node:fs';
 import {dirname, join, resolve} from 'node:path';
 import {fileURLToPath} from 'node:url';
 import {gzipSync} from 'node:zlib';
-import {PARTS, readMachine, type MachineAssets, type MachineBytes} from '../format/machine.ts';
+import {PARTS, readMachine, WARM, type MachineAssets, type MachineBytes} from '../format/machine.ts';
 import type {About, Blob} from '../format/manifest.ts';
 
 const OS = fileURLToPath(new URL('../../..', import.meta.url));
@@ -93,6 +93,8 @@ export function putMachine(web: string, machine: MachineBytes = buildMachine()):
   if (!existsSync(file) || readFileSync(file, 'utf8') !== json) {
     writeFileSync(`${file}.new`, json);
     renameSync(`${file}.new`, file);
+    // What was saved of another machine cannot go on in this one.
+    rmSync(join(web, WARM), {force: true});
   }
   return said;
 }

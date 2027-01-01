@@ -5,7 +5,7 @@ import {setImmediate as turn} from 'node:timers/promises';
 import {gzipSync} from 'node:zlib';
 import {createRoot, type Stage} from '../root.ts';
 import {createAssetCache} from '../release/cache.ts';
-import {PARTS, type MachineAssets} from '../../format/machine.ts';
+import {PARTS, warmOf, type MachineAssets, type WarmAssets} from '../../format/machine.ts';
 import type {About, Blob, Index} from '../../format/manifest.ts';
 
 const emptyWasm = Uint8Array.of(0, 97, 115, 109, 1, 0, 0, 0);
@@ -78,11 +78,11 @@ for (const base of ['layers/', 'https://assets.example.test/webroot/']) {
       [about.index.path, ...PARTS.map(name => f.machine[name].path)].map(path => f.url(base + path)).sort());
     assert.equal(JSON.parse(f.prefs.get('used') ?? '{}')[f.url(old)], undefined);
     assert.ok(loaded.machine.compiler instanceof WebAssembly.Module);
-    assert.deepEqual(loaded.machine.kernel, json('kernel'));
+    assert.deepEqual(loaded.machine.start, {kernel: json('kernel'), init: json('init')});
     // Another caller at the same address fetches the release's name and nothing it names.
     f.requests.length = 0;
     await f.root().load();
-    assert.deepEqual(f.requests, [f.url(base + 'webroot.json')]);
+    assert.deepEqual(f.requests, [f.url(base + 'webroot.json'), f.url(base + 'warm.json')]);
   });
 }
 
@@ -95,6 +95,33 @@ test('a root released without a machine runs in the one served beside it', async
   assert.deepEqual((await f.root().load()).machine.muk, json('muk'));
   f.assets.set(f.url(base + 'machine.json'), json({...f.machine, muk: {...f.machine.muk, path: `blobs/${'c'.repeat(64)}.bin`}}));
   await assert.rejects(f.root().load(), /invalid blob descriptor/);
+});
+
+test('a page comes back to the machine saved beside its root, and reads no kernel', async t => {
+  const base = '/layers/', f = fixture(t, base), state = Uint8Array.of(1, 2, 3), handles: WarmAssets['handles'] = [[1, '/']];
+  const warm = {of: warmOf(f.machine), state: f.blob(state), code: f.blob(Uint8Array.of(...emptyWasm, 0, 1, 0)), handles};
+  f.publish();
+  f.assets.set(f.url(base + 'warm.json'), json(warm));
+  // The first visit starts one itself, and has the saved one brought once it is told that nothing waits.
+  f.install('navigator', {});
+  const first = f.root();
+  assert.ok('kernel' in (await first.load()).machine.start);
+  const saved = [warm.state, warm.code].map(({path}) => f.url(base + path));
+  assert.ok(saved.every(url => !f.requests.includes(url)));
+  first.keepSaved();
+  await turn(), await turn();
+  first.keepSaved();
+  assert.deepEqual(f.requests.filter(url => saved.includes(url)), saved);
+  while (!saved.every(url => f.entries.has(url))) await turn();
+  f.requests.length = 0;
+  const {start} = (await f.root().load()).machine;
+  assert.ok('state' in start && start.code instanceof WebAssembly.Module);
+  assert.deepEqual([new Uint8Array(await start.state.arrayBuffer()), start.handles], [state, handles]);
+  for (const name of ['kernel', 'init'] as const) assert.ok(!f.requests.includes(f.url(base + f.machine[name].path)), name);
+  for (const wrong of [{of: ['another', 'kernel', 'init']}, {handles: [['1', '/']]}, {state: {...warm.state, bytes: 2 ** 40}}]) {
+    f.assets.set(f.url(base + 'warm.json'), json({...warm, ...wrong}));
+    await assert.rejects(f.root().load(), /saved machine|invalid machine/);
+  }
 });
 
 test('all runtime readers bind an authenticated index to this release', async t => {

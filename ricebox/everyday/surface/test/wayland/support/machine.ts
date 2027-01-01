@@ -6,8 +6,8 @@ import type {Ready} from '../../../../../distribution/runtime/guest/guest.worker
 export const emptyRoot: Ready['root'] = {index: {codec: 'zstd', packs: [], dirs: [], links: [], files: []}, url: 'file:///'};
 /** What a guest Worker is made ready with. */
 export async function machineReady(): Promise<Ready> {
-  const {compiler, ...parts} = buildMachine();
-  return {type: 'ready', root: emptyRoot, machine: {...parts, compiler: await WebAssembly.compile(compiler as BufferSource)}};
+  const {compiler, decoder, muk, kernel, init} = buildMachine();
+  return {type: 'ready', root: emptyRoot, machine: {decoder, muk, start: {kernel, init}, compiler: await WebAssembly.compile(compiler as BufferSource)}};
 }
 /** Its parts by name, for a page to be served. */
 export const machineFiles = (): [name: string, bytes: Uint8Array][] => { const machine = buildMachine(); return PARTS.map(name => [name, machine[name]]); };

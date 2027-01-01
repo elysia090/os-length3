@@ -38,7 +38,7 @@ function startRoot() {
 }
 const part=(name: string)=>new Uint8Array(readFileSync(`${assets}/${name}`));
 const ready={root:{index:{codec:'zstd',packs:[],dirs:[],links:[],files:[]},url:'file:///'},machine:{
-  compiler:await WebAssembly.compile(part('compiler')),decoder:part('decoder'),kernel:part('kernel'),init:part('init'),muk:part('muk')}};
+  compiler:await WebAssembly.compile(part('compiler')),decoder:part('decoder'),muk:part('muk'),start:{kernel:part('kernel'),init:part('init')}}};
 const a=startRoot(), b=startRoot();
 const port=Object.assign(new EventTarget(), {postMessage: (data: unknown)=>a.postMessage(data)});
 const source=surfaceFromMirror({worker:port,file:rasterFile,maxEncodedBytes:16+64*48*4,

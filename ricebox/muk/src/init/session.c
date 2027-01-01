@@ -16,6 +16,7 @@
  *                    environment (or none for this one's), and the program
  *                    with its arguments. No columns: at pipes.
  *                  I typed bytes   E end of input   W columns u16, rows u16
+ *                  D before a start: forget the host's files, then R again
  *                  K signal u8, drop unread output u8, epoch u32
  *                  Q what does the program in front wait for?
  *   from the guest R ready to start   O output   N output of the third pipe
@@ -53,6 +54,12 @@ static void add_entropy(const u8 *seed) {
   ioctl(random, RNDADDENTROPY, (i64)&entropy);
   ioctl(random, RNDRESEEDCRNG, 0);
   close(random);
+}
+/* What is known of the host's files. A copy of this machine may be lent others at the same names. */
+static void forget_files(void) {
+  i64 fd = check(open("/proc/sys/vm/drop_caches", O_WRONLY), "the files kept in memory");
+  check(sys3(SYS_write, fd, (i64)"3", 1), "the files kept in memory");
+  close(fd);
 }
 static char *past(char *word) { return word + slen(word) + 1; }
 static int has(const char *word, char c) {
@@ -157,9 +164,14 @@ static void reap(struct session *s, i64 signals) {
 
 static void session(char **env) {
   u32 n;
-  send('R', "", 0);
   struct pollfd ready = {port, POLLIN, 0};
-  while (!(n = frame_in())) sys3(SYS_poll, (i64)&ready, 1, -1);
+  for (;;) {
+    send('R', "", 0);
+    while (!(n = frame_in())) sys3(SYS_poll, (i64)&ready, 1, -1);
+    if (in[0] != 'D') break;
+    forget_files();
+    frame_done(n);
+  }
   struct start start = read_start(n, env);
   struct session s = {.e.handoff = -1};
   struct ends *e = &s.e;

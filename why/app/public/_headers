@@ -37,8 +37,10 @@
 # webroot.json says which why this build carries: asked again each time.
 /webroot/webroot.json
   Cache-Control: no-cache
-# muk.json says which blob the box's maker is (ricebox/distribution/build/muk-artifact.ts): asked again each time, as webroot.json is.
-/webroot/muk.json
+# machine.json says which blobs the machine is, warm.json which ones it was saved in once started: asked again each time, as webroot.json is.
+/webroot/machine.json
+  Cache-Control: no-cache
+/webroot/warm.json
   Cache-Control: no-cache
 /webroot/index-*
   Cache-Control: public, max-age=31536000, immutable
