@@ -15,6 +15,8 @@ declare const WebSocketPair: {new (): {0: WebSocket; 1: WebSocket & {accept(): v
 
 /** Bytes the page sent and the connection has not taken yet: past this the link is let go (nothing holds a page's writes back). */
 const WAITING_MOST = 8 << 20;
+/** Most bytes read of the host at a time, each read one message to the page. Not asked for, the runtime gives 4 KiB. */
+const READ = 64 << 10;
 
 /**
  * Cloudflare's own addresses (https://www.cloudflare.com/ips-v4, as of 2026-11): the runtime opens no connection to
@@ -53,9 +55,9 @@ export const tcp = (connect: Connect): Open => (address, port, heard) => {
     await s.opened;
     if (over) return;
     heard.opened();
-    const reader = s.readable.getReader();
+    const reader = (s.readable as ReadableStream<Uint8Array<ArrayBuffer>>).getReader({mode: 'byob'});
     for (;;) {
-      const {done, value} = await reader.read();
+      const {done, value} = await reader.read(new Uint8Array(READ));
       if (over) return;
       if (done) { heard.ended(); return; }
       heard.bytes(value);

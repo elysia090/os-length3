@@ -51,7 +51,7 @@ Counted by hand, held by its tests.
 | an address named | one index |
 | a link's first line | the name's bytes and its port's digits, written once |
 | memory | laid out once (4,096 slots, 2,048 names, 131,072 bytes of them), asked for never |
-| a link's bytes | not cowboy's to copy: they go between the connection (`host/wire.ts`, at most 512 KiB each way) and the link (the host); what one side cannot take yet is all that waits |
+| a link's bytes | not cowboy's to copy: they go between the connection (`host/wire.ts`, at most 512 KiB each way) and the link (the host); what one side cannot take yet is all that waits. What a guest writes in one turn of its machine is handed on as one piece, since whoever carries a link works for each |
 
 ## Not yet
 

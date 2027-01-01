@@ -155,7 +155,7 @@ function make(env: Env) {
     plan: enter ? undefined : planConfig(env),
     billing: billingOf(env), marks});
   // What a link is admitted by (links/relay.ts): the same session, pages and count at the edge as every request's.
-  const links = {auth, origins: [env.APP_ORIGIN, ...origins], limiter: env.LIMITER, sessionKept: 10_000, resolve: overHttps()};
+  const links = {auth, origins: [env.APP_ORIGIN, ...origins], limiter: env.LIMITER, marks, resolve: overHttps()};
   return {app, at, bucket, marks, links};
 }
 

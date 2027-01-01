@@ -133,8 +133,18 @@ box and the host (TLS, SSH); the Remote reads none of it and keeps none of it.
 | how long | a first line within 10 s, the host's answer within 15 s, and a link nothing moved on for 5 minutes is let go | closed; `ETIMEDOUT` |
 
 A refusal after the WebSocket is made is its first message, one byte: why, as Linux numbers it, which is what the
-program's `connect()` returns in the box. No row is written for a link and none is read but the session's (kept
-10 s by the isolate), so a link costs the Remote one look at a session.
+program's `connect()` returns in the box. No row is written for a link and none is read but the session's, once: an
+isolate that looked it up asks only the mark for the next link (`serve/mark.ts`), until something is written at the
+Remote, when the database is awake anyway. A box at work all day keeps no database awake.
+
+Each way is carried in as few messages as it comes in: what a box writes in one turn of its machine is one message,
+and the host is read 64 KiB at a time (the runtime gives 4 KiB where no size is asked). A link that is open and still
+does nothing: one timer, which looks at when something last moved.
+
+| Measured here | Before | Now |
+| --- | --- | --- |
+| messages for 8 MB sent by a box (curl in the machine, two runs each) | 257–268 | 117–131 |
+| messages for 16 MiB from a host (workerd on loopback) | 4,227 | 260–262 |
 
 What it does not reach: IPv6, and from Workers any address that is Cloudflare's own (the runtime opens no TCP
 connection to them: a host served through Cloudflare reads as `ENETUNREACH`). `serve/dev.ts` takes `WHY_LINK_ALSO`
