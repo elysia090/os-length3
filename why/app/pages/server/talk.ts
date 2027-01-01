@@ -109,9 +109,10 @@ function post(p: servers.Post, runs: boolean, ways: PostWays, drop: (art: HTMLEl
     h('p', {class: 'talk-body'}, ...said(ways.ctx, p.body)),
     h('time', {class: 'talk-when', datetime: when.toISOString()}, clock(p.at)));
   const acts = h('span', {class: 'talk-acts'});
+  /** Put among what is to be done, once: from its key or from the menu. */
+  let toDo: HTMLButtonElement | null = null;
   if (ways.toDo) {
-    const box = h('span', {class: 'task-box'}), word = h('span', {}, t('To do'));
-    const key = h('button', {type: 'button', class: 'talk-todo'}, box, word) as HTMLButtonElement;
+    const box = h('span', {class: 'task-box'}), word = h('span', {}, t('To do')), key = toDo = h('button', {type: 'button', class: 'talk-todo'}, box, word) as HTMLButtonElement;
     key.addEventListener('click', (e) => {
       e.stopPropagation();
       ways.toDo!(p.body);
@@ -122,6 +123,7 @@ function post(p: servers.Post, runs: boolean, ways: PostWays, drop: (art: HTMLEl
     acts.append(key);
   }
   acts.append(moreKey(art, t('the post by {who}', {who: name}), () => [
+    ...(toDo && !toDo.disabled ? [{word: t('To do'), deed: 'todo', go: () => toDo!.click()}] : []),
     {word: t('Copy'), deed: 'copy', go: () => navigator.clipboard?.writeText(p.body)},
     ...(p.mayTakeDown ? [{word: t('Delete'), deed: 'delete', apart: true, go: () => drop(art)}] : []),
   ], art));

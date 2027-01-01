@@ -259,6 +259,7 @@ class Forge {
         {word: t('Close'), go: () => void this.close(path)},
       ],
       readOnly: () => { if (d.twin?.path === path) this.untwin(d); },
+      gone: () => this.goes(d, path),
     });
     d.files.set(path, file);
     d.papers.lay(path, file, instead);

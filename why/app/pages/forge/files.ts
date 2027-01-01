@@ -80,7 +80,7 @@ export class FileIndex {
     this.repo = repo;
     this.changed.clear();
     try { this.open = new Set((JSON.parse(localStorage.getItem(HOLD) ?? '{}') as Record<string, string[]>)[repo ?? ''] ?? []); } catch { this.open = new Set(); }
-    this.name.replaceChildren(h('span', {}, repo ?? t('Open a repo')), mark('down'));
+    this.name.replaceChildren(h('span', {class: 'index-word'}, repo ?? t('Open a repo')), mark('down'));
     this.list.replaceChildren();
     this.element.toggleAttribute('data-none', !repo);
     if (repo) void this.draw();
@@ -185,7 +185,7 @@ export class FileIndex {
       ...(e.kind === 'dir' ? [{word: t('New file…'), deed: 'new-file', go: () => void this.makeIn(repo, path)}] : []),
       {word: t('Rename'), deed: 'rename', go: () => it.rename(t('New name'), (written) => this.move(repo, path, written.replace(/\/+$/, '').includes('/') ? written : joined(split(path)[0], written.replace(/\/+$/, ''))))},
       ...(this.changed.has(path) ? [{word: t('Put back'), deed: 'put-back', go: () => void this.revert(repo, path, it)}] : []),
-      {word: t('Delete'), deed: 'delete', gone: true, go: () => void this.remove(repo, path, e.kind === 'dir', it)},
+      {word: t('Delete'), deed: 'delete', apart: true, go: () => void this.remove(repo, path, e.kind === 'dir', it)},
     ];
   }
   private async makeIn(repo: string, folder: string) {

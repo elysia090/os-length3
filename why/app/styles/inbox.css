@@ -12,12 +12,19 @@
 .letter time { color: var(--quiet); }
 .letter-words { min-width: 0; white-space: pre-wrap; }
 .letter-words > .letter-kind { display: block; }
+/* All it says is of what it is about: that begins on its first line, beside the hour. */
+.letter-words:empty ~ .letter-about { grid-area: 1 / 1; display: grid; justify-content: stretch; justify-items: start; gap: 20px; padding-block-end: var(--s1); }
+.letter-words:empty ~ time { grid-area: 1 / 2; }
 .letter-about { grid-column: 1 / -1; display: flex; justify-content: space-between; align-items: center; gap: var(--s3); }
 .letter-words:not(:empty) ~ .letter-about { margin-block-start: 15px; padding-block-start: 11px; border-block-start: 1px solid var(--hair-here); }
 .letter-about b, .letter-about span { display: block; }
 .letters-foot { position: absolute; inset: auto 0 0 auto; }
 .letters-foot > .write { width: 100%; }
 .letters-foot .keys { margin-block-start: 20px; padding-block-end: var(--s1); }
+/* No one yet: one's name, for others to write to. */
+.letters-none { position: absolute; inset: 0 auto auto 0; width: calc(23 * var(--u)); }
+.letters-none h3 { margin-block-end: var(--u); font-weight: 700; }
+.letters-none .keys { margin-block-start: 20px; padding-block-end: var(--s1); }
+.requests:not(:empty) { margin-block-start: var(--u); }
 .letters-found, .letters-failed { position: absolute; inset: calc(6 * var(--u)) auto auto 0; width: calc(23 * var(--u)); }
 .letters-found > .lines:not(:empty) + p { margin-block-start: var(--u); }
-.head .name-in:empty::before { content: '\200b'; }

@@ -49,6 +49,8 @@ interface PaperActions {
   /** What more can be done with it, under its text's own Cut, Copy and Paste. */
   more?(): MenuLine[];
   readOnly?(): void;
+  /** The repo shown has no such file any more, and nothing unsaved is on its paper. */
+  gone?(): void;
   retry?(draft: Draft): void;
 }
 
@@ -314,7 +316,11 @@ export function filePaper(repo: string, path: string, actions: PaperActions = {}
     try { c = await store.read(repo, path); }
     catch (e) {
       if (current()) {
-        if (draft && reason !== 'own') draft.blockUnread();
+        if (draft && reason !== 'own') {
+          draft.blockUnread();
+          // Nothing of one's own is on it, and the repo has no such file now (another work is shown): it goes with it.
+          if (!draft.unsaved && await store.kind(repo, path).catch(() => null) === 'missing' && current()) actions.gone?.();
+        }
         else if (!draft) state.el.textContent = errorText(e);
       }
       return;
@@ -334,7 +340,7 @@ export function filePaper(repo: string, path: string, actions: PaperActions = {}
     element.classList.remove('long');
     if (c.text === null) {
       state.el.textContent = '';
-      sheet.replaceChildren(h('p', {class: 'muted sheet-note'}, t('Binary · {size}', {size: bytes(c.size)})));
+      sheet.replaceChildren(h('p', {class: 'muted sheet-note'}, t('Binary, {size}', {size: bytes(c.size)})));
       return;
     }
     if (c.truncated) {
@@ -342,7 +348,7 @@ export function filePaper(repo: string, path: string, actions: PaperActions = {}
       preview = h('pre', {class: 'code'}, c.text);
       sheet.replaceChildren(gutter, preview);
       paintPick();
-      state.el.textContent = t('First {part} only (total {size}) · Read-only', {part: bytes(new TextEncoder().encode(c.text).length), size: bytes(c.size)});
+      state.el.textContent = t('The first {part} of {size}, to read only', {part: bytes(new TextEncoder().encode(c.text).length), size: bytes(c.size)});
       return;
     }
     const opening = openingWith(repo, path, c.text);

@@ -7,9 +7,9 @@
 .git-step { position: relative; height: var(--u); padding-inline-start: var(--u); color: var(--quiet); }
 .git-step.done { color: var(--words); }
 .git-step > .mark { position: absolute; inset: 4px auto auto 0; width: 14px; height: 14px; stroke-width: 3.4; }
-/* A key in a listing stands in its line: its word where the others' are. */
-.git-step > .key { position: relative; height: 22px; margin: 1px 0 1px -5px; padding: 0 4px; line-height: 20px; vertical-align: top; }
-.git-step > .key::before { content: ''; position: absolute; inset: -2px -12px; }
+/* The next one is a key like any other, two lines tall, its word where the others' are. */
+.git-step:has(> .key) { height: calc(2 * var(--u)); }
+.git-step > .key { margin: 8px 0 8px -13px; }
 .git-step > .key[aria-busy='true']::after { content: '…'; }
 
 .git-paper { position: relative; inset: auto; flex: 0 1 auto; display: grid; grid-template: minmax(114px, auto) minmax(0, 1fr) / 251px minmax(0, 1fr); min-height: min(calc(20.5 * var(--u)), 100%); overflow: hidden; }
@@ -19,7 +19,7 @@
 .git-beside { flex: 1; min-height: 0; margin-inline-start: -4px; padding-inline-start: 4px; overflow: hidden auto; }
 .git-note { display: block; width: 100%; padding: 0; overflow: hidden; border: 0; outline: 0; background: none; color: inherit; caret-color: var(--caret-ink); }
 .git-note + .git-agents:not(:empty), .git-note + .git-agents + .git-talk:not(:empty) { margin-block-start: var(--u); }
-.git-sums { flex: none; display: flex; gap: var(--s2); margin-block-start: var(--s2); font: 900 var(--t-head)/36px var(--display); letter-spacing: -.03em; }
+.git-sums { flex: none; display: flex; gap: var(--s2); margin-block-start: var(--s2); font: 900 var(--t-head)/36px var(--display); letter-spacing: var(--close-head); }
 .git-sums:empty { display: none; }
 .added { color: var(--add); }
 .removed { color: var(--del); }
@@ -60,7 +60,7 @@
 .diff-line { display: grid; grid-template-columns: 52px 32px minmax(0, 1fr); min-height: var(--u); color: var(--same); }
 .diff-line.add { --tint: var(--add-tint); color: var(--add); background: var(--tint); }
 .diff-line.del { --tint: var(--del-tint); color: var(--del); background: var(--tint); }
-.diff-number { padding: 0; border: 0; background: none; color: inherit; text-align: end; font-variant-numeric: tabular-nums; -webkit-user-select: none; user-select: none; }
+.diff-number { padding: 0; border: 0; background: none; color: inherit; text-align: end; -webkit-user-select: none; user-select: none; }
 button.diff-number { touch-action: none; }
 @media (hover: hover) and (pointer: fine) { button.diff-number:hover { text-decoration: underline 1px; text-underline-offset: 4px; } }
 button.diff-number:is(:focus-visible, [data-down]) { outline: 0; text-decoration: underline 2px; text-underline-offset: 4px; }

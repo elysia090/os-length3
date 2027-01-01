@@ -1,11 +1,12 @@
 /* Search: the desk cleared, a line to write on in the middle of it, and under the line what was found. */
 .searching #page { visibility: hidden; }
-.search { position: fixed; inset: 0; z-index: 30; --top: min(282px, 34dvh); }
-.search-title { position: absolute; inset: calc(var(--top) - 52px) 0 auto; text-align: center; pointer-events: none; }
-.search-close { position: absolute; display: grid; place-items: center; width: 44px; height: 44px; padding: 0; border: 0; border-radius: var(--r-paper); background: none; color: var(--on-desk-quiet); inset: 14px auto auto calc(var(--folder-left) + var(--folder-width) - 58px); }
-.search-close > .mark { width: 16px; height: 16px; stroke-width: 3; }
+.search { position: fixed; inset: 0; z-index: 30; --top: min(282px, 35dvh); }
+.search-title { position: absolute; inset: calc(var(--top) - 52px) 0 auto; width: max-content; margin-inline: auto; padding-inline: var(--s2); background: var(--desk); pointer-events: none; }
+.search-close { position: absolute; display: grid; place-items: center; width: 44px; height: 44px; padding: 0; border: 0; border-radius: var(--r-paper); background: none; color: var(--on-desk-quiet); inset: 8px auto auto calc(var(--folder-left) + var(--folder-width) - 67px); }
+.search-close > .mark { width: 18px; height: 18px; }
 @media (hover: hover) and (pointer: fine) { .search-close:hover { color: var(--on-desk); } }
 .search-close:is(:focus-visible, [data-down]) { color: var(--on-desk); }
+.search-close:focus-visible { outline: 2px solid var(--on-desk); outline-offset: -10px; }
 .search-field, .search-paper { position: absolute; inset-inline-start: max(12px, calc(50% - 384px)); width: min(768px, calc(100% - 24px)); }
 .search-field { display: flex; align-items: center; inset-block-start: var(--top); height: 48px; padding: 0 23px; }
 .search-field > .mark { flex: none; width: 18px; height: 18px; margin-inline-end: 18px; stroke-width: 2.7; color: var(--quiet); }
@@ -29,14 +30,14 @@
 .search-row[aria-selected='true'] > .search-enter { visibility: visible; }
 
 /* A dot for each place, in its colour and the tabs' order: whole where there is something, a ring where there is none. */
-.search-corner { position: absolute; display: flex; align-items: center; gap: var(--s2); inset: auto calc(100% - var(--folder-left) - var(--folder-width) + 24px) 34px auto; }
+.search-corner { position: absolute; display: flex; align-items: center; gap: var(--s2); inset: auto calc(100% - var(--folder-left) - var(--folder-width) + 24px) 42px auto; }
 .search-dot-name { color: var(--on-desk); }
 .search-dot-name.chosen { font-weight: 700; }
 .search-dots { display: flex; }
 .search-dot { position: relative; width: 24px; height: 24px; padding: 0; border: 0; outline: 0; background: none; -webkit-tap-highlight-color: transparent; }
 .search-dot::before { content: ''; position: absolute; inset: 4px; border: 1px solid var(--cast); border-radius: var(--r-dot); background: var(--stock); }
 .search-dot[data-to='forge']::before { border-color: var(--forge-stroke); }
-.search-dot.none::before { border: 2px solid var(--desk-ring); background: none; }
+.search-dot.none::before { border: 2px solid var(--desk-ring); background: var(--desk); }
 @media (hover: hover) and (pointer: fine) { .search-dot:hover::before { box-shadow: 0 0 0 2px var(--desk), 0 0 0 3px var(--on-desk-quiet); } }
 .search-dot:focus-visible::before { box-shadow: 0 0 0 2px var(--desk), 0 0 0 3px var(--on-desk); }
 .search-dot:is([data-down], [aria-pressed='true'])::before { box-shadow: 0 0 0 2px var(--desk), 0 0 0 4px var(--on-desk); }

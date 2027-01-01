@@ -122,8 +122,8 @@ export class Rooms {
     });
   }
 
-  /** `making`: the name of what is made next is being written, so its line has the stamp. */
-  paint(making: 'thread' | 'server' | null = null) {
+  /** `making`: the name of what is made next is being written, so its line has the stamp. `away`: no thread is on the sheet. */
+  paint(making: 'thread' | 'server' | null = null, away = false) {
     const room = current(this.here), name = room?.name ?? this.here.shown[0]?.server ?? '';
     this.name.replaceChildren(h('span', {class: 'index-word'}, this.here.signedIn || room ? name || t('Servers') : t('Open threads')), ...(this.here.signedIn ? [mark('down')] : []));
     this.name.disabled = !this.here.signedIn;
@@ -146,7 +146,7 @@ export class Rooms {
       if (held) this.rows.get(held)?.key.focus({preventScroll: true});
     }
     for (const [id, {key}] of this.rows) {
-      key.setAttribute('aria-current', String(!making && id === this.here.board));
+      key.setAttribute('aria-current', String(!making && !away && id === this.here.board));
       const unread = id !== this.here.board && boardNew(id);
       key.classList.toggle('unread', unread);
       if (unread) key.setAttribute('aria-description', t('New posts')); else key.removeAttribute('aria-description');

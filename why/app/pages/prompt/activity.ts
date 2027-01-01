@@ -60,7 +60,7 @@ export class Activity {
     const s = Math.floor((Date.now() - run.started) / 1000);
     // A sleep is quiet but heard: quiet is counted from when it is over.
     const now = Date.now(), quiet = Math.floor((now - Math.max(this.heard, Math.min(this.sleepsUntil, now))) / 1000);
-    said.textContent = this.inputWait ? t('Waiting for input') : `${t('Running ({n}s)', {n: s})}${quiet >= 5 ? ` · ${t('No output')}` : ''}`;
+    said.textContent = this.inputWait ? t('Waiting for input') : `${t('Running ({n}s)', {n: s})}${quiet >= 5 ? `, ${t('no output')}` : ''}`;
     return this.inputWait ? [said, cut] : s < 2 ? [] : quiet >= 10 ? [said, cut, again] : [said, cut];
   }
 

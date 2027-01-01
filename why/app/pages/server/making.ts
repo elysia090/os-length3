@@ -11,9 +11,9 @@ import {current, leads, type Here} from './parts.ts';
 const slug = (v: string) => v.toLowerCase().normalize('NFKD').replace(/[^a-z0-9._-]+/g, '-').replace(/^[-._]+|[-._]+$/g, '').slice(0, 31);
 
 /** The name of what is being made, written where it will stand; `focus` puts the keyboard there once it is on the page. */
-function naming(label: string, keep: (name: string) => Promise<unknown>, back: () => void) {
+function naming(label: string, ghost: string, keep: (name: string) => Promise<unknown>, back: () => void) {
   const why = h('div', {class: 'room-said', role: 'alert'});
-  const field = nameIn('', {label, keep, back, refused: (reason, error) => why.replaceChildren(...(reason ? [said(error, reason)] : []))});
+  const field = nameIn('', {label, ghost, keep, back, refused: (reason, error) => why.replaceChildren(...(reason ? [said(error, reason)] : []))});
   let said = (_error: unknown, reason: string): Node => h('p', {class: 'failed'}, reason);
   return {head: h('h2', {class: 'head room-head'}, field), why, focus: () => writeName(field), says: (f: typeof said) => { said = f; }};
 }
@@ -21,7 +21,7 @@ function naming(label: string, keep: (name: string) => Promise<unknown>, back: (
 /** A server: its name is all it takes. What it is called on this Remote follows from it, and is asked for only if it is another's. */
 export function newServer(ways: {made(s: servers.Server): void; back(): void; broughtBack(id: string): Promise<void>; plan(): void}): {nodes: Node[]; focus(): void} {
   let address = '';
-  const it = naming(t('Name of the new server'), async (name) => { ways.made(await servers.makeServer(name, address || slug(name))); }, ways.back);
+  const it = naming(t('Name of the new server'), t('New server'), async (name) => { ways.made(await servers.makeServer(name, address || slug(name))); }, ways.back);
   it.says((e, reason) => {
     const plan = planRefused(e, ways.plan);
     if (plan) return plan;
@@ -47,7 +47,7 @@ export function newServer(ways: {made(s: servers.Server): void; back(): void; br
 /** A thread: its name, and it is there to write in. */
 export function newThread(here: Here, ways: {made(id: string): void; back(): void}): {nodes: Node[]; focus(): void} {
   const room = current(here)!;
-  const it = naming(t('Name of the new thread'), async (name) => {
+  const it = naming(t('Name of the new thread'), t('New thread'), async (name) => {
     if (room.boards.some((b) => !b.gone && b.name.trim().toLowerCase() === name.toLowerCase())) throw new Error(t('There is a “{name}” already.', {name}));
     const b = await servers.makeBoard(room.id, name);
     if (!room.boards.some((x) => x.id === b.id)) room.boards.push(b);

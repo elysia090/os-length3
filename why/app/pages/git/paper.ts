@@ -1,4 +1,5 @@
 import {h} from '../../ui/dom.ts';
+import {grows} from '../../ui/grows.ts';
 import {day} from '../../../text/format.ts';
 import {t, tn} from '../../../text/i18n.ts';
 import {kindOf, named} from '../../../repo/text.ts';
@@ -103,7 +104,7 @@ const commitWords = new Map<string, string>();
 
 /** An issue not made yet: its words are written where they will stand. */
 export function newSheet(ways: SheetWays, back: () => void, n: number): Sheet {
-  const field = nameIn('', {label: t('Name of the new issue'), back: () => back(), refused: (why) => { it.said.textContent = why ?? ''; }, keep: async (words) => {
+  const field = nameIn('', {label: t('Name of the new issue'), ghost: t('New issue'), back: () => back(), refused: (why) => { it.said.textContent = why ?? ''; }, keep: async (words) => {
     const {kind, title} = kindOf(words);
     if (!title.trim()) throw new Error(t('Say what it is about.'));
     // Gone on to its details, one goes on writing there.
@@ -181,7 +182,7 @@ function handsOff({ctx, repo}: SheetWays, issue: Issue, p: Progress): HTMLElemen
 /** A note kept as it is written: when one pauses, and when one leaves it. */
 function keepNote(note: HTMLTextAreaElement, keep: (text: string) => Promise<void>, said: HTMLElement) {
   let later = 0, going: Promise<void> = Promise.resolve();
-  const fit = () => { note.style.height = 'auto'; note.style.height = `${note.scrollHeight}px`; };
+  const fit = grows(note);
   const save = () => {
     clearTimeout(later);
     const text = note.value;
@@ -192,8 +193,6 @@ function keepNote(note: HTMLTextAreaElement, keep: (text: string) => Promise<voi
   note.addEventListener('input', () => { fit(); clearTimeout(later); later = window.setTimeout(save, 800); });
   note.addEventListener('blur', save);
   note.addEventListener('keydown', (e) => { if (e.key === 'Escape' && !e.isComposing) { e.preventDefault(); e.stopPropagation(); note.blur(); } });
-  const sized = new ResizeObserver(() => { if (note.isConnected) { fit(); sized.disconnect(); } });
-  sized.observe(note);
 }
 
 /** The agents at work on it, and what each does now. */

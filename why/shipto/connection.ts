@@ -497,7 +497,7 @@ export function deviceWord(ua: string | null | undefined): string {
   if (/^(why|root3|l3)\b|ureq/i.test(u)) return t('why / App');
   const os = /iPhone|iPad/.test(u) ? 'iOS' : /Android/.test(u) ? 'Android' : /Mac OS X/.test(u) ? 'macOS' : /Windows/.test(u) ? 'Windows' : /Linux/.test(u) ? 'Linux' : '';
   const browser = /Edg\//.test(u) ? 'Edge' : /Chrome\//.test(u) ? 'Chrome' : /Firefox\//.test(u) ? 'Firefox' : /Safari\//.test(u) ? 'Safari' : '';
-  return [browser, os].filter(Boolean).join(' · ') || t('Device');
+  return browser && os ? t('{browser} on {os}', {browser, os}) : browser || os || t('Device');
 }
 
 function deviceName(): string {

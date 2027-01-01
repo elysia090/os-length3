@@ -56,7 +56,9 @@ let out: Menu | null = null;
 export const closeMenu = () => out?.close();
 keepNear(() => out?.element ?? null, 8);
 
-const W = 216, CELL = 24, FIRST = 36;
+const W = 216, CELL = 24, FIRST = 41;
+/** From the folder's edge to where the main column ends. */
+const MAIN = 996;
 
 /** Where a slip stands: beside the index, or at the right of the paper its thing lies on, or under the hand. */
 function placeOf(at: HTMLElement | Point, menu: HTMLElement): Point {
@@ -64,13 +66,15 @@ function placeOf(at: HTMLElement | Point, menu: HTMLElement): Point {
   let x: number, y: number;
   if (at instanceof HTMLElement) {
     const line = at.getBoundingClientRect(), index = at.closest('.place-index')?.getBoundingClientRect();
-    // The words of a line stand seventeen pixels under its top, and a slip's first line does thirty-six under its own.
+    // The words of a line stand seventeen pixels under its top, and a menu's first line does
+    // forty-one under its own: its edges fall between the lines it lies on, and cut none of them in half.
     const words = line.top + (line.height > CELL + 8 ? Math.max(0, line.height / 2 - CELL / 2) : 0) + 17;
     y = words - FIRST;
     if (index && innerWidth >= 1000) x = index.right;
     else {
-      const paper = at.closest('.slip, .place-paper, .place-room, .place-frame')?.getBoundingClientRect();
-      const right = paper ? paper.right : innerWidth - 12;
+      // On a paper, its right edge; straight on the cover, where the main column's papers end.
+      const paper = at.closest('.slip, .place-paper, .talk-page')?.getBoundingClientRect(), frame = at.closest('.place-frame')?.getBoundingClientRect();
+      const right = paper ? paper.right : frame ? Math.min(line.right + CELL, frame.left + MAIN, frame.right - 12) : innerWidth - 12;
       x = Math.min(right - wide, Math.max(line.right + 12, right - wide));
       if (x < line.left + 24 && line.bottom + tall < innerHeight) y = line.bottom + 4;
     }
@@ -163,6 +167,8 @@ export function openMenu(at: HTMLElement | Point, label: string, lines: readonly
     },
   };
   out = menu;
+  // Its shadow is the cover's it lies on.
+  element.dataset.to = document.querySelector<HTMLElement>('[data-place]')?.dataset.place ?? '';
   document.body.append(element);
   key?.setAttribute('aria-expanded', 'true');
   menu.show(lines);
@@ -206,8 +212,16 @@ export function moreKey(thing: HTMLElement, name: string, lines: () => readonly 
   const key = h('button', {type: 'button', class: 'more-key', 'aria-haspopup': 'menu', 'aria-expanded': 'false', 'aria-label': label}, mark('more')) as HTMLButtonElement;
   const open = (from: HTMLElement) => openMenu(line, label, lines(), {key: from});
   key.addEventListener('click', (e) => { e.stopPropagation(); open(key); });
+  // Words being written keep the browser's own slip; only looked at, they are the thing's.
+  let writing = false;
+  thing.addEventListener('mousedown', (e) => {
+    if (e.button !== 2) return;
+    const field = (e.target as Element).closest('input, textarea, [contenteditable]');
+    writing = !!field && field === document.activeElement;
+    if (field && !writing) e.preventDefault();
+  });
   thing.addEventListener('contextmenu', (e) => {
-    if ((e.target as Element).closest('input, textarea, [contenteditable]') || getSelection()?.toString()) return;
+    if (writing || getSelection()?.toString()) return;
     e.preventDefault();
     open(key);
   });

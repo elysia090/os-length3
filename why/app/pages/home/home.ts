@@ -47,7 +47,7 @@ export function home(ctx: Context): Node[] {
  * conversations with something not read, the threads with posts not seen, and those written in as a guest.
  */
 type Recent =
-  | {kind: 'file'; left: NonNullable<Context['leftOff']>; quote?: string}
+  | {kind: 'file'; left: NonNullable<Context['leftOff']>}
   | {kind: 'letter'; thread: inbox.Thread}
   | {kind: 'board'; board: string; name: string; room: string; server?: string; time?: number};
 
@@ -77,8 +77,8 @@ function ran(ctx: Context): RecentLine[] {
 function recentRow(row: Recent, ctx: Context): RecentLine {
   switch (row.kind) {
     case 'file': {
-      const {left, quote} = row;
-      return {key: JSON.stringify(['file', left.repo, left.path]), name: left.path.split('/').at(-1) ?? left.path, at: left.time, words: [quote || left.repo],
+      const {left} = row;
+      return {key: JSON.stringify(['file', left.repo, left.path]), name: left.path.split('/').at(-1) ?? left.path, at: left.time, words: [left.repo],
         go: () => ctx.openRepo(left.repo, left.path, left.at === null ? 'end' : {at: left.at})};
     }
     case 'letter': {
@@ -118,15 +118,7 @@ function lately(ctx: Context): HTMLElement {
     const rows: Recent[] = [];
     const left = ctx.leftOff;
     if (left && (await store.names().catch((): string[] => [])).includes(left.repo)) {
-      // The line it was left at, as it is now: what was being written, to be taken up again; or the nearest above it
-      // with a word in it (a closing brace alone says nothing of where one was).
-      const text = left.at === null ? null : (await store.read(left.repo, left.path).catch(() => null))?.text ?? null;
-      const end = text === null || left.at === null ? -1 : text.indexOf('\n', left.at);
-      const quote = text === null ? '' : text.slice(0, end < 0 ? text.length : end).split('\n').reverse().find((l) => /[\p{L}\p{N}]/u.test(l))?.trim() ?? '';
-      // A line that only says the names (a README's title is often its repo's) says nothing of where one was.
-      const names = [left.repo, left.path.split('/').pop() ?? ''].map((n) => n.toLowerCase());
-      const telling = !!quote && !names.includes(quote.replace(/^[\s#/*>;-]+|[\s*/;]+$/g, '').toLowerCase());
-      rows.push({kind: 'file', left, quote: telling ? quote : undefined});
+      rows.push({kind: 'file', left});
     }
     if (!recent.current(now(), mine)) return;
     // Reply and board reads share one generation and never wait on one another.

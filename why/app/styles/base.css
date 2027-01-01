@@ -34,8 +34,8 @@ a { color: inherit; }
 time, .figure { font-variant-numeric: tabular-nums; }
 .mono, code, pre { font-family: var(--mono); }
 [hidden] { display: none !important; }
-::placeholder { color: var(--quiet); opacity: 1; }
-[data-placeholder]:empty::before { content: attr(data-placeholder); color: var(--quiet); }
+::placeholder { color: var(--unwritten); opacity: 1; }
+[data-placeholder]:empty::before { content: attr(data-placeholder); color: var(--unwritten); }
 ::selection { background: var(--stamp); color: var(--on-stamp); }
 :root:lang(ja) { word-break: auto-phrase; }
 /* The OS's pointer wherever one is, never the browser's. Of no weight, so a place's own always wins. */

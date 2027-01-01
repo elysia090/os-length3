@@ -8,6 +8,7 @@ export default {
   'Topics': 'トピック',
   'Talk': '会話',
   'Thread name': 'スレッド名',
+  'New server': '新しいサーバー',
   'New thread': '新しいスレッド',
   'New thread…': '新しいスレッド…',
   'Write a post': '投稿を書く',

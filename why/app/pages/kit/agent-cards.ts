@@ -37,7 +37,7 @@ function card(k: Task, open: (repo: string, issue: string) => void): HTMLElement
   const agent = harnessName(agentNow() ?? '');
   const at = about(k);
   const found = k.found ?? [];
-  const where = (f: {path?: string; line?: number}) => (f.path ? `${f.path}${f.line ? `:${f.line}` : ''} · ` : '');
+  const where = (f: {path?: string; line?: number}) => (f.path ? `${f.path}${f.line ? `:${f.line}` : ''}: ` : '');
   let head = '';
   let quote: Node[] = [];
   const acts: HTMLElement[] = [];

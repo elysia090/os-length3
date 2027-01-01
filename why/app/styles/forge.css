@@ -16,7 +16,7 @@
 .sheet { position: relative; flex: 1 0 auto; display: grid; grid-template-columns: minmax(47px, max-content) minmax(0, 1fr); column-gap: var(--s3); align-content: start; padding: 18px 0 var(--s3); cursor: var(--cursor-text); }
 .file-paper.long > .sheet { padding-block-end: 50vh; }
 .gutter, .code { margin: 0; padding: 0; font: var(--code); white-space: pre; tab-size: 4; }
-.gutter { padding-inline-start: var(--s2); color: var(--navy-number); text-align: end; font-variant-numeric: tabular-nums; -webkit-user-select: none; user-select: none; }
+.gutter { padding-inline-start: var(--s2); color: var(--navy-number); text-align: end; -webkit-user-select: none; user-select: none; }
 .code { padding-inline-end: var(--s3); overflow-x: auto; scrollbar-width: none; overscroll-behavior-x: contain; }
 .code-edit { position: relative; z-index: 2; display: block; width: 100%; border: 0; outline: 0; background: none; color: inherit; overflow-y: hidden; caret-color: var(--caret-ink); }
 .sheet-note { grid-column: 2; color: var(--quiet); }

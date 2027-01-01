@@ -1,4 +1,5 @@
 import {h} from '../../ui/dom.ts';
+import {grows} from '../../ui/grows.ts';
 import {nudge} from '../../ui/glide.ts';
 import {errorText} from '../../../api/errors.ts';
 import {t} from '../../../text/i18n.ts';
@@ -33,7 +34,7 @@ export function writeSlip(o: WriteWays): WriteSlip {
   const said = h('p', {class: 'write-said', role: 'status'});
   const element = h('div', {class: `write slip mine writes ${o.kind ?? ''}`.trim()}, field, send, said);
   let sending = false;
-  const fit = () => { field.style.height = 'auto'; field.style.height = `${field.scrollHeight}px`; };
+  const fit = grows(field);
   const drawn = () => { send.hidden = !field.value.trim(); send.disabled = sending; fit(); };
   const go = async () => {
     const text = field.value;
@@ -70,8 +71,6 @@ export function writeSlip(o: WriteWays): WriteSlip {
   // Pressed, the keyboard stays where one writes, for the next.
   send.addEventListener('click', () => { void go(); field.focus({preventScroll: true}); });
   element.addEventListener('pointerdown', (e) => { if (e.target === element) { e.preventDefault(); field.focus({preventScroll: true}); } });
-  // Measured once it stands on the page.
-  const sized = new ResizeObserver(() => { if (field.isConnected) { drawn(); sized.disconnect(); } });
-  sized.observe(field);
+  drawn();
   return {element, field, say: (word) => said.replaceChildren(word)};
 }

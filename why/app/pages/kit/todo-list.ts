@@ -94,7 +94,7 @@ export function todoList(start: readonly todo.Todo[], keep: (kept: todo.Todo[]) 
     words.append(moreKey(el, name, () => [
       ...(task.detail || note ? [] : [{word: t('Add a note'), deed: 'note', go: () => writeNote(id)}]),
       ...(o.more?.(of(id) ?? task) ?? []),
-      {word: t('Delete'), deed: 'delete', gone: true, go: () => drop(id)},
+      {word: t('Delete'), deed: 'delete', apart: true, go: () => drop(id)},
     ], words));
     written(title, {most: todo.TEXT_LIMIT, enter: () => { if (!along(title, 1)) title.blur(); }, kept: (text) => {
       const now = of(id);

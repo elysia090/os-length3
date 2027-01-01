@@ -112,6 +112,8 @@ export function conversation(o: ConversationWays): ConversationView {
       let after = group.lastElementChild;
       while (after?.matches('.letter') && Number((after as HTMLElement).dataset.time) > m.time) after = after.previousElementSibling;
       after!.after(slip(m));
+      // Answered: it is no request now.
+      if (!m.mine) write?.say('');
     }
     room();
     if (foot) list.scrollTop = list.scrollHeight;
@@ -135,7 +137,7 @@ export function conversation(o: ConversationWays): ConversationView {
     const key = h('button', {type: 'button', class: 'key'}, t('Unblock')) as HTMLButtonElement;
     asks(key, async () => { await inbox.setContact(address, 'none'); o.again(); }, h('div', {class: 'slip'}, h('p', {}, t('You blocked {who}.', {who: o.name})), h('div', {class: 'keys'}, key)));
   } else if (state === 'request' && thread.messages.some((m) => !m.mine)) {
-    const yes = h('button', {type: 'button', class: 'key'}, t('Accept')) as HTMLButtonElement, no = h('button', {type: 'button', class: 'key'}, t('Block')) as HTMLButtonElement;
+    const yes = h('button', {type: 'button', class: 'key go'}, t('Accept')) as HTMLButtonElement, no = h('button', {type: 'button', class: 'key'}, t('Block')) as HTMLButtonElement;
     const ask = h('div', {class: 'slip', role: 'group'}, h('p', {}, t('You have not talked with {who} before. Accepted, you can answer, and you join what they asked you into.', {who: o.name})), h('div', {class: 'keys'}, yes, no));
     asks(yes, () => o.answer('accepted'), ask);
     asks(no, () => o.answer('blocked'), ask);

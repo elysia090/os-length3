@@ -13,15 +13,15 @@ button.room-people:is(:focus-visible, [data-down]) { text-decoration: underline 
 .talk-day { position: relative; }
 .talk-page + .talk-page > .talk-day:first-child, .talk-day + .talk-day { margin-block-start: var(--s2); }
 /* A day the reading broke in two is one paper: the later half lies over the earlier one's foot. */
-.talk-day.goes-on:first-child { margin-block-start: -19px; padding-block-start: var(--u); border-block-start: 0; border-start-start-radius: 0; border-start-end-radius: 0; }
-.talk-day.goes-on:has(> .runs:first-child) { padding-block-start: 1px; }
+.talk-page > .talk-day.goes-on:first-child:first-child { margin-block-start: -19px; padding-block-start: var(--u); border-block-start: 0; border-start-start-radius: 0; border-start-end-radius: 0; }
+.talk-page > .talk-day.goes-on:first-child:has(> .runs:first-child) { padding-block-start: 1px; }
 .talk-day.past { --words: var(--read); --quiet: var(--read); }
 .talk-post, .talk-label { position: relative; display: grid; grid-template-columns: 96px minmax(0, 1fr) auto; column-gap: var(--s3); margin-inline: calc(1px - var(--s3)); padding-inline: calc(var(--s3) - 1px); color: var(--words); outline: 0; }
 .talk-post + .talk-post:not(.runs) { margin-block-start: var(--u); }
 .talk-label > span { color: var(--quiet); text-align: end; }
 .talk-new { color: var(--warn); }
 .talk-label > .talk-new { grid-column: 3; }
-.talk-by { overflow-wrap: anywhere; text-align: end; }
+.talk-by, .talk-where { overflow: hidden; text-align: end; text-overflow: ellipsis; white-space: nowrap; }
 .talk-where { display: block; color: var(--quiet); font-weight: 400; }
 .talk-post.runs > .talk-by { position: absolute; }
 .talk-body { grid-column: 2; max-width: 600px; white-space: pre-wrap; }
@@ -40,8 +40,8 @@ button.room-people:is(:focus-visible, [data-down]) { text-decoration: underline 
 .talk-post[data-post]:is(:focus-visible, :focus-within:has(:focus-visible), :has([aria-expanded='true'])) > .talk-acts { display: flex; }
 .talk-post[data-post]:is(:focus-visible, :focus-within:has(:focus-visible), :has([aria-expanded='true'])) > .talk-when { display: none; }
 .talk-gone > .undone { grid-column: 2; }
+/* Seen, it has what is above it read: it always has a place, empty too. */
 .talk-start { color: var(--words); }
-.talk-start:empty { display: none; }
 .talk-foot { height: 1px; margin-block-start: -1px; }
 .talk-fresh { position: sticky; z-index: 2; inset-block-end: 0; display: grid; justify-items: center; height: 0; }
 .talk-fresh > .key { position: absolute; inset-block-end: var(--s2); }
@@ -51,7 +51,7 @@ button.room-people:is(:focus-visible, [data-down]) { text-decoration: underline 
 .room-talk > .write { align-self: flex-end; margin-inline-end: 4px; }
 .write-in { display: block; width: 100%; height: var(--u); max-height: calc(8 * var(--u)); padding: 0; overflow: hidden auto; border: 0; outline: 0; background: none; caret-color: var(--caret-ink); }
 .write > .key { margin-block: -4px; }
-.write-said { grid-column: 1 / -1; }
+.write-said { grid-column: 1 / -1; color: var(--quiet); }
 .write-said:empty { display: none; }
 .write.join > .failed { grid-column: 1 / -1; }
 
@@ -63,6 +63,9 @@ button.room-people:is(:focus-visible, [data-down]) { text-decoration: underline 
 .elsewhere-words { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 @media (hover: hover) and (pointer: fine) { .elsewhere:hover { --face: var(--paper-bright); --grain: var(--paper-bright); } }
 .elsewhere[data-down] { --face: var(--lit-down); --grain: var(--lit-down); }
+
+/* The “…” hangs in the slip's edge: the words have the whole of it. */
+.to-do .task-words > .more-key { margin-inline-end: calc(4px - var(--s3)); }
 
 /* A step away from the talk: what is being made, the people and repos, a repo as it is shown. */
 .room-making { position: absolute; inset: calc(4 * var(--u)) auto auto var(--s3); display: grid; gap: var(--s3); max-width: 600px; }

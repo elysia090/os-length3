@@ -27,11 +27,11 @@
 
 /* What can be done with a thing: a slip beside it, its first line level with the thing's own. */
 .menu {
-  position: fixed; z-index: 40; width: calc(9 * var(--u)); max-height: calc(100dvh - 48px); padding: calc(var(--lead) - 1px) 0 calc(var(--foot-lead) - 1px); overflow: hidden auto; scrollbar-width: none; outline: 0;
+  position: fixed; z-index: 40; width: calc(9 * var(--u)); max-height: calc(100dvh - 48px); padding: calc(var(--u) - 1px) 0; overflow: hidden auto; scrollbar-width: none; outline: 0;
   font: 400 var(--t-word)/var(--u) var(--sans);
 }
 .menu > :is(.menu-line, .menu-said) { padding-inline: calc(var(--s3) - 1px); }
-.menu-line { display: block; width: 100%; min-height: var(--u); padding-block: 0; border: 0; outline: 0; background: none; color: var(--words); font: inherit; text-align: start; overflow-wrap: anywhere; }
+.menu-line { position: relative; display: block; width: 100%; min-height: var(--u); padding-block: 0; border: 0; outline: 0; background: none; color: var(--words); font: inherit; text-align: start; overflow-wrap: anywhere; }
 @media (hover: hover) and (pointer: fine) { .menu-line:hover:not(:disabled) { background: var(--lit-here); } }
 .menu-line:focus:not(:disabled) { background: var(--lit-here); }
 .menu-line[data-down]:not(:disabled) { background: var(--lit-down-here); }
@@ -50,9 +50,14 @@
   display: inline-block; flex: 0 1 auto; min-width: 24px; max-width: calc(100% + var(--s1)); height: 20px; margin: 2px 0 2px calc(-1 * var(--s1)); padding: 0 var(--s1); overflow: hidden; outline: 0;
   background: var(--stamp); color: var(--on-stamp); --caret-ink: var(--on-stamp); caret-color: var(--on-stamp); line-height: 20px; white-space: pre;
 }
-.name-in::selection { background: var(--on-stamp); color: var(--stamp); }
+/* All of it chosen is what the black already says. */
+.name-in.whole::selection { background: var(--stamp); color: var(--on-stamp); }
+.name-in:not(.whole)::selection { background: var(--on-stamp); color: var(--stamp); }
 .name-taken { color: var(--warn); overflow-wrap: anywhere; }
-.head .name-in { min-width: 36px; height: auto; margin: 0 0 0 calc(-1 * var(--s1)); line-height: inherit; }
+/* A heading is all written, so nothing need say which part: the words as they will stand, and till then what they will name. */
+.head .name-in { min-width: 1ch; height: auto; margin: 0; padding: 0; background: none; color: inherit; --caret-ink: inherit; caret-color: currentColor; line-height: inherit; }
+.head .name-in::selection { background: var(--stamp); color: var(--on-stamp); }
+.head .name-in[data-placeholder]:empty::before { color: color-mix(in srgb, var(--words) 46%, var(--face)); }
 
 /* Taken away, and the way back, where it stood; what did not go through, and the way to try again. */
 .undone { color: var(--quiet); }
@@ -71,7 +76,7 @@
 .field + .field { margin-block-start: var(--u); }
 
 /* Things to do: a box, and what is to be done. Small ones here; Home has them large. */
-.task { position: relative; display: grid; grid-template-columns: 18px minmax(0, 1fr) auto; column-gap: 18px; align-items: start; min-height: var(--u); }
+.task { position: relative; display: grid; grid-template-columns: 36px minmax(0, 1fr) auto; align-items: start; min-height: var(--u); }
 .task-box { position: relative; display: grid; place-items: center; width: 18px; height: 18px; margin-block-start: 2px; padding: 0; border: 2px solid currentColor; border-radius: 2px; background: none; color: inherit; }
 button.task-box::before { content: ''; position: absolute; inset: -7px; }
 @media (hover: hover) and (pointer: fine) { button.task-box:hover { background: var(--lit-soft-here); } }
@@ -82,9 +87,11 @@ button.task-box:is([data-down], :focus-visible) { background: var(--lit-soft-her
 .task-title, .task-note { outline: 0; overflow-wrap: anywhere; caret-color: var(--caret-ink); }
 .task-kind { flex: none; color: var(--quiet); }
 .task-note { grid-column: 2; max-width: 600px; color: var(--quiet); white-space: pre-wrap; }
+.task-beside:not(:empty) { margin-inline-start: 18px; }
 .task-beside { display: flex; gap: var(--s2); color: var(--quiet); white-space: nowrap; }
 .task.done { color: var(--quiet); }
-.task-next > .task-box { border-style: dashed; color: var(--quiet); }
+/* Not one yet: the same box, no darker than a rule. */
+.task-next > .task-box { color: var(--hair-here); }
 .task-next .task-title { flex: 1; }
 .task-gone { display: block; }
 
@@ -123,22 +130,26 @@ button.task-box:is([data-down], :focus-visible) { background: var(--lit-soft-her
 .sign-in .keys { padding-block-end: var(--s1); }
 
 /* A ledger: how much there is, large, and a row for each thing with its share of it as the rule under it. */
-.ledger { display: flex; flex-direction: column; width: calc(32.5 * var(--u)); max-height: 100%; }
+.ledger { --in: 36px; display: flex; flex-direction: column; width: calc(32.5 * var(--u)); max-height: 100%; }
 .ledger-paper { position: relative; flex: 0 1 auto; min-height: 0; display: flex; flex-direction: column; padding-block: 0; }
-.ledger-head { flex: none; overflow: hidden; text-overflow: ellipsis; padding-block-start: 12px; white-space: nowrap; }
+.ledger-head { flex: none; overflow: hidden; text-overflow: ellipsis; margin-block-end: -6px; padding-block: 12px 6px; white-space: nowrap; }
 .ledger-under { flex: none; min-height: var(--u); margin-block-start: 6px; color: var(--quiet); }
 .ledger-rows { min-height: 0; margin-inline: calc(1px - var(--s3)); padding: var(--u) calc(var(--s3) - 1px) 0; margin-block-start: var(--u); overflow: hidden auto; }
-.ledger-row { position: relative; height: calc(3 * var(--u)); padding-inline-start: 36px; }
+/* Where nothing is ticked, the names stand under the head. */
+.ledger:not(:has(.task-box)) { --in: 0px; }
+.ledger-row { position: relative; height: calc(3 * var(--u)); padding-inline-start: var(--in); }
 .ledger-row > .task-box { position: absolute; inset: 0 auto auto 0; }
 .ledger-line { display: flex; align-items: start; }
-.ledger-name { min-width: 0; overflow-wrap: anywhere; }
+.ledger-name { display: flex; align-items: start; min-width: 0; line-height: var(--u); overflow-wrap: anywhere; }
 .ledger-end { margin-inline-start: auto; font-variant-numeric: tabular-nums; }
 .ledger-row > p { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.ledger-row.shared::before, .ledger-row.shared::after { content: ''; position: absolute; inset: 58px 0 auto 36px; height: 2px; background: var(--hair-here); }
-.ledger-row.shared::after { inset-block-start: 57px; inset-inline-end: auto; width: max(4px, calc((100% - 36px) * var(--share))); height: 4px; background: var(--words); }
+.ledger-row.shared::before, .ledger-row.shared::after { content: ''; position: absolute; inset: 58px 0 auto var(--in); height: 2px; background: var(--hair-here); }
+.ledger-row.shared::after { inset-block-start: 57px; inset-inline-end: auto; width: max(4px, calc((100% - var(--in)) * var(--share))); height: 4px; background: var(--words); }
 .ledger-line > .key { margin: -4px 0 -4px auto; }
-.ledger-note { padding: 0 0 var(--u) 36px; }
-.ledger-foot { flex: none; display: flex; flex-wrap: wrap; align-items: start; gap: var(--s2); padding: 28px 0 4px 60px; }
+.ledger-note { padding: 0 0 var(--u) var(--in); }
+/* The last thing's rule stands off the paper's foot as its name does off the rule above. */
+.ledger-rows > .ledger-row.shared:last-child { height: calc(3.5 * var(--u)); }
+.ledger-foot { flex: none; display: flex; flex-wrap: wrap; align-items: start; gap: var(--s2); padding: 28px 0 4px calc(var(--in) + var(--s3)); }
 .ledger-said { padding-block-start: 3px; overflow-wrap: anywhere; }
 .ledger-said:empty { display: none; }
 .ledger-beside { position: absolute; inset: 0 0 0 calc(33 * var(--u)); display: flex; flex-direction: column; gap: var(--s2); padding: 0 4px 4px 0; margin: 0 -4px -4px 0; overflow: hidden auto; }

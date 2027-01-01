@@ -66,7 +66,7 @@ export class ServerView {
         const s = current(this.here)!;
         s.name = (await servers.renameServer(s.id, name)).name;
         for (const b of this.here.shown) b.server = s.name;
-        this.rooms.paint();
+        this.rooms.paint(null, this.holds === 'members' || this.holds === 'repo');
       },
     });
     this.work = h('div', {class: 'server-work'}, h('h1', {class: 'sr-only'}, 'Server'), h('div', {class: 'place-frame'}, this.rooms.element, this.room));
@@ -76,7 +76,7 @@ export class ServerView {
     const unhear = onNews(() => {
       // Put away (or built again), this one hears no more.
       if (!this.work.isConnected) { unhear(); return; }
-      this.rooms.paint(this.making());
+      this.rooms.paint(this.making(), this.holds === 'members' || this.holds === 'repo');
       this.reading?.news();
       const on = this.here.shown.find((b) => b.id === this.here.board);
       if (this.holds === 'thread' && on?.member && boardNew(on.id)) cameTo(on.id);
@@ -135,7 +135,7 @@ export class ServerView {
     const threads = (s?: servers.Server) => JSON.stringify(s?.boards.map((b) => [b.id, b.name, b.open, b.guests, !!b.gone]) ?? null);
     this.here.list = fresh;
     if (on && !now) { this.next(); return; }
-    if (now && threads(was) !== threads(now)) this.changed(); else this.rooms.paint(this.making());
+    if (now && threads(was) !== threads(now)) this.changed(); else this.rooms.paint(this.making(), this.holds === 'members' || this.holds === 'repo');
   }
 
   /** Signed out: the threads open to everyone, and an invitation's among them. */
@@ -189,7 +189,7 @@ export class ServerView {
     this.leave();
     this.here.board = null;
     this.room.replaceChildren(...nodes);
-    this.rooms.paint(this.making());
+    this.rooms.paint(this.making(), this.holds === 'members' || this.holds === 'repo');
   }
   private leave() { this.reading?.stop(); this.reading = null; }
 
@@ -249,7 +249,7 @@ export class ServerView {
     else {
       const head = this.holds === 'thread' && now && this.room.querySelector('#thread-name');
       if (head) head.textContent = now.name;
-      this.rooms.paint(this.making());
+      this.rooms.paint(this.making(), this.holds === 'members' || this.holds === 'repo');
     }
   }
 
@@ -260,7 +260,7 @@ export class ServerView {
     this.holds = holds;
     this.room.dataset.holds = holds;
     this.room.replaceChildren(...nodes);
-    this.rooms.paint(this.making());
+    this.rooms.paint(this.making(), this.holds === 'members' || this.holds === 'repo');
   }
 
   private makeServer() {

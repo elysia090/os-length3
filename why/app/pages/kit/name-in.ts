@@ -6,6 +6,8 @@ import {t} from '../../../text/i18n.ts';
 export interface NameWays {
   /** What it is called by to a reader who cannot see it. */
   label: string;
+  /** What will be named, shown till its first letter. */
+  ghost?: string;
   /** Its ending, kept out of what is written (a file's .md) unless the whole name is written over. */
   ending?: string;
   /** Written: Enter, or the hand gone elsewhere. What it throws is said by `refused`. */
@@ -33,6 +35,7 @@ export function nameIn(was: string, ways: NameWays): HTMLElement {
   const end = ways.ending && was.endsWith(ways.ending) && was.length > ways.ending.length ? ways.ending : '';
   const stem = end ? was.slice(0, -end.length) : was;
   const field = h('span', {class: 'name-in', role: 'textbox', 'aria-label': ways.label, spellcheck: 'false', autocapitalize: 'off', enterkeyhint: 'done'}, stem);
+  if (ways.ghost) field.dataset.placeholder = ways.ghost;
   field.contentEditable = 'plaintext-only';
   if (field.contentEditable !== 'plaintext-only') field.contentEditable = 'true';
   const element = h('span', {class: 'name-writing'}, field, end);
@@ -72,6 +75,12 @@ export function nameIn(was: string, ways: NameWays): HTMLElement {
     else if (e.key === 'Tab') return;
     else e.stopPropagation();
   });
+  const whole = () => {
+    if (!element.isConnected) { document.removeEventListener('selectionchange', whole); return; }
+    const s = getSelection();
+    field.classList.toggle('whole', !!s && field.contains(s.anchorNode) && !!field.textContent && s.toString() === field.textContent);
+  };
+  field.addEventListener('focus', () => document.addEventListener('selectionchange', whole));
   field.addEventListener('blur', () => { if (element.isConnected) void go(true); });
   for (const held of ['pointerdown', 'click', 'contextmenu', 'dragstart'] as const) element.addEventListener(held, (e) => e.stopPropagation());
   return element;

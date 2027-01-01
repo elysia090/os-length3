@@ -8,14 +8,14 @@
   /* The one line and the one shadow. */
   --cast: #1a1d17;
   /* Paper: what is read, and every ordinary key. Lit: a line pointed at, in hand, pressed. */
-  --paper: #eaebe4; --paper-grain: #dddfd6; --paper-bright: #f3f4ee;
+  --paper: #eaebe4; --paper-grain: #e4e6de; --paper-bright: #f3f4ee;
   --lit: #cfd1c6; --lit-soft: #d8dad0; --lit-down: #c5c7bb; --hair: #b7b9ae;
   /* Navy: what is one's own, and where one writes. */
   --navy: #1a272d; --navy-grain: #1e2b31; --navy-lit: #24363d; --navy-lit-grain: #283a41; --navy-foot: #152125; --navy-foot-grain: #192529;
   --on-navy: #ebece4; --on-navy-quiet: #a3b0b2; --navy-hair: #4b5b60; --navy-number: #98a5a3; --navy-sign: #8fb59a;
-  /* The six places, each its folder's and its tab's; the grain is the same colour a step down. */
-  --home: #d7c55a; --home-grain: #d0bf57; --home-quiet: #4d4516; --home-rule: #c0ae4b;
-  --forge: #2b4550; --forge-grain: #2a434e; --forge-quiet: #b4bfbf; --forge-stroke: #7f949b;
+  /* The six places, each its folder's and its tab's; the grain is the same colour a step down: two of L*, on every face. */
+  --home: #d7c55a; --home-grain: #d0bf57; --home-quiet: #4d4516; --home-rule: #c0ae4b; --home-rule-deep: #97883a;
+  --forge: #2b4550; --forge-grain: #28414b; --forge-quiet: #b4bfbf; --forge-stroke: #7f949b;
   --git: #c26a5e; --git-grain: #bc655a; --git-quiet: #1a0d0c;
   --server: #86a18d; --server-grain: #829c89; --server-quiet: #222b25;
   --inbox: #cfa05c; --inbox-grain: #c99b59; --inbox-quiet: #3f3016;
@@ -43,6 +43,8 @@
      and the one large thing, two. What says less is said quieter, never smaller. */
   --u: 24px;
   --t-word: 17px; --t-head: calc(var(--u) / .727); --t-voice: calc(2 * var(--u) / .727);
+  /* Letters this heavy are set close, never touching. */
+  --close-head: -.02em; --close-voice: -.016em;
   /* Four spaces: inside a mark, between things, round words, between parts. */
   --s1: 4px; --s2: 12px; --s3: 24px; --s4: 48px;
   /* Two corners: a folder's, and a paper's and key's. A dot is round. */
@@ -61,7 +63,7 @@
   /* From a paper's edge to its first line's box, and from its last line's box to its other edge: n lines are 24n + 36. */
   --lead: 19px; --foot-lead: 17px;
   --line: 1px solid var(--cast);
-  --cast-folder: 8px 8px 0 var(--cast); --cast-paper: 4px 4px 0 var(--cast); --cast-key: 2px 2px 0 var(--cast);
+  --cast-folder: 8px 8px 0 var(--cast); --cast-key: 2px 2px 0 var(--cast);
 
   /* The OS's own pointers: ink, a paper edge round it and a small soft shadow under it, each a 27 px picture with its
      hotspot and the keyword it stands for. */
@@ -100,7 +102,7 @@
 }
 
 /* ---- What each surface gives its words: --words, --quiet, --warn, the stamp of where one is, and its own face ---- */
-body { --words: var(--on-desk); --quiet: var(--on-desk-quiet); --warn: var(--red-on-navy); --stamp: var(--on-desk); --on-stamp: var(--ink); --caret-ink: var(--on-desk); --hair-here: var(--desk-ring); }
+body { --words: var(--on-desk); --quiet: var(--on-desk-quiet); --warn: var(--red-on-navy); --stamp: var(--on-desk); --on-stamp: var(--ink); --unwritten: var(--on-desk-quiet); --caret-ink: var(--on-desk); --hair-here: var(--desk-ring); }
 [data-to], [data-place] { --cover-words: var(--ink); --cover-warn: var(--red); --cover-stamp: var(--ink); --cover-on-stamp: var(--paper); }
 [data-to='home'], [data-place='home'] { --stock: var(--home); --stock-grain: var(--home-grain); --stock-quiet: var(--home-quiet); }
 [data-to='forge'], [data-place='forge'] {
@@ -115,15 +117,15 @@ body { --words: var(--on-desk); --quiet: var(--on-desk-quiet); --warn: var(--red
 .place-tab { --words: var(--cover-words); }
 .place-frame {
   --face: var(--stock); --grain: var(--stock-grain); --words: var(--cover-words); --quiet: var(--stock-quiet); --warn: var(--cover-warn);
-  --stamp: var(--cover-stamp); --on-stamp: var(--cover-on-stamp); --caret-ink: var(--cover-words); --hair-here: var(--stock-quiet);
+  --stamp: var(--cover-stamp); --on-stamp: var(--cover-on-stamp); --unwritten: var(--stock-quiet); --caret-ink: var(--cover-words); --hair-here: var(--stock-quiet);
 }
 .place-paper, .slip, .menu {
   --face: var(--paper); --grain: var(--paper-grain); --words: var(--ink); --quiet: var(--ink-quiet); --warn: var(--red);
-  --stamp: var(--ink); --on-stamp: var(--paper); --caret-ink: var(--ink); --hair-here: var(--hair);
+  --stamp: var(--ink); --on-stamp: var(--paper); --unwritten: #66635c; --caret-ink: var(--ink); --hair-here: var(--hair);
   --lit-here: var(--lit); --lit-soft-here: var(--lit-soft); --lit-down-here: var(--lit-down);
 }
 .mine {
   --face: var(--navy); --grain: var(--navy-grain); --words: var(--on-navy); --quiet: var(--on-navy-quiet); --warn: var(--red-on-navy);
-  --stamp: var(--paper); --on-stamp: var(--ink); --caret-ink: var(--on-navy); --hair-here: var(--navy-hair);
+  --stamp: var(--paper); --on-stamp: var(--ink); --unwritten: var(--on-navy-quiet); --caret-ink: var(--on-navy); --hair-here: var(--navy-hair);
   --lit-here: var(--navy-lit); --lit-soft-here: var(--navy-lit); --lit-down-here: var(--navy-lit-grain); color-scheme: dark;
 }

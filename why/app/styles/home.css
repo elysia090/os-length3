@@ -5,12 +5,15 @@
   position: absolute; inset: 11px 0 auto 0; height: 96px; color: var(--words);
   background: conic-gradient(var(--grain) 25%, var(--face) 0 50%, var(--grain) 0 75%, var(--face) 0) 0 0 / 4px 4px;
 }
-.band-person { position: absolute; inset: 50.4px auto auto 23px; display: flex; flex-wrap: wrap; width: calc(var(--index) - 24px); }
-.band-name { flex: 0 1 auto; min-width: 24px; outline: 0; font: 900 var(--t-head)/var(--u) var(--display); letter-spacing: -.03em; white-space: nowrap; }
-.band-name:not(:focus) { overflow-x: clip; text-overflow: ellipsis; }
-.band-person > .more-key { margin-inline-start: var(--s1); }
-.band-said { flex: 1 0 100%; color: var(--warn); font-size: var(--t-word); }
-.band-title { position: absolute; inset: 26px auto auto 239px; font: 900 var(--t-voice)/48px var(--display); letter-spacing: -.045em; white-space: nowrap; }
+.band-person { position: absolute; inset: auto auto 16.6px 23px; display: grid; grid-template-columns: minmax(0, max-content) auto; justify-content: start; align-items: end; width: calc(var(--index) - 23px); }
+.band-name { min-width: 24px; outline: 0; font: 900 var(--t-head)/36px var(--display); letter-spacing: var(--close-head); overflow-wrap: anywhere; text-wrap: balance; }
+.band-name:not(:focus) { max-height: 72px; overflow: clip; }
+.band-person > .more-key { height: 36px; }
+
+/* Nothing said takes no line. */
+.band-said:empty { display: none; }
+.band-said { grid-column: 1 / -1; color: var(--warn); font-size: var(--t-word); }
+.band-title { position: absolute; inset: 26px auto auto 238px; font: 900 var(--t-voice)/48px var(--display); letter-spacing: var(--close-voice); white-space: nowrap; }
 .home-main > .place-index { inset-block-start: 150px; }
 .home-sheet {
   --lit-soft-here: var(--home-grain); position: absolute; inset: 107px 0 0 calc(var(--index) - 1px); overflow: hidden auto; border-radius: 0 0 7px 0; padding: 36px var(--s3) 36px;
@@ -21,10 +24,11 @@
 .index-line.away > .index-row { color: var(--quiet); }
 
 /* What there is to do today, large. */
-.today .task { grid-template-columns: 24px minmax(0, 1fr) auto; column-gap: var(--s2); min-height: 24px; margin-block-end: var(--u); }
+.today .task { grid-template-columns: 36px minmax(0, 1fr) auto; min-height: 24px; margin-block-end: var(--u); }
 .today .task-box { width: 24px; height: 24px; margin: 0; }
+.today .task-next > .task-box { color: var(--home-rule-deep); }
 .today .task-box > .mark { width: 16px; height: 16px; stroke-width: 3.6; }
-.today .task:not(.task-next) :is(.task-title, .task-kind) { margin-block: -5.2px -6.8px; font: 900 var(--t-head)/36px var(--display); letter-spacing: -.03em; word-spacing: .06em; }
+.today .task:not(.task-next) :is(.task-title, .task-kind) { margin-block: -6.2px -5.8px; font: 900 var(--t-head)/36px var(--display); letter-spacing: var(--close-head); word-spacing: .06em; }
 .today .task-kind { margin-inline-end: .25em; }
 .today .task-words > .more-key { margin-inline-start: 6px; }
 .today :is(.task-note, .task-beside) { padding-block-start: 7px; }
@@ -38,7 +42,7 @@
 /* What waits, or was last in hand, pinned up. */
 .lately { position: relative; }
 .lately > h2 { font-weight: 700; }
-.pin { position: absolute; inset: -13px auto auto 150px; width: 22px; height: 22px; fill: var(--ink); rotate: 18deg; }
+.pin { position: absolute; inset: -8px auto auto 151px; width: 24px; height: 24px; fill: var(--ink); rotate: -20deg; }
 .recent-line { display: grid; grid-template-columns: minmax(0, 1fr) auto; width: 100%; margin-block-start: var(--u); padding: 0; border: 0; outline: 0; background: none; color: inherit; text-align: start; position: relative; }
 .recent-line::before { content: ''; position: absolute; inset: -5px -23px; z-index: -1; }
 .lately { isolation: isolate; }

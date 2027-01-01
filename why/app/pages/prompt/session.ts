@@ -36,7 +36,7 @@ function endWords(end: End): string {
     case 'start': return t('Failed to start');
     case 'stop': {
       const held = end.stopped?.before.memory;
-      return held ? t('Stopped (freed {back} · {ms} ms)', {back: t('Freed {size}', {size: bytes(held)}), ms: String(end.stopped!.ms)}) : t('Stopped');
+      return held ? t('Stopped in {ms} ms, {size} freed', {size: bytes(held), ms: String(end.stopped!.ms)}) : t('Stopped');
     }
   }
 }

@@ -13,6 +13,7 @@ import {deskSearch, placeTabs} from '../kit/places.ts';
 import {signInBox, signInLead, signInPlace} from '../kit/sign-in.ts';
 import {strokes} from '../kit/strokes.ts';
 import {writesInto} from '../kit/typing.ts';
+import {copying} from '../kit/common.ts';
 import {toUndo, undone} from '../kit/undone.ts';
 import {unreachedError, unreachedPlace} from '../kit/unreached.ts';
 import {conversation, type ConversationView} from './conversation.ts';
@@ -99,7 +100,7 @@ class Desk {
       if (!this.alive()) return;
       const first = [...this.threads.values()].find((x) => x.state === 'contact')?.address ?? [...this.threads.keys()][0];
       const at = ctx.wanted()?.[0] ?? papers.active ?? first;
-      if (at) await this.take(at); else this.recipient();
+      if (at) await this.take(at); else this.none();
     })();
   }
 
@@ -223,6 +224,16 @@ class Desk {
     if (keyboard && matchMedia('(pointer: fine)').matches) this.view.field?.focus({preventScroll: true});
   }
 
+  /** No one yet: the name others write to one by. */
+  private none() {
+    this.leave();
+    this.making = false;
+    this.paint();
+    const name = inbox.username(this.me), copy = h('button', {type: 'button', class: 'key'}, t('Copy'));
+    copying(copy, name);
+    this.room.replaceChildren(h('section', {class: 'slip letters-none'}, h('h3', {}, name), h('p', {}, t('People write to you by this name.')), h('div', {class: 'keys'}, copy)));
+  }
+
   /** Someone to write to: the name is written where it will stand, and the people one knows who have it are offered under it. */
   private recipient() {
     const back = this.papers.active;
@@ -249,14 +260,12 @@ class Desk {
         pick.addEventListener('click', () => void this.take(th.address, true));
         return pick;
       }));
-      slip.hidden = !all.length && !why.textContent;
     };
     const slip = h('div', {class: 'slip letters-found'}, why, found, h('p', {class: 'muted'}, t('A name, an address or a six-digit code.')));
-    const field = nameIn('', {label: t('To'), keep: open, written: draw, back: () => { if (back) void this.take(back); else this.recipient(); this.make.focus({preventScroll: true}); },
-      refused: (reason) => { why.textContent = reason ?? ''; slip.hidden = false; }});
+    const field = nameIn('', {label: t('To'), ghost: t('To'), keep: open, written: draw, back: () => { if (back) void this.take(back); else this.none(); this.make.focus({preventScroll: true}); },
+      refused: (reason) => { why.textContent = reason ?? ''; }});
     this.room.replaceChildren(h('h2', {class: 'head large letters-head'}, field), slip);
     draw('');
-    slip.hidden = false;
     arrowKeys(found, '.line-pick');
     field.addEventListener('keydown', (e) => { if (e.key === 'ArrowDown') { e.preventDefault(); found.querySelector<HTMLElement>('.line-pick')?.focus(); } });
     writeName(field);

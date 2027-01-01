@@ -26,6 +26,7 @@ export default {
   'Failed to sign in with passkey ({why}).': 'パスキーでサインインできませんでした（{why}）。',
   'why / App': 'why / アプリ',
   'Device': 'デバイス',
+  '{browser} on {os}': '{os} の {browser}',
   'Local only': 'このデバイスのみ',
   'Sending…': '送信中…',
   'Unsent changes: {n}': '未送信の変更：{n}件',
