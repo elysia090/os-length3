@@ -8,7 +8,7 @@ import {EDIT_LIMIT} from '../../../repo/repos.ts';
 import {Draft} from './draft.ts';
 import {answers} from '../kit/common.ts';
 import {keepOut, putAway} from '../../ui/glide.ts';
-import {diffFiles} from '../kit/diff-view.ts';
+import {diff} from '../kit/diff.ts';
 import {shownPath} from '../../../repo/issues.ts';
 import {errorText} from '../../../api/errors.ts';
 
@@ -237,19 +237,19 @@ export class Editor {
   // Saved elsewhere while this one has unsaved edits: asked in the box, over the text, which
   // stays to be read and written on. Nothing is saved on its own until it is answered. What
   // differs opens under the answers, so nothing moves under the pointer that asked for it.
-  private ask = h('div', {class: 'file-ask', role: 'group', 'aria-label': t('Modified externally')});
-  private see = h('button', {type: 'button', class: 'button small-button', 'aria-expanded': 'false'}, t('View diff')) as HTMLButtonElement;
-  private other = h('button', {type: 'button', class: 'button small-button'}, t('Keep external')) as HTMLButtonElement;
-  private mine = h('button', {type: 'button', class: 'button small-button primary'}, t('Overwrite with local')) as HTMLButtonElement;
-  private difference = h('div', {class: 'file-ask-diff', hidden: ''});
+  private ask = h('div', {class: 'file-ask', role: 'group', 'aria-label': t('Saved elsewhere too')});
+  private see = h('button', {type: 'button', class: 'key', 'aria-expanded': 'false'}, t('Compare')) as HTMLButtonElement;
+  private other = h('button', {type: 'button', class: 'key'}, t('Keep the other')) as HTMLButtonElement;
+  private mine = h('button', {type: 'button', class: 'key go'}, t('Keep mine')) as HTMLButtonElement;
+  private difference = h('div', {class: 'file-ask-diff slip', hidden: ''});
   // Grown past what Forge edits: said in the box, over the text, with the way to keep it whole.
   private large = h('div', {class: 'file-ask', role: 'group', 'aria-label': t('File too large to save here')});
-  private whole = h('button', {type: 'button', class: 'button small-button primary'}, t('Save full file')) as HTMLButtonElement;
+  private whole = h('button', {type: 'button', class: 'key go'}, t('Save it whole')) as HTMLButtonElement;
   private blocked = h('div', {class: 'file-ask', role: 'group', 'aria-label': t('Recover unsaved changes')});
-  private copy = h('button', {type: 'button', class: 'button small-button'}, t('Keep a copy')) as HTMLButtonElement;
-  private again = h('button', {type: 'button', class: 'button small-button'}, t('Check again')) as HTMLButtonElement;
-  private said = h('p', {class: 'muted small'});
-  private recoveryError = h('p', {class: 'error small', role: 'alert'});
+  private copy = h('button', {type: 'button', class: 'key'}, t('Keep a copy')) as HTMLButtonElement;
+  private again = h('button', {type: 'button', class: 'key'}, t('Check again')) as HTMLButtonElement;
+  private said = h('p', {class: 'muted'});
+  private recoveryError = h('p', {class: 'failed', role: 'alert'});
 
   /** A view of the draft, put on the box's sheet. */
   constructor(draft: Draft, box: FileBox) {
@@ -392,7 +392,7 @@ export class Editor {
     const {difference, draft} = this;
     if (difference.hidden || draft.theirs === null) return;
     const d = differs(draft.theirs, draft.text);
-    difference.replaceChildren(...diffFiles([{path: t('Compare local vs. external'), status: 'modified', binary: false, lines: d.lines, more: d.more}]));
+    difference.replaceChildren(diff([{path: t('The other one, and yours'), status: 'modified', binary: false, lines: d.lines, more: d.more}], {key: 'two saves'}).element);
   }
 
   /** Answered, the ask folds away over the text, not at once. */
@@ -405,12 +405,12 @@ export class Editor {
   /** Saved elsewhere while this one has unsaved edits: asked under the head, nothing saved until it is answered. */
   private asking() {
     const {ask} = this;
-    this.box.state.el.textContent = t('Modified externally');
+    this.box.state.el.textContent = t('Saved elsewhere too');
     keepOut(ask);
     if (!ask.isConnected) {
       ask.replaceChildren(
-        h('p', {class: 'muted small'}, t('File was saved externally while editing here.')),
-        h('p', {class: 'muted small'}, t('Your local changes are kept until you choose.')),
+        h('p', {class: 'muted'}, t('This file was saved somewhere else while you were writing.')),
+        h('p', {class: 'muted'}, t('Both are kept until you choose.')),
         answers(this.other, this.see, this.mine), this.difference);
       this.box.head.after(ask);
     }
@@ -423,13 +423,13 @@ export class Editor {
    */
   private tooLarge() {
     const {large} = this;
-    const size = t('Size is {size}. Forge can only save files up to {limit}. Unsaved changes remain in editor.',
+    const size = t('It is {size} now, and Forge saves up to {limit}. What you wrote is still here.',
       {size: bytes(this.draft.bytes()), limit: bytes(EDIT_LIMIT)});
-    this.box.state.el.textContent = t('Unsaved · Exceeds {limit}', {limit: bytes(EDIT_LIMIT)});
+    this.box.state.el.textContent = t('Not saved: over {limit}', {limit: bytes(EDIT_LIMIT)});
     keepOut(large);
     if (large.isConnected) { large.firstElementChild!.textContent = size; return; }
-    large.replaceChildren(h('p', {class: 'muted small'}, size),
-      h('p', {class: 'muted small'}, t('Reduce size to save normally, or save full file: Forge will show preview only, and Prompt edits the full file.')),
+    large.replaceChildren(h('p', {class: 'muted'}, size),
+      h('p', {class: 'muted'}, t('Make it shorter, or save it whole: Forge then shows its beginning, and the Prompt can still change it.')),
       answers(null, this.whole));
     this.box.head.after(large);
   }

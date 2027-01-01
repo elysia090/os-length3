@@ -29,7 +29,7 @@
   /* What was looked for, where it was found. */
   --found: #e3c14f;
   /* What a change took away and what it put there. */
-  --del: #883146; --del-tint: #efd6d4; --del-deep: #e6babe; --add: #13684f; --add-tint: #d7eadc; --same: #45423c;
+  --del: #883146; --del-tint: #efd6d4; --del-deep: #e6babe; --add: #13684f; --add-tint: #d7eadc; --add-deep: #bcdcc6; --same: #45423c;
   /* A talk already read. */
   --read: #5c5850;
   /* The sixteen colours a program names, on navy: six hues, each at one contrast (7.2), the bright ones a step past it. */

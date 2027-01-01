@@ -5,8 +5,7 @@ import {cut as record} from '../../../repo/history.ts';
 import {bring, onSync, remoteOnly, repoState} from '../../../shipto/lifecycle.ts';
 import {errorText} from '../../../api/errors.ts';
 import {arrowKeys} from '../../ui/dom.ts';
-import {syncWord} from '../remote/repo-card.ts';
-import {freeName, repoLines} from '../remote/repo-lines.ts';
+import {freeName, repoLines, syncWord} from '../remote/repo-lines.ts';
 import {indexLine, newLine} from '../kit/index-line.ts';
 import type {Context} from '../kit/context.ts';
 

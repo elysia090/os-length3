@@ -1,1 +1,10 @@
-/* */
+/* Remote: how this account is entered, its devices, and its plan, in the ledger every list of holdings uses. */
+.ledger-group { padding-inline-start: 36px; margin-block-end: var(--u); color: var(--quiet); font-weight: 400; }
+.ledger-row.own-domain { height: auto; padding-block-end: var(--u); }
+.own-domain > .line-in { width: 100%; }
+.own-record { padding-block-start: var(--s2); }
+.ledger-row.over > .ledger-line > .ledger-end { color: var(--warn); }
+.ledger-row.over::after { background: var(--warn); }
+.tier { padding-block: 18px; }
+.alone { min-height: 100dvh; display: grid; place-items: center; padding: var(--s3); }
+.alone > .slip { position: static; }

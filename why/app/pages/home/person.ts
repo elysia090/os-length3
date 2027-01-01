@@ -10,7 +10,6 @@ import {errorText} from '../../../api/errors.ts';
 import {nudge} from '../../ui/glide.ts';
 import {whole} from '../../ui/whole.ts';
 import {allSessions, heldPromptRepos, stopPrompt} from '../prompt/sessions.ts';
-import {choosePart} from '../kit/common.ts';
 import {moreKey, type Menu, type MenuLine} from '../kit/menu.ts';
 import {nameIn, writeName} from '../kit/name-in.ts';
 import {written} from '../kit/written.ts';
@@ -84,7 +83,7 @@ export function person(ctx: Context): HTMLElement {
     const now = currentProfile();
     if (handle && handle !== now.handle && connection() && !homeIsHeld()) void setState('profile', JSON.stringify({...now, handle})).catch(() => {});
   });
-  const to = (part: string) => () => { choosePart('remote', part); void ctx.go('remote'); };
+  const to = (part: string) => () => void ctx.go('remote', [part]);
   const renameUser = (menu: Menu) => {
     const at = h('p', {class: 'menu-said'}), why = h('p', {class: 'menu-said error', role: 'alert'});
     const field = nameIn(user(), {label: t('Username'), keep: async (handle) => { await keep({handle}); menu.close(true); },

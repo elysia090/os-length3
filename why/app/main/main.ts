@@ -86,20 +86,6 @@ function brought(id: PurposeId): Promise<void> | null {
 }
 
 let openRepo = load(REPO_KEY);
-const searchTrail = new SearchTrail({
-  surfaces: () => [$('page')],
-  files: repo => forgeOf?.searchPaths(repo) ?? [],
-  restore(repo, place) {
-    if (repo && place === 'forge' && current === 'forge' && openRepo !== repo) forgeOf?.showInForge(repo, '');
-  },
-  open(repo, path, line, words) {
-    searchTrail.leave(false);
-    // Even in Forge, opening a match is a new step. Back can read this same search again.
-    if (current === 'forge') history.pushState({place: 'forge'}, '', addressOf('forge'));
-    openRepoFrom(document.activeElement, repo, path, line > 0 ? {match: words} : 'resume', line);
-  },
-  name: () => named(),
-});
 /**
  * `name` opened in Forge (see Context.openRepo), `keyboard` where the keyboard was when it was asked: read then, not
  * once Forge's code has come, so a keyboard put elsewhere meanwhile is not taken back (forge.ts revealNext).
@@ -166,6 +152,19 @@ const ctx: Context = {
   rerender: () => { void render(); },
 };
 
+const searchTrail = new SearchTrail({
+  ctx,
+  page: $('page'),
+  files: (repo) => forgeOf?.searchPaths(repo) ?? [],
+  open(found) {
+    searchTrail.leave(false);
+    // Found in the place in hand, it is still a step on: Back is the search again.
+    if (current === found.place) history.pushState({place: current}, '', addressOf(current));
+    found.open(ctx);
+  },
+  named: () => named(),
+});
+
 // A repo renamed: the repo worked on and where one left off follow it (each page's own holds follow it there).
 onRenamed((from, to) => {
   if (openRepo === from) ctx.remember(to);
@@ -215,9 +214,6 @@ window.addEventListener('popstate', (event) => {
     if (search !== null) searchTrail.enter(search); else if (at) shows?.(at);
   } else {
     wanted = at && {place: id, at};
-    // Git is redrawn after a result opens Forge; use the desk that actually started Search, not the result's repo.
-    const origin = search !== null && id === 'git' ? searchTrail.origin(search) : null;
-    if (origin && origin !== openRepo) ctx.remember(origin);
     void select(id, true).then(() => {
       if (search !== null && current === id && history.state?.search === search) searchTrail.enter(search);
     });
@@ -266,7 +262,7 @@ function draw(id: PurposeId, stepped = false) {
   // A step in the window's history: the first place the OS opens on is the step it is at (read again after a reload,
   // it is that one still); every other place gone to, a step on from it (unless Back or Forward came to it).
   if (first) {
-    const state = {...(history.state as {search?: unknown} | null), place: id};
+    const state = {...(history.state as {search?: unknown; at?: unknown} | null), place: id};
     delete state.search; // Searches are private to this live window.
     history.replaceState(state, '', wanted ? undefined : addressOf(id, Array.isArray(state.at) ? state.at : []));
   }
@@ -285,7 +281,7 @@ function draw(id: PurposeId, stepped = false) {
 
 /** The page's name where the host lists it (a tab, history, the window list): the place, then the OS. */
 const named = () => {
-  document.title = `${searchTrail.open ? t('Search') : placeName(current)} · why*`;
+  document.title = `${searchTrail.open ? t('Search') : placeName(current)} – why*`;
   // The app's window is named the same in the host's window list (a browser's tab already is); not renamed, it keeps the OS's name.
   void setWindowTitle(document.title).catch(() => {});
 };
@@ -417,7 +413,7 @@ if (asking.has('device')) {
       }
       cameBackFromStripe(how, tier);
       save(PURPOSE_KEY, 'remote');
-      try { localStorage.setItem('why.part.remote', 'plan'); } catch { /* the part kept, then */ }
+      wanted = {place: 'remote', at: ['plan']};
     }
     // Opened by the app at what only the browser does (a passkey's deeds, a provider's): Remote's page, at the part
     // that does it; a repo's ask opens at its card once the repos are drawn (signed in first, if this browser is not).
@@ -427,7 +423,7 @@ if (asking.has('device')) {
       for (const k of ['account', 'repo']) u.searchParams.delete(k);
       history.replaceState(history.state, '', u);
       save(PURPOSE_KEY, 'remote');
-      try { localStorage.setItem('why.part.remote', asked === 'sign-in' ? 'sign-in' : 'repos'); } catch { /* the part kept, then */ }
+      wanted = {place: 'remote', at: [asked === 'sign-in' ? 'sign-in' : 'repos']};
     }
     // Which domain is this Remote's, so a name on it is shown alone (`ren`), not as a domain's.
     void learnHome();

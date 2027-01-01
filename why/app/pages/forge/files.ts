@@ -5,11 +5,10 @@ import {errorText} from '../../../api/errors.ts';
 import {onChange, shownTree, store, type Entry} from '../../../repo/repos.ts';
 import {changes, putBack} from '../../../repo/history.ts';
 import {shownName} from '../../../repo/issues.ts';
-import {bring, remoteOnly} from '../../../shipto/lifecycle.ts';
-import {makeRepo} from '../home/repos.ts';
 import {freePath, joined, moveFile, split, takeAway} from '../kit/file-deeds.ts';
 import {indexLine, newLine, type IndexLine} from '../kit/index-line.ts';
-import {openMenu, type MenuLine} from '../kit/menu.ts';
+import type {MenuLine} from '../kit/menu.ts';
+import {chooseRepo} from '../kit/repo-choice.ts';
 import {nameIn, writeName} from '../kit/name-in.ts';
 import {toUndo, undone} from '../kit/undone.ts';
 
@@ -60,7 +59,7 @@ export class FileIndex {
     });
     this.element = h('nav', {class: 'place-index', 'aria-label': t('Files')}, this.name, this.list, this.said, make);
     arrowKeys(this.element, '.index-row, .index-name');
-    this.name.addEventListener('click', () => void this.choose());
+    this.name.addEventListener('click', () => void chooseRepo(this.name, this.repo, ways.repo, (why) => this.say(why)));
     this.takes(this.name, '', () => {});
     this.element.addEventListener('keydown', (e) => {
       if (e.key !== 'ArrowRight' && e.key !== 'ArrowLeft' || e.target instanceof HTMLElement && e.target.isContentEditable) return;
@@ -269,28 +268,5 @@ export class FileIndex {
       this.say('');
       void this.move(repo, carried, joined(folder, split(carried)[1])).catch((err: unknown) => this.say(errorText(err)));
     });
-  }
-
-  /** The repo's name chooses among them all; the last line makes another, its name written where this one stands. */
-  async choose() {
-    const names = await store.names().catch((e: unknown) => { this.say(errorText(e)); return null; });
-    if (!names) return;
-    const away = remoteOnly().filter((r) => !names.includes(r.name)).map((r) => r.name);
-    openMenu(this.name, t('Repos'), [
-      ...names.map((name) => ({word: name, checked: name === this.repo, go: () => this.ways.repo(name)})),
-      ...away.map((name) => ({word: name, checked: false, go: async () => {
-        this.say(t('Bringing {name} here…', {name}));
-        try { await bring(name); this.say(''); this.ways.repo(name); } catch (e) { this.say(errorText(e)); }
-      }})),
-      {word: t('New repo…'), deed: 'new-repo', apart: names.length + away.length > 0, go: () => {
-        const why = h('p', {class: 'name-taken', role: 'alert'});
-        const back = () => { field.replaceWith(this.name); why.remove(); this.name.focus({preventScroll: true}); };
-        const field = nameIn('', {label: t('Name of the new repo'), back, refused: (reason) => { why.textContent = reason ?? ''; if (reason) field.after(why); else why.remove(); },
-          keep: async (name) => { await makeRepo(name); back(); this.ways.repo(name); }});
-        field.classList.add('index-name');
-        this.name.replaceWith(field);
-        writeName(field);
-      }},
-    ]);
   }
 }

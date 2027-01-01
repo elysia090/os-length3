@@ -17,6 +17,8 @@ export interface MenuLine {
   stay?: boolean;
   /** One of a choice: the one in hand is stamped. */
   checked?: boolean;
+  /** One of several that can each be on. */
+  ticked?: boolean;
   /** Something not seen there. */
   unread?: boolean;
   /** It takes the thing away: red, last, after a line's gap. */
@@ -117,11 +119,11 @@ export function openMenu(at: HTMLElement | Point, label: string, lines: readonly
       element.setAttribute('aria-label', label);
       element.replaceChildren(...next.map((line) => {
         const choice = line.checked !== undefined;
-        const b = h('button', {type: 'button', tabindex: '-1', role: choice ? 'menuitemradio' : 'menuitem',
-          class: `menu-line${line.gone ? ' gone apart' : line.apart ? ' apart' : ''}`, ...(choice ? {'aria-checked': String(line.checked)} : {}),
+        const b = h('button', {type: 'button', tabindex: '-1', role: choice ? 'menuitemradio' : line.ticked !== undefined ? 'menuitemcheckbox' : 'menuitem',
+          class: `menu-line${line.gone ? ' gone apart' : line.apart ? ' apart' : ''}`, ...(choice || line.ticked !== undefined ? {'aria-checked': String(line.checked ?? line.ticked)} : {}),
           ...(line.deed ? {'data-deed': line.deed} : {})},
-        choice ? h('span', {class: 'index-word'}, line.word) : line.word, line.unread ? h('i', {class: 'unread-dot'}) : null) as HTMLButtonElement;
-        if (line.held) { b.disabled = true; b.title = line.held; b.setAttribute('aria-description', line.held); }
+        choice ? h('span', {class: 'index-word'}, line.word) : line.word, line.unread ? h('i', {class: 'unread-dot'}) : line.ticked ? mark('check') : null) as HTMLButtonElement;
+        if (line.held) { b.disabled = true; b.setAttribute('aria-description', line.held); }
         b.addEventListener('click', () => { if (!line.stay) menu.close(true); void line.go?.(menu); });
         b.addEventListener('pointermove', () => { if (document.activeElement !== b) b.focus({preventScroll: true}); });
         return b;

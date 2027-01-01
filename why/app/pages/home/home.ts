@@ -1,4 +1,3 @@
-import {openNext} from '../kit/next.ts';
 import {agentCards} from '../kit/agent-cards.ts';
 import {h} from '../../ui/dom.ts';
 import {t} from '../../../text/i18n.ts';
@@ -14,7 +13,6 @@ import {repoNames} from './repos.ts';
 import {RecentSnapshot, recentScope} from './recent.ts';
 import {boardPostTime, recentList, type RecentLine} from './recent-list.ts';
 import {today} from './today.ts';
-import {remember} from '../server/parts.ts';
 import type {Context} from '../kit/context.ts';
 import {waiting, wordLine} from '../kit/waiting.ts';
 import {whole} from '../../ui/whole.ts';
@@ -35,9 +33,7 @@ export function home(ctx: Context): Node[] {
     h('header', {class: 'home-band'}, person(ctx), h('h2', {id: 'today-title', class: 'band-title'}, t('Today'))),
     h('nav', {class: 'place-index', 'aria-label': t('Repos')}, repos.element, ...unread),
     h('div', {class: 'home-sheet'}, todos.element),
-    h('div', {class: 'home-beside'}, lately(ctx), agentCards((repo, issue) => {
-      void import('../git/git.ts').then((g) => { g.showIssue(repo, issue.replace(/^issue\//, '')); void ctx.go('git'); });
-    })));
+    h('div', {class: 'home-beside'}, lately(ctx), agentCards((repo, issue) => void ctx.go('git', [repo, issue.replace(/^issue\//, '')]))));
   writesInto(main, () => todos.next);
   const layout = h('div', {class: 'home-layout'}, main);
   let repo = ctx.repo;
@@ -88,12 +84,12 @@ function recentRow(row: Recent, ctx: Context): RecentLine {
     case 'letter': {
       const {thread} = row, name = thread.name || inbox.shown(thread.address);
       return {key: JSON.stringify(['letter', thread.address]), name, at: thread.last.time, words: wordLine(thread),
-        go: () => { openNext(thread.address); void ctx.go('inbox'); }};
+        go: () => void ctx.go('inbox', [thread.address])};
     }
     case 'board':
       return {key: JSON.stringify(['board', row.server, row.board]), name: row.room, at: row.time,
         words: [row.server ? t('New in {thread}', {thread: row.name}) : row.name],
-        go: () => { remember({server: row.server, board: row.board}); void ctx.go('server'); }};
+        go: () => void ctx.go('server', [row.server ?? '', row.board])};
   }
 }
 

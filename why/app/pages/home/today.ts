@@ -80,9 +80,7 @@ export function today(ctx: Context): {element: HTMLElement; next: HTMLElement | 
     try {
       const file = await writeIssue(issueStore, repo, task.kind, task.title, task.detail);
       menu.close();
-      const git = await import('../git/git.ts');
-      git.showIssue(repo, file);
-      void ctx.go('git');
+      void ctx.go('git', [repo, file]);
     } catch (e) { menu.say(errorText(e)); }
   };
   const list = todoList(items, (kept) => { items = kept; count(); return setState('todo', JSON.stringify(kept)); }, {
@@ -92,7 +90,7 @@ export function today(ctx: Context): {element: HTMLElement; next: HTMLElement | 
     foot: h('span', {class: 'tasks-foot'}, clear, later),
     beside: (task) => {
       const plan = plans.get(task.id), place = plan?.place;
-      const go = place && h('button', {type: 'button', class: 'leads', title: `${place.repo}/${place.path}:${place.line}`}, place.path.split('/').at(-1)!);
+      const go = place && h('button', {type: 'button', class: 'leads', 'aria-description': `${place.repo}/${place.path}:${place.line}`}, place.path.split('/').at(-1)!);
       go?.addEventListener('click', () => ctx.openRepo(place!.repo, place!.path, undefined, place!.line));
       return [plan?.day && plan.day > day ? h('span', {}, dayName(plan.day)) : null, go ?? null];
     },

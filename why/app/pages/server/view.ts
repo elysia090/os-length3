@@ -36,6 +36,8 @@ export class ServerView {
   private readonly here: Here;
   /** Where one was when Server was last on screen: its server and thread (or led here to make one). */
   private readonly at: At;
+  /** Come to, to make a server. */
+  private wantsNew: boolean;
   /** The thread last held in each server while this desk is open. */
   private readonly last = new Map<string, string>();
   private readonly rooms: Rooms;
@@ -49,7 +51,8 @@ export class ServerView {
   constructor(ways: ViewWays) {
     this.ways = ways;
     const asked = ways.ctx.wanted();
-    this.at = asked ? {server: asked[0], board: asked[1]} : remembered();
+    this.at = asked && asked[0] !== 'new' ? {server: asked[0], board: asked[1]} : remembered();
+    this.wantsNew = asked?.[0] === 'new';
     this.here = {signedIn: connection() !== null, list: [], shown: [], serverId: null, board: null};
     this.rooms = new Rooms(this.here, {
       show: (id) => this.show(id),
@@ -111,6 +114,7 @@ export class ServerView {
   }
 
   private opening() {
+    if (this.wantsNew) { this.wantsNew = false; this.makeServer(); return; }
     // Left at (or led to, from Home) a thread written in as a guest: that one, alone.
     const guest = !this.at.server && this.at.board ? servers.guestBoards().find((g) => g.id === this.at.board) : undefined;
     if (guest && !this.here.list.some((s) => s.boards.some((b) => b.id === guest.id))) {

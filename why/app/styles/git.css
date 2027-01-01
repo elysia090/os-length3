@@ -1,1 +1,73 @@
-/* */
+/* Git: the issues down the cover with the steps of the one in hand, and that one on the paper: its words at the left,
+   what it changes at the right, and under the paper what is said and done about it. */
+.git-room { display: flex; flex-direction: column; align-items: stretch; }
+.git-index .index-row { width: auto; max-width: 100%; }
+.git-n { flex: none; width: var(--u); font-variant-numeric: tabular-nums; }
+.git-steps { margin-block-end: var(--u); }
+.git-step { position: relative; height: var(--u); padding-inline-start: var(--u); color: var(--quiet); }
+.git-step.done { color: var(--words); }
+.git-step > .mark { position: absolute; inset: 4px auto auto 0; width: 14px; height: 14px; stroke-width: 3.4; }
+/* A key in a listing stands in its line: its word where the others' are. */
+.git-step > .key { position: relative; height: 22px; margin: 1px 0 1px -5px; padding: 0 4px; line-height: 20px; vertical-align: top; }
+.git-step > .key::before { content: ''; position: absolute; inset: -2px -12px; }
+.git-step > .key[aria-busy='true']::after { content: '…'; }
+
+.git-paper { position: relative; inset: auto; flex: 0 1 auto; display: grid; grid-template: minmax(114px, auto) minmax(0, 1fr) / 251px minmax(0, 1fr); min-height: min(calc(20.5 * var(--u)), 100%); overflow: hidden; }
+.git-head { grid-column: 1 / -1; max-width: calc(26 * var(--u)); margin: 18px 0 var(--s3) 23px; }
+.git-number { position: absolute; inset: 12px 23px auto auto; }
+.git-left { display: flex; flex-direction: column; min-height: 0; padding: 0 var(--s2) 16px 23px; }
+.git-beside { flex: 1; min-height: 0; margin-inline-start: -4px; padding-inline-start: 4px; overflow: hidden auto; }
+.git-note { display: block; width: 100%; padding: 0; overflow: hidden; border: 0; outline: 0; background: none; color: inherit; caret-color: var(--caret-ink); }
+.git-note + .git-agents:not(:empty), .git-note + .git-agents + .git-talk:not(:empty) { margin-block-start: var(--u); }
+.git-sums { flex: none; display: flex; gap: var(--s2); margin-block-start: var(--s2); font: 900 var(--t-head)/36px var(--display); letter-spacing: -.03em; }
+.git-sums:empty { display: none; }
+.added { color: var(--add); }
+.removed { color: var(--del); }
+.git-work { min-width: 0; min-height: 0; display: flex; }
+.git-none { padding: 0 var(--s3) 0 84px; }
+.git-version + .git-version { margin-block-start: var(--u); }
+.git-version .leads { text-align: start; }
+.git-said { margin-block-start: var(--s2); }
+.git-words { white-space: pre-wrap; }
+.git-done { padding: 0 23px 0 84px; }
+.diff-file + .git-done, .git-none + .diff-sheet + .git-done, .diff-sheet:not(:empty) + .git-done, .git-done + .git-done { margin-block-start: var(--u); }
+.git-done h3 { font-weight: 700; }
+.git-row { display: flex; width: calc(100% + 2 * var(--s2)); margin-inline: calc(-1 * var(--s2)); padding: 0 var(--s2); border: 0; outline: 0; background: none; text-align: start; }
+@media (hover: hover) and (pointer: fine) { .git-row:hover { background: var(--lit-here); } }
+.git-row:focus-visible { background: var(--lit-here); }
+.git-row[data-down] { background: var(--lit-down-here); }
+.git-row-number { flex: none; width: var(--u); color: var(--quiet); font-variant-numeric: tabular-nums; }
+.git-row-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.git-row-end { flex: none; margin-inline-start: auto; padding-inline-start: var(--s3); color: var(--quiet); }
+
+.git-foot { flex: none; display: flex; align-items: center; gap: var(--s2); min-height: 32px; margin-block-start: 27px; padding-inline-start: var(--s3); }
+.git-foot > .key:first-child { margin-inline-start: calc(-1 * var(--s3)); }
+.git-foot > .mark { width: 18px; height: 18px; margin-inline-end: 6px; stroke-width: 2.7; }
+.git-foot > .failed { flex: 1; }
+.git-foot > :is(span, .mark) ~ .key:not(.key ~ .key), .git-foot > .git-acts { margin-inline-start: auto; }
+.git-under { flex: none; height: 27px; }
+.git-room > .write { flex: none; align-self: flex-end; margin-block-start: auto; }
+.write-about { grid-column: 1 / -1; color: var(--quiet); overflow-wrap: anywhere; }
+.git-room > .sign-in { margin-block-start: var(--s2); }
+
+/* ---- What changed ---- */
+.diff { flex: 1; min-width: 0; padding-block-end: 16px; overflow: auto; outline-offset: -2px; font: 400 var(--t-word)/var(--u) var(--mono); tab-size: 4; }
+.diff :is(.git-none, .git-done) { font-family: var(--sans); }
+.diff-sheet { width: max-content; min-width: 100%; }
+.diff-file + .diff-file { margin-block-start: var(--u); }
+.diff-name { position: sticky; z-index: 2; inset: 0 auto auto 0; width: max-content; max-width: 100%; padding-inline: 84px var(--s3); font-weight: 700; overflow-wrap: anywhere; }
+.diff-note { padding-inline-start: 84px; }
+.diff-line { display: grid; grid-template-columns: 52px 32px minmax(0, 1fr); min-height: var(--u); color: var(--same); }
+.diff-line.add { --tint: var(--add-tint); color: var(--add); background: var(--tint); }
+.diff-line.del { --tint: var(--del-tint); color: var(--del); background: var(--tint); }
+.diff-number { padding: 0; border: 0; background: none; color: inherit; text-align: end; font-variant-numeric: tabular-nums; -webkit-user-select: none; user-select: none; }
+button.diff-number { touch-action: none; }
+@media (hover: hover) and (pointer: fine) { button.diff-number:hover { text-decoration: underline 1px; text-underline-offset: 4px; } }
+button.diff-number:is(:focus-visible, [data-down]) { outline: 0; text-decoration: underline 2px; text-underline-offset: 4px; }
+/* Picked out to write about: its number is stamped. */
+.diff-line.picked > .diff-number { background: var(--ink); color: var(--paper); }
+.diff-sign { padding-inline-start: 8px; -webkit-user-select: none; user-select: none; }
+.diff-words { padding-inline-end: var(--s3); white-space: pre; }
+.diff-words > mark { display: inline-block; background: none; color: inherit; }
+.diff-line.add mark { background: var(--add-deep); }
+.diff-line.del mark { background: var(--del-deep); }

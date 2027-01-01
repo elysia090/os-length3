@@ -1,260 +1,180 @@
 import {h} from '../../ui/dom.ts';
 import {mark} from '../../ui/icons.ts';
-import {t} from '../../../text/i18n.ts';
-import {onChange, store} from '../../../repo/repos.ts';
-import {shownPath} from '../../../repo/issues.ts';
-import {stillAt} from '../../../repo/search.ts';
-import {foundView, patched, readAll, search, type Files} from './found.ts';
+import {t, tn} from '../../../text/i18n.ts';
+import {errorText} from '../../../api/errors.ts';
+import {shownName} from '../../../repo/issues.ts';
+import {putRight, wordsIn, wordsOf} from '../../../repo/search.ts';
+import {PLACE_PAGES, placeName, type PlacePage} from '../../host/places.ts';
+import type {Context} from '../kit/context.ts';
+import {Here, saidWith, type Found} from './sources.ts';
 
-interface HitPlace {path: string; line: number; text?: string}
-export interface ResultPlace extends HitPlace {scroll: number}
-
-function where(row: HTMLElement): HitPlace | null {
-  const {hitPath, hitLine, hitText} = row.dataset;
-  return hitPath !== undefined && hitLine !== undefined ? {path: hitPath, line: Number(hitLine), text: hitText} : null;
-}
-
-/** Prefer the same content in the same file after it moves, then its exact saved line if it was written in. */
-function againAt(rows: HTMLButtonElement[], place: HitPlace) {
-  const candidates = rows.filter(row => row.dataset.hitPath === place.path && (Number(row.dataset.hitLine) > 0) === (place.line > 0));
-  const same = candidates.filter(row => row.dataset.hitText === place.text)
-    .sort((a, b) => Math.abs(Number(a.dataset.hitLine) - place.line) - Math.abs(Number(b.dataset.hitLine) - place.line));
-  return same[0] ?? candidates.find(row => Number(row.dataset.hitLine) === place.line);
-}
-
+/** What a search is come back to with. */
+export interface SearchState { query: string; only: PlacePage | null; lit: string | null }
 interface Ways {
-  matchQuery?: boolean;
-  scope(repo: string | null): string[];
+  ctx: Context;
+  /** The repo in hand, looked through first, and the place Search was called from. */
+  repo: string | null;
+  place: string;
+  /** The files lately in hand: offered before anything is written. */
+  lately(): {repo: string; path: string}[];
   back(): void;
-  write(query: string): void;
-  open(repo: string, path: string, line: number, words: string, place: ResultPlace | null): void;
+  open(found: Found): void;
 }
 
-/** One repo's search, laid over the work. The result rows use the same source and matcher as Home's Reference. */
-export function searchScreen(repo: string | null, query: string, opened: string[], ways: Ways, returning: ResultPlace | null) {
-  const sayScope = () => t(repo ? 'Search this repo' : 'No repo to search');
-  const nameScope = () => t(repo ? 'Search this repo' : 'Search');
-  const input = h('input', {class: 'search-in', type: 'search', 'aria-label': nameScope(),
-    'aria-controls': 'repo-search-results', placeholder: sayScope(), autocomplete: 'off', spellcheck: 'false'}) as HTMLInputElement;
-  input.value = query;
-  const back = h('button', {class: 'search-screen-back', type: 'button'}, h('span', {'aria-hidden': 'true'}, '←'), t('Back'));
-  back.addEventListener('click', ways.back);
-  const scope = h('select', {class: 'search-screen-repo', 'aria-label': t('Search in')}) as HTMLSelectElement;
-  scope.hidden = !repo;
-  if (repo) scope.append(new Option(repo, repo));
-  const end = h('button', {class: 'search-screen-end', type: 'submit', disabled: '', 'aria-label': t('Open first result')}, mark('right')) as HTMLButtonElement;
-  const form = h('form', {role: 'search', class: 'search-screen-form'}, mark('search'), input, end);
-  const rows = h('div', {class: 'search-screen-matches'});
-  const status = h('p', {class: 'search-screen-status', role: 'status'});
-  const results = h('section', {class: 'search-screen-results', id: 'repo-search-results', 'aria-label': t('Search results')}, rows, status);
-  const paper = h('div', {class: 'search-screen-paper'}, form, results);
-  const keys = h('div', {class: 'search-screen-keys'}, back, scope);
-  const content = h('div', {class: 'search-screen-content'},
-    h('header', {class: 'search-screen-head'}, h('h1', {id: 'repo-search-title'}, t('Search'))),
-    paper);
-  const desk = h('main', {'aria-labelledby': 'repo-search-title'}, keys, content);
-  const element = h('div', {class: 'search-screen', role: 'dialog', 'aria-modal': 'true', 'aria-labelledby': 'repo-search-title'}, desk);
-  let files: Promise<Files> | null = null;
-  let revision = 0, frame = 0, gone = false;
-  let suggesting: false | 'list' | 'first' = false;
-  const choices = () => Array.from(rows.querySelectorAll<HTMLButtonElement>('.choice'));
-  // The arrow and Return take the same first choice. A choice from a stale lookup is not pressable.
-  const offer = (ready: boolean) => {
-    if (!ready && document.activeElement === end) input.focus({preventScroll: true});
-    end.disabled = !ready;
-  };
-  const sayRows = (...nodes: Node[]) => {
-    rows.replaceChildren(...nodes);
-    offer(!!rows.querySelector('.choice'));
-  };
-  const fresh = (run: number) => !gone && run === revision;
-  async function go(repo: string, path: string, line: number, words: string, run: number) {
-    if (!fresh(run)) return;
-    const row = words ? choices().find(row => row.dataset.hitPath === path && Number(row.dataset.hitLine) === line) : undefined;
-    const scroll = element.scrollTop;
-    const file = await store.read(repo, path).catch(() => null);
-    if (!fresh(run)) return;
-    const at = !file ? null : !line ? 0 : file.text == null ? null : stillAt(file.text, words, line);
-    if (at === null) {
-      opened = opened.filter(other => other !== path);
-      files = null; again(); input.focus({preventScroll: true}); return;
-    }
-    const place = row ? {path, line: at, text: row.dataset.hitText, scroll} : null;
-    ways.open(repo, path, at, words, place);
-  }
-  async function find(repo: string, words: string, run: number) {
-    const batch = files ??= readAll(repo);
-    try {
-      const ready = await batch;
-      if (!fresh(run)) return;
-      const found = await search(words, ready, () => !fresh(run));
-      if (!found || !fresh(run)) return;
-      const open = (path: string, line: number) => { void go(repo, path, line, words, run); };
-      const matches = foundView(found, words, {file: path => open(path, 0), line: open}, {
-        sections: true, matchCount: ways.matchQuery ? 'with-query' : true, openCue: ways.matchQuery,
-      });
-      const active = document.activeElement as HTMLButtonElement;
-      const had = choices().indexOf(active), old = had >= 0 ? where(active) : null;
-      sayRows(...matches);
-      const next = choices(), prior = returning;
-      returning = null;
-      if (had >= 0) ((old && againAt(next, old)) || next[Math.min(had, next.length - 1)] || input).focus({preventScroll: true});
-      else if (prior && document.activeElement === input) {
-        const back = againAt(next, prior);
-        if (back) { back.focus({preventScroll: true}); element.scrollTop = prior.scroll; }
-      }
-      status.textContent = matches.length ? '' : t('No results found for "{query}"', {query: words});
-    } catch (error) {
-      if (batch === files) files = null;
-      if (fresh(run)) status.textContent = t('Search failed: {message}', {message: String(error)});
-    } finally {
-      if (fresh(run)) results.removeAttribute('aria-busy');
-    }
-  }
-  /** Suggest actual open work first, then existing files at the repo's root if it has not been worked in. */
-  async function suggest(repo: string, run: number) {
-    const solid = Array.from(new Set(opened)).slice(0, 5);
-    if (solid.length < 3) {
-      const root = await store.tree(repo, '').catch(() => []);
-      const paths = root.filter(entry => entry.kind === 'file').map(entry => entry.name);
-      for (const path of paths) if (!solid.includes(path) && solid.length < 5) solid.push(path);
-    }
-    if (!fresh(run)) return;
-    if (!solid.length) { suggesting = false; return; }
-    const heading = t('Suggested files');
-    const links = solid.map(path => {
-      const item = h('button', {type: 'button', class: 'choice search-suggestion'}, shownPath(path));
-      item.addEventListener('click', () => void go(repo, path, 0, '', run));
-      return item;
-    });
-    sayRows(h('section', {class: 'search-suggestions', 'aria-label': heading},
-      h('h2', {class: 'found-sec-head'}, heading), ...links));
-    if (suggesting === 'first') {
-      suggesting = 'list';
-      if (document.activeElement === input) links[0].focus();
-    }
-  }
+/** Rows of a place while all are shown; the rest come with its dot. */
+const SOME = 6, MANY = 200;
+/** What is written goes to the Remote once the hand rests. */
+const REST = 120;
 
-  function putAwaySuggestions() {
-    if (!suggesting) return false;
-    suggesting = false; again();
-    return true;
-  }
+/**
+ * Search: nothing but the desk, a line to write on, and under it what was found, wherever it is. The line keeps the
+ * keyboard throughout; one thing found is lit, the arrows move it and Enter opens it. At the desk's corner a dot for
+ * each place says where there is something, and pressed, shows that place's alone.
+ */
+export function searchScreen(state: SearchState, ways: Ways) {
+  const field = h('input', {class: 'search-in', type: 'text', role: 'combobox', 'aria-label': t('Search everything'), 'aria-controls': 'search-found', 'aria-expanded': 'false', 'aria-autocomplete': 'list',
+    placeholder: t('Search everything'), autocomplete: 'off', autocapitalize: 'off', spellcheck: 'false', enterkeyhint: 'search', maxlength: '200'}) as HTMLInputElement;
+  const close = h('button', {type: 'button', class: 'search-close', 'aria-label': t('Close')}, mark('close'));
+  const list = h('div', {class: 'search-list', id: 'search-found', role: 'listbox', 'aria-label': t('Found')}), head = h('p', {class: 'search-head', role: 'status'});
+  const paper = h('div', {class: 'search-paper slip', hidden: ''}, head, list);
+  const dots = h('div', {class: 'search-dots', role: 'group', 'aria-label': t('Places')}), dotSaid = h('span', {class: 'search-dot-name', 'aria-hidden': 'true'});
+  const element = h('div', {class: 'search', role: 'dialog', 'aria-modal': 'true', 'aria-labelledby': 'search-title'},
+    h('h1', {class: 'head search-title', id: 'search-title'}, t('Search')), close, h('div', {class: 'search-field slip mine'}, mark('search'), field), paper, h('div', {class: 'search-corner'}, dotSaid, dots));
+  const here = new Here(ways.repo, () => { if (field.value.trim()) draw(); });
+  let rows: {found: Found | null; go: () => void; element: HTMLElement; key: string}[] = [], lit = state.lit, gone = false, lately = false;
+  /** What the Remote answered, and for what. */
+  let said: {for: string; found: Found[]} = {for: '', found: []}, asking: AbortController | null = null, later = 0, trouble = '', known: Map<string, number> | null = null, knownOf = 0;
+  field.value = state.query;
 
-  function again() {
-    cancelAnimationFrame(frame);
-    offer(false);
-    const from = repo, words = input.value.trim(), run = ++revision;
-    if (!from || !words) {
-      status.textContent = from || !words ? '' : t('No repo to search');
-      sayRows(); results.removeAttribute('aria-busy');
-      if (from && suggesting) void suggest(from, run);
-      return;
+  const keys = new Map(PLACE_PAGES.map((id) => {
+    const dot = h('button', {type: 'button', class: 'search-dot', 'data-to': id, 'aria-pressed': 'false', 'aria-label': placeName(id)});
+    // The keyboard stays where one writes.
+    dot.addEventListener('pointerdown', (e) => e.preventDefault());
+    dot.addEventListener('click', () => { state.only = state.only === id ? null : id; lit = null; draw(); });
+    const name = (on: boolean) => () => { const at = on ? id : state.only; dotSaid.textContent = at ? placeName(at) : ''; dotSaid.classList.toggle('chosen', !!at && at === state.only); };
+    for (const e of ['pointerenter', 'focus']) dot.addEventListener(e, name(true));
+    for (const e of ['pointerleave', 'blur']) dot.addEventListener(e, name(false));
+    dots.append(dot);
+    return [id, dot];
+  }));
+
+  const light = (key: string | null, show = true) => {
+    lit = key;
+    for (const r of rows) {
+      const on = r.key === key;
+      r.element.setAttribute('aria-selected', String(on));
+      if (!on) continue;
+      field.setAttribute('aria-activedescendant', r.element.id);
+      if (show) r.element.scrollIntoView({block: 'nearest'});
     }
-    results.setAttribute('aria-busy', 'true');
-    frame = requestAnimationFrame(() => void find(from, words, run));
-  }
-  const unwatch = onChange(c => {
-    if (c.repo !== repo || !input.value.trim()) return;
-    if (files) files = patched(files, c);
-    again();
-  });
-  const empty = () => {
-    suggesting = false;
-    sayRows();
-    status.textContent = '';
+    if (!rows.some((r) => r.key === key)) field.removeAttribute('aria-activedescendant');
   };
-  function lookIn(next: string | null) {
-    if (next === repo) return;
-    repo = next;
-    input.placeholder = sayScope();
-    input.setAttribute('aria-label', nameScope());
-    scope.hidden = !repo;
-    returning = null;
-    opened = ways.scope(repo); files = null; empty();
-    again();
+  const marked = (text: string, marks: readonly [number, number][]) => {
+    const out: (Node | string)[] = [];
+    let from = 0;
+    for (const [a, b] of marks) { out.push(text.slice(from, a), h('mark', {}, text.slice(a, b))); from = b; }
+    return [...out, text.slice(from)].filter((x) => x !== '');
+  };
+  const row = (key: string, go: () => void, found: Found | null, ...cells: HTMLElement[]) => {
+    const el = h('div', {class: 'search-row', role: 'option', id: `found-${rows.length}`, 'aria-selected': 'false'}, ...cells, h('span', {class: 'search-enter', 'aria-hidden': 'true'}, '↵'));
+    el.addEventListener('pointermove', () => { if (lit !== key) light(key, false); });
+    el.addEventListener('pointerdown', (e) => e.preventDefault());
+    el.addEventListener('click', go);
+    rows.push({found, go, element: el, key});
+    return el;
+  };
+  const foundRow = (x: Found, where: string) => row(x.key, () => open(x), x, h('span', {class: 'search-where'}, where), h('b', {class: 'search-name'}, ...(x.again && !where ? [] : marked(x.name, x.nameMarks))),
+    h('span', {class: 'search-at'}, x.at), h('span', {class: 'search-words'}, ...marked(x.words, x.marks)));
+  const open = (x: Found) => { Object.assign(state, {query: field.value, lit: x.key}); ways.open(x); };
+
+  /** Where one is comes first, then the places in their own order. */
+  const order = [...PLACE_PAGES].sort((a, b) => Number(b === ways.place) - Number(a === ways.place));
+  function draw() {
+    if (gone) return;
+    const query = field.value.trim();
+    let words = wordsOf(query), all = query ? [...here.find(words), ...(said.for === words.join(' ') ? said.found : [])] : [], instead = '';
+    const asked = said.for === words.join(' ') || !words.length;
+    if (query && !all.length && here.whole && asked) {
+      if (!known || knownOf !== here.things.length) { known = wordsIn(here.texts()); knownOf = here.things.length; }
+      const right = putRight(words, known);
+      if (right) { words = right; all = here.find(words); instead = right.join(' '); }
+    }
+    rows = [];
+    const groups: HTMLElement[] = [];
+    for (const place of order) {
+      const mine = dedupe(all.filter((x) => x.place === place)), dot = keys.get(place)!;
+      dot.classList.toggle('none', !!query && !mine.length);
+      dot.setAttribute('aria-pressed', String(state.only === place));
+      dot.setAttribute('aria-label', query ? tn('{place}, {n} found', '{place}, {n} found', mine.length, {place: placeName(place)}) : placeName(place));
+      if (!mine.length || state.only && state.only !== place) continue;
+      const shown = mine.slice(0, state.only ? MANY : SOME), left = mine.length - shown.length;
+      groups.push(h('div', {class: 'search-group', role: 'group', 'aria-label': placeName(place)}, ...shown.map((x, i) => foundRow(x, i ? '' : placeName(place))),
+        ...(left && !state.only ? [row(`more\0${place}`, () => { state.only = place; lit = null; draw(); field.focus({preventScroll: true}); }, null, h('span', {class: 'search-where'}), h('span', {class: 'search-more'}, tn('{n} more', '{n} more', left)))] : [])));
+    }
+    if (!query && lately) {
+      const files = ways.lately();
+      if (files.length) groups.push(h('div', {class: 'search-group', role: 'group', 'aria-label': t('Lately in hand')}, ...files.map(({repo, path}, i) => foundRow({key: `lately\0${repo}\0${path}`, place: 'forge',
+        name: shownName(path), nameMarks: [], at: '', words: repo, marks: [], open: (ctx) => ctx.openRepo(repo, path, 'resume')}, i ? '' : placeName('forge')))));
+    }
+    const nothing = !!query && !groups.length && here.whole && asked;
+    head.replaceChildren(...(trouble && query ? [h('span', {class: 'failed'}, `${t('What was said could not be looked through.')} ${trouble}`)]
+      : instead ? [t('No “{word}”. Showing “{other}”.', {word: query, other: instead})] : nothing ? [state.only && all.length ? t('Nothing with “{word}” in {place}.', {word: query, place: placeName(state.only)}) : t('Nothing with “{word}”.', {word: query})] : []));
+    list.replaceChildren(...groups);
+    paper.hidden = !groups.length && !head.childNodes.length;
+    field.setAttribute('aria-expanded', String(groups.length > 0));
+    dotSaid.textContent = state.only ? placeName(state.only) : '';
+    dotSaid.classList.toggle('chosen', !!state.only);
+    light(rows.some((r) => r.key === lit) ? lit : query ? rows[0]?.key ?? null : null, lit !== null);
   }
-  scope.addEventListener('change', () => {
-    if (!scope.value) return;
-    lookIn(scope.value);
-    // A select closes and returns focus to its key after issuing change. Give the hand back to the query then.
-    requestAnimationFrame(() => {
-      if (!gone && document.activeElement === scope) input.focus({preventScroll: true});
-    });
-  });
-  input.addEventListener('input', () => {
-    returning = null;
-    empty(); ways.write(input.value); again();
-  });
-  input.addEventListener('click', () => {
-    returning = null;
-    if (!repo || input.value.trim() || suggesting) return;
-    suggesting = 'list'; again();
-  });
-  paper.addEventListener('focusout', (e) => {
-    if (!(e.relatedTarget instanceof Node && paper.contains(e.relatedTarget))) putAwaySuggestions();
-  });
-  const mist = (target: EventTarget | null) => target === element || target === desk;
-  let pressedMist = false;
-  element.addEventListener('pointerdown', (e) => {
-    pressedMist = e.isPrimary && e.button === 0 && mist(e.target);
-    if (!(e.target instanceof Node && paper.contains(e.target))) putAwaySuggestions();
-  });
-  element.addEventListener('pointercancel', () => { pressedMist = false; });
-  element.addEventListener('click', (e) => {
-    if (pressedMist && mist(e.target)) ways.back();
-    pressedMist = false;
-  });
-  form.addEventListener('submit', (e) => { e.preventDefault(); choices()[0]?.click(); });
+  /** A thread named so and a post in it lead to one place: the name says it once. */
+  const dedupe = (all: Found[]) => { const seen = new Set<string>(); return all.filter((x) => !seen.has(x.key) && seen.add(x.key)); };
+  const ask = () => {
+    clearTimeout(later);
+    asking?.abort();
+    const words = wordsOf(field.value), what = words.join(' ');
+    if (!what || said.for === what) return;
+    later = window.setTimeout(async () => {
+      const mine = asking = new AbortController();
+      let found: Found[] = [], why = '';
+      try { found = await saidWith(words, mine.signal); } catch (e) { if (mine.signal.aborted) return; why = errorText(e); }
+      if (gone || mine !== asking) return;
+      said = {for: what, found};
+      trouble = why;
+      draw();
+    }, REST);
+  };
+  field.addEventListener('input', () => { state.query = field.value; state.lit = lit = null; list.scrollTop = 0; lately = false; draw(); ask(); });
+  field.addEventListener('click', () => { if (!field.value && !lately) { lately = true; draw(); } });
+  close.addEventListener('click', ways.back);
+  // Pressed on the bare desk, one is back at work.
+  element.addEventListener('pointerdown', (e) => { if (e.target === element && !e.button) { e.preventDefault(); ways.back(); } });
   element.addEventListener('keydown', (e) => {
-    if (e.defaultPrevented || e.isComposing) return;
-    returning = null;
-    if (e.key === 'Escape') {
-      // A native scope picker takes its own Escape before Search takes another.
-      if (CSS.supports('selector(:open)') && scope.matches(':open')) return;
-      e.preventDefault();
-      if (putAwaySuggestions()) input.focus({preventScroll: true});
-      else ways.back();
-      return;
-    }
-    if ((e.ctrlKey || e.metaKey) && !e.altKey && (e.key === 'k' || e.key === 'p')) {
-      e.preventDefault(); input.focus({preventScroll: true}); input.select(); return;
-    }
+    if (e.isComposing || e.keyCode === 229) return;
+    if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); ways.back(); return; }
+    if ((e.ctrlKey || e.metaKey) && !e.altKey && (e.key === 'k' || e.key === 'p')) { e.preventDefault(); field.focus({preventScroll: true}); field.select(); return; }
     if (e.key === 'Tab') {
-      const stops = [...element.querySelectorAll<HTMLElement>('button:not(:disabled), input:not(:disabled), select:not(:disabled)')]
-        .filter(el => el.getClientRects().length);
-      const stop = e.shiftKey ? stops[0] : stops.at(-1);
-      if (document.activeElement === stop) {
-        e.preventDefault(); (e.shiftKey ? stops.at(-1) : stops[0])?.focus();
-      }
-    }
-    const next = choices(), where = next.indexOf(document.activeElement as HTMLButtonElement);
-    if (repo && !next.length && e.target === input && e.key === 'ArrowDown' && !input.value.trim()) {
+      const stops = [field, close, ...keys.values()], at = stops.indexOf(document.activeElement as HTMLInputElement);
       e.preventDefault();
-      const alreadyAsked = !!suggesting;
-      suggesting = 'first';
-      if (!alreadyAsked) again();
+      stops[(at + (e.shiftKey ? -1 : 1) + stops.length) % stops.length]!.focus({preventScroll: true});
       return;
     }
-    if (!next.length || (where < 0 && e.target !== input)) return;
-    const to = e.key === 'ArrowDown' ? next[where + 1] : e.key === 'ArrowUp' && where >= 0 ? next[where - 1] ?? input
-      : where >= 0 && e.key === 'Home' ? next[0] : where >= 0 && e.key === 'End' ? next.at(-1) : null;
-    if (to) { e.preventDefault(); to.focus(); }
+    const dot = [...keys.values()].indexOf(document.activeElement as HTMLElement);
+    if (dot >= 0) {
+      const step = e.key === 'ArrowRight' ? 1 : e.key === 'ArrowLeft' ? -1 : 0;
+      if (step) { e.preventDefault(); [...keys.values()][(dot + step + keys.size) % keys.size]!.focus({preventScroll: true}); }
+      return;
+    }
+    if (e.target !== field) return;
+    const at = rows.findIndex((r) => r.key === lit), step = e.key === 'ArrowDown' ? 1 : e.key === 'ArrowUp' ? -1 : e.key === 'PageDown' ? 8 : e.key === 'PageUp' ? -8 : 0;
+    if (step) {
+      e.preventDefault();
+      if (!field.value && !lately) { lately = true; draw(); light(rows[0]?.key ?? null); return; }
+      if (rows.length) light(rows[Math.max(0, Math.min(rows.length - 1, at + step))]!.key);
+    } else if (e.key === 'Enter') { e.preventDefault(); rows[at]?.go(); }
   });
   return {
     element,
-    focus() {
-      input.focus({preventScroll: true});
-      if (!returning) input.select();
-      again();
-      void store.names().then(names => {
-        if (gone) return;
-        const current = repo && names.includes(repo) ? repo : names[0] ?? null;
-        scope.replaceChildren(...Array.from(new Set(current ? [current, ...names] : []), name => new Option(name, name)));
-        scope.value = current ?? '';
-        lookIn(current);
-      }, () => {});
-    },
-    close() { gone = true; cancelAnimationFrame(frame); unwatch(); element.remove(); },
+    focus() { field.focus({preventScroll: true}); if (state.query) field.select(); draw(); ask(); },
+    close() { gone = true; clearTimeout(later); asking?.abort(); here.close(); element.remove(); },
   };
 }

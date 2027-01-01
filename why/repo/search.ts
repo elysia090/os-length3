@@ -1,76 +1,118 @@
-// Finding text in a repo: plain, case-insensitive, by line, the way
-// grep -in reads. Pure, so it is tested without a page.
+// Finding words in text, the way one remembers them: every word, in any order, whatever its case and width, a line at a
+// time. Pure, so it is tested without a page.
 
 export interface Hit {
-  /** 1-based line number. */
+  /** Counted from one; none for a thing that has no lines. */
   line: number;
   text: string;
-  /** Where the match starts and ends in `text`. */
-  from: number;
-  to: number;
+  /** Where the words are in `text`. */
+  marks: [number, number][];
 }
 
-const SNIPPET = 160;
+/** How much of a long line is kept round what was found in it. */
+const SNIPPET = 160, LEAD = 40;
+
+/** `text` as it is looked through: one case and one width, each letter where it was. */
+export function fold(text: string): string {
+  const narrow = text.replace(/[\uff01-\uff5e\u3000]/g, (c) => (c === '\u3000' ? ' ' : String.fromCharCode(c.charCodeAt(0) - 0xfee0))), low = narrow.toLowerCase();
+  // A letter whose lower case is longer (İ) would move every place after it: it stays as it is.
+  return low.length === text.length ? low : Array.from(narrow, (c) => { const l = c.toLowerCase(); return l.length === c.length ? l : c; }).join('');
+}
+export const wordsOf = (query: string): string[] => [...new Set(fold(query).split(/\s+/).filter(Boolean))].slice(0, 8);
+
+/** Where each of `words` is in `text`, in order, those that touch as one. */
+export function marksIn(text: string, words: readonly string[], low = fold(text)): [number, number][] {
+  const all: [number, number][] = [];
+  for (const w of words) for (let at = low.indexOf(w); at >= 0; at = low.indexOf(w, at + w.length)) all.push([at, at + w.length]);
+  all.sort((a, b) => a[0] - b[0] || a[1] - b[1]);
+  const out: [number, number][] = [];
+  for (const m of all) { const last = out.at(-1); if (last && m[0] <= last[1]) last[1] = Math.max(last[1], m[1]); else out.push(m); }
+  return out;
+}
+
+/** Whether `text` has every one of `words`. */
+export const holds = (low: string, words: readonly string[]) => words.length > 0 && words.every((w) => low.includes(w));
 
 /**
- * Lines of `text` that contain `query`, at most `limit`, each without its indent (the words, as a reader names the
- * line). `low` is the text lowercased, kept by whoever searches the same text key after key: the whole text is then
- * gone through once by the engine's own search, and the lines counted only up to each hit, never split.
+ * The lines of `text` with `words`, `most` at most: a word its `name` has may be missing from a line, though never all
+ * of them. The text is gone through once for its longest word still to be found, and a line looked at only where it is.
  */
-export function findInText(text: string, query: string, limit = 50, low = text.toLowerCase()): Hit[] {
-  const q = query.toLowerCase();
-  if (!q) return [];
-  // A letter whose lowercase is longer (İ) moves every place after it: line by line then, as grep reads.
-  if (low.length !== text.length) return byLine(text, q, limit);
-  const hits: Hit[] = [];
+export function linesWith(text: string, words: readonly string[], most: number, name = '', low = fold(text)): Hit[] {
+  const named = fold(name), rest = words.filter((w) => !named.includes(w)), by = (rest.length ? rest : words).toSorted((a, b) => b.length - a.length), hits: Hit[] = [];
   let line = 1, counted = 0;
-  for (let at = low.indexOf(q); at >= 0 && hits.length < limit;) {
-    const from = text.lastIndexOf('\n', at - 1) + 1;
-    let to = text.indexOf('\n', at);
-    if (to < 0) to = text.length;
-    for (let nl = text.indexOf('\n', counted); nl >= 0 && nl < from; nl = text.indexOf('\n', nl + 1)) line++;
-    counted = from;
-    hits.push(hit(line, text.slice(from, to), at - from, q.length));
-    at = to < text.length ? low.indexOf(q, to + 1) : -1;
+  for (const look of rest.length ? by.slice(0, 1) : by) {
+    line = 1; counted = 0;
+    for (let at = low.indexOf(look); at >= 0 && hits.length < most;) {
+      const from = text.lastIndexOf('\n', at - 1) + 1, end = text.indexOf('\n', at), to = end < 0 ? text.length : end;
+      for (let nl = text.indexOf('\n', counted); nl >= 0 && nl < from; nl = text.indexOf('\n', nl + 1)) line++;
+      counted = from;
+      const there = low.slice(from, to);
+      if (rest.every((w) => there.includes(w)) && !hits.some((x) => x.line === line)) hits.push(hit(line, text.slice(from, to), words));
+      at = to < text.length ? low.indexOf(look, to + 1) : -1;
+    }
   }
-  return hits;
+  return hits.sort((a, b) => a.line - b.line);
 }
 
-/** As findInText, a line at a time. */
-function byLine(text: string, q: string, limit: number): Hit[] {
-  const hits: Hit[] = [];
-  const lines = text.split('\n');
-  for (let i = 0; i < lines.length && hits.length < limit; i++) {
-    const at = lines[i].toLowerCase().indexOf(q);
-    if (at >= 0) hits.push(hit(i + 1, lines[i], at, q.length));
+/** A line without its indent, and one that is long cut to what was found in it. */
+export function hit(line: number, whole: string, words: readonly string[]): Hit {
+  const text = whole.trim(), marks = marksIn(text, words), first = marks[0]?.[0] ?? 0;
+  const from = text.length > SNIPPET && first > LEAD ? Math.min(first - LEAD, text.length - SNIPPET) : 0, lead = from ? 1 : 0;
+  return {line, text: (from ? '…' : '') + text.slice(from, from + SNIPPET),
+    marks: marks.map(([a, b]): [number, number] => [a - from + lead, Math.min(b - from, SNIPPET) + lead]).filter(([a, b]) => a < b)};
+}
+
+/** How many letters to write, leave out, change or turn round to make `a` of `b`; more than `most`, only that it is more. */
+export function apart(a: string, b: string, most: number): number {
+  if (Math.abs(a.length - b.length) > most) return most + 1;
+  let before: number[] = [], last = Array.from({length: b.length + 1}, (_, i) => i);
+  for (let i = 1; i <= a.length; i++) {
+    const row = [i];
+    for (let j = 1; j <= b.length; j++) {
+      const same = a[i - 1] === b[j - 1];
+      row[j] = Math.min(row[j - 1]! + 1, last[j]! + 1, last[j - 1]! + (same ? 0 : 1), i > 1 && j > 1 && a[i - 1] === b[j - 2] && a[i - 2] === b[j - 1] ? before[j - 2]! + 1 : Infinity);
+    }
+    if (Math.min(...row) > most) return most + 1;
+    before = last;
+    last = row;
   }
-  return hits;
+  return last[b.length]!;
 }
 
-/** Line `n` found at `at` (`len` long): its indent off (not where the match is), a long line cut to a window around it. */
-function hit(n: number, whole: string, at: number, len: number): Hit {
-  let lead = 0;
-  while (lead < at && (whole[lead] === ' ' || whole[lead] === '\t')) lead++;
-  const words = whole.slice(lead), w = at - lead;
-  const start = Math.max(0, Math.min(w - 40, words.length - SNIPPET));
-  return {line: n, text: words.slice(start, start + SNIPPET), from: w - start, to: w - start + len};
-}
-
-/** Whether a path's name holds `query`. */
-export const nameMatches = (path: string, query: string) => !!query && path.toLowerCase().includes(query.toLowerCase());
-
-/** Groups of a search, those whose name holds the query first (a file looked for by its name is the first choice), each kept in its order. */
-export function nameFirst<G extends {path: string}>(groups: G[], query: string): G[] {
-  return [...groups.filter((g) => nameMatches(g.path, query)), ...groups.filter((g) => !nameMatches(g.path, query))];
+/** The words of `texts` and how often each is written: what a word misspelled may have been meant as. */
+export function wordsIn(texts: Iterable<string>): Map<string, number> {
+  const all = new Map<string, number>();
+  for (const text of texts) for (const [w] of fold(text).matchAll(/[\p{L}\p{N}][\p{L}\p{N}'’_-]{2,39}/gu)) all.set(w, (all.get(w) ?? 0) + 1);
+  return all;
 }
 
 /**
- * Where a line found earlier is in `text` now: the same line if it still
- * holds `query`, else the nearest line that does (the text moved under it),
- * else null (it is gone).
+ * `words` with each that is nowhere put right by the nearest that is written somewhere, one letter off for a short one
+ * and two for a long one, the one most written of those as near. None when a word is near nothing.
  */
-export function stillAt(text: string, query: string, line: number): number | null {
-  const hits = findInText(text, query, Number.MAX_SAFE_INTEGER);
-  if (!hits.length) return null;
-  return hits.reduce((best, h) => (Math.abs(h.line - line) < Math.abs(best - line) ? h.line : best), hits[0].line);
+export function putRight(words: readonly string[], known: ReadonlyMap<string, number>): string[] | null {
+  const all = [...known];
+  const right = words.map((w) => {
+    if (all.some(([k]) => k.includes(w))) return w;
+    const most = w.length < 4 ? 0 : w.length < 8 ? 1 : 2;
+    let best: string | null = null, near = most + 1, often = 0;
+    for (const [k, n] of most ? all : []) {
+      // Half written yet, it is the start of a word that is compared.
+      for (const at of k.length > w.length ? [k, k.slice(0, w.length)] : [k]) {
+        const d = apart(w, at, most) + (at === k ? 0 : .5);
+        if (d < near || d === near && n > often) { best = at; near = d; often = n; }
+      }
+    }
+    return best;
+  });
+  return right.every((w) => w !== null) && right.some((w, i) => w !== words[i]) ? right : null;
+}
+
+/** Where `words`, once at `line`, are now: that line if it still has them, else the nearest that does; nowhere, null. */
+export function stillAt(text: string, words: string, line: number): number | null {
+  const look = fold(words);
+  if (!look) return null;
+  let best: number | null = null;
+  fold(text).split('\n').forEach((l, i) => { if (l.includes(look) && (best === null || Math.abs(i + 1 - line) < Math.abs(best - line))) best = i + 1; });
+  return best;
 }

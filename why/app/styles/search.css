@@ -1,1 +1,42 @@
-/* */
+/* Search: the desk cleared, a line to write on in the middle of it, and under the line what was found. */
+.searching #page { visibility: hidden; }
+.search { position: fixed; inset: 0; z-index: 30; --top: min(282px, 34dvh); }
+.search-title { position: absolute; inset: calc(var(--top) - 52px) 0 auto; text-align: center; pointer-events: none; }
+.search-close { position: absolute; display: grid; place-items: center; width: 44px; height: 44px; padding: 0; border: 0; border-radius: var(--r-paper); background: none; color: var(--on-desk-quiet); inset: 14px auto auto calc(var(--folder-left) + var(--folder-width) - 58px); }
+.search-close > .mark { width: 16px; height: 16px; stroke-width: 3; }
+@media (hover: hover) and (pointer: fine) { .search-close:hover { color: var(--on-desk); } }
+.search-close:is(:focus-visible, [data-down]) { color: var(--on-desk); }
+.search-field, .search-paper { position: absolute; inset-inline-start: max(12px, calc(50% - 384px)); width: min(768px, calc(100% - 24px)); }
+.search-field { display: flex; align-items: center; inset-block-start: var(--top); height: 48px; padding: 0 23px; }
+.search-field > .mark { flex: none; width: 18px; height: 18px; margin-inline-end: 18px; stroke-width: 2.7; color: var(--quiet); }
+.search-in { flex: 1; min-width: 0; height: 46px; padding: 0; border: 0; outline: 0; background: none; color: var(--words); caret-color: var(--caret-ink); }
+.search-paper { inset-block-start: calc(var(--top) + 50px); display: flex; flex-direction: column; max-height: calc(100dvh - var(--top) - 62px); padding: 16px 0; }
+.search-head { flex: none; padding-inline: 23px; color: var(--quiet); overflow-wrap: anywhere; }
+.search-head:empty { display: none; }
+.search-head:not(:empty) + .search-list:not(:empty) { margin-block-start: var(--u); }
+.search-list { min-height: 0; overflow: hidden auto; scroll-padding-block: var(--u); }
+.search-group + .search-group { margin-block-start: var(--u); }
+.search-row { position: relative; display: grid; grid-template-columns: 84px 117px 51px minmax(0, 1fr) var(--u); height: var(--u); padding-inline: 23px; white-space: nowrap; }
+.search-row[aria-selected='true'] { background: var(--lit-here); }
+.search-row[data-down] { background: var(--lit-down-here); }
+.search-row > * { overflow: hidden; text-overflow: ellipsis; }
+.search-where, .search-at { color: var(--quiet); }
+.search-at { text-align: end; font-variant-numeric: tabular-nums; }
+.search-words { padding-inline-start: var(--s3); }
+.search-more { grid-column: 2 / 5; text-decoration: underline 1px; text-underline-offset: 4px; }
+.search-row mark { background: var(--found); color: var(--ink); }
+.search-enter { visibility: hidden; grid-column: 5; color: var(--same); text-align: end; }
+.search-row[aria-selected='true'] > .search-enter { visibility: visible; }
+
+/* A dot for each place, in its colour and the tabs' order: whole where there is something, a ring where there is none. */
+.search-corner { position: absolute; display: flex; align-items: center; gap: var(--s2); inset: auto calc(100% - var(--folder-left) - var(--folder-width) + 24px) 34px auto; }
+.search-dot-name { color: var(--on-desk); }
+.search-dot-name.chosen { font-weight: 700; }
+.search-dots { display: flex; }
+.search-dot { position: relative; width: 24px; height: 24px; padding: 0; border: 0; outline: 0; background: none; -webkit-tap-highlight-color: transparent; }
+.search-dot::before { content: ''; position: absolute; inset: 4px; border: 1px solid var(--cast); border-radius: var(--r-dot); background: var(--stock); }
+.search-dot[data-to='forge']::before { border-color: var(--forge-stroke); }
+.search-dot.none::before { border: 2px solid var(--desk-ring); background: none; }
+@media (hover: hover) and (pointer: fine) { .search-dot:hover::before { box-shadow: 0 0 0 2px var(--desk), 0 0 0 3px var(--on-desk-quiet); } }
+.search-dot:focus-visible::before { box-shadow: 0 0 0 2px var(--desk), 0 0 0 3px var(--on-desk); }
+.search-dot:is([data-down], [aria-pressed='true'])::before { box-shadow: 0 0 0 2px var(--desk), 0 0 0 4px var(--on-desk); }

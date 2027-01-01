@@ -52,3 +52,5 @@
 .forge-paper[data-two-shells] > .shell { flex: 1 1 50%; min-width: 0; }
 .shell[data-side='right'] { order: 1; border-inline-start: 1px solid var(--navy-hair); }
 .forge-paper:not([data-two-shells]) > .shell[data-side='right'] { display: none; }
+/* Two saves of one file, compared. */
+.file-ask-diff { display: flex; max-height: calc(12 * var(--u)); padding: 16px 0 0; }
