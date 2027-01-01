@@ -5,6 +5,7 @@ import {onReach, remoteAway} from '../../../shipto/connection.ts';
 import {writing} from './typing.ts';
 import {t} from '../../../text/i18n.ts';
 import {marks, news, onNews, type News} from '../../../shipto/news.ts';
+import {foldIndex} from './index-fold.ts';
 import {ranUnseen, onRanUnseen} from '../prompt/unseen-runs.ts';
 
 type Find = (origin: Element | null) => void;
@@ -73,6 +74,9 @@ export function placeTabs(owner: HTMLElement, page: PurposeId, select: (place: P
   row.splice(at < 0 ? row.length : at, 0, key);
   const tabs = h('nav', {class: 'place-tabs', 'aria-label': t('Places')}, ...row);
   owner.prepend(tabs);
+  foldIndex(owner, page, placeName(page));
+  // Where there are more than fit, the row is drawn along to the one open.
+  requestAnimationFrame(() => { if (tabs.scrollWidth > tabs.clientWidth) tabs.querySelector('[aria-current]')?.scrollIntoView({block: 'nearest', inline: 'nearest'}); });
   paintNews(tabs);
   tabs.addEventListener('keydown', (e) => {
     const from = row.indexOf(document.activeElement as HTMLButtonElement);

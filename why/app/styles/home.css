@@ -7,7 +7,7 @@
 }
 .band-person { position: absolute; inset: auto auto 16.6px 23px; display: grid; grid-template-columns: minmax(0, max-content) auto; justify-content: start; align-items: end; width: calc(var(--index) - 23px); }
 .band-name { min-width: 24px; outline: 0; font: 900 var(--t-head)/36px var(--display); letter-spacing: var(--close-head); overflow-wrap: anywhere; text-wrap: balance; }
-.band-name:not(:focus) { max-height: 72px; overflow: clip; }
+.band-name:not(:focus) { display: -webkit-box; overflow: hidden; -webkit-box-orient: vertical; -webkit-line-clamp: 2; }
 .band-person > .more-key { height: 36px; }
 
 /* Nothing said takes no line. */

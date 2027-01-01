@@ -1,3 +1,4 @@
+import {mark} from '../../ui/icons.ts';
 import {h} from '../../ui/dom.ts';
 import {t} from '../../../text/i18n.ts';
 import {RemoteError} from '../../../api/errors.ts';
@@ -59,6 +60,10 @@ export function thread(b: Shown, here: Here, ways: ThreadWays): {nodes: Node[]; 
   const write = writer(b, ways);
 
   const tasks = h('section', {class: 'slip to-do', 'aria-labelledby': 'to-do-title', hidden: ''}, h('h3', {id: 'to-do-title'}, t('To do')));
+  // Where it would stand over the talk (narrow.css) only its heading does, until it is pressed.
+  const unfold = h('button', {type: 'button', class: 'to-do-key', 'aria-expanded': 'false'}, t('To do'), mark('down'));
+  unfold.addEventListener('click', () => { const on = tasks.toggleAttribute('data-open'); unfold.setAttribute('aria-expanded', String(on)); });
+  tasks.append(unfold);
   const beside = h('div', {class: 'room-beside'}, tasks);
   void servers.todos(b.id, b.member).then((first) => {
     if (!tasks.isConnected || !b.member && !first.length) return;

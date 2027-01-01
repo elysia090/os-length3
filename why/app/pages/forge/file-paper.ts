@@ -138,6 +138,8 @@ export function filePaper(repo: string, path: string, actions: PaperActions = {}
   // what one was led to. Gone while several letters are chosen: those are lit themselves. Where it lies in the text is
   // kept (its start and end), so the caret moving along it costs a comparison, not a count of the lines.
   const now = h('div', {class: 'file-now', 'aria-hidden': 'true', hidden: ''}, h('span', {}));
+  // Its number stands in the numbers' own column, as wide as that is now.
+  new ResizeObserver(() => { (now.firstElementChild as HTMLElement).style.width = `${gutter.offsetWidth}px`; }).observe(gutter);
   let inHand: {from: number; to: number} | null = null;
   function follow(written = false) {
     const area = editor?.area;
@@ -149,9 +151,7 @@ export function filePaper(repo: string, path: string, actions: PaperActions = {}
     inHand = {from: v.lastIndexOf('\n', at - 1) + 1, to: end < 0 ? v.length : end};
     now.style.top = `${area.offsetTop + (line - 1) * lh}px`;
     now.style.height = `${lh}px`;
-    const number = now.firstElementChild as HTMLElement;
-    number.textContent = String(line);
-    number.style.width = `${gutter.offsetWidth}px`;
+    now.firstElementChild!.textContent = String(line);
   }
   const moved = () => follow();
   // Where the Agent's eye is in it (agent/play.ts): a line lit across the sheet, going from line to line as it reads;

@@ -133,7 +133,7 @@ button.task-box[data-down] { background: var(--lit-down-here); }
 .sign-in .keys { padding-block-end: var(--s1); }
 
 /* A ledger: how much there is, large, and a row for each thing with its share of it as the rule under it. */
-.ledger { --in: 36px; display: flex; flex-direction: column; width: calc(32.5 * var(--u)); max-height: 100%; }
+.ledger { --in: 36px; display: flex; flex-direction: column; width: calc(100% - var(--beside-here) - var(--s2)); max-height: 100%; }
 .ledger-paper { position: relative; flex: 0 1 auto; min-height: 0; display: flex; flex-direction: column; padding-block: 0; }
 .ledger-head { flex: none; overflow: hidden; text-overflow: ellipsis; margin-block-end: -6px; padding-block: 12px 6px; white-space: nowrap; }
 .ledger-under { flex: none; min-height: var(--u); margin-block-start: 6px; color: var(--quiet); }
@@ -153,9 +153,10 @@ button.task-box[data-down] { background: var(--lit-down-here); }
 /* The last thing's rule stands off the paper's foot as its name does off the rule above. */
 .ledger-rows > .ledger-row.shared:last-child { height: calc(3.5 * var(--u)); }
 .ledger-foot { flex: none; display: flex; flex-wrap: wrap; align-items: start; gap: var(--s2); padding: 28px 0 4px calc(var(--in) + var(--s3)); }
+.ledger-foot:not(:has(> :not(:empty, [hidden]))) { display: none; }
 .ledger-said { padding-block-start: 3px; overflow-wrap: anywhere; }
 .ledger-said:empty { display: none; }
-.ledger-beside { position: absolute; inset: 0 0 0 calc(33 * var(--u)); display: flex; flex-direction: column; gap: var(--s2); padding: 0 4px 4px 0; margin: 0 -4px -4px 0; overflow: hidden auto; }
+.ledger-beside { position: absolute; inset: 0 0 0 auto; width: calc(var(--beside-here) + 4px); display: flex; flex-direction: column; gap: var(--s2); padding: 0 4px 4px 0; margin: 0 -4px -4px 0; overflow: hidden auto; }
 .ledger-beside > * { flex: none; }
 .ledger-beside h3 { margin-block-end: var(--u); font-weight: 700; }
 .ledger-beside .keys { margin-block-start: 20px; padding-block-end: var(--s1); }

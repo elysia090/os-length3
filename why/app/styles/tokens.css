@@ -49,7 +49,7 @@
   --s1: 4px; --s2: 12px; --s3: 24px; --s4: 48px;
   /* Three corners: a folder's, a paper's and key's, and a box's to be ticked. A dot is round. */
   --r-folder: 8px; --r-paper: 4px; --r-box: 2px; --r-dot: 50%;
-  /* What answers the hand is there at once; what goes somewhere follows one curve (ui/law.ts). */
+  /* What answers the hand is there at once; what goes somewhere follows one curve (ui/motion.ts). */
   --pace: 1; --motion: calc(90ms * var(--pace)); --spring: cubic-bezier(.2, 0, 0, 1);
 
   /* The folder: whole cells, so the dots, the grain and the squares keep one phase with the lines. */
@@ -58,8 +58,9 @@
   --folder-height: max(calc(14.5 * var(--u)), calc(round(down, calc(100dvh - 4.25 * var(--u)), var(--u)) + var(--s2)));
   /* The index is nine cells wide; half a cell of the cover shows round a paper and stands between any two things. */
   --index: calc(9 * var(--u)); --lip: var(--s2);
-  /* What stands beside the main column is thirteen cells and a half wide. */
+  /* What stands beside the main column is thirteen cells and a half wide, and gives way first. */
   --beside: calc(13.5 * var(--u));
+  --beside-here: clamp(calc(10.5 * var(--u)), 100% - 33 * var(--u), var(--beside));
   /* From a paper's edge to its first line's box, and from its last line's box to its other edge: n lines are 24n + 36. */
   --lead: 19px; --foot-lead: 17px;
   --line: 1px solid var(--cast);
@@ -96,9 +97,15 @@
 @supports (transition-timing-function: linear(0, 1)) {
   :root { --spring: linear(0, 0.062, 0.192, 0.338, 0.477, 0.596, 0.694, 0.771, 0.831, 0.877, 0.911, 0.937, 0.955, 0.969, 0.979, 0.986, 0.991, 0.994, 0.997, 0.999, 1); }
 }
-/* Under the frame's own width the folder has the window. */
-@media (max-width: 999px) {
-  :root { --folder-left: 8px; --folder-width: calc(100vw - 20px); --folder-height: calc(100dvh - var(--folder-top) - 16px); --lip: 8px; }
+/* Without room for the index, a talk and what stands beside it, the folder has the window. */
+@media (max-width: 1099px) {
+  :root { --folder-left: var(--s2); --folder-width: calc(100vw - 32px); --folder-height: calc(100dvh - var(--folder-top) - 20px); }
+}
+@media (max-width: 759px) {
+  :root {
+    --folder-left: 6px; --folder-width: calc(100vw - 16px); --folder-top: calc(50px + env(safe-area-inset-top)); --folder-height: calc(100dvh - var(--folder-top) - 10px - env(safe-area-inset-bottom));
+    --lip: 6px; --index: 0px; --cast-folder: 4px 4px 0 var(--cast);
+  }
 }
 
 /* ---- What each surface gives its words: --words, --quiet, --warn, the stamp of where one is, and its own face ---- */

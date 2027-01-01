@@ -80,6 +80,8 @@
 }
 .index-name { display: block; max-width: 100%; min-height: var(--u); margin: 0 0 var(--u); padding: 0; border: 0; background: none; color: var(--words); font: 700 var(--t-word)/var(--u) var(--sans); text-align: start; overflow-wrap: anywhere; }
 .index-name > .mark { width: 12px; height: 12px; margin-inline-start: var(--s1); stroke-width: 4; vertical-align: 0; }
+/* Where the index has its own column, it is not folded into a line (narrow.css). */
+.index-fold { display: none; }
 .index-row {
   position: relative; display: block; width: 100%; min-height: var(--u); padding: 0; border: 0; outline: 0; background: none; color: var(--words);
   font: 400 var(--t-word)/var(--u) var(--sans); text-align: start; white-space: nowrap; -webkit-tap-highlight-color: transparent;

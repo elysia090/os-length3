@@ -70,7 +70,7 @@ function placeOf(at: HTMLElement | Point, menu: HTMLElement): Point {
     // forty-one under its own: its edges fall between the lines it lies on, and cut none of them in half.
     const words = line.top + (line.height > CELL + 8 ? Math.max(0, line.height / 2 - CELL / 2) : 0) + 17;
     y = words - FIRST;
-    if (index && innerWidth >= 1000) x = index.right;
+    if (index && innerWidth >= 760) x = index.right;
     else {
       // On a paper, its right edge; straight on the cover, where the main column's papers end.
       const paper = at.closest('.slip, .place-paper, .talk-page')?.getBoundingClientRect(), frame = at.closest('.place-frame')?.getBoundingClientRect();

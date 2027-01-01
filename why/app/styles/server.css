@@ -7,7 +7,7 @@ p.room-people { display: flex; gap: var(--s3); }
 button.room-people:is(:focus-visible, [data-down]) { text-decoration: underline 2px; text-underline-offset: 4px; }
 
 /* The talk begins at the top, level with what stands beside it, and the slip one writes on follows it. */
-.room-talk { position: absolute; inset: calc(3.5 * var(--u)) auto 0 0; display: flex; flex-direction: column; width: calc(32.5 * var(--u) + 4px); }
+.room-talk { position: absolute; inset: calc(3.5 * var(--u)) auto 0 0; display: flex; flex-direction: column; width: calc(100% - var(--beside-here) - 8px); }
 .talk-scroll { position: relative; display: flex; flex: 0 1 auto; flex-direction: column; min-height: 0; padding: var(--s2) 4px 4px 0; margin-block-end: 8px; overflow: hidden auto; overflow-anchor: none; outline: 0; }
 .talk-day { position: relative; }
 .talk-page + .talk-page > .talk-day:first-child, .talk-day + .talk-day { margin-block-start: var(--s2); }
@@ -49,7 +49,8 @@ button.room-people:is(:focus-visible, [data-down]) { text-decoration: underline 
 .talk-fresh > .key { position: absolute; inset-block-end: var(--s2); }
 
 /* What one writes: at the foot, its right edge the talk's. */
-.write { display: grid; grid-template-columns: minmax(0, 1fr) auto; column-gap: var(--s3); align-items: end; flex: none; width: calc(23 * var(--u)); min-height: calc(2.5 * var(--u)); }
+.to-do-key { display: none; }
+.write { display: grid; grid-template-columns: minmax(0, 1fr) auto; column-gap: var(--s3); align-items: end; flex: none; width: calc(23 * var(--u)); max-width: 100%; min-height: calc(2.5 * var(--u)); }
 .room-talk > .write { align-self: flex-end; margin-inline-end: 4px; }
 .write-in { display: block; width: 100%; height: var(--u); max-height: calc(8 * var(--u)); padding: 0; overflow: hidden auto; border: 0; outline: 0; background: none; caret-color: var(--caret-ink); }
 .write > .key { margin-block: -4px; }
@@ -57,7 +58,7 @@ button.room-people:is(:focus-visible, [data-down]) { text-decoration: underline 
 .write-said:empty { display: none; }
 .write.join > .failed { grid-column: 1 / -1; }
 
-.room-beside { position: absolute; inset: calc(4 * var(--u)) 0 0 calc(33 * var(--u)); display: flex; flex-direction: column; gap: var(--s2); overflow: hidden auto; padding: 0 4px 4px 0; margin: 0 -4px -4px 0; }
+.room-beside { position: absolute; inset: calc(4 * var(--u)) 0 0 auto; width: calc(var(--beside-here) + 4px); display: flex; flex-direction: column; gap: var(--s2); overflow: hidden auto; padding: 0 4px 4px 0; margin: 0 -4px -4px 0; }
 .room-beside > * { flex: none; }
 .to-do > h3, .room-column h3 { margin-block-end: var(--u); font-weight: 700; }
 .elsewhere { display: block; width: 100%; text-align: start; }
