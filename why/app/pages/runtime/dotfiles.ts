@@ -14,7 +14,7 @@ const REST = 800;
 
 /** What every Prompt starts with: one's dotfiles by name, and the one in hand on one's own paper. Written, they are kept. */
 export function dotfilesPage(): Node[] {
-  const names = h('div', {class: 'place-index dot-names', 'aria-label': t('Dotfiles')}), list = h('div', {});
+  const names = h('div', {class: 'dot-names', 'aria-label': t('Dotfiles')}), list = h('div', {});
   const said = h('div', {class: 'dot-said', role: 'status'});
   const text = h('textarea', {class: 'dot-text mono', spellcheck: 'false', autocapitalize: 'off', autocomplete: 'off'}) as HTMLTextAreaElement;
   const make = newLine(t('New dotfile…'), t('Name of the new dotfile'), async (typed) => {
@@ -96,5 +96,5 @@ export function dotfilesPage(): Node[] {
   names.append(list, make);
   paint();
   const off = onState((key) => { if (!text.isConnected) { off(); return; } if (key === 'dotfiles' || key === 'trusted') paint(); });
-  return [h('div', {class: 'slip dot-list'}, names), h('div', {class: 'dot-paper slip mine writes'}, text), said];
+  return [h('div', {class: 'dot-list'}, names), h('div', {class: 'dot-paper slip mine writes'}, text), said];
 }

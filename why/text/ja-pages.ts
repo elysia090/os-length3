@@ -188,7 +188,7 @@ export default {
   // Home: what to do, what was in hand lately, the repos.
   'Add a note': 'メモを追加',
   'New task': '新しいタスク',
-  'Add…': '追加…',
+  'Add a task…': 'タスクを追加…',
   'Clear done': '完了を片付ける',
   'Tomorrow': '明日',
   'Another day': '別の日',
@@ -200,7 +200,7 @@ export default {
   'Link a file…': 'ファイルをつなぐ…',
   'Start an issue': 'Issue を始める',
   'Make a repo first.': '先に repo を作ってください。',
-  'Recent': '最近',
+  'Recent activity': '最近のアクティビティ',
   'Failed': '失敗',
   'Finished': '終了',
   'in {repo}': '{repo}',

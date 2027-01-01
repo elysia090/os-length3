@@ -1,19 +1,22 @@
-/* Forge: one navy paper with the file on it and the Prompt at its foot; the files beside it in the index. */
-.forge-paper { display: flex; flex-direction: column; overflow: hidden; --code: 400 var(--t-word)/var(--u) var(--mono); }
+/* Forge: all of the file is one's own, navy: the words of what is being written, and the Prompt at its foot. Numbers end a
+   cell and a half in, and everything one reads or writes begins two cells in. */
+.forge-paper { inset: 0; border-radius: inherit; display: flex; flex-direction: column; overflow: hidden; --code: 400 var(--t-word)/var(--u) var(--mono); }
 .forge-paper[data-none] > * { display: none; }
+/* Dark on dark, it has a line round it. */
+.forge-paper::after { content: ''; position: absolute; z-index: 5; inset: 0; border: 1px solid var(--navy-hair); border-radius: inherit; pointer-events: none; }
 
 /* ---- The files ---- */
 .papers { flex: 1; min-height: 0; display: grid; grid-template-columns: minmax(0, 1fr); grid-template-rows: minmax(0, 1fr); outline: 0; }
 .papers[data-two] { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); }
 .papers > [data-beside] { order: 1; border-inline-start: 1px solid var(--navy-hair); }
 .file-paper { position: relative; min-width: 0; min-height: 0; overflow: hidden auto; overscroll-behavior: contain; display: flex; flex-direction: column; }
-.file-head { padding-inline: 71px var(--s3); color: var(--quiet); }
-.file-head:has(> .file-state:not(:empty)) { padding-block-start: 18px; }
+.file-head { padding-inline: var(--s4) var(--s3); color: var(--quiet); }
+.file-head:has(> .file-state:not(:empty)) { padding-block-start: 19px; }
 /* Written and not saved yet: a dot before the first number, as quiet as they are. */
-.file-head:has(.unsaved-dot) { position: absolute; z-index: 3; inset: 26px auto auto 8px; padding: 0; }
+.file-head:has(.unsaved-dot) { position: absolute; z-index: 3; inset: 27px auto auto 4px; padding: 0; }
 .unsaved-dot { display: block; width: 8px; height: 8px; border-radius: var(--r-dot); background: var(--navy-number); }
-.file-ask { display: grid; gap: var(--s2); margin: 18px var(--s3) 0 71px; }
-.sheet { position: relative; flex: 1 0 auto; display: grid; grid-template-columns: minmax(47px, max-content) minmax(0, 1fr); column-gap: var(--s3); align-content: start; padding: 18px 0 var(--s3); cursor: var(--cursor-text); }
+.file-ask { display: grid; gap: var(--s2); margin: 19px var(--s3) 0 var(--s4); }
+.sheet { position: relative; flex: 1 0 auto; display: grid; grid-template-columns: minmax(36px, max-content) minmax(0, 1fr); column-gap: var(--s2); align-content: start; padding: 19px 0 var(--s3); cursor: var(--cursor-text); }
 .file-paper.long > .sheet { padding-block-end: 50vh; }
 .gutter, .code { margin: 0; padding: 0; font: var(--code); white-space: pre; tab-size: 4; }
 .gutter { padding-inline-start: var(--s2); color: var(--navy-number); text-align: end; -webkit-user-select: none; user-select: none; }
@@ -36,15 +39,15 @@
 .shell { flex: none; display: flex; flex-direction: column; min-height: 0; }
 .shell-screen { display: none; }
 .shell-foot {
-  flex: none; padding: 19px var(--s3) 16px 0; border-radius: 0 0 calc(var(--r-paper) - 1px) calc(var(--r-paper) - 1px);
+  flex: none; padding: var(--lead) var(--s3) var(--foot-lead) 0;
   --face: var(--navy-foot); --grain: var(--navy-foot-grain); background: conic-gradient(var(--grain) 25%, var(--face) 0 50%, var(--grain) 0 75%, var(--face) 0) 0 0 / 4px 4px;
 }
-.shell-form { display: flex; gap: var(--s3); font: var(--code); }
-.shell-ps { flex: none; min-width: 47px; padding-inline-start: var(--s2); color: var(--navy-sign); text-align: end; white-space: pre; }
+.shell-form { display: flex; gap: var(--s2); font: var(--code); }
+.shell-ps { flex: none; min-width: 36px; padding-inline-start: var(--s2); color: var(--navy-sign); text-align: end; white-space: pre; }
 /* Gone into a folder, or somewhere else: said from where the words begin. */
-.shell-ps[data-away] { margin-inline-end: calc(-1 * var(--s2)); padding-inline-start: 71px; }
+.shell-ps[data-away] { margin-inline-end: 0; padding-inline-start: var(--s4); }
 .shell-in { flex: 1; min-width: 0; height: var(--u); max-height: 240px; padding: 0; border: 0; outline: 0; background: none; color: var(--words); font: var(--code); caret-color: var(--caret-ink); overflow: hidden auto; scrollbar-width: none; }
-.shell-said { padding: 0 0 var(--s2) 71px; color: var(--quiet); font: var(--code); }
+.shell-said { padding: 0 0 var(--s2) var(--s4); color: var(--quiet); font: var(--code); }
 .shell-foot[data-raw] .shell-form { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
 .shell-foot[data-hushed] .shell-in { -webkit-text-security: disc; }
 .forge-paper[data-prompt] > .papers { display: none; }

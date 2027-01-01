@@ -136,7 +136,7 @@ export function todoList(start: readonly todo.Todo[], keep: (kept: todo.Todo[]) 
   };
 
   /** The next, not yet written: Enter puts it above and leaves the line to write another; so does going elsewhere. */
-  const next = o.readOnly ? null : h('span', {class: 'task-title', role: 'textbox', 'aria-label': t('New task'), 'data-placeholder': o.next ?? t('Add…')});
+  const next = o.readOnly ? null : h('span', {class: 'task-title', role: 'textbox', 'aria-label': t('New task'), 'data-placeholder': o.next ?? t('Add a task…')});
   const nextLine = next && h('div', {class: 'task task-next', role: 'listitem'}, h('span', {class: 'task-box', 'aria-hidden': 'true'}), h('div', {class: 'task-words'}, next), h('span', {class: 'task-beside'}, o.foot ?? null));
   if (next) {
     const add = () => {

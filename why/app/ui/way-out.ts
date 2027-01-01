@@ -5,8 +5,8 @@
 // presses it, before whatever stands round the ask hears the key (the desk, the page, whose Escape does another thing).
 // Out of an ask, Escape is theirs.
 
-/** What holds an ask: its group (what the ask is named by), or the sheet it is asked in. */
-const ASK = '[role=group], [role=dialog], .pop, .card, .row-ask';
+/** What holds an ask: its group (what the ask is named by), or the slip it is asked on. */
+const ASK = '[role=group], [role=dialog], .slip';
 
 /** `no` is the way out of the ask it stands in: Escape presses it. */
 export function wayOut<T extends HTMLElement>(no: T): T {

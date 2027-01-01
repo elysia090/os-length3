@@ -18,11 +18,11 @@ const LAST = 'why.runtime.part';
 
 /** Runtime: what this device holds and runs. Its parts down the folder, and the one in hand beside them. */
 export function runtime(ctx: Context): Node[] {
-  const index = h('nav', {class: 'place-index', 'aria-label': 'Runtime'}), room = h('section', {class: 'place-room room'});
+  const index = h('nav', {class: 'place-index', 'aria-label': 'Runtime'}), room = h('section', {class: 'place-room room file-sheet'});
   const work = h('div', {class: 'runtime-work'}, h('h1', {class: 'sr-only'}, 'Runtime'), h('div', {class: 'place-frame'}, index, room));
   placeTabs(work, 'runtime', (id) => void ctx.go(id), {find: deskSearch(ctx)});
   const draw: Record<Part, () => Node[]> = {
-    storage: () => [storage(ctx), running(ctx)],
+    storage: () => { const held = storage(ctx); return [held.element, h('div', {class: 'ledger-beside'}, running(ctx), held.away)]; },
     environments: () => [environment(), h('div', {class: 'ledger-beside'}, sshSlip(), desktopApp()), ...[systemConsole()].filter((x) => x !== null)],
     dotfiles: () => dotfilesPage(),
     agent: () => [agentKeyPage()],
@@ -32,7 +32,7 @@ export function runtime(ctx: Context): Node[] {
     key.addEventListener('click', () => show(part));
     return [part, key];
   }));
-  index.append(...keys.values());
+  index.append(h('p', {class: 'index-name'}, h('span', {class: 'index-word'}, t('This device'))), ...keys.values());
   arrowKeys(index, '.index-row');
   const show = (part: Part) => {
     for (const [p, key] of keys) key.setAttribute('aria-current', String(p === part));

@@ -89,7 +89,7 @@ class Desk {
 
   constructor(ctx: Context, holder: HTMLElement, index: HTMLElement, room: HTMLElement, me: inbox.Me, papers: InboxPapers) {
     this.ctx = ctx; this.holder = holder; this.index = index; this.room = room; this.me = me; this.papers = papers;
-    index.append(this.failed, this.people, this.make, this.asking);
+    index.append(h('p', {class: 'index-name'}, h('span', {class: 'index-word'}, t('Messages'))), this.failed, this.people, this.make, this.asking);
     index.after(this.strokes.element);
     arrowKeys(index, '.index-row');
     this.make.addEventListener('click', () => this.recipient());
@@ -143,7 +143,7 @@ class Desk {
       this.drawn = now;
       this.lines.clear();
       const line = (th: inbox.Thread) => {
-        const it: IndexLine = indexLine(this.name(th.address), {go: () => void this.take(th.address, true), more: () => [
+        const it: IndexLine = indexLine(th.state === 'request' ? t('{name} asks to write', {name: this.name(th.address)}) : this.name(th.address), {go: () => void this.take(th.address, true), more: () => [
           {word: t('Copy the name'), deed: 'copy', go: () => navigator.clipboard?.writeText(inbox.shown(th.address))},
           {word: t('Block'), deed: 'block', apart: true, go: () => void this.block(th.address)},
         ]});
@@ -154,13 +154,13 @@ class Desk {
       };
       const asks = all.filter((th) => th.state === 'request');
       this.people.replaceChildren(...all.filter((th) => th.state === 'contact').map(line));
-      this.asking.replaceChildren(...(asks.length ? [h('h2', {class: 'index-said'}, t('Requests')), ...asks.map(line)] : []));
+      this.asking.replaceChildren(...asks.map(line));
       if (held) this.lines.get(held)?.key.focus({preventScroll: true});
     }
     this.make.setAttribute('aria-current', String(this.making));
     for (const [address, {element, key}] of this.lines) {
       const th = this.threads.get(address), waits = !!th && this.unread(th), when = element.querySelector('time')!;
-      when.textContent = th?.last ? whenShort(th.last.time) : '';
+      when.textContent = th?.last && !waits && new Date(th.last.time).toDateString() !== new Date().toDateString() ? whenShort(th.last.time) : '';
       if (th?.last) when.dateTime = new Date(th.last.time).toISOString();
       key.setAttribute('aria-current', String(!this.making && address === this.papers.active));
       key.classList.toggle('unread', waits);

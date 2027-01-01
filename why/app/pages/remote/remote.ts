@@ -15,7 +15,7 @@ const WORD: Record<Part, () => string> = {repos: () => t('Repos'), 'sign-in': ()
 
 /** Remote: where one's repos are kept as well, and who one is there. Signed out, the ways in stand in their place. */
 export function remote(ctx: Context): Node[] {
-  const index = h('nav', {class: 'place-index', 'aria-label': t('Remote')}), room = h('section', {class: 'place-room room'});
+  const index = h('nav', {class: 'place-index', 'aria-label': t('Remote')}), room = h('section', {class: 'place-room room file-sheet'});
   const work = h('div', {class: 'remote-work'}, h('h1', {class: 'sr-only'}, t('Remote')), h('div', {class: 'place-frame'}, index, room));
   placeTabs(work, 'remote', (id) => void ctx.go(id), {find: deskSearch(ctx)});
   const draw: Record<Part, (at?: string) => Node[]> = {
@@ -40,7 +40,7 @@ export function remote(ctx: Context): Node[] {
     const signedIn = !!account.connection();
     if (signedIn === shown) return;
     shown = signedIn;
-    if (signedIn) { const at = ctx.wanted(); index.replaceChildren(...keys.values()); show(partOf(at?.[0]), at?.[1]); return; }
+    if (signedIn) { const at = ctx.wanted(); index.replaceChildren(h('p', {class: 'index-name'}, h('span', {class: 'index-word'}, t('Remote'))), ...keys.values()); show(partOf(at?.[0]), at?.[1]); return; }
     index.replaceChildren();
     delete room.dataset.holds;
     room.replaceChildren(signInPlace(t('Sign in'), ...signInLead(t('Your repos are then kept on the Remote too, reach your other devices, and can be shown to others.')), signInBox(paint)));

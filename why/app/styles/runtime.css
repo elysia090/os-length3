@@ -1,21 +1,24 @@
 /* What this device holds and runs: the largest word is how much, the rule under each thing is its share of it. */
-:is(.runtime-work, .remote-work, .inbox-work) .place-frame > .place-index { padding-block-start: calc(2 * var(--u)); }
+.running { display: grid; gap: var(--s3); }
+.running:empty { display: none; }
 .run-head { display: flex; align-items: start; }
 .run-head > .key { height: 28px; margin: -2px 0 -2px auto; padding-block: 1px; border-color: transparent; box-shadow: none; }
 .run-line { display: flex; justify-content: space-between; gap: var(--s2); }
 .run-line > :last-child { flex: none; white-space: nowrap; font-variant-numeric: tabular-nums; }
 .run-line > :first-child { flex: initial; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .ssh-device + .ssh-device { margin-block-start: var(--u); }
-.agent-key { width: calc(23 * var(--u)); }
+.agent-key { max-width: calc(26 * var(--u)); margin: 18px 0 var(--foot-lead) var(--s3); }
 .agent-key h3 { margin-block-end: var(--u); font-weight: 700; }
 .agent-key .keys { margin-block-start: 20px; padding-block-end: var(--s1); }
 .agent-kept { display: flex; justify-content: space-between; gap: var(--s3); }
 .agent-where { margin-block-start: var(--u); }
-.dot-list { position: absolute; inset: 0 auto auto 0; width: calc(9 * var(--u)); max-height: 100%; overflow: hidden auto; }
-.dot-names { position: static; width: auto; padding: 0; overflow: visible; }
-.dot-paper { position: absolute; inset: 0 0 0 calc(9.5 * var(--u)); }
-.room[data-holds='dotfiles']:has(> .dot-said:not(:empty)) > .dot-paper { inset-block-end: calc(4 * var(--u)); }
+/* The dotfiles: their names set against the one in hand, as an index is against its file. */
+.room.file-sheet[data-holds='dotfiles'] { grid-template: minmax(0, 1fr) auto / calc(10 * var(--u)) minmax(0, 1fr); height: 100%; align-items: stretch; }
+.dot-list { padding: 39px var(--s3) var(--s3); overflow: hidden auto; }
+.dot-paper { grid-row: 1; grid-column: 2; margin: 20px var(--s3) var(--s3) 0; }
+.room[data-holds='dotfiles']:not(:has(.dot-names [aria-current='true'])) > .dot-paper { visibility: hidden; }
 .dot-text { display: block; width: 100%; height: 100%; padding: 0; border: 0; outline: 0; background: none; color: inherit; caret-color: var(--caret-ink); white-space: pre; }
-.dot-said { position: absolute; inset: auto 0 0 calc(9.5 * var(--u)); max-height: calc(3 * var(--u)); overflow: hidden auto; padding-inline-start: var(--s3); }
-.system-console { position: absolute; inset: auto auto 0 0; width: calc(32.5 * var(--u)); max-width: 100%; }
+.dot-said { grid-column: 2; max-height: calc(4 * var(--u)); overflow: hidden auto; padding: 0 var(--s3) var(--foot-lead); }
+.dot-said:empty { display: none; }
+.system-console { grid-column: 1 / -1; margin: 0 var(--s3) var(--s3); }
 .system-console .keys { margin-block: 12px; }

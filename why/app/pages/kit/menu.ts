@@ -57,10 +57,7 @@ export const closeMenu = () => out?.close();
 keepNear(() => out?.element ?? null, 8);
 
 const W = 216, CELL = 24, FIRST = 41;
-/** From the folder's edge to where the main column ends. */
-const MAIN = 996;
-
-/** Where a slip stands: beside the index, or at the right of the paper its thing lies on, or under the hand. */
+/** Where a slip stands: under a place's name, beside a line of the index, after the thing's own key, or under the hand. */
 function placeOf(at: HTMLElement | Point, menu: HTMLElement): Point {
   const wide = menu.offsetWidth || W, tall = menu.offsetHeight;
   let x: number, y: number;
@@ -70,11 +67,14 @@ function placeOf(at: HTMLElement | Point, menu: HTMLElement): Point {
     // forty-one under its own: its edges fall between the lines it lies on, and cut none of them in half.
     const words = line.top + (line.height > CELL + 8 ? Math.max(0, line.height / 2 - CELL / 2) : 0) + 17;
     y = words - FIRST;
-    if (index && innerWidth >= 760) x = index.right;
+    const key = at.querySelector('.more-key')?.getBoundingClientRect();
+    if (at.closest('.index-name')) { x = innerWidth < 760 ? line.left : line.right - wide; y = line.bottom + 6; }
+    else if (index && innerWidth >= 760) x = index.right;
+    else if (key?.width && key.right + 8 + wide < (at.closest('.place-frame')?.getBoundingClientRect().right ?? innerWidth) - 12) x = key.right + 8;
     else {
-      // On a paper, its right edge; straight on the cover, where the main column's papers end.
+      // Without the room for that, at the right edge of the paper it lies on.
       const paper = at.closest('.slip, .place-paper, .talk-page')?.getBoundingClientRect(), frame = at.closest('.place-frame')?.getBoundingClientRect();
-      const right = paper ? paper.right : frame ? Math.min(line.right + CELL, frame.left + MAIN, frame.right - 12) : innerWidth - 12;
+      const right = paper ? paper.right : frame ? Math.min(line.right + CELL, frame.right - 12) : innerWidth - 12;
       x = Math.min(right - wide, Math.max(line.right + 12, right - wide));
       if (x < line.left + 24 && line.bottom + tall < innerHeight) y = line.bottom + 4;
     }

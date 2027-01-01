@@ -17,7 +17,7 @@ function since(ms: number): string {
 
 /** What runs now, a slip each: whose, what it is doing and since when, and the way to stop it. */
 export function running(ctx: Context): HTMLElement {
-  const element = h('div', {class: 'ledger-beside', role: 'list', 'aria-label': t('Running')});
+  const element = h('div', {class: 'running', role: 'list', 'aria-label': t('Running')});
   const watched = new Map<Prompt, () => void>();
   let first = true, drawn = '';
   const facts = (s: Prompt) => {
@@ -35,7 +35,7 @@ export function running(ctx: Context): HTMLElement {
     const state = JSON.stringify(live.map(([repo, s]) => [repo, facts(s), s.spare, s.stopping, failures.get(s)]));
     if (state === drawn || element.querySelector('[aria-expanded="true"]')) return;
     drawn = state;
-    const held = (document.activeElement as HTMLElement | null)?.closest<HTMLElement>('.ledger-beside [data-run]')?.dataset.run;
+    const held = (document.activeElement as HTMLElement | null)?.closest<HTMLElement>('.running [data-run]')?.dataset.run;
     element.replaceChildren(...live.map(([repo, s]) => slip(ctx, repo, s, facts(s), paint)));
     if (held) element.querySelector<HTMLElement>(`[data-run="${CSS.escape(held)}"] .leads`)?.focus({preventScroll: true});
   };

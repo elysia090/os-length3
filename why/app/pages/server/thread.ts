@@ -117,7 +117,7 @@ function writer(b: Shown, ways: ThreadWays): {element: HTMLElement; field: HTMLE
   if (guest) void servers.guestStill(b.id, guest.token).catch(noLonger);
   if (b.member || guest) {
     const at = `${guest ? 'guest:' : ''}${b.id}`, kept = draftsOf();
-    return writeSlip({says: guest ? t('Write as {name}…', {name: guest.as}) : t('Write…'), label: t('Write in {thread}', {thread: b.name}), most: servers.LIMIT,
+    return writeSlip({says: guest ? t('Write as {name}…', {name: guest.as}) : t('Write in {thread}', {thread: b.name}), label: t('Write in {thread}', {thread: b.name}), most: servers.LIMIT,
       draft: {get: () => kept.get(at), set: (text) => kept.set(at, text)},
       send: async (text) => { try { await postNow(b.id, text, guest?.token); } catch (e) { noLonger(e); throw e; } }});
   }

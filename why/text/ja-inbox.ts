@@ -22,7 +22,7 @@ export default {
   'Accept to start a conversation. This also joins any eligible server invitations from this sender.':
     '承認するとやり取りを始められます。この相手からの有効なサーバー招待にもすべて参加します。',
   'Conversation with {who}': '{who}とのやり取り',
-  'Requests': '受信リクエスト',
+  '{name} asks to write': '{name}さんからのリクエスト',
   'Direct': 'ダイレクト',
   'Accept': '承認',
   'Block': 'ブロック',
@@ -42,7 +42,7 @@ export default {
   'Blocked': 'ブロック中',
   'You blocked {who}.': '{who}をブロックしています。',
   'You have not talked with {who} before. Accepted, you can answer, and you join what they asked you into.': '{who}とのやり取りは初めてです。承認すると返信でき、招待されたものにも参加します。',
-  'Reply…': '返信…',
+  'Reply to {who}': '{who}に返信',
   'Write…': '書く…',
   '{who} sees it among their requests.': '{who}には受信リクエストとして届きます。',
   'Signed in, you have a name others can write to.': 'サインインすると、ほかの人が宛先にできる名前を持てます。',

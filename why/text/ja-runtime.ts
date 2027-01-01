@@ -89,6 +89,7 @@ export default {
   'On since {when}': '開始：{when}',
   'Who may connect': '接続できる人',
   'The host key ssh shows the first time': '初回に ssh が表示するホスト鍵',
+  'Check what can go': '解放するものにチェック',
   'This device has no address on a network now.': 'このデバイスにはいまネットワークのアドレスがありません。',
   '{n} key is let in (.authorized_keys)': '{n}個の鍵が接続できます（.authorized_keys）',
   '{n} keys are let in (.authorized_keys)': '{n}個の鍵が接続できます（.authorized_keys）',

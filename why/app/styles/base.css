@@ -20,7 +20,7 @@
 html { height: 100%; cursor: var(--cursor-arrow); -webkit-text-size-adjust: 100%; text-size-adjust: 100%; }
 body {
   margin: 0; min-height: 100%; overflow-x: clip;
-  background: var(--desk) radial-gradient(circle, var(--desk-dot) 1.5px, transparent 1.9px) 0 0 / var(--u) var(--u);
+  background: var(--desk) var(--dots) 6px 6px / var(--u) var(--u);
   color: var(--words); font: 400 var(--t-word)/var(--u) var(--sans);
 }
 #page { display: block; outline: 0; }

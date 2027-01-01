@@ -19,11 +19,12 @@ export function foldIndex(owner: HTMLElement, place: string, label: string) {
   const read = () => {
     const of = index.querySelector('.index-name')?.textContent?.trim() ?? '';
     const now = index.querySelector(':is(.index-row, .index-line)[aria-current]:not([aria-current="false"]) .index-word, .index-row[aria-current]:not([aria-current="false"])')?.textContent?.trim() ?? '';
+    const whole = !!index.querySelector('.index-name[aria-current="true"]');
     const said = UNNAMED.has(place) && now ? now : of || label, beside = UNNAMED.has(place) && now ? of : '';
     if (name.textContent !== said) name.textContent = said;
     if (within.textContent !== beside) within.textContent = beside;
-    // With none in hand there is nothing to fold it over.
-    frame.toggleAttribute('data-none', !now);
+    // With none in hand, nor the whole of it, there is nothing to fold it over.
+    frame.toggleAttribute('data-none', !now && !whole);
     if (now !== was && was) open(false);
     was = now;
   };

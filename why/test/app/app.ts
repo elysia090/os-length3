@@ -192,10 +192,10 @@ class Slip extends Part {
 
 /** One's own name on Home, and what is under it. */
 class MeMenu extends Slip {
-  get name() { return this.main.locator('.band-name'); }
+  get name() { return this.main.locator('.person-name'); }
   async open() {
     await this.app.rail.go('home');
-    await this.main.locator('.band-person .more-key').press('Enter');
+    await this.main.locator('.person > .more-key').press('Enter');
     await expect(this.slip).toBeVisible();
     return this.slip;
   }

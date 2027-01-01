@@ -36,22 +36,27 @@ function keepAccount(a: {name: string; user: string}) {
 }
 
 /**
- * The person's name on Home's band, written where it is read. What is the person's own (their username, how this device
+ * The person's name, the largest of the index, written where it is read. What is the person's own (their username, how this device
  * signs in, the language) is on its slip.
  */
 export function person(ctx: Context): HTMLElement {
-  const name = h('h1', {id: 'profile-name', class: 'band-name', role: 'textbox', 'aria-label': t('Your name'), 'data-placeholder': t('Your name')});
-  const said = h('p', {class: 'band-said', role: 'alert'});
+  const name = h('h1', {id: 'profile-name', class: 'person-name', role: 'textbox', 'aria-label': t('Your name'), 'data-placeholder': t('Your name')});
+  const said = h('p', {class: 'person-said', role: 'alert'});
+  const element = h('div', {class: 'index-name large has-more person'}, name, said);
   let account = knownAccount();
   /** The username stands in where no name is written; pressed, the line is empty to write one. */
   let standsIn = false;
   const writing = () => document.activeElement === name;
+  // The largest word of the index as long as it has the room; else as large as every other place's name.
+  const fit = () => { element.classList.add('large'); element.classList.toggle('large', name.scrollWidth <= element.clientWidth); };
+  const room = new ResizeObserver(() => { if (element.isConnected) fit(); else room.disconnect(); });
   const user = () => account.user || currentProfile().handle;
   const paint = () => {
     const called = currentProfile().name || account.name;
     standsIn = !called && !!user();
     name.textContent = called || (user() ? `@${user()}` : '');
     said.textContent = '';
+    fit();
   };
   const keep = async (next: Partial<Profile>) => {
     const {profile, error} = normalize({...currentProfile(), ...next});
@@ -74,6 +79,8 @@ export function person(ctx: Context): HTMLElement {
     void keep({name: text}).then(paint, (e: unknown) => { said.textContent = `${t('Not saved.')} ${errorText(e)}`; nudge(name); });
   }});
   name.addEventListener('blur', () => { if (!name.textContent) paint(); });
+  name.addEventListener('input', fit);
+  room.observe(element);
   // Signed in, one person, one name: none written here yet, it is the one signed in with.
   void whole(Promise.all([myName().catch(() => ''), inbox.myUsername().catch(() => '')])).then(([called, handle]) => {
     account = {name: called || account.name, user: handle || account.user};
@@ -100,7 +107,6 @@ export function person(ctx: Context): HTMLElement {
       word: l.name, checked: l.id === currentLang(), go: () => { void setLang(l.id); void setState('lang', JSON.stringify(l.id)); }})))},
     ...(connection() ? [{word: t('Sign out'), deed: 'sign-out', apart: true, stay: true, go: askOut}] : []),
   ];
-  const element = h('div', {class: 'band-person has-more'}, name, said);
   name.after(moreKey(element, t('you'), lines, name));
   const stop = onState((key, outside) => {
     if (key !== 'profile' || !outside) return;

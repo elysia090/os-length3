@@ -3,7 +3,7 @@ import {h} from '../../ui/dom.ts';
 /** A paper of what there is: how much of it, large, a line under that, and a row for each thing. */
 export function ledger(...foot: Node[]) {
   const head = h('h2', {class: 'head large ledger-head'}, '…'), under = h('p', {class: 'ledger-under'}), rows = h('div', {class: 'ledger-rows'});
-  const element = h('div', {class: 'ledger'}, h('div', {class: 'ledger-paper slip'}, head, under, rows), ...(foot.length ? [h('div', {class: 'ledger-foot'}, ...foot)] : []));
+  const element = h('div', {class: 'ledger'}, head, under, rows, ...(foot.length ? [h('div', {class: 'ledger-foot'}, ...foot)] : []));
   return {element, head, under, rows};
 }
 

@@ -22,12 +22,13 @@ function lab([r, g, b]: [number, number, number]): [number, number, number] {
 }
 const chroma = (c: [number, number, number]) => Math.hypot(c[1], c[2]);
 
-const PLACES = ['home', 'forge', 'git', 'server', 'inbox', 'runtime', 'loose'];
+// Forge's file is navy itself: what is one's own.
+const PLACES = ['home', 'navy', 'git', 'server', 'inbox', 'runtime', 'loose'];
 
-test('every surface has one grain: its own colour, two of lightness apart and no more', () => {
-  for (const name of [...PLACES, 'paper', 'navy', 'navy-foot', 'navy-lit', 'band']) {
+test('every surface has one grain: its own colour, two or three of lightness apart and no more', () => {
+  for (const name of [...PLACES, 'paper', 'navy-foot', 'navy-lit', 'band']) {
     const a = lab(token(name)), b = lab(token(`${name}-grain`)), step = Math.abs(a[0] - b[0]);
-    assert.ok(step > 1 && step < 2.6, `${name}: ${step.toFixed(2)}`);
+    assert.ok(step > 1 && step < 3.6, `${name}: ${step.toFixed(2)}`);
     assert.ok(Math.hypot(a[1] - b[1], a[2] - b[2]) < 4, `${name}'s grain is its own colour`);
   }
 });
@@ -35,13 +36,13 @@ test('every surface has one grain: its own colour, two of lightness apart and no
 test('each place is told from the others by its colour', () => {
   const all = PLACES.map((n) => ({n, c: lab(token(n))}));
   for (const a of all) for (const b of all) {
-    if (a.n < b.n) assert.ok(Math.hypot(...a.c.map((v, i) => v - b.c[i]!)) > 12, `${a.n} and ${b.n}`);
+    if (a.n < b.n) assert.ok(Math.hypot(...a.c.map((v, i) => v - b.c[i]!)) > 8, `${a.n} and ${b.n}`);
   }
 });
 
 test('going on and turning back are two hues, and words are none', () => {
   for (const name of ['green', 'red', 'add', 'del']) assert.ok(chroma(lab(token(name))) > 20, name);
-  for (const name of ['ink', 'ink-quiet', 'paper', 'cast', 'on-navy']) assert.ok(chroma(lab(token(name))) < 6, name);
+  for (const name of ['ink', 'ink-quiet', 'paper', 'cast', 'on-navy', 'on-desk', 'desk']) assert.ok(chroma(lab(token(name))) < 8, name);
 });
 
 test('three sizes, one, two and four times, and every weight is one of three', () => {

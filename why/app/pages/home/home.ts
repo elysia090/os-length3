@@ -20,8 +20,8 @@ import {deskSearch, placeTabs} from '../kit/places.ts';
 import {writesInto} from '../kit/typing.ts';
 
 /**
- * Home: across its top, on black, whose it is and the day; under it the repos by name, what there is to do on squared
- * paper, and pinned beside it a slip of what waits or was last in hand.
+ * Home: whose it is and the repos by name at its left; across its top, on black, the day; under that what there is to do
+ * on squared paper, and pinned beside it a slip of what waits or was last in hand.
  */
 export function home(ctx: Context): Node[] {
   const repos = repoNames(ctx), todos = today(ctx);
@@ -30,10 +30,10 @@ export function home(ctx: Context): Node[] {
   // A setting that could not be read is said here; it is not written over meanwhile.
   const unread = [...unreadable()].map(([k, why]) => h('p', {class: 'failed', role: 'alert'}, t('Could not read {what} ({why})', {what: settingName(k), why})));
   const main = h('div', {class: 'home-main place-frame'},
-    h('header', {class: 'home-band'}, person(ctx), h('h2', {id: 'today-title', class: 'band-title'}, t('Today'))),
-    h('nav', {class: 'place-index', 'aria-label': t('Repos')}, repos.element, ...unread),
-    h('div', {class: 'home-sheet'}, todos.element),
-    h('div', {class: 'home-beside'}, lately(ctx), agentCards((repo, issue) => void ctx.go('git', [repo, issue.replace(/^issue\//, '')]))));
+    h('header', {class: 'home-band'}, h('h2', {id: 'today-title', class: 'band-title'}, t('Today'))),
+    h('nav', {class: 'place-index', 'aria-label': t('Repos')}, person(ctx), repos.element, ...unread),
+    h('div', {class: 'home-page'}, h('div', {class: 'home-sheet'}, todos.element),
+      h('div', {class: 'home-beside'}, lately(ctx), agentCards((repo, issue) => void ctx.go('git', [repo, issue.replace(/^issue\//, '')])))));
   writesInto(main, () => todos.next);
   const layout = h('div', {class: 'home-layout'}, main);
   let repo = ctx.repo;
@@ -96,7 +96,7 @@ function recentRow(row: Recent, ctx: Context): RecentLine {
 function lately(ctx: Context): HTMLElement {
   const view = recentList();
   const box = h('section', {class: 'lately slip', 'aria-labelledby': 'lately-title', hidden: ''}, pin(),
-    h('h2', {id: 'lately-title'}, t('Recent')), view.element);
+    h('h2', {id: 'lately-title'}, t('Recent activity')), view.element);
   let last: Recent[] | undefined;
   const show = (rows: Recent[] | undefined, reset = false) => {
     last = rows;

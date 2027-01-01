@@ -130,6 +130,7 @@ export class Rooms {
     const other = this.here.list.some((s) => s !== room && serverNew(s.id));
     this.name.classList.toggle('unread', other);
     if (other) this.name.setAttribute('aria-description', t('New posts in another server')); else this.name.removeAttribute('aria-description');
+    this.name.setAttribute('aria-current', String(away && !making));
     this.make.hidden = !room;
     this.make.setAttribute('aria-current', String(making === 'thread'));
     const now = JSON.stringify(this.here.shown.map((b) => [b.id, b.name]));

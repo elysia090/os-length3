@@ -21,8 +21,7 @@ import {issueSheet, mainSheet, newSheet, type Sheet} from './paper.ts';
 import {known, progress, read, type Progress, type Read} from './read.ts';
 import {readLatest} from './review.ts';
 
-// Git: a repo's issues down the cover, each with the steps of its work under it while it is in hand, and the issue
-// itself on the paper. Under `main` is what is not an issue's: what one changed there, and what has been merged.
+// Git: the steps of the issue in hand and the repo's other issues at the file's left, and the issue itself in the file. Under `main` is what is not an issue's: what one changed there, and what has been merged.
 
 const MAIN = 'main', NEW = 'new';
 /** The issue last in hand in each repo. */
@@ -55,7 +54,7 @@ class Git {
     this.ctx = ctx;
     const index = h('nav', {class: 'place-index git-index', 'aria-label': t('Issues')}, this.name, this.list, this.said, this.make);
     this.element = h('div', {class: 'git-place'}, h('h1', {class: 'sr-only'}, 'Git'), h('div', {class: 'place-frame'}, index, this.room));
-    arrowKeys(index, '.index-name, .index-row, .git-step > .key');
+    arrowKeys(index, '.index-name, .index-row, .git-now');
     this.name.addEventListener('click', () => void chooseRepo(this.name, this.repo, (repo) => this.open(repo), (why) => this.say(why)));
     this.make.addEventListener('click', () => this.hold(NEW));
     placeTabs(this.element, 'git', (id) => void ctx.go(id), {find: deskSearch(ctx, () => this.repo)});
@@ -171,16 +170,22 @@ class Git {
     };
     const main = row(MAIN, '', MAIN);
     if (state && !state.error && state.work?.line === 'main' && state.uncommitted) main.querySelector('.index-row')!.setAttribute('aria-description', t('Not committed'));
-    const rows: Node[] = [main];
+    // One in hand is its steps: its name is the file's own, and its line is there only where the index covers the file (narrow.css).
+    const held: Node[] = [], rows: Node[] = this.held === MAIN || this.held === NEW ? [main] : [];
     for (const i of this.openOnes()) {
       const gone = this.gone.get(i.file);
       if (gone) { rows.push(h('div', {class: 'index-line gone'}, gone)); continue; }
-      rows.push(row(i.file, i.n === null ? '' : String(i.n), named(i.kind, i.title), () => this.lines(i)));
-      if (i.file === this.held && state && !state.error && i.closed === null) rows.push(this.steps(i, progress(i, state)));
+      const line = row(i.file, i.n === null ? '' : String(i.n), named(i.kind, i.title), () => this.lines(i));
+      if (i.file !== this.held) { rows.push(line); continue; }
+      line.classList.add('held');
+      held.push(line, ...(state && !state.error && i.closed === null ? [this.steps(i, progress(i, state))] : []));
     }
-    this.list.replaceChildren(...rows);
+    this.list.replaceChildren(...held, ...rows);
     this.make.setAttribute('aria-current', String(this.held === NEW));
-    if (at) this.list.querySelector<HTMLElement>(`[data-at="${CSS.escape(at)}"]`)?.focus({preventScroll: true});
+    if (at) {
+      const to = this.list.querySelector<HTMLElement>(`[data-at="${CSS.escape(at)}"]`);
+      (to?.getClientRects().length ? to : this.list.querySelector<HTMLElement>('.git-now') ?? this.make).focus({preventScroll: true});
+    }
     this.paint(issues, before);
   }
 
@@ -188,10 +193,12 @@ class Git {
   private steps(issue: Issue, p: Progress): HTMLElement {
     const merged = p.change?.state === 'merged', handed = p.change?.state === 'open' || merged, {next} = p;
     const done = {start: !!p.line || handed, commit: (!!p.line && p.line.head !== p.line.base || handed) && !p.dirty, submit: handed && !p.unsent && !p.dirty, merge: merged};
+    // What waits for something else first (a change to commit, an approval) is where it stands all the same.
+    const ahead = next === 'write' ? 'commit' : next === 'approve' ? 'merge' : null;
     const step = (id: 'start' | 'commit' | 'submit' | 'merge', word: string, deed: () => Promise<unknown>) => {
       const mine = next === id || id === 'start' && next === 'resume';
-      if (!mine) return h('li', {class: `git-step${done[id] ? ' done' : ''}`, 'data-step': id}, done[id] ? mark('check') : null, h('span', {}, word, done[id] ? h('span', {class: 'sr-only'}, ` ${t('(done)')}`) : null));
-      const key = h('button', {type: 'button', class: 'key go', 'data-at': `step ${id}`}, next === 'resume' ? t('Resume') : word) as HTMLButtonElement;
+      if (!mine) return h('li', {class: `git-step${done[id] ? ' done' : id === ahead ? ' ahead' : ''}`, 'data-step': id}, done[id] ? mark('check') : null, h('span', {class: 'index-word'}, word, done[id] ? h('span', {class: 'sr-only'}, ` ${t('(done)')}`) : null));
+      const key = h('button', {type: 'button', class: 'git-now', 'data-at': `step ${id}`}, next === 'resume' ? t('Resume') : word) as HTMLButtonElement;
       key.disabled = this.busy;
       key.addEventListener('click', () => void this.does(deed, key));
       return h('li', {class: 'git-step', 'data-step': id}, key);
@@ -217,7 +224,7 @@ class Git {
     clearTimeout(slow);
     this.busy = false;
     await this.read();
-    if (document.activeElement === document.body) (this.list.querySelector<HTMLElement>('.git-step > .key') ?? this.list.querySelector<HTMLElement>('[aria-current="true"]'))?.focus({preventScroll: true});
+    if (document.activeElement === document.body) (this.list.querySelector<HTMLElement>('.git-now') ?? this.list.querySelector<HTMLElement>('[aria-current="true"]'))?.focus({preventScroll: true});
   }
 
   private lines(i: Issue): MenuLine[] {
@@ -253,9 +260,10 @@ class Git {
     // What is being written is not taken from under the hand: it is drawn once the hand is off it.
     if (this.drawn && this.sheet?.writing()) { this.room.addEventListener('focusout', () => this.soon(), {once: true}); return; }
     this.drawn = from;
-    const ways = {ctx: this.ctx, repo, again: () => void this.read(), show: (file: string) => void this.read().then(() => this.hold(this.fileOf(file) ?? MAIN))};
+    const ways = {ctx: this.ctx, repo, again: () => void this.read(), show: (file: string) => void this.read().then(() => this.hold(this.fileOf(file) ?? MAIN)),
+      main: () => { this.hold(MAIN); this.list.querySelector<HTMLElement>('.index-row')?.focus({preventScroll: true}); }};
     const sheet = this.sheet = this.held === NEW ? newSheet(ways, () => { this.hold(before === NEW ? MAIN : before); this.make.focus({preventScroll: true}); }, Math.max(0, ...issues.map((i) => i.n ?? 0)) + 1)
-      : issue ? issueSheet(ways, issue, s) : mainSheet(ways, issues, s);
+      : issue ? issueSheet(ways, issue, s, () => this.lines(issue)) : mainSheet(ways, issues, s);
     this.room.replaceChildren(...sheet.nodes);
     // Signed out, an issue is written and waits; the work on it is kept on the Remote.
     if (!signed && this.held !== NEW) this.room.append(h('section', {class: 'slip sign-in'}, h('h2', {}, t('Sign in to work on issues')), h('p', {}, t('Each issue’s work and its versions are kept on the Remote. What you write here stays either way.')), signInBox(() => void this.read(), '/#/git')));

@@ -14,8 +14,10 @@ import {nameIn, writeName} from '../kit/name-in.ts';
 import {diff} from '../kit/diff.ts';
 import {progress, type Progress, type RepoState} from './read.ts';
 import {review, summed} from './review.ts';
+import {deed, trail, type Step} from './trail.ts';
+import {moreKey, type MenuLine} from '../kit/menu.ts';
 
-/** What lies beside the index: one paper, and under it what is said and done about it. */
+/** What lies beside the index: one file, and under it on the desk how it came to be and what can be done with it. */
 export interface Sheet {
   nodes: Node[];
   /** The files it shows may have changed under it. */
@@ -26,17 +28,21 @@ export interface Sheet {
   /** Something is being written on it that would be lost. */
   writing(): boolean;
 }
-export interface SheetWays { ctx: Context; repo: string; again(): void; show(issue: string): void }
+export interface SheetWays { ctx: Context; repo: string; again(): void; show(issue: string): void; /** Away from the issue, to main. */ main(): void }
 
+/** As many letters as stand in two lines of the narrow measure a title has. */
+const SHORT = 40;
 /** The paper: a name at its left, its number large at the right, and under them what is written of it and what changed. */
 function paper(title: Node | string, number: string) {
   const head = h('h2', {class: 'head git-head', id: 'git-title'}, title), beside = h('div', {class: 'git-beside'}), sums = h('p', {class: 'git-sums'}), work = h('div', {class: 'git-work'});
+  if ((typeof title === 'string' ? title : title.textContent!).length > SHORT) head.classList.add('long');
   const said = h('p', {class: 'failed', role: 'alert'});
-  const element = h('section', {class: 'git-paper place-paper', 'aria-labelledby': 'git-title'}, head, number ? h('span', {class: 'head large git-number', 'aria-hidden': 'true'}, number) : null,
+  const element = h('section', {class: 'git-paper place-paper file-sheet', 'aria-labelledby': 'git-title'}, head, number ? h('span', {class: 'head large git-number', 'aria-hidden': 'true'}, number) : null,
     h('div', {class: 'git-left'}, beside, said, sums), work);
   return {element, head, beside, sums, work, said};
 }
-const foot = (...nodes: (Node | string)[]) => h('div', {class: 'git-foot'}, ...nodes);
+const foot = (steps: Step[], deeds: Node[]) => h('div', {class: 'git-foot'}, trail(steps, deeds));
+const toMain = (ways: SheetWays) => deed(t('Back to main'), () => ways.main());
 
 /** What is changed here and not committed, read again as it changes. */
 function uncommitted(ways: SheetWays, on: string, into: {sums: HTMLElement; work: HTMLElement; said: HTMLElement}, after: Node[] = [], none = '') {
@@ -118,13 +124,15 @@ export function newSheet(ways: SheetWays, back: () => void, n: number): Sheet {
   note.addEventListener('pointerdown', () => { details = true; });
   note.addEventListener('click', () => { if (!field.textContent?.trim()) writeName(field); });
   it.beside.append(note);
-  return {nodes: [it.element], focus: () => writeName(field), writing: () => field.isConnected};
+  return {nodes: [it.element, foot([], [deed(t('Cancel'), back)])], focus: () => writeName(field), writing: () => field.isConnected};
 }
 
 /** An issue: its words, how its work stands, what it changes, and, handed in, what is said of it. */
-export function issueSheet(ways: SheetWays, issue: Issue, s: RepoState | null): Sheet {
+export function issueSheet(ways: SheetWays, issue: Issue, s: RepoState | null, lines: () => MenuLine[]): Sheet {
   const {ctx, repo, again} = ways, p = progress(issue, s), words = h('span', {}, named(issue.kind, issue.title));
   const it = paper(words, issueName(issue)), under: Node[] = [];
+  it.head.classList.add('has-more');
+  it.head.append(moreKey(it.head, issue.title, lines, it.head));
   const sheet: Sheet = {nodes: [], writing: () => !!it.element.querySelector('.name-in') || document.activeElement === note && note.dataset.kept !== note.value};
   const note = h('textarea', {class: 'git-note', rows: '1', maxlength: '4000', placeholder: t('Details…'), 'aria-label': t('Details of {issue}', {issue: issueName(issue) || issue.title})}) as HTMLTextAreaElement;
   const open = issue.closed === null && p.change?.state !== 'merged';
@@ -148,9 +156,9 @@ export function issueSheet(ways: SheetWays, issue: Issue, s: RepoState | null): 
   it.beside.append(agentsHere(issue));
   const where = handsOff(ways, issue, p);
   if (s?.error) it.said.textContent = s.error;
-  else if (p.here && p.dirty) { sheet.fresh = uncommitted(ways, p.line?.line ?? s!.work!.line, it); under.push(foot(t('Not committed yet.'))); }
+  else if (p.here && p.dirty) { sheet.fresh = uncommitted(ways, p.line?.line ?? s!.work!.line, it); under.push(foot([{word: t('Not committed yet')}], [toMain(ways)])); }
   else if (p.change && !p.unsent) {
-    const r = review(ctx, repo, p.change, again);
+    const r = review(ctx, repo, p.change, named(issue.kind, issue.title), again, ...(issue.closed === null ? [toMain(ways)] : []));
     it.work.replaceWith(r.work);
     it.sums.replaceWith(r.sums);
     it.beside.append(r.talk);
@@ -160,12 +168,14 @@ export function issueSheet(ways: SheetWays, issue: Issue, s: RepoState | null): 
       it.sums.replaceChildren(...summed(files));
       it.work.replaceChildren(diff(files, {key: `${repo}\0${p.unsent}`, open: (path, line) => ctx.openRepo(repo, path, undefined, line)}).element);
     }, (e) => { it.said.textContent = errorText(e); });
-    under.push(foot(p.change?.state === 'rejected' ? t('Rejected. What is committed since can be submitted again.') : p.change ? t('Committed since version {n}, and not submitted yet.', {n: p.change.version}) : t('Not submitted yet.')));
-  } else if (where) it.work.append(where);
+    under.push(foot([{word: t('Not submitted yet')}, ...(p.change ? [{word: t('Version {n}', {n: p.change.version}), more: p.change.state === 'rejected' ? t('Rejected') : ''}] : [])], [toMain(ways)]));
+  } else {
+    if (where) it.work.append(where);
+    if (issue.closed === null) under.push(foot([], [toMain(ways)]));
+  }
   if (issue.closed !== null) {
-    const {at, by} = closedBy(issue.closed), back = h('button', {type: 'button', class: 'leads'}, t('Reopen'));
-    back.addEventListener('click', async () => { try { await setClosed(issueStore, issue, null); again(); } catch (e) { it.said.textContent = errorText(e); } });
-    under.push(foot(h('span', {}, by ? t('{who} closed it {day}.', {who: by, day: at === null ? '' : day(at)}) : t('Closed {day}.', {day: at === null ? '' : day(at)}), ' ', back)));
+    const {at, by} = closedBy(issue.closed), back = deed(t('Reopen'), async () => { try { await setClosed(issueStore, issue, null); again(); } catch (e) { it.said.textContent = errorText(e); } }, true);
+    under.push(foot([{word: by ? t('Closed by {who}', {who: by}) : t('Closed'), more: at === null ? '' : day(at)}], [back, toMain(ways)]));
   }
   // What is over says so once, pressed on the paper.
   const over = p.change?.state === 'merged' ? t('Merged') : issue.closed !== null ? t('Closed') : p.change?.state === 'rejected' && !p.unsent ? t('Rejected') : null;

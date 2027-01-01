@@ -17,8 +17,8 @@ export const PAIRS: readonly Pair[] = ([
   ['paper', 'ink', 'ink-quiet', 'same', 'read', 'red', 'green', 'add', 'del'],
   ['navy', 'on-navy', 'on-navy-quiet', 'navy-number', 'navy-sign', 'red-on-navy', ...Array.from({length: 16}, (_, i) => `ansi-${i}`)],
   ['navy-foot', 'on-navy', 'on-navy-quiet', 'navy-sign'], ['navy-lit', 'on-navy', 'navy-number'],
-  ['desk', 'on-desk', 'on-desk-quiet'], ['band', 'home'],
-  ['home', 'ink', 'home-quiet'], ['forge', 'on-navy', 'forge-quiet', 'red-on-navy'], ['git', 'ink', 'git-quiet'], ['server', 'ink', 'server-quiet'],
+  ['desk', 'on-desk', 'on-desk-quiet', 'on-desk-done', 'red-on-navy'], ['band', 'home', 'red-on-navy'],
+  ['home', 'ink', 'home-quiet'], ['git', 'ink', 'git-quiet'], ['server', 'ink', 'server-quiet'],
   ['inbox', 'ink', 'inbox-quiet'], ['runtime', 'ink', 'runtime-quiet'], ['loose', 'ink', 'loose-quiet'],
   ['green', 'paper'], ['add-tint', 'add'], ['add-deep', 'add'], ['del-tint', 'del'], ['del-deep', 'del'], ['found', 'ink'],
 ] as const).flatMap(([under, ...on]) => on.map((word) => ({on: word, under, least: 4.5})));

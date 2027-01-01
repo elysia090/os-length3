@@ -147,8 +147,6 @@ export function caret() {
     const seen = seenIn(f);
     if (!seen || p.x < seen.left - 1 || p.x > seen.right + 1 || p.y + p.h / 2 < seen.top || p.y + p.h / 2 > seen.bottom) {
       hide();
-      // A live editor may have focus before the arriving page reaches the window.
-      if (document.querySelector('.place-left')) later();
       return;
     }
     // A field that is a terminal's line (the Prompt up as a screen: --caret: block) has a terminal's caret, a cell, the

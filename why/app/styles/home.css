@@ -1,34 +1,36 @@
-/* Home: across its top, on black, whose it is and the day; under it the repos by name, what there is to do on squared
-   paper, and pinned beside it a slip of what waits or was last in hand. */
+/* Home: whose it is, the largest word of the index, over the repos by name; in the file the day across its top, on black,
+   under it what there is to do on squared paper, and pinned beside that a slip of what waits or was last in hand. */
 .home-band {
   --face: var(--band); --grain: var(--band-grain); --words: var(--home); --quiet: var(--home-quiet); --warn: var(--red-on-navy); --stamp: var(--home); --on-stamp: var(--ink); --caret-ink: var(--home);
-  position: absolute; inset: 11px 0 auto 0; height: 96px; color: var(--words);
+  position: absolute; inset: var(--s2) 0 auto; height: calc(4 * var(--u)); color: var(--words);
   background: conic-gradient(var(--grain) 25%, var(--face) 0 50%, var(--grain) 0 75%, var(--face) 0) 0 0 / 4px 4px;
 }
-.band-person { position: absolute; inset: auto auto 16.6px 23px; display: grid; grid-template-columns: minmax(0, max-content) auto; justify-content: start; align-items: end; width: calc(var(--index) - 23px); }
-.band-name { min-width: 24px; outline: 0; font: 900 var(--t-head)/36px var(--display); letter-spacing: var(--close-head); overflow-wrap: anywhere; text-wrap: balance; }
-.band-name:not(:focus) { display: -webkit-box; overflow: hidden; -webkit-box-orient: vertical; -webkit-line-clamp: 2; }
-.band-person > .more-key { height: 36px; }
-
-/* Nothing said takes no line. */
-.band-said:empty { display: none; }
-.band-said { grid-column: 1 / -1; color: var(--warn); font-size: var(--t-word); }
-.band-title { position: absolute; inset: 26px auto auto 238px; font: 900 var(--t-voice)/48px var(--display); letter-spacing: var(--close-voice); white-space: nowrap; }
-.home-main > .place-index { inset-block-start: 150px; }
-.home-sheet {
-  --lit-soft-here: var(--home-grain); position: absolute; inset: 107px 0 0 calc(var(--index) - 1px); overflow: hidden auto; border-radius: 0 0 calc(var(--r-folder) - 1px) 0; padding: 36px var(--s3) 36px;
-  background: linear-gradient(var(--home-rule) 1px, transparent 1px) 0 12px / var(--u) var(--u) local, linear-gradient(90deg, var(--home-rule) 1px, transparent 1px) 0 0 / var(--u) var(--u) local;
+.band-title { position: absolute; inset: 8px auto auto var(--s4); font: 900 var(--t-voice)/72px var(--display); letter-spacing: var(--close-voice); white-space: nowrap; }
+/* A name that has no room as the largest word is as large as every other place's. */
+.person { flex-wrap: wrap; }
+.person-name { min-width: 24px; max-width: 100%; outline: 0; background: var(--desk); box-shadow: 0 0 0 2px var(--desk); text-wrap: balance; }
+.person-name:not(:focus) { display: -webkit-box; overflow: hidden; -webkit-box-orient: vertical; -webkit-line-clamp: 2; padding-block-end: 6px; margin-block-end: -6px; }
+.person.large > .person-name { white-space: nowrap; }
+.person > .more-key { position: absolute; inset: auto -12px 9px auto; width: var(--u); }
+.person.large > .more-key { inset-block-end: 15px; }
+.person-said { flex: 1 0 100%; color: var(--warn); font: 400 var(--t-word)/var(--u) var(--sans); letter-spacing: 0; }
+.person-said:empty { display: none; }
+/* All that is under the band is one squared sheet: what there is to do, and beside it what was in hand. */
+.home-page {
+  position: absolute; inset: calc(4.5 * var(--u)) 0 0; display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: start; align-content: start; overflow: hidden auto; border-radius: 0 0 var(--r-folder) var(--r-folder); padding: 0 var(--s3) 0 var(--s2);
+  background: linear-gradient(var(--home-rule) 1px, transparent 1px) 0 0 / var(--u) var(--u) local, linear-gradient(90deg, var(--home-rule) 1px, transparent 1px) 12px 0 / var(--u) var(--u) local;
 }
-.home-main:has(> .home-beside > :not([hidden], :empty)) > .home-sheet { padding-inline-end: calc(var(--beside) + 47px); }
-.home-beside { position: absolute; inset: 131px calc(var(--lip) - 1px) auto auto; width: var(--beside); display: grid; gap: var(--s2); }
-.index-line.away > .index-row { color: var(--quiet); }
+.home-sheet { --lit-soft-here: var(--home-grain); min-width: 0; padding: var(--s4) 0 36px; }
+.home-beside { width: var(--beside); display: grid; gap: var(--s3); margin: 36px 0 36px var(--s3); }
+.home-beside:not(:has(> :not([hidden], :empty))) { display: none; }
+.index-line.away > .index-row { color: var(--over); }
 
 /* What there is to do today, large. */
-.today .task { grid-template-columns: 36px minmax(0, 1fr) auto; min-height: 24px; margin-block-end: var(--u); }
-.today .task-box { width: 24px; height: 24px; margin: 0; }
-.today .task-next > .task-box { color: var(--home-rule-deep); }
+.today .task { grid-template-columns: 36px minmax(0, 1fr) auto; margin-block-end: var(--u); }
+.today .task-box { width: 24px; height: 24px; margin: 0; border-radius: var(--r-paper); }
+.today .task-next > .task-box { color: var(--home-quiet); }
 .today .task-box > .mark { width: 16px; height: 16px; stroke-width: 3.6; }
-.today .task:not(.task-next) :is(.task-title, .task-kind) { margin-block: -6.2px -5.8px; font: 900 var(--t-head)/36px var(--display); letter-spacing: var(--close-head); word-spacing: .06em; }
+.today .task:not(.task-next) :is(.task-title, .task-kind) { margin-block: -6.2px -5.8px; font: 900 var(--t-head)/36px var(--display); letter-spacing: var(--close-head); word-spacing: var(--apart); }
 .today .task-kind { margin-inline-end: .25em; }
 .today .task-words > .more-key { margin-inline-start: 6px; }
 .today :is(.task-note, .task-beside) { padding-block-start: 7px; }
@@ -36,21 +38,21 @@
 .today .task-next { margin-block-end: 0; }
 .today .task-next .task-title { padding-block-start: 7px; margin-block-end: -7px; }
 .today .task-next .task-title:focus { color: var(--words); }
-.today .task-gone { padding-block-start: 7px; margin-block-end: 17px; }
+.today .task-gone { padding-block-start: 7px; padding-inline-start: 36px; margin-block-end: 17px; }
 .tasks-foot { display: flex; gap: var(--s3); }
 
 /* What waits, or was last in hand, pinned up. */
 .lately { position: relative; }
 .lately > h2 { font-weight: 700; }
-.pin { position: absolute; inset: -8px auto auto 151px; width: 24px; height: 24px; fill: var(--ink); rotate: -20deg; }
+.pin { position: absolute; inset: -11px auto auto 144px; width: 24px; height: 24px; fill: var(--ink); rotate: 0deg; }
 .recent-line { display: grid; grid-template-columns: minmax(0, 1fr) auto; width: 100%; margin-block-start: var(--u); padding: 0; border: 0; outline: 0; background: none; color: inherit; text-align: start; position: relative; }
-.recent-line::before { content: ''; position: absolute; inset: -5px -23px; z-index: -1; }
+.recent-line::before { content: ''; position: absolute; inset: -5px calc(-1 * var(--s3)); z-index: -1; }
 .lately { isolation: isolate; }
 @media (hover: hover) and (pointer: fine) { .recent-line:hover::before { background: var(--lit-soft-here); } }
 .recent-line:focus-visible::before { background: var(--lit-here); }
 .recent-line[data-down]::before { background: var(--lit-down-here); }
 .recent-name { font-weight: 700; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.recent-when { color: var(--quiet); }
+.recent-when { color: var(--quiet); font-family: var(--mono); }
 .recent-words { grid-column: 1 / -1; min-height: var(--u); overflow: hidden; color: var(--quiet); text-overflow: ellipsis; white-space: nowrap; }
 .recent-bad { color: var(--red); }
 .recent-more { margin-block-start: var(--u); color: var(--quiet); }

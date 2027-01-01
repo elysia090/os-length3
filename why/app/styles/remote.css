@@ -1,5 +1,5 @@
 /* Remote: how this account is entered, its devices, and its plan, in the ledger every list of holdings uses. */
-.ledger-group { padding-inline-start: var(--in); margin-block-end: var(--u); color: var(--quiet); font-weight: 400; }
+.ledger-group { margin-block-end: var(--u); color: var(--quiet); font-weight: 400; }
 .ledger-row.own-domain { height: auto; padding-block-end: var(--u); }
 .own-domain > .line-in { width: 100%; }
 .own-record { padding-block-start: var(--s2); }

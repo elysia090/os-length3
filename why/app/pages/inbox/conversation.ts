@@ -142,7 +142,7 @@ export function conversation(o: ConversationWays): ConversationView {
     asks(yes, () => o.answer('accepted'), ask);
     asks(no, () => o.answer('blocked'), ask);
   } else {
-    write = writeSlip({says: thread.messages.length ? t('Reply…') : t('Write…'), label: t('Write to {who}', {who: o.name}), most: 4000,
+    write = writeSlip({says: thread.messages.length ? t('Reply to {who}', {who: o.name}) : t('Write to {who}', {who: o.name}), label: t('Write to {who}', {who: o.name}), most: 4000,
       draft: {get: () => papers.drafts.get(address), set: (text) => papers.drafts.set(address, text)},
       send: async (words) => {
         const {kind, body, target} = written(words);
@@ -166,13 +166,12 @@ export function conversation(o: ConversationWays): ConversationView {
       try { await act(); } catch (e) { for (const k of keys) k.disabled = false; ask.append(h('p', {class: 'failed', role: 'alert'}, errorText(e))); key.focus({preventScroll: true}); }
     });
   }
-  /** The last slip stands beside the one written on if it is theirs, over it if it is one's own. */
+  /** The slip one writes on is where the next of one's own would be: half a cell up beside the last if that is theirs, under it if it is one's own. */
   function room() {
-    const last = list.querySelector<HTMLElement>('.letters-day:last-child > .letter:last-child');
-    const beside = last && !last.matches('.mine') ? last.offsetHeight : 0;
-    list.style.paddingBlockEnd = `${Math.max(4, foot.offsetHeight + (beside ? 4 - beside : 16))}px`;
+    const last = list.querySelector<HTMLElement>('.letters-day:last-child > .letter:last-child'), gap = last?.matches('.mine') ? 24 : -12;
+    list.style.paddingBlockEnd = `${8 + foot.offsetHeight + gap}px`;
     // Short, the talk begins at the top and the slip one writes on follows it; long, both stand at the foot.
-    const top = last && list.scrollHeight <= list.clientHeight ? list.offsetTop + last.offsetTop + (beside ? 0 : last.offsetHeight + 12) : null;
+    const top = last && list.scrollHeight <= list.clientHeight ? list.offsetTop + last.offsetTop + last.offsetHeight + gap : null;
     foot.style.insetBlock = top === null ? '' : `${top}px auto`;
   }
   const sized = new ResizeObserver(() => { const at = atFoot(); room(); if (at) list.scrollTop = list.scrollHeight; });

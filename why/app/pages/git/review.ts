@@ -1,5 +1,4 @@
 import {h} from '../../ui/dom.ts';
-import {mark} from '../../ui/icons.ts';
 import {ago} from '../../../text/format.ts';
 import {t, tn} from '../../../text/i18n.ts';
 import {errorText} from '../../../api/errors.ts';
@@ -12,6 +11,7 @@ import type {Context} from '../kit/context.ts';
 import {writeSlip} from '../kit/write-slip.ts';
 import {diff, totals} from '../kit/diff.ts';
 import {approvalOf} from './read.ts';
+import {deed, trail, type Step} from './trail.ts';
 
 const drafts = new Drafts('reviews');
 /** The version last read of each change: a newer one is not taken for read. */
@@ -37,11 +37,12 @@ export function places(lines: readonly ReviewLine[]): {word: string; lines: Revi
 export interface ReviewParts { work: HTMLElement; sums: HTMLElement; talk: HTMLElement; foot: HTMLElement; write: HTMLElement | null }
 
 /** A change as it is read: what it changes, each version with what was said of it, and, while it is open, what one says. */
-export function review(ctx: Context, repo: string, change: history.Change, again: () => void): ReviewParts {
+export function review(ctx: Context, repo: string, change: history.Change, title: string, again: () => void, ...others: Node[]): ReviewParts {
   const id = keyOf(repo, change.id), open = change.state === 'open';
   let who = '';
   let at = reading.get(id) ?? change, linked: ReviewLine[] = [], view: ReturnType<typeof diff> | null = null, turn = 0;
   const work = h('div', {class: 'git-work'}), sums = h('p', {class: 'git-sums'}), talk = h('div', {class: 'git-talk'}), foot = h('div', {class: 'git-foot'});
+  const known = new Map<number, Revision | null>([[change.version, change]]);
   const failed = h('p', {class: 'failed', role: 'alert'}), about = h('p', {class: 'write-about'});
   const latest = () => same(at, change);
   const paintAbout = () => { const lines = latest() ? picked.get(keyOf(repo, change.id, at)) ?? [] : []; about.textContent = places(lines).map((p) => p.word).join(', '); about.hidden = !lines.length; };
@@ -68,52 +69,48 @@ export function review(ctx: Context, repo: string, change: history.Change, again
       paintFoot();
     } catch (e) { if (mine === turn) failed.textContent = errorText(e); }
   };
+  /** What was said of it, the latest version's first. */
   function paintTalk() {
-    const versions = new Map<number, {at: Revision | null; said: history.Review[]}>([[change.version, {at: change, said: []}]]);
+    const versions = new Map<number, history.Review[]>();
     for (const r of change.reviews) {
-      const v = versions.get(r.version) ?? {at: null, said: []};
-      v.at ??= markBasis(r.version, r.marks)?.basis ?? null;
-      v.said.push(r);
-      versions.set(r.version, v);
+      if (!known.get(r.version)) known.set(r.version, markBasis(r.version, r.marks)?.basis ?? null);
+      if (r.note || r.verdict !== 'approve') versions.set(r.version, [...versions.get(r.version) ?? [], r]);
     }
-    const commits = logs.get(keyOf(repo, change.line)) ?? [];
-    talk.replaceChildren(...[...versions].sort(([a], [b]) => b - a).map(([n, v]) => {
-      const word = t('Version {n}', {n}), to = v.at, now = n === at.version;
-      const head = to && !now ? h('button', {type: 'button', class: 'leads'}, word) : h('b', {}, word);
-      head.addEventListener('click', () => { if (to && !now) void read(to); });
-      const from = n === change.version ? commits.findIndex((c) => c.id === change.head) : -1, end = commits.findIndex((c) => c.id === change.base);
-      const made = from < 0 ? [] : commits.slice(from, end < 0 ? undefined : end);
-      return h('section', {class: 'git-version'}, h('h3', {}, head), ...made.map((c) => h('p', {class: 'muted'}, c.title)),
-        ...v.said.filter((r) => r.note || r.verdict !== 'approve').map((r) => {
-          const pin = markBasis(n, r.marks);
-          return h('div', {class: 'git-said'}, h('p', {}, h('b', {}, r.by || t('Someone')), h('span', {class: 'muted'}, ` ${ago(r.time)}`)), r.verdict === 'changes' ? h('p', {}, t('Asks for changes')) : null,
-            r.note ? h('p', {class: 'git-words'}, ...said(ctx, r.note)) : null,
-            ...(pin ? places(pin.lines).map((p) => { const b = h('button', {type: 'button', class: 'leads'}, p.word); b.addEventListener('click', () => void read(pin.basis, p.lines)); return h('p', {}, b); }) : []));
-        }));
-    }));
+    talk.replaceChildren(...[...versions].sort(([a], [b]) => b - a).map(([n, all]) => h('section', {class: 'git-version'}, n === change.version ? null : h('h3', {class: 'muted'}, t('Version {n}', {n})),
+      ...all.map((r) => {
+        const pin = markBasis(n, r.marks);
+        return h('div', {class: 'git-said'}, h('p', {}, h('b', {}, r.by || t('Someone')), h('span', {class: 'muted'}, ` ${ago(r.time)}`)), r.verdict === 'changes' ? h('p', {}, t('Asks for changes')) : null,
+          r.note ? h('p', {class: 'git-words'}, ...said(ctx, r.note)) : null,
+          ...(pin ? places(pin.lines).map((p) => { const b = h('button', {type: 'button', class: 'leads'}, p.word); b.addEventListener('click', () => void read(pin.basis, p.lines)); return h('p', {}, b); }) : []));
+      }))));
   }
-  /** What is approved, or the way to; and the way to turn it down. */
+  /** How it stands, its versions under that, and what can be done with it. */
   function paintFoot() {
-    if (!open) return;
-    const given = approvalOf(change), act = (word: string, kind: string, deed: () => Promise<unknown>) => {
-      const b = h('button', {type: 'button', class: `key ${kind}`.trim()}, word) as HTMLButtonElement;
-      b.addEventListener('click', async () => {
+    const given = open ? approvalOf(change) : undefined, act = (word: string, go: boolean, does: () => Promise<unknown>) => {
+      const b = deed(word, async () => {
         b.disabled = true;
         failed.textContent = '';
-        try { await deed(); again(); } catch (e) { b.disabled = false; failed.textContent = errorText(e); b.focus({preventScroll: true}); }
-      });
+        try { await does(); again(); } catch (e) { b.disabled = false; failed.textContent = errorText(e); b.focus({preventScroll: true}); }
+      }, go);
       return b;
     };
-    const request = crypto.randomUUID(), newer = h('button', {type: 'button', class: 'leads'}, t('Read version {n}', {n: change.version}));
-    newer.addEventListener('click', () => void read(change));
-    foot.replaceChildren(...(!latest() ? [h('span', {}, t('This is version {n}.', {n: at.version}), ' ', newer)]
-      : given ? [mark('check'), h('span', {}, !given.by || given.by === who ? t('You approved version {n}', {n: given.version}) : t('{who} approved version {n}', {who: given.by, n: given.version}))]
-        : [act(t('Approve'), 'go', () => history.reviewAt(repo, change, 'approve', request))]), failed, ...(latest() ? [say, act(t('Reject'), 'gone', () => history.rejectAt(repo, change))] : []));
+    const commits = logs.get(keyOf(repo, change.line)) ?? [], from = commits.findIndex((c) => c.id === change.head), end = commits.findIndex((c) => c.id === change.base);
+    const made = (from < 0 ? [] : commits.slice(from, end < 0 ? undefined : end)).map((c) => c.title).filter((x) => x !== title);
+    const steps: Step[] = [
+      ...(given ? [{word: !given.by || given.by === who ? t('You approved it') : t('Approved by {who}', {who: given.by})}] : []),
+      ...[...known].sort(([a], [b]) => b - a).map(([n, to]) => ({word: t('Version {n}', {n}), more: n === at.version && !latest() ? t('You are reading this one') : n === change.version ? made.join(', ') : '',
+        ...(to && n !== at.version ? {go: () => void read(to)} : {})})),
+    ];
+    const request = crypto.randomUUID();
+    foot.replaceChildren(trail(steps, [
+      ...(!open ? [] : !latest() ? [deed(t('Read version {n}', {n: change.version}), () => read(change), true)]
+        : [...(given ? [] : [act(t('Approve'), true, () => history.reviewAt(repo, change, 'approve', request))]), say, act(t('Reject'), false, () => history.rejectAt(repo, change))]),
+      ...others], failed));
   }
   /** The slip one writes on comes once one has something to say. */
-  const say = h('button', {type: 'button', class: 'key', 'aria-expanded': 'false'}, t('Comment'));
+  const say = deed(t('Comment'), () => { saying(true); slip?.field.focus({preventScroll: true}); });
+  say.setAttribute('aria-expanded', 'false');
   const saying = (on: boolean) => { if (slip) slip.element.hidden = !on; say.setAttribute('aria-expanded', String(on)); };
-  say.addEventListener('click', () => { saying(true); slip?.field.focus({preventScroll: true}); });
   let sent: {words: string; request: string} | null = null;
   const slip = open ? writeSlip({says: t('Say something about version {n}…', {n: change.version}), label: t('What you say about version {n}', {n: change.version}), most: 2000,
     draft: {get: () => drafts.get(id), set: (words) => drafts.set(id, words)}, send: async (words) => {
@@ -136,7 +133,7 @@ export function review(ctx: Context, repo: string, change: history.Change, again
   paintTalk();
   paintFoot();
   if (!had) void read(at);
-  void history.logOf(repo, change.line).then((got) => { keep(logs, keyOf(repo, change.line), got); paintTalk(); }, () => {});
+  void history.logOf(repo, change.line).then((got) => { keep(logs, keyOf(repo, change.line), got); paintFoot(); }, () => {});
   void myName().then((name) => { who = name; paintFoot(); }, () => {});
   return {work, sums, talk, foot, write: slip?.element ?? null};
 }

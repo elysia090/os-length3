@@ -14,18 +14,18 @@ import {heldPromptRepos, watchPromptOwners} from '../prompt/sessions.ts';
 import {syncWord} from '../remote/repo-lines.ts';
 import {repoRow} from '../remote/repo-row.ts';
 
-/** What this device holds, the largest first, each with its share as the rule under it; what can go is ticked, and goes together. */
-export function storage(ctx: Context): HTMLElement {
-  const key = h('button', {type: 'button', class: 'key', hidden: ''}) as HTMLButtonElement, said = h('div', {class: 'ledger-said', role: 'status'});
-  const {element, head, under, rows} = ledger(key, said);
-  /** Left as it is, though it could go. */
-  const kept = new Set<string>();
+/** What this device holds, the largest first, each with its share as the rule under it; what can go has a box, and what is ticked goes together. What only the Remote has is listed apart. */
+export function storage(ctx: Context): {element: HTMLElement; away: HTMLElement} {
+  const key = h('button', {type: 'button', class: 'key', hidden: ''}) as HTMLButtonElement, said = h('div', {class: 'ledger-said', role: 'status'}), hint = h('p', {class: 'muted', hidden: ''}, t('Check what can go'));
+  const {element, head, under, rows} = ledger(hint, key, said), away = h('section', {class: 'slip', 'aria-labelledby': 'away-title', hidden: ''});
+  const picked = new Set<string>();
   let now: Space | null = null, drawn = '', turn = 0, busy = false;
 
-  const going = () => (now?.items ?? []).filter((i) => i.room !== 'Keep' && !kept.has(i.id));
+  const may = () => (now?.items ?? []).filter((i) => i.room !== 'Keep'), going = () => may().filter((i) => picked.has(i.id));
   const paintKey = () => {
     const size = going().reduce((n, i) => n + i.allocated, 0);
     key.hidden = !going().length;
+    hint.hidden = !key.hidden || !may().length || !!said.textContent;
     key.textContent = t('Free {size}', {size: bytes(size)});
     key.disabled = busy;
   };
@@ -40,9 +40,9 @@ export function storage(ctx: Context): HTMLElement {
     el.dataset.item = i.id;
     if (i.room !== 'Keep') {
       const box = h('button', {type: 'button', class: 'task-box', role: 'checkbox', 'aria-label': t('Free {name}', {name: i.what})});
-      const draw = () => { const on = !kept.has(i.id); box.setAttribute('aria-checked', String(on)); box.replaceChildren(...(on ? [mark('check')] : [])); };
+      const draw = () => { const on = picked.has(i.id); box.setAttribute('aria-checked', String(on)); box.replaceChildren(...(on ? [mark('check')] : [])); };
       draw();
-      box.addEventListener('click', () => { if (!kept.delete(i.id)) kept.add(i.id); draw(); paintKey(); });
+      box.addEventListener('click', () => { if (!picked.delete(i.id)) picked.add(i.id); said.replaceChildren(); draw(); paintKey(); });
       el.prepend(box);
     }
     return el;
@@ -54,11 +54,14 @@ export function storage(ctx: Context): HTMLElement {
     const state = JSON.stringify([{...u, kept: false}, items.map((i) => i.id.startsWith('repo:') ? repoState(i.what) : null), remoteOnly(), !!connection()]);
     if (state === drawn) return;
     drawn = state;
-    const held = (document.activeElement as HTMLElement | null)?.closest<HTMLElement>('.ledger [data-item]')?.dataset.item, at = rows.scrollTop;
+    const held = (document.activeElement as HTMLElement | null)?.closest<HTMLElement>('.ledger [data-item]')?.dataset.item;
     head.textContent = bytes(u.allocated);
-    under.textContent = u.host !== 'Unknown' && u.host_total > 0 ? t('{size} free', {size: bytes(u.host_free)}) : '';
-    rows.replaceChildren(...items.map((i) => row(i, u.allocated)), ...remoteOnly().map((r) => repoRow(ctx, r.name, {here: false, size: r.bytes, note: t('Only on the Remote'), changed})));
-    rows.scrollTop = at;
+    const [before, after] = t('{size} free', {size: '\0'}).split('\0');
+    under.replaceChildren(...(u.host !== 'Unknown' && u.host_total > 0 ? [before!, h('b', {}, bytes(u.host_free)), after!] : []));
+    rows.replaceChildren(...items.map((i) => row(i, u.allocated)));
+    const only = remoteOnly();
+    away.hidden = !only.length;
+    away.replaceChildren(h('h3', {id: 'away-title'}, t('Only on the Remote')), ...only.map((r) => repoRow(ctx, r.name, {here: false, size: r.bytes, note: '', changed})));
     if (held) rows.querySelector<HTMLElement>(`[data-item="${CSS.escape(held)}"] .leads`)?.focus({preventScroll: true});
     paintKey();
   };
@@ -90,7 +93,7 @@ export function storage(ctx: Context): HTMLElement {
   void whole(read());
   const again = () => { if (element.isConnected) void read(); else for (const stop of stops) stop(); };
   const stops = [onSync(again), watchPromptOwners(again)];
-  return element;
+  return {element, away};
 }
 
 function receipt(r: Freed): Node[] {

@@ -12,7 +12,7 @@ const field = (at: Element | null): at is HTMLElement =>
 export const writing = () => field(document.activeElement);
 
 /** Something out over the page says so on what brought it out: while it is, the keys are its own. */
-const OVER = '[aria-haspopup][aria-expanded="true"], .look, .tree.open, dialog[open], .forge-menu:not([hidden])';
+const OVER = '[aria-haspopup][aria-expanded="true"], .menu, [role=dialog]';
 
 /** Each place's way to its line: the field to write in, or nothing where there is none now. */
 const lines = new WeakMap<Element, () => HTMLElement | null>();
@@ -35,7 +35,7 @@ window.addEventListener('keydown', (e) => {
   if (e.key === 'Escape') {
     if (!field(at) || !at.closest('[data-writes]')) return;
     const back = from?.isConnected && from !== document.body ? from as HTMLElement
-      : document.querySelector<HTMLElement>('#page .forge-places-key');
+      : document.querySelector<HTMLElement>('#page .place-tab[aria-current]');
     from = null;
     e.preventDefault();
     back?.focus({preventScroll: true});
