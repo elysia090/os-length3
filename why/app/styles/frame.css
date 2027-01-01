@@ -17,8 +17,8 @@
 }
 /* From the window's top to the cover is a tab's to press. */
 .place-tab::before { content: ''; position: absolute; inset: -17px -3px 0; }
-@media (hover: hover) { .place-tab:not([aria-current]):hover { background: color-mix(in srgb, var(--stock) 86%, white); } }
-.place-tab:not([aria-current]):active { background: color-mix(in srgb, var(--stock) 80%, black); }
+@media (hover: hover) and (pointer: fine) { .place-tab:not([aria-current]):hover { background: color-mix(in srgb, var(--stock) 86%, white); } }
+.place-tab:not([aria-current])[data-down] { background: color-mix(in srgb, var(--stock) 80%, black); }
 .place-tab:focus-visible { outline: 2px solid currentColor; outline-offset: -6px; }
 .place-tab[aria-current] { --face: var(--stock); --grain: var(--stock-grain); z-index: 1; height: 33px; background: var(--grained); font-weight: 700; touch-action: pan-y pinch-zoom; }
 /* Its two shoulders, where the tab's edge runs out into the cover's. */
@@ -39,8 +39,8 @@
   position: fixed; z-index: 19; display: grid; place-items: center; width: 44px; height: 44px; padding: 0; border: 0; border-radius: var(--r-paper); background: none; color: var(--on-desk-quiet);
   inset: 8px auto auto calc(var(--folder-left) + var(--folder-width) - 67px); -webkit-tap-highlight-color: transparent;
 }
-@media (hover: hover) { .place-lens:hover { color: var(--on-desk); } }
-.place-lens:is(:focus-visible, :active) { color: var(--on-desk); }
+@media (hover: hover) and (pointer: fine) { .place-lens:hover { color: var(--on-desk); } }
+.place-lens:is(:focus-visible, [data-down]) { color: var(--on-desk); }
 
 /* ---- The folder, its index and its paper ---- */
 .place-frame {
@@ -60,7 +60,7 @@
 .place-paper, .slip, .menu { border: var(--line); border-radius: var(--r-paper); background: var(--grained); color: var(--words); box-shadow: var(--cast-paper); }
 .slip { padding: calc(var(--lead) - 1px) calc(var(--s3) - 1px) calc(var(--foot-lead) - 1px); font: 400 var(--t-word)/var(--u) var(--sans); }
 /* What is written on is one's own from the moment it is pointed at: it comes a step lighter. */
-@media (hover: hover) { .slip.mine.writes:not(:focus-within):hover { --face: var(--navy-lit); --grain: var(--navy-lit-grain); } }
+@media (hover: hover) and (pointer: fine) { .slip.mine.writes:not(:focus-within):hover { --face: var(--navy-lit); --grain: var(--navy-lit-grain); } }
 
 /* A heading: its capitals are a cell tall; the one large thing of a place, two. Its first line's box stands a cell high. */
 .head { display: block; font: 900 var(--t-head)/36px var(--display); letter-spacing: -.03em; word-spacing: .06em; overflow-wrap: anywhere; text-wrap: balance; }
@@ -85,10 +85,10 @@
 .index-word:has(> .index-cut) { display: inline-flex; }
 .index-cut { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 .index-word > .index-cut + span { flex: none; }
-@media (hover: hover) { .index-row:hover > .index-word, .index-name:hover > .index-word { box-shadow: inset 0 0 0 1px var(--words); } }
+@media (hover: hover) and (pointer: fine) { .index-row:hover > .index-word, .index-name:hover > .index-word { box-shadow: inset 0 0 0 1px var(--words); } }
 :is(.index-row, .index-name):is(:focus-visible, [aria-expanded='true']) > .index-word, .index-line:has(> .more-key[aria-expanded='true']) > .index-row > .index-word { box-shadow: inset 0 0 0 1px var(--words); }
 .index-name:focus-visible { outline: 0; }
-.index-row:is([aria-current='true'], [aria-current='page'], [aria-selected='true'], :active) > .index-word { background: var(--stamp); color: var(--on-stamp); box-shadow: none; }
+.index-row:is([aria-current='true'], [aria-current='page'], [aria-selected='true'], [data-down]) > .index-word { background: var(--stamp); color: var(--on-stamp); box-shadow: none; }
 .index-row:is([aria-current='true'], [aria-current='page'], [aria-selected='true']):focus-visible > .index-word { outline: 1px solid var(--words); outline-offset: 1px; }
 .index-next { margin-block-start: var(--u); }
 .index-said { color: var(--words); overflow-wrap: anywhere; }
@@ -109,5 +109,5 @@
 .index-strokes > * { position: relative; flex: 0 1 40px; width: 40px; min-width: 8px; height: 4px; padding: 0; border: 0; background: color-mix(in srgb, var(--words) 42%, var(--stock)); }
 .index-strokes > ::before { content: ''; position: absolute; inset: -10px -2px; }
 .index-strokes > [aria-current='true'] { background: var(--words); }
-@media (hover: hover) { .index-strokes > :hover { background: var(--words); } }
+@media (hover: hover) and (pointer: fine) { .index-strokes > :hover { background: var(--words); } }
 .index-strokes > :focus-visible { outline: 2px solid var(--words); outline-offset: 3px; }

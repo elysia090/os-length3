@@ -7,12 +7,12 @@
   display: inline-block; flex: none; height: 32px; padding: 3px 11px; border: var(--line); border-radius: var(--r-paper); background: var(--paper); color: var(--ink); box-shadow: var(--cast-key);
   font: 700 var(--t-word)/var(--u) var(--sans); text-decoration: none; white-space: nowrap; -webkit-tap-highlight-color: transparent;
 }
-@media (hover: hover) { .key:hover:not(:disabled) { background: var(--paper-bright); } .key.go:hover:not(:disabled) { background: var(--green-lit); } }
+@media (hover: hover) and (pointer: fine) { .key:hover:not(:disabled) { background: var(--paper-bright); } .key.go:hover:not(:disabled) { background: var(--green-lit); } }
 .key:focus-visible { outline: 2px solid var(--words); outline-offset: 3px; }
 .key.go { background: var(--green); color: var(--paper); }
 .key.gone { color: var(--red); }
-.key:is(:active:not(:disabled), [aria-pressed='true']) { translate: 2px 2px; box-shadow: none; background: var(--lit-down); }
-.key.go:active:not(:disabled) { background: var(--green-down); }
+.key:is([data-down]:not(:disabled), [aria-pressed='true']) { translate: 2px 2px; box-shadow: none; background: var(--lit-down); }
+.key.go[data-down]:not(:disabled) { background: var(--green-down); }
 .key:disabled { color: var(--ink-quiet); background: var(--paper); box-shadow: none; }
 .keys { display: flex; flex-wrap: wrap; align-items: center; gap: var(--s2); }
 /* Words that lead somewhere are underlined, wherever they stand. */
@@ -20,8 +20,8 @@
   display: inline; padding: 0; border: 0; background: none; color: inherit; font: inherit; text-align: start; text-decoration: underline 1px; text-underline-offset: 4px;
   cursor: var(--cursor-hand); -webkit-tap-highlight-color: transparent;
 }
-@media (hover: hover) { .leads:hover:not(:disabled) { text-decoration-thickness: 2px; } }
-.leads:active:not(:disabled) { text-decoration-thickness: 2px; }
+@media (hover: hover) and (pointer: fine) { .leads:hover:not(:disabled) { text-decoration-thickness: 2px; } }
+.leads[data-down]:not(:disabled) { text-decoration-thickness: 2px; }
 .leads:focus-visible { outline: 2px solid currentColor; outline-offset: 3px; }
 .leads:disabled { text-decoration: none; }
 
@@ -32,9 +32,9 @@
 }
 .menu > :is(.menu-line, .menu-said) { padding-inline: calc(var(--s3) - 1px); }
 .menu-line { display: block; width: 100%; min-height: var(--u); padding-block: 0; border: 0; outline: 0; background: none; color: var(--words); font: inherit; text-align: start; overflow-wrap: anywhere; }
-@media (hover: hover) { .menu-line:hover:not(:disabled) { background: var(--lit-here); } }
+@media (hover: hover) and (pointer: fine) { .menu-line:hover:not(:disabled) { background: var(--lit-here); } }
 .menu-line:focus:not(:disabled) { background: var(--lit-here); }
-.menu-line:active:not(:disabled) { background: var(--lit-down-here); }
+.menu-line[data-down]:not(:disabled) { background: var(--lit-down-here); }
 .menu-line:disabled { color: var(--quiet); }
 .menu-line.gone { color: var(--warn); }
 .apart { margin-block-start: var(--u); }
@@ -74,8 +74,8 @@
 .task { position: relative; display: grid; grid-template-columns: 18px minmax(0, 1fr) auto; column-gap: 18px; align-items: start; min-height: var(--u); }
 .task-box { position: relative; display: grid; place-items: center; width: 18px; height: 18px; margin-block-start: 2px; padding: 0; border: 2px solid currentColor; border-radius: 2px; background: none; color: inherit; }
 button.task-box::before { content: ''; position: absolute; inset: -7px; }
-@media (hover: hover) { button.task-box:hover { background: var(--lit-soft-here); } }
-button.task-box:is(:active, :focus-visible) { background: var(--lit-soft-here); }
+@media (hover: hover) and (pointer: fine) { button.task-box:hover { background: var(--lit-soft-here); } }
+button.task-box:is([data-down], :focus-visible) { background: var(--lit-soft-here); }
 .task-box > .mark { width: 12px; height: 12px; stroke-width: 4; }
 .task-words { display: flex; min-width: 0; }
 .task-words > .task-title { flex: 0 1 auto; min-width: 12px; }
@@ -100,6 +100,24 @@ button.task-box:is(:active, :focus-visible) { background: var(--lit-soft-here); 
 .switch::after { content: ''; position: absolute; inset: 2px auto 2px 2px; width: 20px; border: var(--line); border-radius: 2px; background: var(--paper); }
 .switch[aria-checked='true'] { background: var(--green); }
 .switch[aria-checked='true']::after { inset-inline-start: 24px; }
-@media (hover: hover) { .switch:hover::after { background: var(--paper-bright); } }
+@media (hover: hover) and (pointer: fine) { .switch:hover::after { background: var(--paper-bright); } }
 .switch:focus-visible { outline-offset: 3px; }
 @media (pointer: coarse) { .menu-line { min-height: 48px; } .menu-line.apart { margin-block-start: 0; } }
+
+/* A slip's own lines: what it is, what is said of it at the right, and under it anything more. */
+.line { position: relative; display: flex; flex-wrap: wrap; align-items: start; min-height: var(--u); }
+.line-name { min-width: 0; overflow-wrap: anywhere; }
+.line-said { margin-inline-start: auto; padding-inline-start: var(--s3); color: var(--quiet); }
+.line-under { flex: 1 0 100%; color: var(--quiet); overflow-wrap: anywhere; }
+.line-under:empty { display: none; }
+.line-under.failed { color: var(--warn); }
+.line-next, .line-pick, .chooser { padding: 0; border: 0; background: none; color: inherit; font: inherit; text-align: start; }
+.line-next { color: var(--quiet); }
+.line-pick { display: block; max-width: 100%; }
+.chooser > .mark { width: 12px; height: 12px; margin-inline-start: 8px; stroke-width: 4; }
+@media (hover: hover) and (pointer: fine) { .line-pick:not([aria-current='true']):hover > .index-word { box-shadow: inset 0 0 0 1px var(--words); } :is(.line-next, .line-pick:not(:has(> .index-word)), .chooser):hover { color: var(--words); text-decoration: underline 1px; text-underline-offset: 4px; } }
+:is(.line-next, .line-pick, .chooser):is(:focus-visible, [data-down], [aria-expanded='true']) { outline: 0; color: var(--words); text-decoration: underline 2px; text-underline-offset: 4px; }
+.line-pick[aria-current='true'] > .index-word { background: var(--stamp); color: var(--on-stamp); }
+.sign-in { display: grid; gap: var(--u); width: calc(18 * var(--u)); }
+.sign-in h2 { font-weight: 700; }
+.sign-in .keys { padding-block-end: var(--s1); }

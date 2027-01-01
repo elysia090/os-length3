@@ -61,12 +61,12 @@ export function deskSearch(ctx: SearchDesk, repo: () => string | null = () => ct
  * the arrows go along the row. A press goes there as it is let go.
  */
 export function placeTabs(owner: HTMLElement, page: PurposeId, select: (place: PlacePage) => void, {onCurrent, find}: PlaceKeys = {}) {
-  const label = h('span', {class: 'places-label', 'data-press-face': ''}, placeName(page));
+  const label = h('span', {class: 'places-label'}, placeName(page));
   const key = h('button', {class: 'place-tab', type: 'button', 'data-to': page, 'aria-current': 'page'}, label) as HTMLButtonElement;
   key.addEventListener('click', () => onCurrent?.());
   const at = PLACE_PAGES.findIndex((place) => place === page);
   const row = PLACE_PAGES.filter((place) => place !== page).map((place) => {
-    const tab = h('button', {class: 'place-tab', type: 'button', 'data-to': place, tabindex: '-1'}, h('span', {class: 'places-label', 'data-press-face': ''}, placeName(place))) as HTMLButtonElement;
+    const tab = h('button', {class: 'place-tab', type: 'button', 'data-to': place, tabindex: '-1'}, h('span', {class: 'places-label'}, placeName(place))) as HTMLButtonElement;
     tab.addEventListener('click', () => select(place));
     return tab;
   });
@@ -105,7 +105,6 @@ export function placeTabs(owner: HTMLElement, page: PurposeId, select: (place: P
 
   if (find) {
     const lens = mark('search');
-    lens.setAttribute('data-press-face', '');
     const search = h('button', {class: 'place-lens', type: 'button', 'aria-label': t('Search'), 'aria-keyshortcuts': 'Control+K Meta+K /'}, lens);
     // The mouse usually takes the keyboard from the paper before the click. Closing, it goes back to the paper.
     let pressed: Element | null = null;

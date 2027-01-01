@@ -1,1 +1,23 @@
-/* */
+/* A conversation: the other's slips down the left, one's own, navy, down the right, and the slip for the next where it
+   will stand. The name is the place's one large thing. */
+.letters-head { position: absolute; inset: 13px auto auto var(--s3); max-width: calc(100% - 15 * var(--u)); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.letters { position: absolute; inset: calc(6 * var(--u)) -4px -4px 0; display: flex; flex-direction: column; padding: 19px 4px 4px 0; overflow: hidden auto; overflow-anchor: none; outline: 0; }
+.letters-day { display: flex; flex-direction: column; gap: var(--s2); }
+.letters-day:first-of-type { margin-block-start: auto; }
+.letters-day + .letters-day { margin-block-start: 31px; }
+.letters-day > h3 { margin: 0 0 -7px var(--s3); color: var(--quiet); }
+.letter, .letters-foot { width: min(calc(23 * var(--u)), calc(50% - var(--s2) / 2)); }
+.letter { display: grid; grid-template-columns: minmax(0, 1fr) auto; column-gap: var(--s3); align-self: flex-start; }
+.letter.mine { align-self: flex-end; }
+.letter time { color: var(--quiet); }
+.letter-words { min-width: 0; white-space: pre-wrap; }
+.letter-words > .letter-kind { display: block; }
+.letter-about { grid-column: 1 / -1; display: flex; justify-content: space-between; align-items: center; gap: var(--s3); }
+.letter-words:not(:empty) ~ .letter-about { margin-block-start: 15px; padding-block-start: 11px; border-block-start: 1px solid var(--hair-here); }
+.letter-about b, .letter-about span { display: block; }
+.letters-foot { position: absolute; inset: auto 0 0 auto; }
+.letters-foot > .write { width: 100%; }
+.letters-foot .keys { margin-block-start: 20px; padding-block-end: var(--s1); }
+.letters-found, .letters-failed { position: absolute; inset: calc(6 * var(--u)) auto auto 0; width: calc(23 * var(--u)); }
+.letters-found > .lines:not(:empty) + p { margin-block-start: var(--u); }
+.head .name-in:empty::before { content: '\200b'; }

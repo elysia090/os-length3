@@ -42,7 +42,7 @@ function filed(name: string): (Node | string)[] {
 
 /** A name in an index: pressed, it is the one in hand. What more can be done with it stands after its words. */
 export function indexLine(name: string, o: Line): IndexLine {
-  const word = h('span', {class: 'index-word', 'data-press-face': ''}, ...(o.ending ? filed(name) : [name]));
+  const word = h('span', {class: 'index-word'}, ...(o.ending ? filed(name) : [name]));
   const key = h('button', {type: 'button', class: `index-row${o.unread ? ' unread' : ''}`, 'aria-current': String(!!o.current), ...(o.said ? {'aria-description': o.said} : {})}, word) as HTMLButtonElement;
   key.addEventListener('click', () => void o.go());
   const element = h('div', {class: 'index-line', 'data-name': name}, key);
@@ -59,7 +59,7 @@ export function indexLine(name: string, o: Line): IndexLine {
 
 /** The last line of an index: what one makes next. Pressed, its name is written there; made, `make` says where one goes. */
 export function newLine(word: string, label: string, make: (name: string) => Promise<unknown>): HTMLElement {
-  const key = h('button', {type: 'button', class: 'index-row'}, h('span', {class: 'index-word', 'data-press-face': ''}, word)) as HTMLButtonElement;
+  const key = h('button', {type: 'button', class: 'index-row'}, h('span', {class: 'index-word'}, word)) as HTMLButtonElement;
   const element = h('div', {class: 'index-line index-next'}, key);
   key.addEventListener('click', () => {
     const refused = refusals(element);

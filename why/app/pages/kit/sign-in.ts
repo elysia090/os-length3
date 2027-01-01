@@ -6,17 +6,11 @@ import {errorText} from '../../../api/errors.ts';
 import {button, pressing} from './remote-parts.ts';
 import {wayOut} from '../../ui/way-out.ts';
 
-// Signing in: one card where what the Remote holds would be, and the ways in under its title. Remote's page
-// shows it signed out; Inbox, Server and the page a device's code opens show the same card in the same place.
+// Signing in: one slip where what the Remote holds would be, and the ways in under its words. Remote's page shows it
+// signed out; Inbox, Server and the page a device's code opens show the same slip in the same place.
 
-/**
- * Signing in, the first thing a person meets: one card where the page's parts will be, at its left under the
- * header (an ink edge over paper, as the current issue card is), the ways in one under another; what signing in
- * opens comes in where it stood.
- */
 export function signInPlace(title: string, ...body: Node[]): HTMLElement {
-  return h('div', {class: 'sign-in-place'},
-    h('section', {class: 'sign-in-card', 'aria-labelledby': 'sign-in-title'}, h('h2', {id: 'sign-in-title'}, title), ...body));
+  return h('section', {class: 'slip sign-in', 'aria-labelledby': 'sign-in-title'}, h('h2', {id: 'sign-in-title'}, title), ...body);
 }
 
 /**
@@ -24,8 +18,8 @@ export function signInPlace(title: string, ...body: Node[]): HTMLElement {
  * works without it. Signed out is not a page of nothing to do.
  */
 export function signInLead(what: string): HTMLElement[] {
-  return [h('p', {class: 'muted small sign-in-what'}, what),
-    h('p', {class: 'muted small sign-in-what'}, isNative ? t('All other features work offline; repos remain on this device.') : t('All other features work offline; repos remain in this browser.'))];
+  return [h('p', {}, what),
+    h('p', {}, isNative ? t('Everything else works without it, and your repos stay on this device.') : t('Everything else works without it, and your repos stay in this browser.'))];
 }
 
 /**
@@ -39,8 +33,8 @@ export function signInLead(what: string): HTMLElement[] {
  * device is in; a provider leaves the page and comes back to `back`.
  */
 export function signInBox(done: () => void, back?: string): HTMLElement {
-  const error = h('p', {class: 'error', role: 'alert'});
-  const box = h('div', {class: 'remote-join'});
+  const error = h('p', {class: 'failed', role: 'alert'});
+  const box = h('div', {class: 'sign-in-box'});
   // Why the card is here, if a session ended or a provider did not sign in: once.
   error.textContent = account.signInTroubleNow();
   box.append(...(isNative ? byCode(done, error) : byProvider(box, done, back, error)), error);
@@ -49,9 +43,9 @@ export function signInBox(done: () => void, back?: string): HTMLElement {
 
 /** In the app: Sign in in the browser, then the code it is to approve there, until this device is in. */
 function byCode(done: () => void, error: HTMLElement): Node[] {
-  const go = button(t('Sign in via browser'), 'primary');
-  const lead = h('p', {class: 'muted small sign-in-lead'}, t('Opening browser to complete sign-in.'));
-  const waiting = h('div', {class: 'remote-join sign-in-waiting', hidden: '', role: 'status'});
+  const go = button(t('Sign in in the browser'));
+  const lead = h('p', {}, t('Your browser opens, and this app is signed in once you approve it there.'));
+  const waiting = h('div', {class: 'sign-in-box', hidden: '', role: 'status'});
   let waited = 0;
   /** The card as it was before the browser was asked: its lead and Sign in in the browser, no code. */
   const asBefore = () => { waiting.hidden = true; go.hidden = false; lead.hidden = false; };
@@ -73,22 +67,22 @@ function byCode(done: () => void, error: HTMLElement): Node[] {
       go.textContent = t('Try again');
       throw e;
     }
-    waiting.replaceChildren(h('p', {class: 'sign-in-step done'}, t('Signed in')));
+    waiting.replaceChildren(h('p', {}, t('Signed in')));
     // Back from the browser: this window forward, where the person began.
     void native('window_forward').catch(() => {});
     done();
   }));
-  return [lead, h('div', {class: 'row sign-in-row'}, go), waiting];
+  return [lead, h('div', {class: 'keys'}, go), waiting];
 }
 
 /** The code the browser is to approve (`s`), with Cancel (`stop`) and Open the browser again under it. */
 function codeShown(s: {code: string; url: string}, error: HTMLElement, stop: () => void): Node[] {
-  const again = button(t('Reopen browser'), 'small-button'), cancel = wayOut(button(t('Cancel'), 'small-button'));
+  const again = button(t('Open it again')), cancel = wayOut(button(t('Cancel')));
   again.addEventListener('click', () => void native('remote_login_reopen').catch((e: unknown) => { error.textContent = errorText(e); }));
   cancel.addEventListener('click', stop);
-  return [h('p', {class: 'sign-in-step'}, t('Approve this code in the browser')),
-    h('p', {class: 'device-code mono'}, s.code),
-    h('div', {class: 'row sign-in-row'}, cancel, again)];
+  return [h('p', {}, t('Approve this code in the browser.')),
+    h('p', {class: 'head device-code'}, s.code),
+    h('div', {class: 'keys'}, again, cancel)];
 }
 
 /**
@@ -98,26 +92,25 @@ function codeShown(s: {code: string; url: string}, error: HTMLElement, stop: () 
 function byProvider(box: HTMLElement, done: () => void, back: string | undefined, error: HTMLElement): Node[] {
   const returning = account.wayIn() === 'passkey' && account.passkeysHere();
   // The buttons say it: no words around them (the card is narrow, and each is one way in).
-  const providers = h('div', {class: 'row sign-in-row'});
-  const passkey = button(t('Sign in with passkey'), 'primary');
+  const providers = h('div', {class: 'keys'});
+  const passkey = button(t('Sign in with a passkey'));
   const ways = () => void account.about().then((w) => offered(w, providers, passkey, {returning, back, error, again: ways}));
   ways();
   const stop = account.onReach(() => { if (!box.isConnected) { stop(); return; } if (!account.remoteAway()) ways(); });
   passkey.addEventListener('click', () => void pressing(passkey, error, async () => { await account.signIn(); done(); }));
   // Returning, the passkey first and the providers under it; the first time, the providers alone.
-  return returning ? [h('div', {class: 'row sign-in-row'}, passkey), providers] : [providers];
+  return returning ? [h('div', {class: 'keys'}, passkey), providers] : [providers];
 }
 
 /**
- * The ways in this Remote offers (`w`), in `providers`: a button each, the first the primary unless the passkey is
- * (`returning`). None offered, why: it could not be asked (with Try again, `again`), or it is entered by a link.
+ * The ways in this Remote offers (`w`), in `providers`: a key each. None offered, why: it could not be asked (with Try again, `again`), or it is entered by a link.
  */
 function offered(w: account.Ways, providers: HTMLElement, passkey: HTMLElement,
   o: {returning: boolean; back: string | undefined; error: HTMLElement; again: () => void}) {
   // Entered by a link alone: no provider, no passkey, and the card says where the way in is.
   if (w.enter) passkey.hidden = true;
-  providers.replaceChildren(...w.providers.map((p, i) => {
-    const b = button(t('Continue with {name}', {name: account.PROVIDER_NAME[p]}), i === 0 && !o.returning ? 'primary' : '');
+  providers.replaceChildren(...w.providers.map((p) => {
+    const b = button(t('Continue with {name}', {name: account.PROVIDER_NAME[p]}));
     b.addEventListener('click', () => void pressing(b, o.error, () => account.signInWith(p, o.back)));
     return b;
   }));
@@ -125,10 +118,10 @@ function offered(w: account.Ways, providers: HTMLElement, passkey: HTMLElement,
   // No ways because it could not be asked is not the same as none offered: why, and Try again (it is also asked
   // again by itself while it is away, and the ways come once it answers).
   if (w.trouble) {
-    const again = button(t('Try again'), 'small-button');
+    const again = button(t('Try again'));
     again.addEventListener('click', () => { again.disabled = true; o.again(); });
     providers.replaceChildren(h('span', {class: 'muted', role: 'status'}, w.trouble), again);
     return;
   }
-  providers.replaceChildren(h('span', {class: 'muted'}, w.enter ? t('Access this Remote using your assigned invite link.') : t('This Remote does not support sign-in yet.')));
+  providers.replaceChildren(h('span', {class: 'muted'}, w.enter ? t('This Remote is entered by the link you were given.') : t('No one can sign in to this Remote yet.')));
 }

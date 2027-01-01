@@ -10,8 +10,15 @@ export type Writing = boolean | 'end' | 'name' | 'resume' | {at: number} | {matc
 
 /** What a page may ask of the shell. */
 export interface Context extends SearchDesk {
-  /** Go to `id`: settles once its page is drawn (a page may pan in a frame later). */
-  go(id: PurposeId): Promise<void>;
+  /** Go to `id`, at the thing in it named by `at` if given: settles once its page is drawn. */
+  go(id: PurposeId, at?: readonly string[]): Promise<void>;
+  /** The thing this place was come to for, if it was for one: told once, to the page as it is drawn. */
+  wanted(): string[] | null;
+  /**
+   * The thing the page shows now, by the words that name it: it has its own address, and is a step for Back. `show`
+   * brings out another of the same page's when Back or Forward comes to it.
+   */
+  holds(at: readonly string[], show: (at: string[]) => void): void;
   /** Open a repo in Forge, at `path` inside it if given (at `line` of it); with `write`, the caret goes into that file
    * (forge/file-paper.ts). */
   openRepo(name: string, path?: string, write?: Writing, line?: number): void;

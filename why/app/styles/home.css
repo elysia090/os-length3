@@ -42,9 +42,9 @@
 .recent-line { display: grid; grid-template-columns: minmax(0, 1fr) auto; width: 100%; margin-block-start: var(--u); padding: 0; border: 0; outline: 0; background: none; color: inherit; text-align: start; position: relative; }
 .recent-line::before { content: ''; position: absolute; inset: -5px -23px; z-index: -1; }
 .lately { isolation: isolate; }
-@media (hover: hover) { .recent-line:hover::before { background: var(--lit-soft-here); } }
+@media (hover: hover) and (pointer: fine) { .recent-line:hover::before { background: var(--lit-soft-here); } }
 .recent-line:focus-visible::before { background: var(--lit-here); }
-.recent-line:active::before { background: var(--lit-down-here); }
+.recent-line[data-down]::before { background: var(--lit-down-here); }
 .recent-name { font-weight: 700; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .recent-when { color: var(--quiet); }
 .recent-words { grid-column: 1 / -1; min-height: var(--u); overflow: hidden; color: var(--quiet); text-overflow: ellipsis; white-space: nowrap; }

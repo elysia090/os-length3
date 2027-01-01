@@ -1,55 +1,25 @@
-// Touch: what is pressed is down while it is held, and up the moment it is let go, as a key is (DESIGN §14). The ear
-// says when (a key's two sounds: as it goes down, as it comes up, keys.ts); the eye says what is so: that this thing
-// is held down, for as long as it is (a press can still be taken back by moving off it), and then what it did. Neither
-// says what the other does (Bresson: image and sound "must not support each other, but must work each in turn"): so
-// the eye is told no instant the ear already hears. Down and up are cuts, never drawn going (a pointer's press has no
-// travel the screen could follow, and a spring home told the eye the let-go the ear hears, moving while what the press
-// did was the thing to see). Being held is a state, not a move: it is shown with less motion asked for too. The give
-// is the same few pixels on anything, so a chip sinks more than a card does; it is the `scale` property, so it never
-// fights a thing's own transform, and a press that becomes a drag is let go at once.
+// Pressed: a control is down from the instant the hand or a key goes down on it until it is let go, by mouse, finger, pen,
+// Enter and Space alike. The sheets draw it ([data-down]); here it is only said, in one way for all of them, and heard as
+// it is struck. Nothing is drawn going down or coming up: both are as sudden as the press.
 
 import {lift, press, strike, wake, type Key} from './keys.ts';
 
-const WHOLE = '.card.repo, .card.new, .issue-card, .board-card';
-const ONE = 'button, [role="button"], [role="radio"], [role="tab"], .chip';
-const AWAY = '#rail-tabs, input, textarea, select, [contenteditable], .power, .stage-hit, .slide-stage, .tree-row';
+const ONE = 'button, a[href], [role="button"], [role="radio"], [role="tab"]';
 
-let held: {el: HTMLElement; press: Animation} | null = null;
-
-/** The thing that gives: a card as a whole when its body is pressed, a button in it (×, the gear) alone. */
-function pressable(at: EventTarget | null): HTMLElement | null {
-  if (!(at instanceof Element) || at.closest(AWAY)) return null;
-  const one = at.closest<HTMLElement>(ONE);
-  // A native scrollbar press targets the diff region. Do not move the track out from under the pointer.
-  const whole = at.closest('.git-diff-scroll') ? null : at.closest<HTMLElement>(WHOLE);
-  const el = whole && (!one || !whole.contains(one) || one.matches('.card-open')) ? whole : one;
-  if (!el || el.matches(':disabled, [aria-disabled="true"]')) return null;
-  return el;
+let held: Element | null = null;
+function down(control: Element) {
+  up();
+  held = control;
+  control.setAttribute('data-down', '');
 }
-
-/** How far `el` gives: about 3 px on each side, never more than 8 %. */
-function give(el: HTMLElement): number {
-  const r = el.getBoundingClientRect();
-  return Math.min(.99, Math.max(.92, 1 - 6 / Math.max(r.width, r.height, 1)));
-}
-
-/** Held down: in the first frame drawn after the press, as the hand is. */
-function down(el: HTMLElement) {
-  held?.press.cancel();
-  // A text or glyph can give inside a fixed hit area, so a press at its edge still reaches the same button on release.
-  const face = el.querySelector(':scope > [data-press-face]') ?? el;
-  held = {el, press: face.animate([{scale: give(el)}], {duration: 0, fill: 'forwards'})};
-}
-
-/** Let go: up at once. */
 function up() {
-  held?.press.cancel();
+  held?.removeAttribute('data-down');
   held = null;
 }
-
-/** A press on what is about to be left (the page the camera pans away from) is let go at once, so it leaves at rest. */
-export function letGo(within: Element) {
-  if (held && within.contains(held.el)) up();
+/** What a press at `at` is on, if it can be pressed. */
+function pressable(at: EventTarget | null): Element | null {
+  const one = at instanceof Element ? at.closest(ONE) : null;
+  return one?.matches(':disabled, [aria-disabled="true"]') || one?.closest('[inert]') ? null : one;
 }
 
 /** The control a trusted press or click sounds on: none for one disabled, inert, or a field written in. */

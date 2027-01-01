@@ -20,7 +20,7 @@
 .agent-term { min-width: 0; min-height: 0; display: flex; flex-direction: column; outline: 0; }
 .agent-asked { font-family: var(--sans); font-weight: 700; }
 .agent-step { display: block; width: 100%; padding: 0; border: 0; background: none; color: var(--quiet); font: inherit; text-align: start; }
-@media (hover: hover) { .agent-step:hover { color: var(--words); } }
+@media (hover: hover) and (pointer: fine) { .agent-step:hover { color: var(--words); } }
 .agent-step:focus-visible { color: var(--words); }
 .agent-words { margin-block: var(--u); font-family: var(--sans); white-space: normal; }
 .agent-words > * + * { margin-block-start: var(--u); }

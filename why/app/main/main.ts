@@ -17,7 +17,7 @@ import {inEffect} from '../../home/dotfiles.ts';
 import {NAME as LOOK, wear} from '../ui/look.ts';
 import {onLang, t, useLang} from '../../text/i18n.ts';
 import {placeName, restorePlace, type PurposeId} from '../host/places.ts';
-import {letGo, touch} from '../ui/touch.ts';
+import {touch} from '../ui/touch.ts';
 import {closeMenu} from '../pages/kit/menu.ts';
 import {settle} from '../pages/kit/undone.ts';
 import {clearings} from '../ui/clearing.ts';
@@ -95,7 +95,7 @@ const searchTrail = new SearchTrail({
   open(repo, path, line, words) {
     searchTrail.leave(false);
     // Even in Forge, opening a match is a new step. Back can read this same search again.
-    if (current === 'forge') history.pushState({place: 'forge'}, '');
+    if (current === 'forge') history.pushState({place: 'forge'}, '', addressOf('forge'));
     openRepoFrom(document.activeElement, repo, path, line > 0 ? {match: words} : 'resume', line);
   },
   name: () => named(),
@@ -114,8 +114,38 @@ function openRepoFrom(keyboard: Element | null, name: string, path: string, writ
   void select('forge');
 }
 
+/** What a place was asked to open at, until its page takes it. */
+let wanted: {place: PurposeId; at: string[]} | null = null;
+/** How the page on screen brings out another of its things. */
+let shows: ((at: string[]) => void) | null = null;
+const same = (a: unknown, b: readonly string[]) => Array.isArray(a) && a.length === b.length && a.every((x, i) => x === b[i]);
+/** A place, and a thing in it, as the address says it: #/git/field-notes/3.md */
+const addressOf = (place: string, at: readonly string[] = []) => `#/${[place, ...at].map(encodeURIComponent).join('/')}`;
+function fromAddress(hash: string): {place: PurposeId; at: string[]} | null {
+  if (!hash.startsWith('#/')) return null;
+  try {
+    const [place, ...at] = hash.slice(2).split('/').map(decodeURIComponent);
+    return place && restorePlace(place) === place ? {place: place as PurposeId, at: at.filter(Boolean)} : null;
+  } catch { return null; }
+}
+
 const ctx: Context = {
-  go: (id) => select(id),
+  go(id, at) {
+    if (at) {
+      if (current === id && shows) { shows([...at]); return Promise.resolve(); }
+      wanted = {place: id, at: [...at]};
+    }
+    return select(id);
+  },
+  wanted() { const was = wanted; wanted = null; return was?.place === current ? was.at : null; },
+  holds(at, show) {
+    shows = show;
+    const state = history.state as {place?: unknown; at?: unknown} | null;
+    if (state?.place !== current || same(state.at, at)) return;
+    const next = {...state, at: [...at]};
+    // Coming to a place and to its thing is one step; going from thing to thing is one each.
+    if (state.at === undefined) history.replaceState(next, '', addressOf(current, at)); else history.pushState(next, '', addressOf(current, at));
+  },
   openRepo(name, path = '', write = false, line = 0) { openRepoFrom(document.activeElement, name, path, write, line); },
   remember(name) { openRepo = name; save(REPO_KEY, name); },
   leftAt(repo, path, at) { save(FILE_KEY, JSON.stringify({repo, path, at, time: Date.now()})); },
@@ -165,7 +195,6 @@ function select(id: PurposeId, stepped = false): Promise<void> {
   searchTrail.leave(false);
   closeMenu();
   settle();
-  letGo($('page'));
   draw(id, stepped);
   return Promise.resolve();
 }
@@ -173,17 +202,19 @@ function select(id: PurposeId, stepped = false): Promise<void> {
 /**
  * The places gone to are the window's history, as a link's are (a place in the rail is one): Back, however it is
  * asked (the browser's, the mouse's side button, a phone's edge, Alt+← or ⌘[), goes to the place before, and Forward
- * to the one after. The address is not changed by it: a place is not a
- * page to send to another, and what the address carries is asked once (an invitation, a key) and taken out.
+ * to the one after. So is each thing a place shows (a file, an issue, a thread, a conversation), and the address says
+ * which, so a page read again or kept among one's own links opens where it was.
  */
 window.addEventListener('popstate', (event) => {
-  const state = event.state as {place?: unknown; search?: unknown} | null;
+  const state = event.state as {place?: unknown; at?: unknown; search?: unknown} | null;
   if (typeof state?.place !== 'string' || !opened) return;
   const id = restorePlace(state.place), search = searchTrail.step(state.search);
   if (search === null) searchTrail.leave(id === current);
+  const at = Array.isArray(state.at) ? state.at.filter((x): x is string => typeof x === 'string') : null;
   if (id === current) {
-    if (search !== null) searchTrail.enter(search);
+    if (search !== null) searchTrail.enter(search); else if (at) shows?.(at);
   } else {
+    wanted = at && {place: id, at};
     // Git is redrawn after a result opens Forge; use the desk that actually started Search, not the result's repo.
     const origin = search !== null && id === 'git' ? searchTrail.origin(search) : null;
     if (origin && origin !== openRepo) ctx.remember(origin);
@@ -237,9 +268,10 @@ function draw(id: PurposeId, stepped = false) {
   if (first) {
     const state = {...(history.state as {search?: unknown} | null), place: id};
     delete state.search; // Searches are private to this live window.
-    history.replaceState(state, '');
+    history.replaceState(state, '', wanted ? undefined : addressOf(id, Array.isArray(state.at) ? state.at : []));
   }
-  else if (from !== id && !stepped) history.pushState({place: id}, '');
+  else if (from !== id && !stepped) history.pushState({place: id}, '', addressOf(id));
+  if (from !== id) shows = null;
   page.setAttribute('aria-label', placeName(id));
   named();
   void render();
@@ -401,7 +433,9 @@ if (asking.has('device')) {
     void learnHome();
     // Resolve the destination before the first draw. An invite is an entry to Server,
     // not a trip through the previous desk while Server's code is still arriving.
-    const firstDesk = select(heldInvite() ? 'server' : restorePlace(load(PURPOSE_KEY)));
+    const at = fromAddress(location.hash);
+    if (at?.at.length) wanted = at;
+    const firstDesk = select(heldInvite() ? 'server' : at?.place ?? restorePlace(load(PURPOSE_KEY)));
     // Busy until what the Remote has is taken in and the page drawn from it (the first look). Signed out, that look
     // reads the repos' names alone, and what shows where a repo stands follows it (onSync): the page drawn as the OS
     // opened is the page, not drawn whole a second time.
