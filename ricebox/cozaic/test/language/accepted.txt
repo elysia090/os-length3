@@ -1892,3 +1892,7 @@ unsigned declared_and_addressed(unsigned n) {
     for (unsigned i = 0;; i++)
         for (unsigned j = 0;; j++) s + &j;
 }
+////
+#warning a header may say something
+#define FIRST(head, rest...) head
+int taken[FIRST(3, 4, 5) == 3 ? 1 : -1];

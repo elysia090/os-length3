@@ -2,7 +2,9 @@
 what they print.
 
     python3 compare.py --cozaic PATH [--cc cc] [--first N] [--count N] [--keep DIR]
-        [--generator loops.py]
+        [--generator loops.py] [--mixed]
+
+A mixed run also lets each compiler call what the other compiled.
 """
 import argparse
 import concurrent.futures
@@ -37,18 +39,28 @@ def check(seed, options, directory):
             return seed, "slow", ""
     if outputs[0].stdout != outputs[1].stdout or outputs[0].returncode or outputs[1].returncode:
         return seed, "unportable", ""
-    built = run([options.cozaic, "--target=x86_64-linux-musl", "-c", source, "-o", base.with_suffix(".o")])
-    if built.returncode:
-        return seed, "rejected", built.stderr
-    built = run([options.cc, base.with_suffix(".o"), "-o", base.with_suffix(".exe")])
-    if built.returncode:
-        return seed, "unlinkable", built.stderr
-    try:
-        result = run([base.with_suffix(".exe")], 20)
-    except subprocess.TimeoutExpired:
-        return seed, "endless", ""
-    if result.returncode or result.stdout != outputs[0].stdout:
-        return seed, "different", f"exit {result.returncode}\n"
+    ours = [options.cozaic, "--target=x86_64-linux-musl"]
+    theirs = [options.cc, *REFERENCE, "-std=c17"]
+    ways = {"alone": [(ours, [])]}
+    if options.mixed:
+        ways["calling"] = [(ours, ["-DCALLER"]), (theirs, ["-DCALLEE"])]
+        ways["called"] = [(theirs, ["-DCALLER"]), (ours, ["-DCALLEE"])]
+    for way, parts in ways.items():
+        objects = []
+        for number, (compiler, side) in enumerate(parts):
+            objects.append(base.with_suffix(f".{way}{number}.o"))
+            built = run([*compiler, *side, "-c", source, "-o", objects[-1]])
+            if built.returncode:
+                return seed, "rejected", built.stderr
+        built = run([options.cc, *objects, "-o", base.with_suffix(".exe")])
+        if built.returncode:
+            return seed, "unlinkable", built.stderr
+        try:
+            result = run([base.with_suffix(".exe")], 20)
+        except subprocess.TimeoutExpired:
+            return seed, "endless", ""
+        if result.returncode or result.stdout != outputs[0].stdout:
+            return seed, "different", f"{way}: exit {result.returncode}\n"
     for file in base.parent.glob(f"{seed}.*"):
         file.unlink()
     return seed, "same", ""
@@ -62,6 +74,7 @@ def main():
     parser.add_argument("--count", type=int, default=200)
     parser.add_argument("--keep", help="keep the files of every program that fails here")
     parser.add_argument("--generator", default="generate.py")
+    parser.add_argument("--mixed", action="store_true")
     options = parser.parse_args()
     tally, failed = {}, 0
     with tempfile.TemporaryDirectory() as temporary:

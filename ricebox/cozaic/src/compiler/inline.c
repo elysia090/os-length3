@@ -254,11 +254,14 @@ static Meaning meaning(U32 list, U32 result, int last) {
         case S_EXPRESSION: sofar = in_order(sofar, n.a); break;
         case S_INITIALIZE: {
             const Initializer *entry = initializers + n.a - 1u;
-            if (!n.a || entry->kind != INIT_EXPRESSION || entry->next) {
+            const U32 type = locals[n.value].ty;
+            /* The value of one member is not that of the record around it. */
+            if (!n.a || entry->kind != INIT_EXPRESSION || entry->next ||
+                (!plain_scalar(type) && value_type(entry->node) != type)) {
                 refused = 1;
                 break;
             }
-            sofar = in_order(sofar, assign(n.value, locals[n.value].ty, entry->node, n.site));
+            sofar = in_order(sofar, assign(n.value, type, entry->node, n.site));
             break;
         }
         case S_RETURN: {

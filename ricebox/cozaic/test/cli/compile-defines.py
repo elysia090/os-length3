@@ -115,16 +115,15 @@ with tempfile.TemporaryDirectory(prefix='cozaic-compile-defines-') as work:
 
     case = work/'cozaic'
     # Use the actual CLI executable with no compiler on PATH. These are
-    # outside the admitted subset, not claims that GCC also rejects them.
+    # refused here, not claims that GCC also rejects them.
     direct = [cozaic, '-c', 'configured.c', '-o', 'configured.o', '-MMD']
     no_tools = {**env, 'PATH': ''}
     run(case, [*direct, *shlex.split(flags2)], process_env=no_tools)
     good = tuple((case/f).read_bytes() for f in ('configured.o','configured.d'))
     for more, reason in (
-        (['-DCLI_NUMBER=1+2'], b'invalid command-line integer macro'),
-        (['-DINVALID=1L'], b'macro value must be a single integer token'),
+        (['-DCLI_NUMBER=1+2'], b'conflicting macro definition'),
         (['-DCLI_NUMBER=9'], b'conflicting macro definition'),
-        (['-DMACRO(x)=1'], b'invalid command-line integer macro'),
+        (['-DMACRO(x)=1'], b'invalid command-line macro definition'),
     ):
         r = run(case, [*direct, *shlex.split(flags2), *more], process_env=no_tools, check=False)
         assert r.returncode and not r.stdout and reason in r.stderr, r
