@@ -7,7 +7,7 @@ import {dirname, join, posix, resolve} from 'node:path';
 
 const regular = [
   'bytes', 'devices', 'engine', 'files', 'image', 'index', 'input', 'launch', 'learning', 'linked', 'live', 'machine',
-  'mapped-memory', 'mapped', 'tree', 'work', 'write-ticket', 'userspace',
+  'mapped-memory', 'mapped', 'tree', 'turn', 'work', 'write-ticket', 'userspace',
 ] as const;
 const optional = 'acknowledged-output';
 const relativeSpecifier = new RegExp(String.raw`(\b(?:import|from)\s*)(['"])\./([a-z][a-z-]*)\.ts\2`, 'g');

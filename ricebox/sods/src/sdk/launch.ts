@@ -1,5 +1,6 @@
 import type {CapturedInputs, OutputSink, RunOptions} from './contracts.ts';
 import {defaultWorkGrant, ownedDrive, STOP, type Engine} from './engine.ts';
+import {turns} from './turn.ts';
 import {recordWork, type WorkTotals} from './work.ts';
 
 // The source determines whether we can link learned entries and who counts them.
@@ -11,13 +12,13 @@ type Source =
 interface OutputObservation { write: OutputSink; take(): boolean }
 
 const hostTurnMilliseconds = 4;
-const host = globalThis as {setImmediate?: (task: () => void) => unknown};
 
 /** Run a fresh process, preserving its grant across compilation stops. */
 export async function runProcess(
   process: Engine, inputs: CapturedInputs, output: OutputObservation, source: Source,
 ): Promise<number> {
-  let channel: MessageChannel | undefined;
+  // A real task turn lets the owner deliver messages between guest writes.
+  const owner = turns();
   try {
     process.start(inputs);
     process.enableEntry();
@@ -62,7 +63,7 @@ export async function runProcess(
       const timeLeft = deadline - performance.now();
       const turn = wrote || timeLeft <= 0 || (stop.code === STOP.budget && left > 0);
       if (turn) {
-        await yieldToHost();
+        await owner.next();
         deadline = performance.now() + hostTurnMilliseconds;
       }
       if (stop.code === STOP.compile && !wrote && left > 0) continue;
@@ -77,20 +78,7 @@ export async function runProcess(
     }
   } finally {
     process.releaseLearning();
-    channel?.port1.close();
-    channel?.port2.close();
-  }
-
-  // A real task turn lets the owner deliver messages between guest writes.
-  // Node's check phase follows its poll phase, so port messages arrive
-  // first; a MessageEvent there would load a fetch stack on first use.
-  function yieldToHost() {
-    return new Promise<void>(resolve => {
-      if (host.setImmediate) { host.setImmediate(resolve); return; }
-      channel ??= new MessageChannel();
-      channel.port1.onmessage = () => resolve();
-      channel.port2.postMessage(null);
-    });
+    owner.close();
   }
 }
 
