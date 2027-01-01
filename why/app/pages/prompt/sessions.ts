@@ -40,7 +40,6 @@ export interface Prompt {
   /** What ran before goes from its screen (the pane has it). */
   fold(): void;
   /** How long until what it shows now has settled on its screen, in ms. */
-  settlesIn(): number;
   /** Let go of what it kept for programs it ran, without stopping it. */
   free(): void;
   stop(): Promise<void>;

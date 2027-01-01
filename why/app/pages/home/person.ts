@@ -7,7 +7,7 @@ import * as inbox from '../../../shipto/inbox.ts';
 import {homeIsHeld, releaseHome} from '../../../shipto/lifecycle.ts';
 import {takeOff} from '../../../device/space.ts';
 import {errorText} from '../../../api/errors.ts';
-import {nudge} from '../../ui/glide.ts';
+import {nudge} from '../../ui/motion.ts';
 import {whole} from '../../ui/whole.ts';
 import {allSessions, heldPromptRepos, stopPrompt} from '../prompt/sessions.ts';
 import {moreKey, type Menu, type MenuLine} from '../kit/menu.ts';

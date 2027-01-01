@@ -111,13 +111,13 @@ test('each English text has one Japanese', () => {
 
 test('a name is a space apart from Japanese only when it is Latin', async () => {
   await setLang('ja');
-  assert.equal(t('To members of {server}', {server: '旅行'}), '旅行のメンバーへ');
-  assert.equal(t('To members of {server}', {server: 'trip'}), 'trip のメンバーへ');
-  assert.equal(t('To members of {server}', {server: 'trip42'}), 'trip42 のメンバーへ');
-  assert.equal(t('To members of {server}', {server: '42'}), '42のメンバーへ');
-  assert.equal(t('{n} new posts', {n: 3}), '新しい投稿：3件');
+  assert.equal(t('the post by {who}', {who: '旅行'}), '旅行の投稿');
+  assert.equal(t('the post by {who}', {who: 'trip'}), 'trip の投稿');
+  assert.equal(t('the post by {who}', {who: 'trip42'}), 'trip42 の投稿');
+  assert.equal(t('the post by {who}', {who: '42'}), '42の投稿');
+  assert.equal(t('{n} new', {n: 3}), '新着3件');
   await setLang('en');
-  assert.equal(t('To members of {server}', {server: 'trip'}), 'To members of trip');
+  assert.equal(t('the post by {who}', {who: 'trip'}), 'the post by trip');
 });
 
 test('no Japanese is kept for a text nothing says', () => {

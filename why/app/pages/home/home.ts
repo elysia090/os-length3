@@ -70,7 +70,7 @@ function ran(ctx: Context): RecentLine[] {
     const bad = !!run.status;
     return [{key: JSON.stringify(['run', repo]), name: run.line.trim(), at: run.started + (run.ms ?? 0),
       words: [bad ? h('span', {class: 'recent-bad'}, t('Failed')) : t('Finished'), ` ${t('in {repo}', {repo})}`],
-      go: () => { void import('../forge/forge.ts').then((f) => { f.promptNext(); ctx.openRepo(repo); }); }}];
+      go: () => { ctx.openPrompt(repo); }}];
   });
 }
 

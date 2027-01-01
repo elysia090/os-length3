@@ -6,7 +6,7 @@ import type {MenuLine} from '../kit/menu.ts';
 import {split} from '../kit/file-deeds.ts';
 import {deskSearch, placeTabs} from '../kit/places.ts';
 import {writesInto} from '../kit/typing.ts';
-import {lookedAtRuns} from '../kit/unseen-runs.ts';
+import {lookedAtRuns} from '../prompt/unseen-runs.ts';
 import {TERMINAL_SIDES, type TerminalSide} from '../prompt/sessions.ts';
 import {askAgent} from './ask-agent.ts';
 import {editMenu} from './edit-menu.ts';
@@ -100,10 +100,11 @@ class Forge {
       open: (path) => this.openFile(path, 0, 'resume'),
       made: (path) => this.openFile(path, 0, 'end'),
       repo: (name) => ctx.openRepo(name),
+      take: (path) => this.now?.papers.take(path, true),
       close: (path) => (this.now?.files.has(path) ? () => void this.close(path) : null),
     });
     this.shell('left');
-    const frame = h('div', {class: 'place-frame'}, this.index.element, this.index.strokes, this.paper);
+    const frame = h('div', {class: 'place-frame'}, this.index.element, this.index.strokes.element, this.paper);
     this.element.append(h('h1', {class: 'sr-only'}, 'Forge'), frame);
     placeTabs(this.element, 'forge', (page) => { void ctx.go(page); }, {
       find: deskSearch(ctx, () => this.repo),
@@ -380,7 +381,7 @@ class Forge {
     this.paper.toggleAttribute('data-none', !name);
     if (d && !d.papers.element.isConnected) this.paper.prepend(d.papers.element);
     for (const o of this.open.values()) if (o !== d) o.papers.show(false);
-    this.index.strokes.replaceChildren();
+    this.index.strokes.paint([], null);
     this.index.show(name);
     d?.papers.show(true);
     this.tell();

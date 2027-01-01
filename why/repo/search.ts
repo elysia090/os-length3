@@ -99,7 +99,8 @@ export function putRight(words: readonly string[], known: ReadonlyMap<string, nu
     for (const [k, n] of most ? all : []) {
       // Half written yet, it is the start of a word that is compared.
       for (const at of k.length > w.length ? [k, k.slice(0, w.length)] : [k]) {
-        const d = apart(w, at, most) + (at === k ? 0 : .5);
+        const off = apart(w, at, most), d = off + (at === k ? 0 : .5);
+        if (off > most) continue;
         if (d < near || d === near && n > often) { best = at; near = d; often = n; }
       }
     }

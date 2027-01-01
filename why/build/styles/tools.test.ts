@@ -1,6 +1,6 @@
 // The stylesheet's scripts on small sheets and a small app of their own: a sheet is read as it is written, a rule's
-// weight is the cascade's, the classes an app can put on a page are followed to the strings they are made of, what
-// can match nothing goes (and nothing else), and a sheet split into parts reads back as the same sheet.
+// weight is the cascade's, the classes an app can put on a page are followed to the strings they are made of, and what
+// can match nothing goes (and nothing else).
 import assert from 'node:assert/strict';
 import {spawnSync} from 'node:child_process';
 import {mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync} from 'node:fs';
@@ -9,7 +9,6 @@ import {join, sep} from 'node:path';
 import {test} from 'node:test';
 import {appSources, madeBy, pageWords} from './classes.ts';
 import {pruneText} from './prune.ts';
-import {said, split} from './split.ts';
 import {entryOf, leavesOf, parseComplex, readSheet, specificity, textOf} from './sheet.ts';
 
 const SHEET = `/* The tokens. */
@@ -179,22 +178,4 @@ test('a malformed input does not leave an earlier stylesheet partly edited', () 
     assert.match(output.stderr, /a rule has no block/);
     assert.equal(readFileSync(first, 'utf8'), css);
   } finally { rmSync(dir, {recursive: true, force: true}); }
-});
-
-test('a sheet split into parts reads back as the same sheet, an @media cut where the parts are', () => {
-  const rules = (cls: string, n: number, indent = '') => Array.from({length: n}, (_, i) => `${indent}.${cls}.n${i} { margin: ${i}px; }`).join('\n');
-  const text = `/* The rail. */\n${rules('rail-item', 12)}\n@media (max-width: 760px) {\n${rules('rail', 6, '  ')}\n${rules('git-band', 12, '  ')}\n}\n/* Git. */\n${rules('git-flow', 12)}\n`;
-  const {parts, entry} = split(text);
-  assert.deepEqual(parts.map((p) => p.file), ['rail.css', 'git.css']);
-  assert.match(entry, /@import '\.\/rail\.css';\n@import '\.\/git\.css';\n$/);
-  assert.match(parts[0].text, /^\/\* The rail: [^]*\*\/\n\/\* The rail\. \*\/\n\.rail-item\.n0/);
-  assert.match(parts[0].text, /@media \(max-width: 760px\) \{\n  \.rail\.n0 [^]*\.rail\.n5 \{ margin: 5px; \}\n\}\n$/);
-  assert.match(parts[1].text, /^\/\* Git: [^]*\*\/\n@media \(max-width: 760px\) \{\n  \.git-band\.n0 /);
-  const back = parts.map((p) => p.body).join('');
-  assert.deepEqual(said(back), said(text));
-  // Where no @media is cut, the parts one after another are the sheet as it was written, its room and all.
-  const whole = `/* The rail. */\n${rules('rail-item', 12)}\n\n/* Git. */\n${rules('git-flow', 12)}\n`;
-  assert.equal(split(whole).parts.map((p) => p.body).join(''), whole);
-  // Split again from the parts, they are the same parts.
-  assert.deepEqual(split(back).parts.map((p) => p.text), parts.map((p) => p.text));
 });

@@ -1,6 +1,6 @@
 import {h} from '../../ui/dom.ts';
 import {t} from '../../../text/i18n.ts';
-import {readTime} from '../../ui/law.ts';
+import {readTime} from '../../ui/motion.ts';
 import {wayOut} from '../../ui/way-out.ts';
 
 /** The keys under something written or asked: what goes on first, the way out after it (Escape presses it, ui/way-out.ts). */

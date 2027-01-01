@@ -16,7 +16,7 @@
 .band-title { position: absolute; inset: 26px auto auto 238px; font: 900 var(--t-voice)/48px var(--display); letter-spacing: var(--close-voice); white-space: nowrap; }
 .home-main > .place-index { inset-block-start: 150px; }
 .home-sheet {
-  --lit-soft-here: var(--home-grain); position: absolute; inset: 107px 0 0 calc(var(--index) - 1px); overflow: hidden auto; border-radius: 0 0 7px 0; padding: 36px var(--s3) 36px;
+  --lit-soft-here: var(--home-grain); position: absolute; inset: 107px 0 0 calc(var(--index) - 1px); overflow: hidden auto; border-radius: 0 0 calc(var(--r-folder) - 1px) 0; padding: 36px var(--s3) 36px;
   background: linear-gradient(var(--home-rule) 1px, transparent 1px) 0 12px / var(--u) var(--u) local, linear-gradient(90deg, var(--home-rule) 1px, transparent 1px) 0 0 / var(--u) var(--u) local;
 }
 .home-main:has(> .home-beside > :not([hidden], :empty)) > .home-sheet { padding-inline-end: calc(var(--beside) + 47px); }

@@ -1,4 +1,4 @@
-import {allSessions, watchPromptOwners, type Prompt} from '../prompt/sessions.ts';
+import {allSessions, watchPromptOwners, type Prompt} from './sessions.ts';
 
 // A run that ended while its Prompt was out of sight: Forge's tab has a dot until it is looked at.
 

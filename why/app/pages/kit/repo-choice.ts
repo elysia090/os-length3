@@ -3,7 +3,7 @@ import {errorText} from '../../../api/errors.ts';
 import {store} from '../../../repo/repos.ts';
 import {bring, remoteOnly} from '../../../shipto/lifecycle.ts';
 import {t} from '../../../text/i18n.ts';
-import {makeRepo} from '../home/repos.ts';
+import {makeRepo} from './make-repo.ts';
 import {openMenu} from './menu.ts';
 import {nameIn, writeName} from './name-in.ts';
 

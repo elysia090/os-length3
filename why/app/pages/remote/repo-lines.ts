@@ -1,14 +1,14 @@
 import {bytes} from '../../../text/format.ts';
 import {t, tn} from '../../../text/i18n.ts';
-import {store, validName} from '../../../repo/repos.ts';
-import {bring, forget, look, remoteAll, remoteOnly, repoState, type RepoSync} from '../../../shipto/lifecycle.ts';
+import {store} from '../../../repo/repos.ts';
+import {bring, forget, look, remoteAll, repoState, type RepoSync} from '../../../shipto/lifecycle.ts';
 import {connection, turnOn} from '../../../shipto/connection.ts';
 import * as servers from '../../../shipto/servers.ts';
 import {free} from '../../../device/space.ts';
 import type {Freed} from '../../../api/host.ts';
 import {errorText} from '../../../api/errors.ts';
 import {heldPromptRepos, promptHolds, repoPromptGuard} from '../prompt/sessions.ts';
-import {Taken} from '../kit/name-in.ts';
+import {freeName} from '../kit/make-repo.ts';
 import type {Menu, MenuLine} from '../kit/menu.ts';
 import {askOff} from './repo-off.ts';
 import type {Context} from '../kit/context.ts';
@@ -38,12 +38,6 @@ export function syncWord(s: RepoSync | undefined): string {
     return s.error ? `${not}: ${s.error}` : not;
   }
   return s.unsynced.length ? tn('{n} file is not sent', '{n} files are not sent', s.unsynced.length) : t('Also on the Remote');
-}
-
-/** Why a repo cannot be called `name`: thrown, to be said where it is written. */
-export async function freeName(name: string) {
-  if (!validName(name)) throw new Error(t('Letters, digits, . _ and - only'));
-  if ((await store.names()).includes(name) || remoteOnly().some((r) => r.name === name)) throw new Taken(name);
 }
 
 /** The copy here let go, the Remote keeping it: what it lacks is sent first. */

@@ -7,7 +7,7 @@ function shell(opts: Partial<Prompt> = {}) {
     element: {} as HTMLElement, runs: [] as Prompt['runs'], running: false, begun: false, ended: false,
     on: null, memory: 0, spare: 0, processes: 0, freed: null, stopped: null, stopping: false,
     get commandPending() { return this.runs.some(r => r.ms === null); },
-    preparing: false, promptLine: '', watch: () => () => {}, fold() {}, settlesIn: () => 0, free() {}, restart() {},
+    preparing: false, promptLine: '', watch: () => () => {}, fold() {}, free() {}, restart() {},
     async stop() { Object.assign(this, {running: false, ended: true}); },
     ...opts,
   } satisfies Prompt;

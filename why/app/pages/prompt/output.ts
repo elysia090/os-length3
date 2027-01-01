@@ -1,5 +1,4 @@
 import {h} from '../../ui/dom.ts';
-import {still} from '../../ui/glide.ts';
 import {waitsAt} from '../../../prompt/shell/prompt.ts';
 import {LineState} from '../../../../ricebox/everyday/terminal/line.ts';
 import {Screen, type Row} from '../../../../ricebox/everyday/terminal/screen.ts';
@@ -7,22 +6,13 @@ import {css, runs as runsOf, sgrOf, type Run} from '../../../../ricebox/everyday
 import {ScreenView, styled} from '../../../../ricebox/everyday/terminal/view.ts';
 
 // What a Prompt shows of what its shell wrote (session.ts), as a terminal shows it: lines at the foot of its screen,
-// drawn once a frame, in the colours the programs give them, a run's lines coming in one after another, the prompt
-// lines it waited at told apart from what the lines run printed. The line under way is its own, drawn again as it
+// drawn once a frame, in the colours the programs give them, the prompt lines it waited at told apart from what the lines run printed. The line under way is its own, drawn again as it
 // changes, so a carriage return or an erase rewrites it (a counter, a progress bar). A program that reads each key as it
 // comes (vi, less, top) is shown on a terminal's whole screen (vt.ts) in place of the last lines, until it gives the
 // terminal back. What the box does that is not the shell's is the pane's (rows.ts), not the Prompt's.
 
 /** What clears a terminal's screen (clear, Ctrl+L): the output before it goes. */
 const CLEARS = /\x1b\[H\x1b\[[23]?J|\x1b\[[23]J|\x1bc/g;
-/** What a run prints comes in a line after another (styles.css .fresh): this far apart, each over this long. */
-const STAGGER = 30, FADE = 240;
-/** However many lines come in a frame, the last of them comes in no later than this after the first: a beat apart
- * when they are few, closer when many (24 lines a beat apart took most of a second to be read, where a terminal shows
- * them at once). */
-const SPREAD = 96;
-/** How far apart `n` lines come in. */
-const beat = (n: number) => Math.min(STAGGER, SPREAD / Math.max(1, Math.min(n, ONE_BY_ONE + 1) - 1));
 /** Output kept on the screen, in characters: past the most, the oldest lines go until the least is left. */
 const KEEP_MOST = 200_000, KEEP_LEAST = 150_000;
 /**
@@ -35,27 +25,12 @@ const KEEP_MOST = 200_000, KEEP_LEAST = 150_000;
 const BLOCK = 8_000, BLOCK_LINES = 200;
 /** The columns programs are told the terminal has (session.ts): a longer line is taken to wrap at it. */
 const WIDTH = 80;
-/** Of what a run prints in one frame, the lines that come in one after another; the rest comes in with the last of them. */
-const ONE_BY_ONE = 24;
-
 /** A stretch of the kept text in one style: `n` letters of style `st` (0 plain). */
 interface Span { n: number; st: number }
 
 /** A line sent, after the prompt line it was written at: its words an element of their own, its line break after. */
 function command(line: string): Node[] {
   return [h('span', {class: 'cmd'}, line)];
-}
-
-/**
- * Lines a run printed, each a beat after the one above it, the first ONE_BY_ONE; the rest (a run printing hundreds a
- * frame) all together with the last of those, as one block, not hundreds of lines each coming in on its own.
- */
-function oneByOne(lines: string[]): HTMLElement[] {
-  const one = lines.slice(0, ONE_BY_ONE), rest = lines.slice(ONE_BY_ONE).join('');
-  const fresh = [...one.map((line) => h('span', {class: 'fresh'}, line)), ...(rest ? [h('div', {class: 'fresh term-lines'}, rest)] : [])];
-  const step = beat(fresh.length);
-  fresh.forEach((s, i) => { s.style.animationDelay = `${Math.round(Math.min(i, ONE_BY_ONE) * step)}ms`; });
-  return fresh;
 }
 
 /** Spans laid end to end, those of one style joined. */
@@ -95,14 +70,10 @@ export class Output {
   readonly #line = new LineState((rs) => this.#ended(rs), (text, st) => this.#endedLines(text, st));
   readonly #live = h('span', {class: 'term-live'});
   #liveDrawn = '';
-  /** The line under way as the last frame showed it: ended since, what was seen of it does not come in again. */
-  #livePlain = '';
   #painting = 0;
   #drawnLength = 0;
-  /** The line just sent, until it is drawn. */
-  #echo = '';
-  /** When what was printed last has all come in (performance.now()). */
-  #settles = 0;
+  /** Read back from its foot: what comes does not pull it down again, until a line is sent or the foot is gone to. */
+  #away = false;
   /** Every prompt line the shell has waited at, to tell them again in output drawn whole. */
   #prompts = new Set<string>();
   /** How the Prompt ended, at the foot of its output. */
@@ -111,16 +82,12 @@ export class Output {
   #screen: {screen: Screen; view: ScreenView} | null = null;
 
   constructor() {
-    // A line come in is fresh only while it comes in: once it has, it is a line as the others (a style worked out again
-    // later, the desk's camera setting off, would bring it in a second time, fading, long after it was printed).
-    this.element.addEventListener('animationend', (e) => { (e.target as Element).classList.remove('fresh'); });
+    const el = this.element;
+    el.addEventListener('scroll', () => { this.#away = el.scrollHeight - el.scrollTop - el.clientHeight > 24; }, {passive: true});
   }
 
   /** The line under way: where the prompt line the shell waits at is. */
   get lastLine(): string { return this.#line.text; }
-
-  /** How long until what was printed last has all come in, in ms: what comes after it (the prompt line) waits that long. */
-  settlesIn(): number { return Math.max(0, this.#settles - performance.now()); }
 
   /** `line`, the line under way as it stands (a prompt line put there for the shell, not by it), taken back; false when
    * the line under way is something else now. */
@@ -133,8 +100,8 @@ export class Output {
 
   /** `lines` sent from the box, echoed as a terminal does: drawn as the line written moved up a line. */
   sent(lines: string) {
-    this.#echo = lines;
     this.print(lines);
+    this.#away = false;
     // Drawn now, in the frame the box is emptied in: a frame between showed the line gone from both.
     if (this.#painting) { cancelAnimationFrame(this.#painting); this.#draw(); }
   }
@@ -317,7 +284,7 @@ export class Output {
     if (this.#painting) { cancelAnimationFrame(this.#painting); this.#draw(); }
     if (this.#endLine?.isConnected) this.#endLine.replaceWith(line); else this.element.append(line);
     this.#endLine = line;
-    this.element.scrollTop = this.element.scrollHeight;
+    if (!this.#away) this.element.scrollTop = this.element.scrollHeight;
   }
 
   /**
@@ -328,10 +295,8 @@ export class Output {
    */
   #draw() {
     this.#painting = 0;
-    const moving = !still();
     const view = this.#screen?.view;
     const foot = view?.element ?? this.#live;
-    let added = false;
     if (this.#whole) {
       const nodes = this.#blocks(this.#done);
       this.element.replaceChildren(...nodes, ...(view ? [view.element] : []), this.#live, ...(this.#endLine ? [this.#endLine] : []));
@@ -339,10 +304,9 @@ export class Output {
       this.#liveDrawn = '\0';
     } else if (this.#fresh) {
       if (!foot.isConnected) this.element.append(foot);
-      const nodes = this.#fresh.length < 4000 && moving && !view ? this.#comeIn(this.#fresh) : this.#blocks(this.#fresh);
+      const nodes = this.#blocks(this.#fresh);
       foot.before(...nodes);
       this.#paint(nodes, this.#freshSpans);
-      added = true;
     } else if (!this.#live.isConnected) this.element.append(this.#live);
     view?.draw();
     // The line under way, drawn again where it is not as drawn.
@@ -350,23 +314,17 @@ export class Output {
     if (look !== this.#liveDrawn) {
       this.#live.replaceChildren(...styled(rs, this.#line.styles));
       this.#liveDrawn = look;
-      added ||= !!live;
     }
-    this.#livePlain = live;
     const waits = waitsAt(live);
     if (waits) this.#prompts.add(waits);
     this.#live.classList.toggle('ps', !!waits);
     this.#live.classList.toggle('waits', !!waits);
-    this.#echo = '';
     this.#fresh = '';
     this.#freshSpans = [];
     this.#whole = false;
     this.#drawnLength = this.#done.length;
     this.#trim();
-    // Full, what comes in scrolls the rest up, smoothly, as a terminal's screen does (at once when much came at once).
-    const out = this.element, far = out.scrollHeight - out.clientHeight - out.scrollTop;
-    const smooth = added && far < out.clientHeight && moving;
-    out.scrollTo({top: out.scrollHeight}); void smooth; // (at once, DESIGN §8)
+    if (!this.#away) this.element.scrollTop = this.element.scrollHeight;
   }
 
   /** `nodes` just drawn from kept text, coloured as `spans` say (in the order their text is drawn). */
@@ -393,28 +351,6 @@ export class Output {
         return look ? h('span', {style: look}, p.text) : document.createTextNode(p.text);
       }));
     }
-  }
-
-  /** A few lines, come in a line after another after the line run. */
-  #comeIn(add: string) {
-    const lines = add.split(/(?<=\n)/).filter(Boolean);
-    const out: Node[] = [];
-    // The line just sent is the line written moved up a line, as a terminal's is: it does not come in again, its prompt
-    // line and the line run told apart. Sent from elsewhere (a line pressed, Git), the same.
-    const first = lines[0] ?? '', ps = [...this.#prompts].find((p) => first.startsWith(p)), seen = this.#livePlain;
-    if (ps) { out.push(h('span', {class: 'ps'}, ps), ...command(first.slice(ps.length))); lines.shift(); }
-    else if (this.#echo && first === this.#echo) { out.push(...command(first)); lines.shift(); }
-    else if (seen && first.startsWith(seen)) {
-      // The line under way, ended: what was seen of it stays as it was, what came after it comes in (the line sent).
-      const rest = first.slice(seen.length);
-      out.push(document.createTextNode(seen), ...(rest === this.#echo ? command(rest) : oneByOne([rest])));
-      lines.shift();
-    }
-    out.push(...oneByOne(lines));
-    // Its last line under way: what comes after (the prompt line) follows it in.
-    const n = Math.min(lines.length, ONE_BY_ONE) + (lines.length > ONE_BY_ONE ? 1 : 0);
-    this.#settles = lines.length ? performance.now() + (n - 1) * beat(n) + FADE / 2 : 0;
-    return out;
   }
 
   /**

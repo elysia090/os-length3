@@ -1,35 +1,8 @@
 import {t} from '../../../text/i18n.ts';
 import {openMenu, type Menu, type MenuLine} from '../kit/menu.ts';
+import {clipboardEdit, sameSelection, selectionOf, type Edit, type Selection} from './clipboard.ts';
 
 // What a text under the hand can have done to it: the same slip as anywhere, at the pointer or the caret's line.
-
-type Direction = 'forward' | 'backward' | 'none';
-type Selection = {value: string; selectionStart: number; selectionEnd: number; selectionDirection: Direction};
-type Edit = 'Cut' | 'Copy' | 'Paste';
-export const selectionOf = (area: Selection): Selection => ({
-  value: area.value, selectionStart: area.selectionStart, selectionEnd: area.selectionEnd, selectionDirection: area.selectionDirection,
-});
-export const sameSelection = (a: Selection, b: Selection) =>
-  a.value === b.value && a.selectionStart === b.selectionStart && a.selectionEnd === b.selectionEnd && a.selectionDirection === b.selectionDirection;
-
-type Clipboard = Pick<globalThis.Clipboard, 'readText' | 'writeText'>;
-type Plan = {kind: 'done' | 'stale' | 'denied'} | {kind: 'replace'; text: string};
-
-/** Clipboard access can outlast the menu, file ownership or range. Only the caller can apply a still-owned plan. */
-export async function clipboardEdit(edit: Edit, selection: Selection, clipboard: Clipboard | undefined, owned: () => boolean): Promise<Plan> {
-  if (!owned()) return {kind: 'stale'};
-  try {
-    if (!clipboard) return {kind: 'denied'};
-    if (edit === 'Paste') {
-      const text = await clipboard.readText();
-      return !owned() ? {kind: 'stale'} : text ? {kind: 'replace', text} : {kind: 'done'};
-    }
-    const {value, selectionStart, selectionEnd} = selection;
-    if (selectionStart === selectionEnd) return {kind: 'done'};
-    await clipboard.writeText(value.slice(selectionStart, selectionEnd));
-    return !owned() ? {kind: 'stale'} : edit === 'Cut' ? {kind: 'replace', text: ''} : {kind: 'done'};
-  } catch { return {kind: owned() ? 'denied' : 'stale'}; }
-}
 
 function linesFor(area: HTMLTextAreaElement, selected: Selection, owns: () => boolean): MenuLine[] {
   const run = (edit: Edit) => async (menu: Menu) => {

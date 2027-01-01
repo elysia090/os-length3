@@ -1,5 +1,5 @@
-// The stylesheet as the scripts that prune it and split it read it (prune.ts, split.ts,
-// check.ts): its rules in order, each with the comments written over it, and each rule's selectors (and
+// The stylesheet as what prunes it and checks it reads it (prune.ts,
+// design.test.ts): its rules in order, each with the comments written over it, and each rule's selectors (and
 // what they weigh) and declarations.
 //
 // Read as the browser reads it, but only as far as these need: a rule is a selector and a body of declarations; an

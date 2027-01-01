@@ -79,7 +79,7 @@
 
 /* Things to do: a box, and what is to be done. Small ones here; Home has them large. */
 .task { position: relative; display: grid; grid-template-columns: 36px minmax(0, 1fr) auto; align-items: start; min-height: var(--u); }
-.task-box { position: relative; display: grid; place-items: center; width: 18px; height: 18px; margin-block-start: 2px; padding: 0; border: 2px solid currentColor; border-radius: 2px; background: none; color: inherit; }
+.task-box { position: relative; display: grid; place-items: center; width: 18px; height: 18px; margin-block-start: 2px; padding: 0; border: 2px solid currentColor; border-radius: var(--r-box); background: none; color: inherit; }
 button.task-box::before { content: ''; position: absolute; inset: -7px; }
 @media (hover: hover) and (pointer: fine) { button.task-box:hover { background: var(--lit-soft-here); } }
 button.task-box:focus-visible { background: var(--lit-soft-here); }
@@ -107,7 +107,7 @@ button.task-box[data-down] { background: var(--lit-down-here); }
 
 /* On or off: a switch, its word beside it. */
 .switch { position: relative; flex: none; width: 48px; height: 24px; padding: 0; border: var(--line); border-radius: var(--r-paper); background: var(--lit-down-here, var(--lit-down)); }
-.switch::after { content: ''; position: absolute; inset: 2px auto 2px 2px; width: 20px; border: var(--line); border-radius: 2px; background: var(--paper); }
+.switch::after { content: ''; position: absolute; inset: 2px auto 2px 2px; width: 20px; border: var(--line); border-radius: var(--r-box); background: var(--paper); }
 .switch[aria-checked='true'] { background: var(--green); }
 .switch[aria-checked='true']::after { inset-inline-start: 24px; }
 @media (hover: hover) and (pointer: fine) { .switch:hover::after { background: var(--paper-bright); } }

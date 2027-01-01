@@ -4,7 +4,6 @@ import {shownTree} from '../../../repo/repos.ts';
 import {AgentError, type Use} from '../../../agent/ask.ts';
 import {Agent, type Done, type Hands} from '../../../agent/loop.ts';
 import {boxSaid} from '../../../repo/agents.ts';
-import {cut, LAND, paced, still} from '../../ui/glide.ts';
 import type {Player} from './play.ts';
 
 // What a person asks with `agent …` at a repo's Prompt, worked on by the model the key kept on this device opens
@@ -116,12 +115,9 @@ export async function atWork(flow: Flow, row: HTMLElement, repo: string, use: Us
   const words = (nodes: Node[], refused = false) => {
     const a = waiting ?? flow.answer(last);
     waiting = null;
-    // Typed already as it said them (play.ts): set as words where they stand, not brought in again.
-    const typed = !!a.textContent;
     a.classList.remove('waiting');
     a.replaceChildren(...nodes);
     if (refused) a.classList.add('refused');
-    if (!still() && !typed) a.animate([{opacity: 0, translate: '0 4px'}, {opacity: 1, translate: '0 0'}], {duration: cut() ? 0 : paced(220), easing: LAND});
   };
   // The pane follows the screen: each line as what it says is played (play.ts), never ahead of it.
   player.subscribe((e) => {

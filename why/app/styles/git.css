@@ -49,7 +49,7 @@ button.git-note { color: var(--unwritten); text-align: start; }
 .git-foot > .key:first-child { margin-inline-start: calc(-1 * var(--s3)); }
 .git-foot > .mark { width: 18px; height: 18px; margin-inline-end: 6px; stroke-width: 2.7; }
 .git-foot > .failed { flex: 1; }
-.git-foot > :is(span, .mark) ~ .key:not(.key ~ .key), .git-foot > .git-acts { margin-inline-start: auto; }
+.git-foot > :is(span, .mark) ~ .key:not(.key ~ .key) { margin-inline-start: auto; }
 .git-room > .write { flex: none; align-self: flex-end; margin-block-start: var(--s2); }
 /* Beside the keys it was called from, in their own row: the paper above hardly gives way. */
 .git-foot:not(:has(> span)) + .write { margin-block-start: -46px; }

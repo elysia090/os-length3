@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import {test} from 'node:test';
-import {clipboardEdit, sameSelection, selectionOf} from './edit-menu.ts';
+import {clipboardEdit, sameSelection, selectionOf} from './clipboard.ts';
 
 const file = {value: 'from this file', selectionStart: 5, selectionEnd: 9, selectionDirection: 'backward'} as const;
 

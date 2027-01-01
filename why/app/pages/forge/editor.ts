@@ -7,7 +7,6 @@ import {lineCount} from '../../../repo/reading.ts';
 import {EDIT_LIMIT} from '../../../repo/repos.ts';
 import {Draft} from './draft.ts';
 import {answers} from '../kit/common.ts';
-import {keepOut, putAway} from '../../ui/glide.ts';
 import {diff} from '../kit/diff.ts';
 import {shownPath} from '../../../repo/issues.ts';
 import {errorText} from '../../../api/errors.ts';
@@ -173,16 +172,10 @@ export function fileState(): FileState {
   const el = h('span', {class: 'file-state', role: 'status'});
   /** Written and not saved yet: a quiet dot where the word would be (said, not shown); saved, it goes. */
   const unsaved = () => {
-    const dot = el.querySelector<HTMLElement>('.unsaved-dot');
-    // Written on again while it was going: it stays.
-    if (dot) { keepOut(dot); return; }
+    if (el.querySelector('.unsaved-dot')) return;
     el.replaceChildren(h('span', {class: 'unsaved-dot', 'aria-hidden': 'true'}), h('span', {class: 'sr-only'}, t('Unsaved')));
   };
-  /** Saved: the dot goes as it came, not at once. */
-  const saved = () => {
-    const dot = el.querySelector<HTMLElement>('.unsaved-dot');
-    if (dot) putAway(dot, () => { if (dot.isConnected) el.textContent = ''; }); else el.textContent = '';
-  };
+  const saved = () => { el.textContent = ''; };
   return {el, unsaved, saved};
 }
 
@@ -395,9 +388,9 @@ export class Editor {
     difference.replaceChildren(diff([{path: t('The other one, and yours'), status: 'modified', binary: false, lines: d.lines, more: d.more}], {key: 'two saves'}).element);
   }
 
-  /** Answered, the ask folds away over the text, not at once. */
+  /** Answered, the ask goes. */
   private settle() {
-    putAway(this.ask, () => this.ask.remove(), {fold: true});
+    this.ask.remove();
     this.difference.hidden = true;
     this.see.setAttribute('aria-expanded', 'false');
   }
@@ -406,7 +399,6 @@ export class Editor {
   private asking() {
     const {ask} = this;
     this.box.state.el.textContent = t('Saved elsewhere too');
-    keepOut(ask);
     if (!ask.isConnected) {
       ask.replaceChildren(
         h('p', {class: 'muted'}, t('This file was saved somewhere else while you were writing.')),
@@ -426,7 +418,6 @@ export class Editor {
     const size = t('It is {size} now, and Forge saves up to {limit}. What you wrote is still here.',
       {size: bytes(this.draft.bytes()), limit: bytes(EDIT_LIMIT)});
     this.box.state.el.textContent = t('Not saved: over {limit}', {limit: bytes(EDIT_LIMIT)});
-    keepOut(large);
     if (large.isConnected) { large.firstElementChild!.textContent = size; return; }
     large.replaceChildren(h('p', {class: 'muted'}, size),
       h('p', {class: 'muted'}, t('Make it shorter, or save it whole: Forge then shows its beginning, and the Prompt can still change it.')),
@@ -438,7 +429,7 @@ export class Editor {
   private fits() {
     if (!this.large.isConnected) return;
     const {large} = this;
-    putAway(large, () => large.remove(), {fold: true});
+    large.remove();
   }
 
   /** Kept whole as written, past what Forge edits: the page reads its start to read. */

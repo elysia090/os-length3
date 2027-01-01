@@ -1,5 +1,4 @@
 import {h} from '../../ui/dom.ts';
-import {cut as motionless} from '../../ui/glide.ts';
 import {caretIn, fieldCarried} from '../../ui/caret.ts';
 import {errorText} from '../../../api/errors.ts';
 import {t} from '../../../text/i18n.ts';
@@ -14,12 +13,11 @@ import type {Piece} from './papers.ts';
 import type {MenuLine} from '../kit/menu.ts';
 import {Draft} from './draft.ts';
 import {openDrafts} from '../kit/open-drafts.ts';
-import {SPRING} from '../../ui/law.ts';
 import {searchMark, searchPreview} from './search-mark.ts';
 
 // A file on Forge's paper: its text, written in where it is, its line numbers beside it, saved as it is written
 // (editor.ts). What is written to it elsewhere (the shell, Git, another device) comes in as it does in any editor; what
-// the Agent writes comes in as it is played (bench/agent/play.ts).
+// the Agent writes comes in as it is played (agent/play.ts).
 
 export interface FilePaper extends Piece {
   /** Whether this paper has an editor with its own selection and reading position. */
@@ -156,14 +154,13 @@ export function filePaper(repo: string, path: string, actions: PaperActions = {}
     number.style.width = `${gutter.offsetWidth}px`;
   }
   const moved = () => follow();
-  // Where the Agent's eye is in it (bench/play.ts): a line lit across the sheet, going from line to line as it reads;
+  // Where the Agent's eye is in it (agent/play.ts): a line lit across the sheet, going from line to line as it reads;
   // gone when the eye leaves.
   let eye: HTMLElement | null = null;
   function gaze(area: HTMLTextAreaElement, line: number | null) {
     if (line === null) {
-      const el = eye;
+      eye?.remove();
       eye = null;
-      if (el) el.animate([{opacity: 1}, {opacity: 0}], {duration: motionless() ? 0 : 260, easing: SPRING}).onfinish = () => el.remove();
       return;
     }
     const lh = lineHeight(area), top = `${area.offsetTop + (line - 1) * lh}px`;
@@ -172,21 +169,19 @@ export function filePaper(repo: string, path: string, actions: PaperActions = {}
       eye.style.top = top;
       eye.style.height = `${lh}px`;
       sheet.prepend(eye);
-      eye.animate([{opacity: 0}, {opacity: 1}], {duration: motionless() ? 0 : 200, easing: SPRING});
       return;
     }
     eye.style.top = top;
   }
-  // The Agent's hand in it as it writes (bench/play.ts): its caret where it types, a stroke of ink as the OS draws the
+  // The Agent's hand in it as it writes (agent/play.ts): its caret where it types, a stroke of ink as the OS draws the
   // person's, solid while it writes and blinking once it rests; gone with the hand. The keyboard stays the person's: the
   // file is never focused for it. (Before: its letters went and came with nothing doing it.)
   let hand: HTMLElement | null = null, handRest = 0;
   function handAt(area: HTMLTextAreaElement, at: number | null) {
     clearTimeout(handRest);
     if (at === null) {
-      const el = hand;
+      hand?.remove();
       hand = null;
-      if (el) el.animate([{opacity: 1}, {opacity: 0}], {duration: motionless() ? 0 : 160, easing: SPRING}).onfinish = () => el.remove();
       return;
     }
     const p = caretIn(area, at);

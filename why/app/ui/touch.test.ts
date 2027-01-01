@@ -70,7 +70,8 @@ test('release cleanup from an earlier press cannot make the next press sound twi
     matches(selector: string) { return selector.startsWith('button'); }
     querySelector() { return null; }
     getBoundingClientRect() { return {width: 40, height: 40}; }
-    animate() { return {cancel() {}}; }
+    setAttribute() {}
+    removeAttribute() {}
   }
   class Mouse {}
   const values = {

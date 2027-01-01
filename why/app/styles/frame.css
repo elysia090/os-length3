@@ -4,7 +4,7 @@
    and on the paper alike, on the same baselines, and nothing of the folder moves from one place to the next. */
 
 /* A face larger than a line has the grain under it: two pixels of a step's difference, in one phase with the page. */
-.place-tab, .place-frame, .place-paper, .slip, .menu, .grained {
+.place-tab, .place-frame, .place-paper, .slip, .menu {
   --grained: conic-gradient(var(--grain) 25%, var(--face) 0 50%, var(--grain) 0 75%, var(--face) 0) 0 0 / 4px 4px;
 }
 
@@ -93,7 +93,7 @@
 .index-cut { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 .index-word > .index-cut + span { flex: none; }
 @media (hover: hover) and (pointer: fine) { .index-row:hover > .index-word, .index-name:hover > .index-word { box-shadow: inset 0 0 0 1px var(--words); } }
-:is(.index-row, .index-name):is(:focus-visible, [aria-haspopup][aria-expanded='true']) > .index-word, .index-line:has(> .more-key[aria-expanded='true']) > .index-row > .index-word { box-shadow: inset 0 0 0 1px var(--words); }
+:is(.index-row, .index-name):is(:focus-visible, [aria-haspopup][aria-expanded='true']) > .index-word, .index-line:is(.meant, :has(> .more-key[aria-expanded='true'])) > .index-row > .index-word { box-shadow: inset 0 0 0 1px var(--words); }
 .index-name:focus-visible { outline: 0; }
 .index-row:is([aria-current='true'], [aria-current='page'], [aria-selected='true'], [data-down]) > .index-word { background: var(--stamp); color: var(--on-stamp); box-shadow: none; }
 /* It comes in from the edge the names hang by: the folder's own, or a slip's. */

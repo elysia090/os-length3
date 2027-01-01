@@ -36,7 +36,7 @@
 .shell { flex: none; display: flex; flex-direction: column; min-height: 0; }
 .shell-screen { display: none; }
 .shell-foot {
-  flex: none; padding: 19px var(--s3) 16px 0; border-radius: 0 0 3px 3px;
+  flex: none; padding: 19px var(--s3) 16px 0; border-radius: 0 0 calc(var(--r-paper) - 1px) calc(var(--r-paper) - 1px);
   --face: var(--navy-foot); --grain: var(--navy-foot-grain); background: conic-gradient(var(--grain) 25%, var(--face) 0 50%, var(--grain) 0 75%, var(--face) 0) 0 0 / 4px 4px;
 }
 .shell-form { display: flex; gap: var(--s3); font: var(--code); }

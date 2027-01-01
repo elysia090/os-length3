@@ -22,6 +22,8 @@ export interface Context extends SearchDesk {
   /** Open a repo in Forge, at `path` inside it if given (at `line` of it); with `write`, the caret goes into that file
    * (forge/file-paper.ts). */
   openRepo(name: string, path?: string, write?: Writing, line?: number): void;
+  /** A repo's Prompt, in Forge. */
+  openPrompt(name: string): void;
   /** Where in `path` of `repo` Forge is read or written (an offset), kept as where the person left off. */
   leftAt(repo: string, path: string, at: number): void;
   /** Record the repo Forge shows, without leaving or redrawing the page. */

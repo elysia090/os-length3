@@ -20,13 +20,10 @@ import {placeName, restorePlace, type PurposeId} from '../host/places.ts';
 import {touch} from '../ui/touch.ts';
 import {closeMenu} from '../pages/kit/menu.ts';
 import {settle} from '../pages/kit/undone.ts';
-import {clearings} from '../ui/clearing.ts';
-import {menusOnGrid} from '../ui/on-grid.ts';
 import {waysOut} from '../ui/way-out.ts';
 import {prime} from '../ui/keys.ts';
 import {drawing} from '../ui/whole.ts';
 import {caret} from '../ui/caret.ts';
-import {optical} from '../ui/optical.ts';
 import {scrollbars} from '../ui/scrollbars.ts';
 import {SearchTrail} from './search-trail.ts';
 
@@ -133,6 +130,10 @@ const ctx: Context = {
     if (state.at === undefined) history.replaceState(next, '', addressOf(current, at)); else history.pushState(next, '', addressOf(current, at));
   },
   openRepo(name, path = '', write = false, line = 0) { openRepoFrom(document.activeElement, name, path, write, line); },
+  openPrompt(name) {
+    const keyboard = document.activeElement, open = () => { forgeOf!.promptNext(); openRepoFrom(keyboard, name, '', false, 0); }, bringing = brought('forge');
+    if (bringing) void bringing.then(open); else open();
+  },
   remember(name) { openRepo = name; save(REPO_KEY, name); },
   leftAt(repo, path, at) { save(FILE_KEY, JSON.stringify({repo, path, at, time: Date.now()})); },
   searchRepo(repo, origin, rejoin) {
@@ -175,11 +176,8 @@ onRenamed((from, to) => {
 // A control drawn again or held while its deed runs gives the keyboard back, never to the body (focus.ts).
 keepFocus();
 touch();
-clearings();
-menusOnGrid();
 waysOut();
 caret();
-optical();
 scrollbars();
 // The look as the person at this device has changed it (their .everyday, of the dotfiles taken here: ui/look.ts): worn
 // once what Home keeps is read, and again whenever the dotfiles move. With none, the page is as its sheets have it.

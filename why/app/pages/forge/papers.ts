@@ -1,5 +1,6 @@
 import {h} from '../../ui/dom.ts';
 import {t} from '../../../text/i18n.ts';
+import type {Strokes} from '../kit/strokes.ts';
 
 // The papers a repo has open, one in front on Forge's one paper: a file, and beside it, when it is asked for, a second
 // one (the same file again, or the Agent's). Those behind stay in the document, hidden: a text taken out of it loses
@@ -23,10 +24,10 @@ export class Papers {
   private row: string[] = [];
   private front: string | null = null;
   private side: string | null = null;
-  private readonly strokes: HTMLElement;
+  private readonly strokes: Strokes;
   private readonly ways: Ways;
 
-  constructor(label: string, strokes: HTMLElement, ways: Ways) {
+  constructor(label: string, strokes: Strokes, ways: Ways) {
     this.strokes = strokes;
     this.ways = ways;
     this.element = h('div', {class: 'papers', role: 'group', 'aria-label': label, tabindex: '-1', hidden: ''});
@@ -107,13 +108,7 @@ export class Papers {
     this.element.toggleAttribute('data-two', this.side !== null && this.front !== null);
     if (this.element.hidden) return;
     const row = this.row.filter((k) => k !== this.side);
-    this.strokes.replaceChildren(...(row.length < 2 ? [] : row).map((key) => {
-      const {name} = this.pieces.get(key)!;
-      const b = h('button', {type: 'button', 'aria-label': name, title: name, 'aria-current': String(key === this.front)});
-      b.addEventListener('click', () => this.take(key, true));
-      b.addEventListener('auxclick', (e) => { if (e.button === 1) { e.preventDefault(); this.ways.close(key); } });
-      return b;
-    }));
+    this.strokes.paint(row.map((key) => ({id: key, name: this.pieces.get(key)!.name})), this.front);
   }
 }
 export const papersLabel = (repo: string) => t('Files in {name}', {name: repo});

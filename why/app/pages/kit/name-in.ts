@@ -1,5 +1,5 @@
 import {h} from '../../ui/dom.ts';
-import {nudge} from '../../ui/glide.ts';
+import {nudge} from '../../ui/motion.ts';
 import {errorText} from '../../../api/errors.ts';
 import {t} from '../../../text/i18n.ts';
 

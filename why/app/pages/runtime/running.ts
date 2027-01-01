@@ -48,7 +48,7 @@ export function running(ctx: Context): HTMLElement {
 function slip(ctx: Context, repo: string, s: Prompt, {line, since: long, holds}: {line: string; since: string; holds: string}, again: () => void): HTMLElement {
   const agent = sessionIfAny(repo, 'agent') === s, second = sessionIfAny(repo, 'right') === s;
   const name = h('button', {type: 'button', class: 'leads'}, h('b', {}, repo));
-  name.addEventListener('click', () => { void import('../forge/forge.ts').then((f) => { f.promptNext(); ctx.openRepo(repo); }); });
+  name.addEventListener('click', () => { ctx.openPrompt(repo); });
   const stop = h('button', {type: 'button', class: 'key'}, t('Stop')) as HTMLButtonElement;
   stop.disabled = s.stopping;
   stop.addEventListener('click', () => {

@@ -13,9 +13,7 @@ import {HOLDS_NOTHING, SCREEN, type End, type Holds, type Shell, type ShellEvent
 import {bytes} from '../../../text/format.ts';
 import {onLang, t} from '../../../text/i18n.ts';
 import {h} from '../../ui/dom.ts';
-import {still} from '../../ui/glide.ts';
 import {Activity} from './activity.ts';
-import {endLine, goDark, jolt, switchOver} from './ending.ts';
 import {Output} from './output.ts';
 import {allSessions, forgetPrompt, keepPrompt, sessionIfAny, type Prompt, type Run, type TerminalSide} from './sessions.ts';
 
@@ -116,7 +114,7 @@ export class Session implements Prompt {
     if (clipboard) this.controlSink.clipboard = text => { void navigator.clipboard?.writeText(text).catch(() => {}); };
     this.side = side;
     // Nothing to say until it is written to: that starts it.
-    this.status = h('p', {class: 'muted small'});
+    this.status = h('p', {class: 'muted'});
     this.activity = new Activity({live: () => this.running, interrupt: () => this.interrupt(), restart: () => this.restart()});
     this.element = h('div', {class: 'term'}, this.status, this.out.element, this.activity.element);
   }
@@ -261,9 +259,6 @@ export class Session implements Prompt {
     this.toldLine = this.promptLine;
     for (const fn of [...this.watchers]) fn();
   }
-
-  /** How long until what was printed last has all come in, in ms: what comes after it (the prompt line) waits that long. */
-  settlesIn(): number { return this.out.settlesIn(); }
 
   /**
    * `line` run here as a line typed is (the Agent's: it runs, and is seen, as the person's would), and what it printed
@@ -468,13 +463,12 @@ export class Session implements Prompt {
   /** Ctrl-C: what runs in front of the shell ends, and the shell goes on. */
   interrupt() {
     if (!this.running) return;
-    // Said where the run is cut, as a terminal says it; the screen jolts as it is cut, at once (it answers the hand).
+    // Said where the run is cut, as a terminal says it.
     // Whatever runs in front, as a terminal echoes the key: a line sent while the one before still ran is read by the
     // shell only after it, its run here ended by the prompt line that came between, and what it runs is cut all the same.
     if (this.commandPending || !this.promptLine) {
       this.out.print('^C');
-      this.activity.cut();
-      jolt(this.element, this.out.element);
+      this.activity.end();
     }
     this.shell!.signal(2);
     this.activity.inputWait = false;
@@ -516,7 +510,8 @@ export class Session implements Prompt {
       if (!forgetPrompt(this.repo, this.side ?? 'agent', this)) return;
       const next = this.side ? sessionFor(this.repo, this.side) : agentSessionFor(this.repo);
       next.begin();
-      switchOver(this.element, next.element, () => this.tell());
+      if (this.element.isConnected) this.element.replaceWith(next.element);
+      this.tell();
     }, (err) => { this.restarting = false; this.status.textContent = errorText(err); });
   }
   /** Started again: its own ending is not shown going dark, the new one comes at once. */
@@ -545,14 +540,13 @@ export class Session implements Prompt {
   sayEnded(now = false) {
     if (!this.how) return;
     const why = this.how.how === 'halt' ? '' : this.how.why ?? '';
-    const {line, power} = endLine(endWords(this.how), [why, this.missing].filter(Boolean).join('\n'), () => this.restart());
+    const again = h('button', {class: 'key', type: 'button'}, t('Restart')), words = [why, this.missing].filter(Boolean).join('\n');
+    again.addEventListener('click', () => this.restart());
     this.element.classList.add('ended');
     this.status.replaceChildren();
-    this.out.ended(line);
-    // Its line can run nothing now: the keys there go to its switch.
-    if (now && this.element.closest('.shell')?.contains(document.activeElement)) power.focus({preventScroll: true});
-    if (!now || this.restarting || still()) return;
-    goDark(power, this.out.element);
+    this.out.ended(h('div', {class: 'term-end'}, h('p', {}, endWords(this.how)), words ? h('p', {}, words) : null, again));
+    // Its line can run nothing now: the keys there go to what starts it again.
+    if (now && this.element.closest('.shell')?.contains(document.activeElement)) again.focus({preventScroll: true});
   }
 }
 

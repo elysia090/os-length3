@@ -6,8 +6,9 @@ export interface Strokes {
   paint(held: readonly {id: string; name: string}[], current: string | null): void;
 }
 
-/** What is held open, a stroke each at the folder's foot: pressed, that one is in the hand. The arrows go along them. */
-export function strokes(label: string, take: (id: string) => void): Strokes {
+/** What is held open, a stroke each at the folder's foot: pressed, that one is in the hand. The arrows go along them. Pointed
+ * at, its line in the index is: that is its name. */
+export function strokes(label: string, o: {take(id: string): void; line(id: string): Element | null | undefined; close?(id: string): void}): Strokes {
   const element = h('div', {class: 'index-strokes', role: 'group', 'aria-label': label, hidden: ''});
   const keys = new Map<string, HTMLButtonElement>();
   element.addEventListener('keydown', (e) => {
@@ -23,7 +24,12 @@ export function strokes(label: string, take: (id: string) => void): Strokes {
       let key = keys.get(id);
       if (!key) {
         key = h('button', {type: 'button'}) as HTMLButtonElement;
-        key.addEventListener('click', () => take(id));
+        key.addEventListener('click', () => o.take(id));
+        for (const [on, off] of [['pointerenter', 'pointerleave'], ['focus', 'blur']] as const) {
+          key.addEventListener(on, () => o.line(id)?.classList.add('meant'));
+          key.addEventListener(off, () => o.line(id)?.classList.remove('meant'));
+        }
+        if (o.close) key.addEventListener('auxclick', (e) => { if (e.button === 1) { e.preventDefault(); o.close!(id); } });
         keys.set(id, key);
         now.push(id);
         element.append(key);

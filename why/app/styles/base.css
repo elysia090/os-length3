@@ -24,7 +24,7 @@ body {
   color: var(--words); font: 400 var(--t-word)/var(--u) var(--sans);
 }
 #page { display: block; outline: 0; }
-:is(h1, h2, h3, h4, p, pre, ul, ol, figure) { margin: 0; padding: 0; font-size: inherit; font-weight: inherit; }
+:is(h1, h2, h3, p, pre, ul, ol) { margin: 0; padding: 0; font-size: inherit; font-weight: inherit; }
 p { text-wrap: pretty; overflow-wrap: anywhere; }
 :is(ul, ol) { list-style: none; }
 button, input, textarea, select { margin: 0; font: inherit; letter-spacing: inherit; color: inherit; }
@@ -32,7 +32,7 @@ button { -webkit-user-select: none; user-select: none; }
 :is(button, a) { touch-action: manipulation; }
 textarea { resize: none; }
 a { color: inherit; }
-time, .figure { font-variant-numeric: tabular-nums; }
+time { font-variant-numeric: tabular-nums; }
 .mono, code, pre { font-family: var(--mono); }
 [hidden] { display: none !important; }
 ::placeholder { color: var(--unwritten); opacity: 1; }
@@ -41,13 +41,12 @@ time, .figure { font-variant-numeric: tabular-nums; }
 :root:lang(ja) { word-break: auto-phrase; }
 /* The OS's pointer wherever one is, never the browser's. Of no weight, so a place's own always wins. */
 :where(input:not([type='checkbox'], [type='radio'], [type='range'], [type='button'], [type='submit'], [type='file']), textarea, [contenteditable]:not([contenteditable='false'])) { cursor: var(--cursor-text); outline: 0; }
-:where(button:not(:disabled), a[href], summary, [role='button']) { cursor: var(--cursor-hand); }
+:where(button:not(:disabled), a[href], [role='button']) { cursor: var(--cursor-hand); }
 :focus-visible { outline: 2px solid var(--words); outline-offset: 2px; }
 /* A place the keyboard was left on when what had it went (ui/focus.ts): held, not framed, until a key is pressed. */
 [tabindex='-1']:focus-visible, .kept:focus-visible { outline: 0; }
 .sr-only { position: absolute; width: 1px; height: 1px; margin: -1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
 .muted { color: var(--quiet); }
-.grow { flex: 1; min-width: 0; }
 .mark { width: 18px; height: 18px; flex: none; fill: none; stroke: currentColor; stroke-width: calc(2 * 24 / 18); }
 
 /* A box's bar shows only while it is scrolled, and a moment after (ui/scrollbars.ts). Forced colours have the system's. */

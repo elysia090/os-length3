@@ -10,6 +10,7 @@ import {indexLine, newLine, type IndexLine} from '../kit/index-line.ts';
 import type {MenuLine} from '../kit/menu.ts';
 import {chooseRepo} from '../kit/repo-choice.ts';
 import {nameIn, writeName} from '../kit/name-in.ts';
+import {strokes, type Strokes} from '../kit/strokes.ts';
 import {toUndo, undone} from '../kit/undone.ts';
 
 // The index on Forge's cover: the repo's name, which chooses among them all, and its files as a listing has them. A
@@ -22,6 +23,8 @@ interface Ways {
   made(path: string): void;
   /** Another repo chosen. */
   repo(name: string): void;
+  /** `path`'s paper, open already, in front. */
+  take(path: string): void;
   /** What puts `path`'s paper away, while it is open. */
   close(path: string): (() => void) | null;
 }
@@ -32,7 +35,7 @@ const HOLD = 'why.forge.folders';
 export class FileIndex {
   readonly element: HTMLElement;
   /** The files held open, and which is in front: strokes at the cover's foot. */
-  readonly strokes = h('div', {class: 'index-strokes', role: 'group', 'aria-label': t('Open files')});
+  readonly strokes: Strokes;
   private readonly name = h('button', {type: 'button', class: 'index-name', 'aria-haspopup': 'menu', 'aria-expanded': 'false'}) as HTMLButtonElement;
   private readonly list = h('div', {class: 'files', role: 'list'});
   private readonly said = h('p', {class: 'index-said', role: 'alert', hidden: ''});
@@ -49,6 +52,7 @@ export class FileIndex {
 
   constructor(ways: Ways) {
     this.ways = ways;
+    this.strokes = strokes(t('Open files'), {take: ways.take, line: (path) => this.at(path)?.parentElement, close: (path) => ways.close(path)?.()});
     const make = newLine(t('New file…'), t('Name of the new file'), async (name) => {
       const repo = this.repo;
       if (!repo) return;

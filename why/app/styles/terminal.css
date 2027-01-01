@@ -6,7 +6,7 @@
 .term-live { white-space: pre-wrap; }
 .term-activity { display: flex; align-items: center; gap: var(--s2); padding: 0 var(--s3) var(--s2) 71px; color: var(--quiet); font-family: var(--sans); }
 .term-activity:empty, .term.raw > .term-activity { display: none; }
-.term-end { display: flex; align-items: center; gap: var(--s2); margin-block-start: var(--u); font-family: var(--sans); white-space: normal; color: var(--quiet); }
+.term-end { display: grid; justify-items: start; gap: var(--s2); margin-block-start: var(--u); font-family: var(--sans); white-space: normal; color: var(--quiet); }
 .term.ended > .term-out > :not(.term-end) { color: var(--quiet); }
 /* A whole-screen program's screen: its rows as the terminal has them, never wrapped, the cursor a block. */
 .vt-screen { display: block; white-space: pre; --vt-bg: var(--navy); --vt-fg: var(--on-navy); }

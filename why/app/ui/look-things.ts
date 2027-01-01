@@ -96,6 +96,7 @@ export const THINGS: readonly Thing[] = [
   {name: "s4", kind: "length", usual: "48px", least: 24, most: 96, says: ''},
   {name: "r-folder", kind: "length", usual: "8px", least: 4, most: 16, says: ''},
   {name: "r-paper", kind: "length", usual: "4px", least: 2, most: 8, says: ''},
+  {name: "r-box", kind: "length", usual: "2px", least: 1, most: 4, says: ''},
   {name: "pace", kind: "number", usual: "1", least: 0.25, most: 4, says: ''},
   {name: "lead", kind: "length", usual: "19px", least: 9.5, most: 38, says: ''},
   {name: "foot-lead", kind: "length", usual: "17px", least: 8.5, most: 34, says: ''},

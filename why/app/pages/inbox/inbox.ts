@@ -76,7 +76,7 @@ class Desk {
   private readonly make = h('button', {type: 'button', class: 'index-row index-next'}, h('span', {class: 'index-word'}, t('New message…'))) as HTMLButtonElement;
   private readonly asking = h('div', {class: 'requests'});
   private readonly failed = h('p', {class: 'index-said failed', role: 'alert'});
-  private readonly strokes = strokes(t('Open conversations'), (address) => void this.take(address));
+  private readonly strokes = strokes(t('Open conversations'), {take: (address) => void this.take(address), line: (address) => this.lines.get(address)?.element});
   /** How far each was read here: an answer on its way from the Remote may not know it yet. */
   private readonly readTo = new Map<string, number>();
   private view: ConversationView | null = null;

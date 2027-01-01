@@ -5,7 +5,7 @@ import {onReach, remoteAway} from '../../../shipto/connection.ts';
 import {writing} from './typing.ts';
 import {t} from '../../../text/i18n.ts';
 import {marks, news, onNews, type News} from '../../../shipto/news.ts';
-import {ranUnseen, onRanUnseen} from './unseen-runs.ts';
+import {ranUnseen, onRanUnseen} from '../prompt/unseen-runs.ts';
 
 type Find = (origin: Element | null) => void;
 

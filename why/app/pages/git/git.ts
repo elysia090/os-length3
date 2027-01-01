@@ -16,7 +16,7 @@ import {deskSearch, placeTabs} from '../kit/places.ts';
 import {chooseRepo} from '../kit/repo-choice.ts';
 import {signInBox} from '../kit/sign-in.ts';
 import {toUndo, undone} from '../kit/undone.ts';
-import {makeRepo} from '../home/repos.ts';
+import {makeRepo} from '../kit/make-repo.ts';
 import {issueSheet, mainSheet, newSheet, type Sheet} from './paper.ts';
 import {known, progress, read, type Progress, type Read} from './read.ts';
 import {readLatest} from './review.ts';

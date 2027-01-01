@@ -1,21 +1,12 @@
-import {h} from '../../ui/dom.ts';
+import {arrowKeys, h} from '../../ui/dom.ts';
 import {t} from '../../../text/i18n.ts';
 import {store, type RepoSummary} from '../../../repo/repos.ts';
-import {cut as record} from '../../../repo/history.ts';
 import {bring, onSync, remoteOnly, repoState} from '../../../shipto/lifecycle.ts';
 import {errorText} from '../../../api/errors.ts';
-import {arrowKeys} from '../../ui/dom.ts';
-import {freeName, repoLines, syncWord} from '../remote/repo-lines.ts';
+import {repoLines, syncWord} from '../remote/repo-lines.ts';
 import {indexLine, newLine} from '../kit/index-line.ts';
+import {makeRepo} from '../kit/make-repo.ts';
 import type {Context} from '../kit/context.ts';
-
-/** A repo made from the one scaffold every repo starts from, and recorded as its first commit. */
-export async function makeRepo(name: string) {
-  await freeName(name);
-  await store.create(name, 'standard');
-  // Not recorded, it is still made: its first commit is then the first one made in it.
-  await record(name, null, `Feat: ${name}`, '').catch(() => {});
-}
 
 /** The repos as last read, drawn at once when Home is come back to. */
 let were: RepoSummary[] | null = null;

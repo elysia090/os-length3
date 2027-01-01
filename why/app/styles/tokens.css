@@ -47,8 +47,8 @@
   --close-head: -.02em; --close-voice: -.016em;
   /* Four spaces: inside a mark, between things, round words, between parts. */
   --s1: 4px; --s2: 12px; --s3: 24px; --s4: 48px;
-  /* Two corners: a folder's, and a paper's and key's. A dot is round. */
-  --r-folder: 8px; --r-paper: 4px; --r-dot: 50%;
+  /* Three corners: a folder's, a paper's and key's, and a box's to be ticked. A dot is round. */
+  --r-folder: 8px; --r-paper: 4px; --r-box: 2px; --r-dot: 50%;
   /* What answers the hand is there at once; what goes somewhere follows one curve (ui/law.ts). */
   --pace: 1; --motion: calc(90ms * var(--pace)); --spring: cubic-bezier(.2, 0, 0, 1);
 
