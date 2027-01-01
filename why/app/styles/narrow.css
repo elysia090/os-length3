@@ -24,6 +24,7 @@
   .place-tab[data-to='server'] { --word: 58px; }
   .place-tab:is([data-to='runtime'], [data-to='remote']) { --word: 71px; }
   .place-index { padding-inline-start: 2px; }
+  .index-line { padding-inline-start: 10px; }
   .letter, .letters-foot { width: min(calc(19 * var(--u)), 100% - 3 * var(--u)); }
 
   /* ---- Home: the day, what was in hand, under it ---- */
