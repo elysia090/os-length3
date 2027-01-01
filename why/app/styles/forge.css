@@ -20,10 +20,10 @@
 .code { padding-inline-end: var(--s3); overflow-x: auto; scrollbar-width: none; overscroll-behavior-x: contain; }
 .code-edit { position: relative; z-index: 2; display: block; width: 100%; border: 0; outline: 0; background: none; color: inherit; overflow-y: hidden; caret-color: var(--caret-ink); }
 .sheet-note { grid-column: 2; color: var(--quiet); }
-/* The line in hand, lit with its number; one led to; where the Agent reads and where it writes. */
-.file-now, .file-lit, .agent-eye { position: absolute; z-index: 0; inset-inline: 0; background: var(--navy-lit); pointer-events: none; }
-.file-now { z-index: 1; display: grid; grid-template-columns: inherit; font: var(--code); }
-.file-now > span { position: absolute; inset-inline-start: 0; text-align: end; }
+/* The line in hand, lit with its number; where the Agent reads and where it writes. */
+.file-now, .agent-eye { position: absolute; z-index: 0; inset-inline: 0; background: var(--navy-lit); pointer-events: none; }
+.file-now { z-index: 1; font: var(--code); }
+.file-now > span { display: block; text-align: end; }
 .agent-eye { background: var(--navy-lit-grain); }
 .agent-caret { position: absolute; z-index: 3; inset: 0 auto auto 0; width: 2px; background: var(--navy-sign); pointer-events: none; }
 .agent-caret.resting { animation: caret-blink 1.06s steps(1) infinite; }

@@ -12,13 +12,18 @@
 .git-step > .key { margin: 8px 0 8px -13px; }
 .git-step > .key[aria-busy='true']::after { content: '…'; }
 
-.git-paper { position: relative; inset: auto; flex: 0 1 auto; display: grid; grid-template: minmax(114px, auto) minmax(0, 1fr) / 251px minmax(0, 1fr); min-height: min(calc(20.5 * var(--u)), 100%); overflow: hidden; }
+.git-paper { position: relative; inset: auto; flex: 1; display: grid; grid-template: minmax(114px, auto) minmax(0, 1fr) / 251px minmax(0, 1fr); min-height: 0; overflow: hidden; }
 .git-head { grid-column: 1 / -1; max-width: calc(26 * var(--u)); margin: 18px 0 var(--s3) 23px; }
 .git-number { position: absolute; inset: 12px 23px auto auto; }
 .git-left { display: flex; flex-direction: column; min-height: 0; padding: 0 var(--s2) 16px 23px; }
 .git-beside { flex: 1; min-height: 0; margin-inline-start: -4px; padding-inline-start: 4px; overflow: hidden auto; }
 .git-note { display: block; width: 100%; padding: 0; overflow: hidden; border: 0; outline: 0; background: none; color: inherit; caret-color: var(--caret-ink); }
+button.git-note { color: var(--unwritten); text-align: start; }
 .git-note + .git-agents:not(:empty), .git-note + .git-agents + .git-talk:not(:empty) { margin-block-start: var(--u); }
+/* Over: pressed by hand, so not quite straight, as the pin is not. */
+.git-over { flex: none; align-self: flex-start; margin: var(--s3) 0 var(--s3) 2px; padding: 3px var(--s2) 7px; rotate: -5deg; border: 3px solid; border-radius: var(--r-paper); color: var(--add); font: 900 var(--t-head)/32px var(--display); letter-spacing: var(--close-head); }
+.git-over.off { color: var(--del); }
+.git-foot:empty { display: none; }
 .git-sums { flex: none; display: flex; gap: var(--s2); margin-block-start: var(--s2); font: 900 var(--t-head)/36px var(--display); letter-spacing: var(--close-head); }
 .git-sums:empty { display: none; }
 .added { color: var(--add); }
@@ -45,8 +50,9 @@
 .git-foot > .mark { width: 18px; height: 18px; margin-inline-end: 6px; stroke-width: 2.7; }
 .git-foot > .failed { flex: 1; }
 .git-foot > :is(span, .mark) ~ .key:not(.key ~ .key), .git-foot > .git-acts { margin-inline-start: auto; }
-.git-under { flex: none; height: 27px; }
-.git-room > .write { flex: none; align-self: flex-end; margin-block-start: auto; }
+.git-room > .write { flex: none; align-self: flex-end; margin-block-start: var(--s2); }
+/* Beside the keys it was called from, in their own row: the paper above hardly gives way. */
+.git-foot:not(:has(> span)) + .write { margin-block-start: -46px; }
 .write-about { grid-column: 1 / -1; color: var(--quiet); overflow-wrap: anywhere; }
 .git-room > .sign-in { margin-block-start: var(--s2); }
 

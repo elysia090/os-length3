@@ -3,7 +3,6 @@
 .letters-head { position: absolute; inset: 13px auto auto var(--s3); max-width: calc(100% - 15 * var(--u)); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .letters { position: absolute; inset: calc(6 * var(--u)) -4px -4px 0; display: flex; flex-direction: column; padding: 19px 4px 4px 0; overflow: hidden auto; overflow-anchor: none; outline: 0; }
 .letters-day { display: flex; flex-direction: column; gap: var(--s2); }
-.letters-day:first-of-type { margin-block-start: auto; }
 .letters-day + .letters-day { margin-block-start: 31px; }
 .letters-day > h3 { margin: 0 0 -7px var(--s3); color: var(--quiet); }
 .letter, .letters-foot { width: min(calc(23 * var(--u)), calc(50% - var(--s2) / 2)); }

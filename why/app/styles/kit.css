@@ -15,6 +15,8 @@
 .key.go[data-down]:not(:disabled) { background: var(--green-down); }
 .key:disabled { color: var(--ink-quiet); background: var(--paper); box-shadow: none; }
 .keys { display: flex; flex-wrap: wrap; align-items: center; gap: var(--s2); }
+/* Whatever is pressed goes down: a key its whole height, a mark or words one pixel. */
+:is(.more-key, .index-name, .place-lens, .search-close, .search-dot, .index-strokes > button, button.task-box, .leads, .line-next, .line-pick, .chooser, .room-people)[data-down] { translate: 0 1px; }
 /* Words that lead somewhere are underlined, wherever they stand. */
 .leads {
   display: inline; padding: 0; border: 0; background: none; color: inherit; font: inherit; text-align: start; text-decoration: underline 1px; text-underline-offset: 4px;
@@ -80,7 +82,8 @@
 .task-box { position: relative; display: grid; place-items: center; width: 18px; height: 18px; margin-block-start: 2px; padding: 0; border: 2px solid currentColor; border-radius: 2px; background: none; color: inherit; }
 button.task-box::before { content: ''; position: absolute; inset: -7px; }
 @media (hover: hover) and (pointer: fine) { button.task-box:hover { background: var(--lit-soft-here); } }
-button.task-box:is([data-down], :focus-visible) { background: var(--lit-soft-here); }
+button.task-box:focus-visible { background: var(--lit-soft-here); }
+button.task-box[data-down] { background: var(--lit-down-here); }
 .task-box > .mark { width: 12px; height: 12px; stroke-width: 4; }
 .task-words { display: flex; min-width: 0; }
 .task-words > .task-title { flex: 0 1 auto; min-width: 12px; }

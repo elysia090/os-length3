@@ -3,6 +3,7 @@ import {every} from '../../../api/runs.ts';
 import {connection} from '../../../shipto/connection.ts';
 import * as inbox from '../../../shipto/inbox.ts';
 import {look, onNews} from '../../../shipto/news.ts';
+import {whenShort} from '../../../text/format.ts';
 import {t} from '../../../text/i18n.ts';
 import {arrowKeys, h} from '../../ui/dom.ts';
 import {whole} from '../../ui/whole.ts';
@@ -147,6 +148,7 @@ class Desk {
           {word: t('Block'), deed: 'block', apart: true, go: () => void this.block(th.address)},
         ]});
         it.element.dataset.address = th.address;
+        it.element.append(h('time', {class: 'index-sign'}));
         this.lines.set(th.address, it);
         return it.element;
       };
@@ -156,8 +158,10 @@ class Desk {
       if (held) this.lines.get(held)?.key.focus({preventScroll: true});
     }
     this.make.setAttribute('aria-current', String(this.making));
-    for (const [address, {key}] of this.lines) {
-      const th = this.threads.get(address), waits = !!th && this.unread(th);
+    for (const [address, {element, key}] of this.lines) {
+      const th = this.threads.get(address), waits = !!th && this.unread(th), when = element.querySelector('time')!;
+      when.textContent = th?.last ? whenShort(th.last.time) : '';
+      if (th?.last) when.dateTime = new Date(th.last.time).toISOString();
       key.setAttribute('aria-current', String(!this.making && address === this.papers.active));
       key.classList.toggle('unread', waits);
       if (waits) key.setAttribute('aria-description', t('Unread')); else key.removeAttribute('aria-description');

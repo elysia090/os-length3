@@ -29,6 +29,7 @@ p { text-wrap: pretty; overflow-wrap: anywhere; }
 :is(ul, ol) { list-style: none; }
 button, input, textarea, select { margin: 0; font: inherit; letter-spacing: inherit; color: inherit; }
 button { -webkit-user-select: none; user-select: none; }
+:is(button, a) { touch-action: manipulation; }
 textarea { resize: none; }
 a { color: inherit; }
 time, .figure { font-variant-numeric: tabular-nums; }

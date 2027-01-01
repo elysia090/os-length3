@@ -171,9 +171,13 @@ export function conversation(o: ConversationWays): ConversationView {
     const last = list.querySelector<HTMLElement>('.letters-day:last-child > .letter:last-child');
     const beside = last && !last.matches('.mine') ? last.offsetHeight : 0;
     list.style.paddingBlockEnd = `${Math.max(4, foot.offsetHeight + (beside ? 4 - beside : 16))}px`;
+    // Short, the talk begins at the top and the slip one writes on follows it; long, both stand at the foot.
+    const top = last && list.scrollHeight <= list.clientHeight ? list.offsetTop + last.offsetTop + (beside ? 0 : last.offsetHeight + 12) : null;
+    foot.style.insetBlock = top === null ? '' : `${top}px auto`;
   }
   const sized = new ResizeObserver(() => { const at = atFoot(); room(); if (at) list.scrollTop = list.scrollHeight; });
   sized.observe(foot);
+  sized.observe(list);
   let placed = false;
   const first = new ResizeObserver(() => {
     if (placed || !list.clientHeight) return;

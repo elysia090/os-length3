@@ -398,7 +398,7 @@ class Talk {
       this.addOlder(r.posts, mine);
       this.done = !r.more;
       seek = this.active() && this.locatePlace(r.more);
-        this.start.textContent = this.done ? (this.pages.length ? '' : t('Nothing said here yet.')) : '';
+        this.start.textContent = this.done && !this.pages.length && !this.member ? t('Nothing said here yet.') : '';
     } catch (e) { this.start.textContent = errorText(e); this.reading = false; return; } finally { clearTimeout(saying); this.list.setAttribute('aria-busy', 'false'); this.root.dataset.read = ''; }
     this.reading = false;
     // Something came while the first page was being read (one's own post, just sent): read again, so it shows.

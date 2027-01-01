@@ -12,7 +12,7 @@ import {shown} from '../../../shipto/inbox.ts';
 import {lastServers} from '../../../shipto/servers.ts';
 import {t} from '../../../text/i18n.ts';
 import type {PlacePage} from '../../host/places.ts';
-import {whenShort} from '../home/recent-list.ts';
+import {whenShort} from '../../../text/format.ts';
 import type {Context} from '../kit/context.ts';
 import {caretAtEnd} from '../kit/written.ts';
 

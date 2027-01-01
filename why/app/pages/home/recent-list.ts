@@ -1,5 +1,5 @@
-import {currentLang, t} from '../../../text/i18n.ts';
-import {shortDay} from '../../../text/format.ts';
+import {t} from '../../../text/i18n.ts';
+import {whenShort} from '../../../text/format.ts';
 import {arrowKeys, h} from '../../ui/dom.ts';
 
 /** A real place to return to: what it is, when, and what was said or left there. */
@@ -11,13 +11,6 @@ const dated = (at: number | undefined): at is number => at !== undefined && Numb
 
 /** The Remote's board post IDs carry their real time: nine base-36 digits followed by eight random digits. */
 export const boardPostTime = (id: string): number | undefined => /^[0-9a-z]{17}$/.test(id) ? Number.parseInt(id.slice(0, 9), 36) : undefined;
-
-/** Today a clock's time; before, the day. */
-export function whenShort(at: number, now = new Date()): string {
-  const date = new Date(at), midnight = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime();
-  if (at >= midnight) return new Intl.DateTimeFormat(currentLang(), {hour: '2-digit', minute: '2-digit', hourCycle: 'h23'}).format(date);
-  return at >= midnight - 86_400_000 ? t('Yesterday') : shortDay(at);
-}
 
 /** What waits or was last in hand, newest first; the earlier ones come out under them. */
 export function recentList() {

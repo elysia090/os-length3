@@ -98,7 +98,7 @@ export function mainSheet(ways: SheetWays, issues: readonly Issue[], s: RepoStat
     try { await history.cut(ways.repo, null, words.value, '', 'main'); commitWords.delete(ways.repo); words.value = ''; words.blur(); ways.again(); }
     catch (x) { failed.textContent = errorText(x); commit.disabled = false; words.focus(); }
   });
-  return {nodes: [element, h('div', {class: 'git-under'}), form], fresh: () => void fresh(), writing: () => document.activeElement === words};
+  return {nodes: [element, form], fresh: () => void fresh(), writing: () => document.activeElement === words};
 }
 const commitWords = new Map<string, string>();
 
@@ -167,6 +167,9 @@ export function issueSheet(ways: SheetWays, issue: Issue, s: RepoState | null): 
     back.addEventListener('click', async () => { try { await setClosed(issueStore, issue, null); again(); } catch (e) { it.said.textContent = errorText(e); } });
     under.push(foot(h('span', {}, by ? t('{who} closed it {day}.', {who: by, day: at === null ? '' : day(at)}) : t('Closed {day}.', {day: at === null ? '' : day(at)}), ' ', back)));
   }
+  // What is over says so once, pressed on the paper.
+  const over = p.change?.state === 'merged' ? t('Merged') : issue.closed !== null ? t('Closed') : p.change?.state === 'rejected' && !p.unsent ? t('Rejected') : null;
+  if (over) it.beside.after(h('p', {class: `git-over${p.change?.state === 'merged' ? '' : ' off'}`}, over));
   sheet.nodes = [it.element, ...under];
   return sheet;
 }

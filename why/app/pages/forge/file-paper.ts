@@ -123,7 +123,6 @@ export function filePaper(repo: string, path: string, actions: PaperActions = {}
   }
   function found(line: number, query: string) {
     unfind();
-    unmark();
     picked = {line, query};
     paintPick();
   }
@@ -137,26 +136,26 @@ export function filePaper(repo: string, path: string, actions: PaperActions = {}
   const later = () => { askedFrom = document.activeElement; };
   const stillAsked = () => { const a = document.activeElement; return !a || a === document.body || a === askedFrom || element.contains(a); };
 
-  // The line chosen (from the search, a link) washed in the marker's soft yellow under its text, the eye led to it:
-  // there at once, whole (never see-through: DESIGN §1), while the caret is on that line; it goes once the caret
-  // leaves the line, or a line comes or goes above it. Where the line lies in the text is kept (its start and
-  // end), so following the caret costs a comparison, not a count of the lines.
-  let mark: {el: HTMLElement; from: number; to: number} | null = null;
-  function unmark() {
-    if (!mark) return;
-    const {el} = mark;
-    mark = null;
-    el.remove();
+  // The line in hand, lit from the paper's edge with its number: where the caret is or was left, so that it is also
+  // what one was led to. Gone while several letters are chosen: those are lit themselves. Where it lies in the text is
+  // kept (its start and end), so the caret moving along it costs a comparison, not a count of the lines.
+  const now = h('div', {class: 'file-now', 'aria-hidden': 'true', hidden: ''}, h('span', {}));
+  let inHand: {from: number; to: number} | null = null;
+  function follow(written = false) {
+    const area = editor?.area;
+    if (!area || document.activeElement !== area) return;
+    const at = area.selectionStart;
+    now.hidden = at !== area.selectionEnd;
+    if (now.hidden || !written && inHand && at >= inHand.from && at <= inHand.to) return;
+    const v = area.value, end = v.indexOf('\n', at), line = lineOf(v, at), lh = lineHeight(area);
+    inHand = {from: v.lastIndexOf('\n', at - 1) + 1, to: end < 0 ? v.length : end};
+    now.style.top = `${area.offsetTop + (line - 1) * lh}px`;
+    now.style.height = `${lh}px`;
+    const number = now.firstElementChild as HTMLElement;
+    number.textContent = String(line);
+    number.style.width = `${gutter.offsetWidth}px`;
   }
-  function markLine(area: HTMLTextAreaElement, line: number, from: number, to: number) {
-    unmark();
-    const el = h('div', {class: 'file-lit', 'aria-hidden': 'true'});
-    const lh = lineHeight(area);
-    el.style.top = `${area.offsetTop + (line - 1) * lh}px`;
-    el.style.height = `${lh}px`;
-    element.prepend(el);
-    mark = {el, from, to};
-  }
+  const moved = () => follow();
   // Where the Agent's eye is in it (bench/play.ts): a line lit across the sheet, going from line to line as it reads;
   // gone when the eye leaves.
   let eye: HTMLElement | null = null;
@@ -172,7 +171,7 @@ export function filePaper(repo: string, path: string, actions: PaperActions = {}
       eye = h('div', {class: 'agent-eye', 'aria-hidden': 'true'});
       eye.style.top = top;
       eye.style.height = `${lh}px`;
-      element.prepend(eye);
+      sheet.prepend(eye);
       eye.animate([{opacity: 0}, {opacity: 1}], {duration: motionless() ? 0 : 200, easing: SPRING});
       return;
     }
@@ -193,18 +192,13 @@ export function filePaper(repo: string, path: string, actions: PaperActions = {}
     const p = caretIn(area, at);
     if (!hand) {
       hand = h('div', {class: 'agent-caret', 'aria-hidden': 'true'});
-      element.append(hand);
+      sheet.append(hand);
     }
     hand.classList.remove('resting');
     hand.style.transform = `translate(${area.offsetLeft + p.x}px, ${area.offsetTop + p.y}px)`;
     hand.style.height = `${p.h}px`;
     handRest = window.setTimeout(() => hand?.classList.add('resting'), 500);
   }
-  const caretLeft = () => {
-    if (!mark || !editor || document.activeElement !== editor.area) return;
-    const c = editor.area.selectionStart;
-    if (c < mark.from || c > mark.to) unmark();
-  };
 
   function at(line: number) {
     if (!editor) { wanted = {line}; later(); return; }
@@ -215,12 +209,12 @@ export function filePaper(repo: string, path: string, actions: PaperActions = {}
     const from = lineStart(area.value.split('\n'), line - 1);
     let to = area.value.indexOf('\n', from);
     if (to < 0) to = area.value.length;
-    // The caret where the line's text begins (past its indent), nothing chosen: the line is shown by its wash.
+    // The caret where the line's text begins (past its indent), nothing chosen: the line is lit as any in hand.
     const text = from + (/^[ \t]*/.exec(area.value.slice(from, to))?.[0].length ?? 0);
     area.focus({preventScroll: true});
     area.setSelectionRange(text, text);
     lead(area);
-    markLine(area, line, from, to);
+    follow();
   }
 
   function bind(draft: Draft) {
@@ -253,18 +247,9 @@ export function filePaper(repo: string, path: string, actions: PaperActions = {}
       forget = openDrafts.register(repo, path, draft);
       unregister = editorOn(repo, path, editing);
     };
-    // Written in on the line washed: it stays while the writing is on that line, its end following; a line broken or
-    // written above it, it goes.
-    e.area.addEventListener('input', () => {
-      if (!mark) return;
-      const c = e.area.selectionStart, v = e.area.value;
-      if (c < mark.from) { unmark(); return; }
-      const end = v.indexOf('\n', mark.from);
-      mark.to = end < 0 ? v.length : end;
-      if (c > mark.to) unmark();
-    });
-    e.area.addEventListener('keyup', caretLeft);
-    e.area.addEventListener('pointerup', caretLeft);
+    e.area.addEventListener('input', () => follow(true));
+    document.addEventListener('selectionchange', moved);
+    sheet.prepend(now);
     // Written on, or gone through by the keys, the line in hand keeps the room ahead of it (lead()); a press puts the
     // caret under the hand and turns nothing.
     e.area.addEventListener('input', () => lead(e.area));
@@ -287,6 +272,7 @@ export function filePaper(repo: string, path: string, actions: PaperActions = {}
       unregister?.();
       forget?.();
       changePick();
+      document.removeEventListener('selectionchange', moved);
       unfind();
       areaSize.disconnect(); bodySize.disconnect();
       clearTimeout(handRest);

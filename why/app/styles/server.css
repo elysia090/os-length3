@@ -6,10 +6,9 @@ p.room-people { display: flex; gap: var(--s3); }
 @media (hover: hover) and (pointer: fine) { button.room-people:hover { text-decoration: underline 1px; text-underline-offset: 4px; } }
 button.room-people:is(:focus-visible, [data-down]) { text-decoration: underline 2px; text-underline-offset: 4px; }
 
-/* The talk, read from its foot: short, it stands on the slip one writes on. */
+/* The talk begins at the top, level with what stands beside it, and the slip one writes on follows it. */
 .room-talk { position: absolute; inset: calc(3.5 * var(--u)) auto 0 0; display: flex; flex-direction: column; width: calc(32.5 * var(--u) + 4px); }
-.talk-scroll { position: relative; display: flex; flex: 1; flex-direction: column; min-height: 0; padding: var(--s2) 4px 4px 0; margin-block-end: 8px; overflow: hidden auto; overflow-anchor: none; outline: 0; }
-.talk { margin-block-start: auto; }
+.talk-scroll { position: relative; display: flex; flex: 0 1 auto; flex-direction: column; min-height: 0; padding: var(--s2) 4px 4px 0; margin-block-end: 8px; overflow: hidden auto; overflow-anchor: none; outline: 0; }
 .talk-day { position: relative; }
 .talk-page + .talk-page > .talk-day:first-child, .talk-day + .talk-day { margin-block-start: var(--s2); }
 /* A day the reading broke in two is one paper: the later half lies over the earlier one's foot. */
@@ -41,7 +40,10 @@ button.room-people:is(:focus-visible, [data-down]) { text-decoration: underline 
 .talk-post[data-post]:is(:focus-visible, :focus-within:has(:focus-visible), :has([aria-expanded='true'])) > .talk-when { display: none; }
 .talk-gone > .undone { grid-column: 2; }
 /* Seen, it has what is above it read: it always has a place, empty too. */
-.talk-start { color: var(--words); }
+.talk-start { padding-inline-start: calc(var(--s3) - 1px); color: var(--words); }
+/* Nothing said yet: the first slip to write on is where the first paper will be. Until that is known, nothing stands there. */
+.room-talk:has(.talk-pages:empty):has(.talk-start:empty) > .talk-scroll { padding-block-end: 0; margin: 0; }
+.room-talk:has(> .talk-scroll > .talk:not([data-read])) > .write { opacity: 0; }
 .talk-foot { height: 1px; margin-block-start: -1px; }
 .talk-fresh { position: sticky; z-index: 2; inset-block-end: 0; display: grid; justify-items: center; height: 0; }
 .talk-fresh > .key { position: absolute; inset-block-end: var(--s2); }

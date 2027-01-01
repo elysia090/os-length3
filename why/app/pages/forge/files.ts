@@ -40,7 +40,7 @@ export class FileIndex {
   private current: string | null = null;
   private drawn = 0;
   /** What stands changed since the last commit: what can be put back. */
-  private changed = new Set<string>();
+  private changed = new Map<string, 'added' | 'modified'>();
   private open = new Set<string>();
   private carried: string | null = null;
   private later = 0;
@@ -127,7 +127,21 @@ export class FileIndex {
     const {repo} = this;
     if (!repo) return;
     const c = await changes(repo).catch(() => null);
-    if (repo === this.repo) this.changed = new Set(c?.connected ? c.folders.flatMap((f) => f.files).filter((f) => f.status !== 'removed').map((f) => f.path) : []);
+    if (repo !== this.repo) return;
+    this.changed = new Map(c?.connected ? c.folders.flatMap((f) => f.files).flatMap((f) => (f.status === 'removed' ? [] : [[f.path, f.status === 'added' ? 'added' : 'modified'] as const])) : []);
+    this.sign();
+  }
+  /** What is not committed yet, signed at the lines' end: a file one made, one written in, a shut folder with either. */
+  private sign() {
+    for (const line of this.list.querySelectorAll<HTMLElement>('.index-line[data-path]')) {
+      const path = line.dataset.path!, shut = line.hasAttribute('data-folder') && !this.open.has(path);
+      const is = this.changed.get(path) ?? (shut && [...this.changed.keys()].some((p) => p.startsWith(`${path}/`)) ? 'modified' : null);
+      line.querySelector('.index-sign')?.remove();
+      const key = line.querySelector('.index-row');
+      if (!is) { key?.removeAttribute('aria-description'); continue; }
+      line.append(h('span', {class: 'index-sign', 'aria-hidden': 'true'}, is === 'added' ? '+' : '±'));
+      key?.setAttribute('aria-description', is === 'added' ? t('New, not committed yet') : t('Changed, not committed yet'));
+    }
   }
 
   private async draw() {
@@ -147,6 +161,7 @@ export class FileIndex {
     this.list.replaceChildren(...lines);
     if (gone) { const by = before && this.at(before.dataset.path ?? '')?.parentElement; if (by) by.after(gone); else this.list.prepend(gone); }
     this.mark(this.current);
+    this.sign();
     if (held !== undefined) this.at(held)?.focus({preventScroll: true});
     void this.compare();
   }
@@ -231,6 +246,7 @@ export class FileIndex {
       const was = await store.bytes(repo, path);
       await putBack(repo, path);
       this.changed.delete(path);
+      this.sign();
       const said = undone(async () => { await store.put(repo, path, was); said.replaceWith(it.key); this.soon(true); }, () => { if (said.isConnected) said.replaceWith(it.key); }, t('Put back'));
       if (it.key.isConnected) { it.key.replaceWith(said); toUndo(said); }
     } catch (e) { this.say(errorText(e)); }

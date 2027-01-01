@@ -6,6 +6,7 @@ export default {
   'Push required: Changes reflect pushed commits': '先にプッシュしてください。Change にはプッシュされた内容が含まれます。',
   'No commits made yet': '作業開始以降コミットされた内容はありません',
   'Merged': 'マージ済み',
+  'Rejected': '却下',
   'approved': '承認済み',
   'Commits': 'コミット',
   'Merge': 'マージ',
