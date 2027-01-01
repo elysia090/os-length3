@@ -41,6 +41,8 @@
 }
 .shell-form { display: flex; gap: var(--s3); font: var(--code); }
 .shell-ps { flex: none; min-width: 47px; padding-inline-start: var(--s2); color: var(--navy-sign); text-align: end; white-space: pre; }
+/* Gone into a folder, or somewhere else: said from where the words begin. */
+.shell-ps[data-away] { margin-inline-end: calc(-1 * var(--s2)); padding-inline-start: 71px; }
 .shell-in { flex: 1; min-width: 0; height: var(--u); max-height: 240px; padding: 0; border: 0; outline: 0; background: none; color: var(--words); font: var(--code); caret-color: var(--caret-ink); overflow: hidden auto; scrollbar-width: none; }
 .shell-said { padding: 0 0 var(--s2) 71px; color: var(--quiet); font: var(--code); }
 .shell-foot[data-raw] .shell-form { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }

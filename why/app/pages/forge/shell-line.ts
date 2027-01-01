@@ -121,8 +121,9 @@ export class ShellLine {
     foot.toggleAttribute('data-running', !!s?.running && s.commandPending);
     // The repo's own name is said over the files: the line says only where in it the shell has gone.
     const ps = s?.promptLine.trim() ?? '', repo = this.#repo ?? '';
-    if (ps) this.#ps.textContent = ps.startsWith(repo) ? ps.slice(repo.length).replace(/^[/:]/, '').trim() || '$' : ps;
-    this.#ps.classList.toggle('far', (this.#ps.textContent ?? '').length > 2);
+    const home = [`/root/${repo}`, `~/${repo}`, repo].find((p) => ps.startsWith(p) && /^[/: ]/.test(ps.slice(p.length)));
+    if (ps) this.#ps.textContent = home === undefined ? ps : ps.slice(home.length).replace(/^[/:]/, '').trim() || '$';
+    this.#ps.toggleAttribute('data-away', (this.#ps.textContent ?? '').length > 3);
     const last = s?.runs.at(-1)?.line.split('\n')[0]?.trim();
     this.input.placeholder = last || '\u200b';
   }

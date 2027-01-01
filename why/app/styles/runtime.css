@@ -3,7 +3,8 @@
 .run-head { display: flex; align-items: start; }
 .run-head > .key { height: 28px; margin: -2px 0 -2px auto; padding-block: 1px; border-color: transparent; box-shadow: none; }
 .run-line { display: flex; justify-content: space-between; gap: var(--s2); }
-.run-line > :first-child { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.run-line > :last-child { flex: none; white-space: nowrap; font-variant-numeric: tabular-nums; }
+.run-line > :first-child { flex: initial; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .ssh-device + .ssh-device { margin-block-start: var(--u); }
 .agent-key { width: calc(23 * var(--u)); }
 .agent-key h3 { margin-block-end: var(--u); font-weight: 700; }

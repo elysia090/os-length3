@@ -462,7 +462,15 @@ window.addEventListener('focus', () => {
 // the fragment: it is taken the same way, and Server's page opens afresh at its board.
 window.addEventListener('hashchange', () => {
   const came = inviteIn(location.hash);
-  if (!came) return;
+  if (!came) {
+    // An address of this app written or pasted over the one shown: gone to, as the step the browser has made of it.
+    const to = fromAddress(location.hash);
+    if (!to || !opened || (history.state as {place?: unknown} | null)?.place !== undefined) return;
+    history.replaceState(to, '');
+    searchTrail.leave(to.place === current);
+    if (to.place === current) shows?.(to.at); else { wanted = to.at.length ? to : null; void select(to.place, true); }
+    return;
+  }
   holdInvite(came.board, came.code);
   history.replaceState(history.state, '', location.pathname + location.search);
   if (current === 'server') void render(); else void select('server');

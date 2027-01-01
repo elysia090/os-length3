@@ -114,7 +114,7 @@ export class Session implements Prompt {
     if (clipboard) this.controlSink.clipboard = text => { void navigator.clipboard?.writeText(text).catch(() => {}); };
     this.side = side;
     // Nothing to say until it is written to: that starts it.
-    this.status = h('p', {class: 'muted'});
+    this.status = h('p', {class: 'term-status'});
     this.activity = new Activity({live: () => this.running, interrupt: () => this.interrupt(), restart: () => this.restart()});
     this.element = h('div', {class: 'term'}, this.status, this.out.element, this.activity.element);
   }

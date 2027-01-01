@@ -36,7 +36,7 @@ export default {
   'Passkey': 'パスキー',
   'Unlink': '連携解除',
   'Link {name}': '{name}を連携',
-  'Devices': 'デバイス一覧',
+  'Devices': 'デバイス',
   'This device': 'このデバイス',
   'Next': '次へ',
   'Connect': '接続',

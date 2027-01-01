@@ -29,7 +29,7 @@ export default {
   'Free {size}': '{size}を解放',
   'Network': 'ネットワーク',
   'Enable network for {repo} Prompt': '{repo}の Prompt にネットワークアクセスを許可',
-  'Environments': '環境一覧',
+  'Environments': '環境',
   '{n} process': '{n}プロセス',
   '{n} processes': '{n}プロセス',
   'Locked by an active Prompt': 'Prompt で使用中',
