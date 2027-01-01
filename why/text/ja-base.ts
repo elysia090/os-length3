@@ -45,7 +45,6 @@ export default {
   'Detail': '詳細',
   'Binary': 'バイナリ',
   'Open in Forge': 'Forge で開く',
-  'Failed to save: {message}': '保存できませんでした：{message}',
   '{n} file': '{n}ファイル',
   '{n} files': '{n}ファイル',
   '{n} line': '{n}行',

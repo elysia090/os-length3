@@ -32,7 +32,8 @@ export function repoNames(ctx: Context): {element: HTMLElement; read(): Promise<
     if (key.hasAttribute('aria-busy')) return;
     key.setAttribute('aria-busy', 'true');
     say(t('Bringing {name} here…', {name}));
-    try { await bring(name); say(''); ctx.openRepo(name); } catch (e) { say(errorText(e), () => void open(name, here, key)); }
+    // Gone elsewhere while it came, one stays there.
+    try { await bring(name); say(''); if (element.isConnected) ctx.openRepo(name); } catch (e) { say(errorText(e), () => void open(name, here, key)); }
     finally { key.removeAttribute('aria-busy'); }
   };
   const draw = (repos: readonly RepoSummary[]) => {

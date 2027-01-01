@@ -91,6 +91,8 @@ class Forge {
   private told: string | null = null;
   private found: FilePaper | null = null;
   private visits = 0;
+  /** What is in front is the same thing under another name, or what is left of it: no step on from it. */
+  private instead = false;
   private readonly offs: (() => void)[] = [];
 
   constructor(ctx: Context) {
@@ -121,11 +123,11 @@ class Forge {
       if (c.what !== 'removed') return;
       const under = [...d.files.keys()].filter((path) => path === c.path || path.startsWith(`${c.path}/`));
       for (const path of under) {
-        if (c.to !== undefined) this.moved(d, path, c.to + path.slice(c.path.length));
+        if (c.to !== undefined) this.quietly(() => this.moved(d, path, c.to! + path.slice(c.path.length)));
         // Its own path alone gone: its paper waits a moment for the same path written again (a program may save a file by
         // removing it and making it anew), then goes.
         else if (path === c.path) this.goes(d, path);
-        else this.shut(d, path);
+        else this.quietly(() => this.shut(d, path));
       }
     }));
     const keys = (e: KeyboardEvent) => {
@@ -286,9 +288,21 @@ class Forge {
   private tell() {
     const {now} = this, path = this.held(), file = now?.files.get(path);
     this.index.mark(file ? path : null);
+    if (now && this.element.isConnected && !this.element.hidden) this.ctx.holds([now.repo, ...(file ? path.split('/') : [])], ([repo, ...to]) => void this.back(repo, to.join('/')), this.instead);
     if (!file || !now || this.told === `${now.repo}\n${path}`) return;
     this.told = `${now.repo}\n${path}`;
     this.ctx.leftAt(now.repo, path, file.field?.selectionStart ?? 0);
+  }
+
+  private quietly(act: () => void) {
+    this.instead = true;
+    try { act(); this.tell(); } finally { this.instead = false; }
+  }
+  /** One went back, or on, to `path` of `repo`: as it was left there, if it is still there. */
+  private async back(repo: string | undefined, path: string) {
+    const visit = ++this.visits;
+    if (!repo || !(await store.names()).includes(repo) || visit !== this.visits) return;
+    if (repo !== this.repo || path && path !== this.held()) this.show(repo, path, 'resume', 0, false);
   }
 
   /** A file moved: its paper is the file where it went. */
@@ -305,7 +319,7 @@ class Forge {
   }
   private goes(d: Open, path: string) {
     if (d.gone.has(path)) return;
-    d.gone.set(path, window.setTimeout(() => { d.gone.delete(path); this.shut(d, path); }, 600));
+    d.gone.set(path, window.setTimeout(() => { d.gone.delete(path); this.quietly(() => this.shut(d, path)); }, 600));
   }
   private stays(d: Open, path: string) { clearTimeout(d.gone.get(path)); d.gone.delete(path); }
   /** Put away by the person, once what is written in it is safe. */
@@ -334,8 +348,8 @@ class Forge {
     if (typeof write === 'object' && 'match' in write) {
       if (this.found !== file) this.found?.unfind();
       this.found = file;
-      file.found(line, write.match);
       if (keyboard) d.papers.element.focus({preventScroll: true});
+      file.found(line, write.match, keyboard);
       return;
     }
     if (!keyboard) return;
@@ -360,17 +374,17 @@ class Forge {
     if (this.known === from) this.known = to;
     if (this.repo !== from) return;
     this.repo = to;
-    this.index.renamed(from, to);
+    this.quietly(() => this.index.renamed(from, to));
     for (const shell of this.shells.values()) if (shell.repo === from) shell.set(to);
   }
 
   show(name: string, path = '', write: Writing = false, line = 0, keyboard = true) {
-    if (this.repo !== name) this.turn(name);
-    if (path) this.openFile(path, line, write, keyboard);
+    if (this.repo !== name) this.turn(name, !path);
+    if (path) { this.openFile(path, line, write, keyboard); this.tell(); }
     if (promptAsked) { promptAsked = false; this.prompt(true, keyboard); }
   }
   /** Another repo's work on the paper, or none. */
-  private turn(name: string | null) {
+  private turn(name: string | null, tells = true) {
     ++this.visits;
     this.prompt(false, false);
     this.paper.removeAttribute('data-two-shells');
@@ -384,17 +398,17 @@ class Forge {
     this.index.strokes.paint([], null);
     this.index.show(name);
     d?.papers.show(true);
-    this.tell();
+    if (tells) this.tell();
     for (const side of TERMINAL_SIDES) this.shells.get(side)?.set(side === 'left' ? name : null);
   }
 
   /** Come back to: the same repo, unless another was chosen elsewhere meanwhile. */
   enter() {
-    const visit = ++this.visits;
+    const visit = ++this.visits, at = this.ctx.wanted();
     for (const shell of this.shells.values()) shell.attach();
-    void store.names().then((repos) => { if (visit === this.visits) this.choose(repos); }, () => { if (visit === this.visits && !this.repo) this.turn(null); });
+    void store.names().then((repos) => { if (visit === this.visits) this.choose(repos, at); }, () => { if (visit === this.visits && !this.repo) this.turn(null); });
   }
-  private choose(all: string[]) {
+  private choose(all: string[], at: string[] | null) {
     const {ctx} = this;
     for (const [name, d] of [...this.open]) if (!all.includes(name)) {
       this.forget(d);
@@ -411,8 +425,15 @@ class Forge {
       this.show(ctx.repo, asked?.path, asked?.write, asked?.line, !elsewhere);
       return;
     }
-    const to = [this.repo, ctx.repo].find((name) => name && all.includes(name));
+    // Come to by its address, or by Back.
+    const [repo, ...path] = at ?? [];
+    if (repo && all.includes(repo)) {
+      const file = path.join('/');
+      if (repo !== this.repo || file && file !== this.held()) { this.show(repo, file, 'resume', 0, false); return; }
+    }
+    const to = [this.repo, ctx.repo].find((name) => name && all.includes(name)) ?? all[0];
     if (to) this.show(to); else this.turn(null);
+    this.tell();
     if (this.prompting) lookedAtRuns();
   }
 }

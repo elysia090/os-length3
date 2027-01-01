@@ -33,7 +33,6 @@ export default {
   '{n} process': '{n}プロセス',
   '{n} processes': '{n}プロセス',
   'Locked by an active Prompt': 'Prompt で使用中',
-  'Sign in to Remote to delete': 'Remote にサインインすると解放できます',
   'Identical copy on Remote; opening restores it': 'Remote に同じデータが存在します。開くことでいつでも復元できます。',
   'Data modified during transfer; please retry': '送信中にデータが変更されました。もう一度お試しください。',
   'New dotfile': '新規 dotfile',

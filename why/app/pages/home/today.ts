@@ -122,6 +122,7 @@ export function today(ctx: Context): {element: HTMLElement; next: HTMLElement | 
   later.addEventListener('click', () => { early = !early; again(); });
   clear.addEventListener('click', () => {
     items = items.filter((task) => !task.done);
+    clear.blur();
     list.update(items);
     void setState('todo', JSON.stringify(todo.persisted(items))).catch((e: unknown) => { failed.textContent = errorText(e); });
     count();

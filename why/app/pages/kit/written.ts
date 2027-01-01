@@ -10,7 +10,7 @@ export function written(el: HTMLElement, o: {most: number; lines?: boolean; begu
   let was = '';
   el.addEventListener('focus', () => { o.begun?.(); was = el.textContent ?? ''; });
   el.addEventListener('keydown', (e) => {
-    if (e.isComposing || e.keyCode === 229) return;
+    if (e.isComposing || e.keyCode === 229 || e.defaultPrevented) return;
     if (e.key === 'Enter' && !(o.lines && e.shiftKey) && !e.ctrlKey && !e.metaKey) {
       e.preventDefault();
       if (!e.repeat) { if (o.enter) o.enter(); else el.blur(); }

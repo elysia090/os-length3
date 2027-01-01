@@ -98,7 +98,8 @@ class Desk {
     this.endings.push(onNews(() => { if (this.alive()) void this.refresh(); }), () => timer.stop());
     this.ready = (async () => {
       await this.refresh();
-      if (!this.alive()) return;
+      // Someone chosen, or begun to be written to, while the list was being read: that stands.
+      if (!this.alive() || this.turn) return;
       const first = [...this.threads.values()].find((x) => x.state === 'contact')?.address ?? [...this.threads.keys()][0];
       const at = ctx.wanted()?.[0] ?? papers.active ?? first;
       if (at) await this.take(at); else this.none();

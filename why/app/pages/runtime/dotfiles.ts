@@ -70,12 +70,12 @@ export function dotfilesPage(): Node[] {
   const paint = () => {
     const all = dotfiles.read(), sorted = Object.keys(all).sort();
     if (!(current in all)) current = sorted[0] ?? '';
-    if (!list.querySelector('.undone, .name-in')) {
+    if (!list.querySelector('.undone, .name-in, [aria-haspopup][aria-expanded="true"]')) {
       const held = list.contains(document.activeElement);
       lines.clear();
       for (const name of sorted) {
         const line: IndexLine = indexLine(name, {current: name === current, unread: dotfiles.waiting().includes(name), go: () => void open(name), more: () => [
-          {word: t('Rename'), deed: 'rename', go: () => line.rename(t('New name'), async (to) => { await keep(); await fresh(to); await dotfiles.save(to, dotfiles.read()[name]!); await dotfiles.remove(name); current = to; paint(); })},
+          {word: t('Rename'), deed: 'rename', go: () => line.rename(t('New name'), async (to) => { await keep(); await fresh(to); await dotfiles.save(to, dotfiles.read()[name]!); await dotfiles.remove(name); current = to; }, () => { paint(); lines.get(current)?.key.focus({preventScroll: true}); })},
           {word: t('Delete'), deed: 'delete', apart: true, go: () => drop(name, line)},
         ]});
         lines.set(name, line);

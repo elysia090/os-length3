@@ -78,7 +78,7 @@ export function mainSheet(ways: SheetWays, issues: readonly Issue[], s: RepoStat
     ...list(t('Merged'), laid.merged.map(({change: c}) => row(c.issue.replace(/^issue\//, ''), c.kind ? named(c.kind, c.title) : c.title, day(c.updatedAt)))),
     ...list(t('Closed'), laid.closed.map(({issue: i}) => { const {at} = closedBy(i.closed ?? ''); return row(i.file, named(i.kind, i.title), at === null ? '' : day(at)); })),
   ];
-  if (!s) return {nodes: [element], writing: () => false};
+  if (!s) { if (done.length) work.append(h('div', {class: 'diff'}, ...done)); return {nodes: [element], writing: () => false}; }
   if (s.error) { said.textContent = s.error; return {nodes: [element], writing: () => false}; }
   beside.append(h('p', {}, !here ? t('Forge shows the work on an issue now.') : dirty ? tn('{n} file is not committed.', '{n} files are not committed.', s.uncommitted) : t('Everything is committed.')));
   if (!here) {
@@ -109,7 +109,7 @@ export function mainSheet(ways: SheetWays, issues: readonly Issue[], s: RepoStat
 const commitWords = new Map<string, string>();
 
 /** An issue not made yet: its words are written where they will stand. */
-export function newSheet(ways: SheetWays, back: () => void, n: number): Sheet {
+export function newSheet(ways: SheetWays, back: () => void, n: () => number): Sheet {
   const field = nameIn('', {label: t('Name of the new issue'), ghost: t('New issue'), back: () => back(), refused: (why) => { it.said.textContent = why ?? ''; }, keep: async (words) => {
     const {kind, title} = kindOf(words);
     if (!title.trim()) throw new Error(t('Say what it is about.'));
@@ -120,11 +120,12 @@ export function newSheet(ways: SheetWays, back: () => void, n: number): Sheet {
     if (details) document.querySelector<HTMLElement>('.git-note')?.focus({preventScroll: true});
   }});
   let details = false;
-  const it = paper(field, `#${n}`), note = h('button', {type: 'button', class: 'git-note line-next'}, t('Details…'));
+  const it = paper(field, `#${n()}`), note = h('button', {type: 'button', class: 'git-note line-next'}, t('Details…'));
   note.addEventListener('pointerdown', () => { details = true; });
   note.addEventListener('click', () => { if (!field.textContent?.trim()) writeName(field); });
   it.beside.append(note);
-  return {nodes: [it.element, foot([], [deed(t('Cancel'), back)])], focus: () => writeName(field), writing: () => field.isConnected};
+  return {nodes: [it.element, foot([], [deed(t('Cancel'), back)])], focus: () => writeName(field), writing: () => field.isConnected,
+    fresh: () => { it.element.querySelector('.git-number')!.textContent = `#${n()}`; }};
 }
 
 /** An issue: its words, how its work stands, what it changes, and, handed in, what is said of it. */

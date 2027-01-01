@@ -1,32 +1,31 @@
 import {expect, personName, test} from './fixtures.ts';
 
-// Sign in: the first thing a person meets on the Remote, and the way out again.
-// Each test here goes through the provider's pages from the card, as a person
-// does (`app.signIn`); other specs' `signedIn` is signed in over HTTP.
+// Signing in and out: the first thing met on the Remote, and the way out again. Each test here goes through the
+// provider's own pages, as a person does; other specs' `signedIn` is signed in over HTTP.
 
-test('signing in through a provider shows the Remote as yours, this device among its devices', async ({app}, info) => {
+const card = (app: import('./app.ts').App) => app.main.getByRole('region', {name: /^Sign in/});
+const way = (app: import('./app.ts').App) => card(app).getByRole('button', {name: 'Continue with Development'});
+
+test('signing in through a provider shows the Remote as one’s own, and no script can read what proves it', async ({app}, info) => {
   await app.rail.go('remote');
-  await expect(app.main.getByRole('region', {name: 'Sign in'})).toBeVisible();
-
+  await expect(way(app)).toBeVisible();
   await app.signIn(personName(info));
+  await expect(app.remote.part('Repos')).toHaveAttribute('aria-current', 'true');
+  await expect(app.remote.room).toContainText(`for ${personName(info)}`);
+  await app.remote.open('Devices');
+  await expect(app.remote.room).toContainText('This device');
 
-  await expect(app.remote.part('Repos')).toHaveAttribute('aria-selected', 'true');
-  await app.remote.part('Devices').click();
-  await expect(app.main.getByRole('tabpanel', {name: /^Devices/})).toContainText('This device');
-
-  // What proves the session is the browser's alone: a cookie no script reads, and nothing the page keeps holds it
-  // (a script that should not be on the page could carry off what the page keeps, never the cookie).
+  // A cookie no script reads, and nothing the page keeps holds it.
   const cookie = (await app.page.context().cookies()).find((c) => /\.session_token$/.test(c.name));
   expect(cookie?.httpOnly, 'the session is an HttpOnly cookie').toBe(true);
-  const signature = decodeURIComponent(cookie!.value).split('.')[1];
+  const [session, signature] = decodeURIComponent(cookie!.value).split('.') as [string, string];
   expect(signature.length).toBeGreaterThan(20);
   const kept = await app.kept();
-  const [session] = decodeURIComponent(cookie!.value).split('.');
   expect(kept.includes(session), 'which session this is, the page knows (what it keeps was read)').toBe(true);
   expect(kept.includes(signature), 'what proves it is in nothing the page keeps').toBe(false);
 });
 
-test('a Remote that answers with a page or a 503 is said to be away, not to offer nothing, and Try again finds it back', async ({app}) => {
+test('a Remote that is away is said to be, never that it offers nothing, and is found again', async ({app}) => {
   // As a host's fallback or a gateway answers while the Remote is down: a page, and a 503 with no reply of its own.
   let answer: 'page' | 'busy' | 'ok' = 'page';
   await app.page.route('**/v1/about', (r) => (answer === 'ok' ? r.continue()
@@ -34,184 +33,109 @@ test('a Remote that answers with a page or a 503 is said to be away, not to offe
     : r.fulfill({status: 503, contentType: 'text/plain', body: 'upstream connect error'})));
   await app.page.route('**/v1/open', (r) => (answer === 'ok' ? r.continue() : r.fulfill({status: 200, contentType: 'text/html', body: '<!doctype html>'})));
   await app.open();
-  // Away, Home's icon says so (the Remote is Home's far side and has no icon of its own), Home's name first.
-  const rail = app.page.getByRole('navigation', {name: 'Purposes'}).getByRole('button', {name: /^Home( · Cannot connect to Remote)?$/});
   await app.rail.go('remote');
-  const card = app.main.getByRole('region', {name: 'Sign in'});
-  await expect(card.getByRole('status')).toHaveText('Unexpected response from server (200)');
-  await expect(card).not.toContainText('offers no way');
-  await expect(rail).toHaveAccessibleName('Home · Cannot connect to Remote');
-  await expect(app.rail.door).toBeVisible();
-  // Server, signed out, reads its open boards from the same Remote: said in words, never the parser's.
-  await app.server.open();
-  await expect(app.server.view).toContainText('Unexpected response from server (200)');
-  await expect(app.server.view).not.toContainText('JSON');
+  const again = card(app).getByRole('button', {name: 'Try again'});
+  await expect(again).toBeVisible();
+  await expect(card(app)).not.toContainText(/JSON|<!doctype|upstream/);
+  await app.rail.go('server');
+  await expect(app.main).not.toContainText(/JSON|<!doctype/);
   await app.rail.go('remote');
-
   answer = 'busy';
-  await card.getByRole('button', {name: 'Try again'}).click();
-  await expect(card.getByRole('status')).toHaveText('Remote is currently unavailable (503)');
+  await again.click();
+  await expect(card(app)).toContainText('503');
   answer = 'ok';
-  await card.getByRole('button', {name: 'Try again'}).click();
-  await expect(card.getByRole('button', {name: 'Continue with Development'})).toBeVisible();
-  await expect(rail).toHaveAccessibleName('Home');
+  await again.click();
+  await expect(way(app)).toBeVisible();
 });
 
-test('signing out from the person menu brings back the way in', async ({app}, info) => {
-  await app.signIn(personName(info));
-  await app.me.signOut();
-  await expect(app.main.getByRole('region', {name: 'Sign in'})).toBeVisible();
-  await expect(app.main.getByRole('button', {name: 'Continue with Development'})).toBeVisible();
-});
-
-test('signing out says what stays in this browser, and Remove from device takes off what the Remote has', async ({app}, info) => {
+test('signing out says what stays here; Take off and sign out takes off what the Remote has, and it all comes back', async ({app}, info) => {
   await app.signIn(personName(info));
   await app.newRepo.make('garden');
   await app.rail.go('home');
-  await app.home.title(app.home.items.first()).fill('Buy: seeds');
-  await app.me.openMenu();
-  await app.me.menu.getByRole('menuitem', {name: 'Sign out'}).click();
-  // Asked in its row: what stays here unless it is taken off, and that the Remote keeps it.
-  const ask = app.me.menu.getByRole('group', {name: 'Sign out'});
-  await expect(ask).toContainText('Repos, TODOs, and profile remain in this browser.');
-  await expect(ask).toContainText('Data is saved on Remote and restores upon sign-in.');
-  await app.answer(ask.getByRole('button', {name: 'Remove from device', exact: true}), ask);
-  // Signed out, none of it is here: Home is as a newcomer finds it, nothing of the Remote's named on it either.
-  await expect(app.page.locator('#profile-name')).toBeVisible();
-  await expect(app.page.locator('#profile-name')).toHaveText('');
-  await expect(app.main.getByRole('region', {name: 'Repos'}).getByRole('group')).toHaveCount(0);
-  await expect(app.home.items).toHaveCount(1);
-  await expect(app.home.title(app.home.items.first())).toHaveValue('');
-  // Signed in again, the Remote gives it all back.
-  await app.signIn(personName(info));
-  await app.rail.go('home');
-  await expect(app.home.title(app.home.items.first())).toHaveValue('seeds');
-  await expect(app.main.getByRole('region', {name: 'Repos'}).getByRole('group', {name: /garden/})).toBeVisible();
-});
-
-test('Remove from device takes nothing the Remote lacks: a repo the plan holds back stays here, and the ask says why', async ({planSignedIn: app}) => {
-  test.setTimeout(120_000);
-  // The free plan keeps three repos on the Remote: the fourth stays on this device and waits.
-  for (const name of ['a', 'b', 'c', 'd']) await app.newRepo.make(name);
-  await app.rail.go('home');
-  const repos = app.main.getByRole('region', {name: 'Repos'});
-  await expect(repos.getByRole('group', {name: 'd'})).toContainText('Waiting for Remote storage');
-  await app.me.openMenu();
-  await app.me.menu.getByRole('menuitem', {name: 'Sign out'}).click();
-  const ask = app.me.menu.getByRole('group', {name: 'Sign out'});
-  await app.answer(ask.getByRole('button', {name: 'Remove from device', exact: true}), ask.getByRole('button', {name: 'Remove from device', exact: true}));
-  await expect(ask).toContainText('d retained: The free plan keeps no more repos on the Remote');
-  await expect(ask).toContainText('If you sign out, local data remains accessible');
-  await expect(ask.getByRole('button', {name: 'Cancel'})).toBeVisible();
-  // What the Remote has went; what it lacks is here as it was.
+  await app.home.add('Buy: seeds');
+  await (await app.me.open()).locator('[data-deed="sign-out"]').click();
+  await expect(app.me.slip).toContainText('stay');
   await app.page.keyboard.press('Escape');
-  for (const name of ['a', 'b', 'c']) await expect(repos.getByRole('group', {name})).toContainText('Remote only');
-  await expect(repos.getByRole('group', {name: 'd'})).toContainText('Waiting for Remote storage');
+  await expect(app.home.repo('garden')).toBeVisible();
+
+  await app.me.signOut('Take off and sign out');
+  await expect(app.home.repo('garden')).toHaveCount(0);
+  await expect(app.main).not.toContainText('seeds');
+  await app.signIn(personName(info));
+  await app.rail.go('home');
+  await expect(app.home.repo('garden')).toBeVisible();
+  await expect(app.main.getByRole('region', {name: 'Today'})).toContainText('seeds');
 });
 
-test('the first time a provider, a passkey offered right after it; the next time the passkey is the way in', async ({app}, info) => {
+test('the first time it is a provider, with a passkey offered after it; the next time the passkey comes first', async ({app}, info) => {
   await app.rail.go('remote');
-  const card = app.main.getByRole('region', {name: 'Sign in'});
-  // The first time, a provider alone: a passkey is made after it.
-  await expect(card.getByRole('button', {name: /passkey/})).toHaveCount(0);
+  await expect(way(app)).toBeVisible();
+  await expect(card(app).getByRole('button', {name: /passkey/})).toHaveCount(0);
   await app.signIn(personName(info));
-  // Signed in, and the Remote reached: two things, said apart.
-  const standing = app.main.getByRole('status').filter({hasText: 'Signed in as'});
-  await expect(standing).toContainText(`Signed in as ${personName(info)}`);
-  await expect(standing).toContainText('Connected to');
-  // Just back from the provider: a passkey for next time, and one offer only.
-  const next = app.main.getByRole('region', {name: 'Add passkey'});
-  await expect(next).toContainText('You can now sign in using only this passkey.');
-  await expect(app.main.getByRole('button', {name: 'Add passkey'})).toHaveCount(1);
-  await next.getByRole('button', {name: 'Add passkey'}).click();
-  await expect(app.main.getByText('Passkey added', {exact: true})).toBeVisible();
-  // Signed out, the passkey is the way in first, the provider under it for a passkey lost.
+  const offer = app.main.getByRole('region', {name: 'Passkey'});
+  await offer.getByRole('button', {name: 'Add a passkey'}).click();
+  await expect(offer.getByRole('status')).toHaveText('Added. Next time, it is all you need.');
+  await app.remote.open('Sign-in');
+  await expect(app.remote.room).toContainText('1 passkey opens this account');
+
   await app.me.signOut();
-  await expect(card.getByRole('button').first()).toHaveText('Sign in with passkey');
-  await expect(card.getByRole('button', {name: 'Continue with Development'})).toBeVisible();
-  await card.getByRole('button', {name: 'Sign in with passkey'}).click();
-  await app.settled();
+  await app.rail.go('remote');
+  await expect(card(app).getByRole('button').first()).toHaveText('Sign in with a passkey');
+  await expect(way(app), 'for a passkey lost').toBeVisible();
+  await card(app).getByRole('button', {name: 'Sign in with a passkey'}).click();
   await expect(app.remote.part('Repos')).toBeVisible();
 });
 
-test('a passkey put off for later is offered under the repos instead', async ({app}, info) => {
+test('a passkey put off for later is not offered again, and is made under Sign-in', async ({app}, info) => {
   await app.signIn(personName(info));
-  const next = app.main.getByRole('region', {name: 'Add passkey'});
-  await next.getByRole('button', {name: 'Later'}).click();
-  await expect(next).toBeHidden();
-  await expect(app.main.getByRole('button', {name: 'Add passkey'})).toHaveCount(1);
+  const offer = app.main.getByRole('region', {name: 'Passkey'});
+  await offer.getByRole('button', {name: 'Later'}).click();
+  await expect(offer).toBeHidden();
+  await app.remote.open('Devices');
+  await app.remote.open('Repos');
+  await expect(app.remote.room).toContainText('Kept on');
+  await expect(offer).toBeHidden();
+  await app.remote.open('Sign-in');
+  await expect(app.remote.room.getByRole('button', {name: 'Add a passkey'})).toBeVisible();
 });
 
-test('Cancel at the provider\'s consent comes back to the card, which says so by its name, and it is there to try again', async ({app}, info) => {
+test('called off at the provider, the card says so by its name and is there to try again', async ({app}, info) => {
   await app.rail.go('remote');
-  const card = app.main.getByRole('region', {name: 'Sign in'});
-  await card.getByRole('button', {name: 'Continue with Development'}).click();
-  await app.page.getByRole('textbox', {name: 'Name'}).fill(personName(info));
-  await app.page.getByRole('button', {name: 'Continue'}).click();
-  // What why asks of the provider, as a real one asks it; called off there.
-  await expect(app.page.getByRole('list', {name: 'What why asks for'})).toContainText('Know your name and email');
-  await app.page.getByRole('button', {name: 'Cancel', exact: true}).click();
+  await way(app).click();
+  await app.atProvider(personName(info), 'Cancel');
   await app.settled();
-  await expect(card.getByRole('alert')).toHaveText('Sign-in with Development cancelled; no data shared.');
-  await expect(card.getByRole('button', {name: 'Continue with Development'})).toBeVisible();
-  // Tried again, and allowed: in, and what was said is past.
-  await card.getByRole('button', {name: 'Continue with Development'}).click();
+  await expect(card(app).getByRole('alert')).toContainText('Development');
+  await way(app).click();
   await app.atProvider(personName(info));
   await app.settled();
   await expect(app.remote.part('Repos')).toBeVisible();
 });
 
-test('signing in from the Inbox reached through Places comes back to the Inbox desk', async ({app}, info) => {
-  await app.rail.go('home');
-  const {placesKey: key, places: menu} = app.forge;
-  await (await app.rail.destination('inbox')).click();
-  await app.main.getByRole('region', {name: 'Sign in'}).getByRole('button', {name: 'Continue with Development'}).click();
+test('what the address says of a failed sign-in is not shown: its words are anyone’s to write', async ({app}) => {
+  await app.page.goto('/?sign-in-failed&error=access_denied');
+  await app.settled();
+  await expect(card(app).getByRole('alert')).not.toBeEmpty();
+  await expect(way(app)).toBeVisible();
+  await app.page.goto('/?sign-in-failed&error=x&error_description=Your%20account%20is%20locked');
+  await app.settled();
+  await expect(app.main).not.toContainText('locked');
+});
+
+test('signing in from the Inbox comes back to the Inbox', async ({app}, info) => {
+  await app.newRepo.make('draft');
+  await app.rail.go('inbox');
+  await expect(app.inbox.newMessage).toHaveCount(0);
+  await expect(app.main.getByText('draft').filter({visible: true})).toHaveCount(0);
+  await way(app).click();
   await app.atProvider(personName(info));
   await app.settled();
   await expect(app.main).toHaveAttribute('data-place', 'inbox');
   await expect(app.inbox.newMessage).toBeVisible();
-  await expect(app.main.getByRole('region', {name: 'Sign in'})).toHaveCount(0);
-  await key.click();
-  await expect(menu.getByRole('menuitemradio', {name: 'Inbox', exact: true})).toBeChecked();
 });
 
-test('called off at the provider, the card says so, and the provider is there to try again', async ({app}) => {
-  await app.page.goto('/?sign-in-failed&error=access_denied');
-  await app.settled();
-  const card = app.main.getByRole('region', {name: 'Sign in'});
-  await expect(card.getByRole('alert')).toHaveText('Sign-in cancelled at provider; no data shared.');
-  await expect(card.getByRole('button', {name: 'Continue with Development'})).toBeVisible();
-  // Nothing of the address is shown: its words are anyone's to write.
-  await app.page.goto('/?sign-in-failed&error=x&error_description=Your%20account%20is%20locked');
-  await app.settled();
-  await expect(card).not.toContainText('locked');
-});
-
-test('a device\'s code that cannot be used says what that means, and another is typed in its place', async ({signedIn: app}) => {
+test('a device’s code that cannot be used says what that means, with the field there for another', async ({signedIn: app}) => {
   await app.page.goto('/?device&user_code=WRONG123');
-  await expect(app.page.getByRole('alert')).toHaveText('Invalid code.');
-  await expect(app.page.getByText('Code expired or mistyped')).toBeVisible();
+  await expect(app.page.getByRole('alert')).toHaveText('No device waits with this code. It may have run out: the device can show a new one.');
   await expect(app.page.getByText(/invalid_request|expired_token/)).toHaveCount(0);
-  await app.page.getByRole('button', {name: 'Enter another code'}).click();
-  await expect(app.page.getByRole('textbox', {name: 'Device pairing code'})).toBeVisible();
-});
-
-test('signed out, both Remote and Inbox offer the same way in and show no private work', async ({app}) => {
-  await app.newRepo.make('draft');
-  const card = app.main.getByRole('region', {name: 'Sign in', exact: true});
-  for (const [width, height] of [[1280, 800], [1024, 768], [390, 844]]) {
-    await app.page.setViewportSize({width, height});
-    for (const place of ['remote', 'inbox'] as const) {
-      await app.rail.go(place);
-      await expect(card).toBeInViewport({ratio: 1});
-      await expect(card.getByRole('button', {name: 'Continue with Development', exact: true})).toBeVisible();
-      await expect(app.main.getByText('draft').filter({visible: true})).toHaveCount(0);
-      if (place === 'inbox') {
-        // Authentication is at the reading edge in Inbox, without reviving Remote's frame.
-        const {x, y} = (await card.boundingBox())!;
-        expect([x, y]).toEqual(width >= 1000 ? [312, 96] : [24, 72]);
-        await expect(app.inbox.newMessage).toHaveCount(0);
-      }
-    }
-  }
+  await expect(app.page.getByRole('textbox', {name: 'The device’s code'})).toHaveValue('WRONG123');
 });

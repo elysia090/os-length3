@@ -121,13 +121,14 @@ const ctx: Context = {
     return select(id);
   },
   wanted() { const was = wanted; wanted = null; return was?.place === current ? was.at : null; },
-  holds(at, show) {
+  holds(at, show, instead = false) {
     shows = show;
     const state = history.state as {place?: unknown; at?: unknown} | null;
     if (state?.place !== current || same(state.at, at)) return;
     const next = {...state, at: [...at]};
-    // Coming to a place and to its thing is one step; going from thing to thing is one each.
-    if (state.at === undefined) history.replaceState(next, '', addressOf(current, at)); else history.pushState(next, '', addressOf(current, at));
+    // Coming to a place and to its thing, or to the thing within it, is one step; going from thing to thing is one each.
+    const was = state.at;
+    if (instead || !Array.isArray(was) || was.length < at.length && was.every((x, i) => x === at[i])) history.replaceState(next, '', addressOf(current, at)); else history.pushState(next, '', addressOf(current, at));
   },
   openRepo(name, path = '', write = false, line = 0) { openRepoFrom(document.activeElement, name, path, write, line); },
   openPrompt(name) {
@@ -222,6 +223,8 @@ window.addEventListener('popstate', (event) => {
 const readTo = new Map<PurposeId, number>();
 /** A step chosen from the frame leaves its keyboard there on return, not in a closed menu. */
 const keyAt = new Set<PurposeId>();
+/** What a page is read down: its sheet, where that is what moves, else the document. */
+const readDown = (): Element | null => [...$('page').querySelectorAll('.home-page, .home-main, .place-room.file-sheet')].find((el) => getComputedStyle(el).overflowY === 'auto') ?? document.scrollingElement;
 const placeKey = (page: HTMLElement) => [...page.querySelectorAll<HTMLButtonElement>('.place-tab[aria-current]')]
   .find(key => !key.closest('[hidden], [inert]'));
 
@@ -230,7 +233,7 @@ const placeKey = (page: HTMLElement) => [...page.querySelectorAll<HTMLButtonElem
  * once it is that long, unless the hand scrolls first; one that went to a place asked for keeps that place.
  */
 function readAgain(id: PurposeId) {
-  const at = readTo.get(id) ?? 0, doc = document.scrollingElement;
+  const at = readTo.get(id) ?? 0, doc = readDown();
   if (!at || !doc || doc.scrollTop) return;
   doc.scrollTop = at;
   if (doc.scrollTop >= at - 1) return;
@@ -239,6 +242,7 @@ function readAgain(id: PurposeId) {
   const late = window.setTimeout(stop, 1500);
   for (const e of ['wheel', 'touchmove', 'keydown', 'pointerdown']) addEventListener(e, stop, {capture: true, passive: true});
   grows.observe($('page'));
+  for (const inner of doc.children) grows.observe(inner);
 }
 
 function draw(id: PurposeId, stepped = false) {
@@ -249,8 +253,10 @@ function draw(id: PurposeId, stepped = false) {
     if (followed) keyAt.add(from); else keyAt.delete(from);
   }
   // The page left keeps where it was read to; the one come to starts at its top, never where the last was read to.
-  const doc = document.scrollingElement;
-  if (opened && from !== id && doc) { readTo.set(from, doc.scrollTop); doc.scrollTop = 0; }
+  if (opened && from !== id) {
+    readTo.set(from, readDown()?.scrollTop ?? 0);
+    if (document.scrollingElement) document.scrollingElement.scrollTop = 0;
+  }
   // The first page the OS opens on: nothing drawn before it.
   const first = !opened;
   opened = true;
@@ -300,6 +306,9 @@ function render(): Promise<void> {
     return drawnLater;
   }
   const page = $('page');
+  // Drawn again in place, it opens at the thing it holds.
+  const held = history.state as {place?: unknown; at?: unknown} | null;
+  if (!wanted && shows && held?.place === current && Array.isArray(held.at)) wanted = {place: current, at: held.at.filter((x): x is string => typeof x === 'string')};
   page.dataset.place = current;
   const drawn = pages[current];
   const [nodes, read] = drawing(() => drawn!(ctx));

@@ -102,7 +102,8 @@ export function openMenu(at: HTMLElement | Point, label: string, lines: readonly
       element.remove();
       if (out === menu) out = null;
       key?.setAttribute('aria-expanded', 'false');
-      const to = key?.isConnected ? key : before;
+      // To where the keyboard was, if that was on the thing itself; else to its key.
+      const to = key?.isConnected && !(before !== document.body && at instanceof HTMLElement && at.contains(before)) ? key : before;
       if (back && to instanceof HTMLElement && to.isConnected && !to.closest('[hidden], [inert]')) to.focus({preventScroll: true});
       closed?.();
     },
@@ -206,7 +207,10 @@ export function openMenu(at: HTMLElement | Point, label: string, lines: readonly
   return menu;
 }
 
-/** The key that brings a thing's slip out, after its words; its other button and Shift+F10 on the thing do too. */
+/** How long a finger is held on a thing before what can be done with it comes out (ms). */
+const HELD = 500;
+
+/** The key that brings a thing's slip out, after its words; its other button, Shift+F10 and a finger held on the thing do too. */
 export function moreKey(thing: HTMLElement, name: string, lines: () => readonly MenuLine[], line: HTMLElement = thing): HTMLButtonElement {
   const label = t('Actions for {name}', {name});
   const key = h('button', {type: 'button', class: 'more-key', 'aria-haspopup': 'menu', 'aria-expanded': 'false', 'aria-label': label}, mark('more')) as HTMLButtonElement;
@@ -223,7 +227,22 @@ export function moreKey(thing: HTMLElement, name: string, lines: () => readonly 
   thing.addEventListener('contextmenu', (e) => {
     if (writing || getSelection()?.toString()) return;
     e.preventDefault();
-    open(key);
+    if (key.getAttribute('aria-expanded') !== 'true') open(key);
+  });
+  // Held by a finger, as well: not every phone says so itself. Let go, it is not a press on what was under it.
+  thing.addEventListener('pointerdown', (e) => {
+    if (e.pointerType !== 'touch' || (e.target as Element).closest('input, textarea, [contenteditable], .more-key')) return;
+    const held = new AbortController(), {signal} = held, {clientX: x, clientY: y} = e;
+    const timer = setTimeout(() => {
+      held.abort();
+      if (key.getAttribute('aria-expanded') !== 'true') open(key);
+      const swallow = (c: Event) => { c.preventDefault(); c.stopImmediatePropagation(); };
+      thing.addEventListener('click', swallow, {capture: true, once: true});
+      addEventListener('pointerdown', () => thing.removeEventListener('click', swallow, true), {capture: true, once: true});
+    }, HELD);
+    signal.addEventListener('abort', () => clearTimeout(timer));
+    for (const end of ['pointerup', 'pointercancel']) addEventListener(end, () => held.abort(), {capture: true, signal});
+    addEventListener('pointermove', (m) => { if (Math.hypot(m.clientX - x, m.clientY - y) > 10) held.abort(); }, {capture: true, signal});
   });
   thing.addEventListener('keydown', (e) => {
     if (e.key !== 'ContextMenu' && !(e.shiftKey && e.key === 'F10') || e.defaultPrevented) return;

@@ -96,14 +96,7 @@ export function todoList(start: readonly todo.Todo[], keep: (kept: todo.Todo[]) 
       ...(o.more?.(of(id) ?? task) ?? []),
       {word: t('Delete'), deed: 'delete', apart: true, go: () => drop(id)},
     ], words));
-    written(title, {most: todo.TEXT_LIMIT, enter: () => { if (!along(title, 1)) title.blur(); }, kept: (text) => {
-      const now = of(id);
-      if (!now) return;
-      if (!text && !now.detail) { drop(id); return; }
-      const m = !now.kind && KIND_AT_START.exec(`${text} `);
-      change(id, m ? {kind: m[1], title: text.slice(m[0].length)} : {title: text});
-      if (m) draw(id);
-    }});
+    // Heard before what every written line does with its keys.
     title.addEventListener('keydown', (e) => {
       if (e.isComposing || e.defaultPrevented) return;
       const empty = !title.textContent;
@@ -113,6 +106,14 @@ export function todoList(start: readonly todo.Todo[], keep: (kept: todo.Todo[]) 
       else if (e.key === 'ArrowDown' || e.key === 'ArrowUp') { if (along(title, e.key === 'ArrowDown' ? 1 : -1)) e.preventDefault(); }
       else if ((e.key === 'Backspace' || e.key === 'Delete') && empty) { e.preventDefault(); title.blur(); if (of(id)) drop(id); }
     });
+    written(title, {most: todo.TEXT_LIMIT, enter: () => { if (!along(title, 1)) title.blur(); }, kept: (text) => {
+      const now = of(id);
+      if (!now) return;
+      if (!text && !now.detail) { drop(id); return; }
+      const m = !now.kind && KIND_AT_START.exec(`${text} `);
+      change(id, m ? {kind: m[1], title: text.slice(m[0].length)} : {title: text});
+      if (m) draw(id);
+    }});
     if (note) written(note, {most: todo.DETAIL_LIMIT, lines: true, kept: (text) => { change(id, {detail: text}); }});
     note?.addEventListener('blur', () => { noteOpen.delete(id); if (!note.textContent) note.remove(); });
     return el;
@@ -156,16 +157,21 @@ export function todoList(start: readonly todo.Todo[], keep: (kept: todo.Todo[]) 
     nextLine!.addEventListener('pointerdown', (e) => { if (e.button === 0 && !(e.target as Element).closest('.task-title, button')) { e.preventDefault(); next.focus({preventScroll: true}); } });
   }
 
-  /** Only what is not being written is drawn again. */
+  /** What is being written is not drawn again, only what stands at its line's end. */
   function draw(changed?: string) {
     const held = changed ? null : (document.activeElement as HTMLElement | null)?.closest<HTMLElement>('[data-task]');
-    const rows = items.filter((x) => o.shown?.(x) ?? true).map((x) => (held && held.dataset.task === x.id && element.contains(held) && !noteOpen.has(x.id) ? held : row(x)));
+    const rows = items.filter((x) => o.shown?.(x) ?? true).map((x) => (held && held.dataset.task === x.id && element.contains(held) && !noteOpen.has(x.id) ? stays(held, x) : row(x)));
     if (gone) rows.splice(Math.min(items.slice(0, gone.at).filter((x) => o.shown?.(x) ?? true).length, rows.length), 0, gone.line);
     const kept = new Set<Element>([...rows, ...(nextLine ? [nextLine] : [])]);
     for (const el of [...element.children]) if (!kept.has(el)) el.remove();
     let at: ChildNode | null = element.firstChild;
     for (const el of kept) { if (el === at) at = at.nextSibling; else element.insertBefore(el, at); }
   }
+  const stays = (held: HTMLElement, task: todo.Todo) => {
+    const end = held.querySelector('.task-beside');
+    if (end && !end.contains(document.activeElement)) end.replaceChildren(...(o.beside?.(task) ?? []).filter((x) => x !== null));
+    return held;
+  };
   const take = () => {
     if (!waiting || element.contains(document.activeElement)) return;
     items = [...waiting];

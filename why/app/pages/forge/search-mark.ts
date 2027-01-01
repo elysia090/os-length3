@@ -27,7 +27,7 @@ function foundWord(value: string, query: string, wanted: number): Word | null {
   return {line, start, from: start + fromLow(at), to: start + last + (text.codePointAt(last)! > 0xffff ? 2 : 1)};
 }
 
-interface PaperMark {place(): void; clear(): void}
+interface PaperMark {place(): void; clear(): void; /** Where the words end in the text. */ readonly end: number}
 
 /** A line in sight does not move. A line not yet in sight comes in with context, whole, without scrolling through. */
 function showLine(port: HTMLElement, y: number, step: number) {
@@ -78,7 +78,7 @@ export function searchMark(area: HTMLTextAreaElement, port: HTMLElement, line: n
   fieldCarried();
   for (const event of ['scroll', 'selectionchange', 'select', 'focus', 'blur', 'keyup', 'pointerup'])
     area.addEventListener(event, write, {signal: listen.signal});
-  return {place, clear};
+  return {place, clear, end: to};
 }
 
 /** The ordinary read-only paper is already DOM text. It does not need a second visual layer. */
@@ -94,5 +94,5 @@ export function searchPreview(pre: HTMLElement, port: HTMLElement, line: number,
   }
   const step = parseFloat(getComputedStyle(pre).lineHeight);
   showLine(port, pre.offsetTop + (match.line - 1) * step, step);
-  return {place() {}, clear() { word.replaceWith(word.textContent ?? ''); pre.normalize(); }};
+  return {end: match.to, place() {}, clear() { word.replaceWith(word.textContent ?? ''); pre.normalize(); }};
 }

@@ -164,6 +164,8 @@ export interface FileState {
   unsaved(): void;
   /** Saved. */
   saved(): void;
+  /** It could not be: why, and the way to try it again. */
+  failed(why: string, again: () => void): void;
 }
 
 /** What a file says beside its name in its head, made for one file. */
@@ -176,7 +178,12 @@ export function fileState(): FileState {
     el.replaceChildren(h('span', {class: 'unsaved-dot', 'aria-hidden': 'true'}), h('span', {class: 'sr-only'}, t('Unsaved')));
   };
   const saved = () => { el.textContent = ''; };
-  return {el, unsaved, saved};
+  const failed = (why: string, again: () => void) => {
+    const key = h('button', {type: 'button', class: 'leads'}, t('Try again'));
+    key.addEventListener('click', again);
+    el.replaceChildren(h('span', {class: 'failed'}, t('Not saved.'), ' ', key), h('span', {class: 'muted'}, ` ${why}`));
+  };
+  return {el, unsaved, saved, failed};
 }
 
 /** The rows a text is written on: its lines and, after a last newline, the empty row the caret goes on to (numbered as
@@ -341,7 +348,7 @@ export class Editor {
     if (draft.theirs !== null) { this.asking(); return; }
     if (this.ask.isConnected) this.settle();
     if (!draft.tooLarge) this.fits();
-    if (draft.failed) box.state.el.textContent = t('Failed to save: {message}', {message: errorText(draft.error)});
+    if (draft.failed) box.state.failed(errorText(draft.error), () => void draft.flush());
     else if (draft.tooLarge) this.tooLarge();
     else if (draft.clean) box.state.saved();
     else box.state.unsaved();

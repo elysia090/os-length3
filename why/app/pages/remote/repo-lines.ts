@@ -69,7 +69,7 @@ export function repoLines(ctx: Context, repo: string, w: RepoLinesWays): MenuLin
   };
   const {rename} = w;
   return [
-    ...(w.open === false ? [] : [{word: t('Open'), deed: 'open', stay: !here, go: here ? () => ctx.openRepo(repo) : slowly(async () => { await bring(repo); ctx.openRepo(repo); })}]),
+    ...(w.open === false ? [] : [{word: t('Open'), deed: 'open', stay: !here, go: here ? () => ctx.openRepo(repo) : async (menu: Menu) => { await slowly(async () => { await bring(repo); if (menu.element.isConnected) ctx.openRepo(repo); })(menu); }}]),
     ...(!here ? [{word: t('Bring here'), deed: 'fetch', stay: true, go: slowly(() => bring(repo))}] : []),
     ...(there && !w.remote ? [{word: t('See on the Remote'), deed: 'remote', go: () => void ctx.go('remote', ['repos', repo])}] : []),
     ...(there && w.remote && !there.off ? [{word: t('Show in…'), deed: 'show', stay: true, go: (menu: Menu) => void showIn(ctx, repo, menu)}] : []),

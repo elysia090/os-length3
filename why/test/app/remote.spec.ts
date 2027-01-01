@@ -1,211 +1,121 @@
 import {expect, test} from './fixtures.ts';
 
-// Remote, signed in: each repo the Remote holds as a card (where it stands,
-// Forge, Share, its power switch). Share lists one's servers and shows the
-// repo in one at a press; turning a repo off asks in the card first.
+// The Remote, signed in: each repo on its row with where it stands, and everything done with it in its menu. What takes
+// it off the Remote is asked there, with its name written out.
 
-test('a repo made here is a card on the Remote, in step, its switch on', async ({signedIn: app}) => {
+const off = async (app: import('./app.ts').App, deed: string, typed = 'hello') => {
+  await app.remote.deeds('hello');
+  await app.remote.line(deed).click();
+  await app.remote.slip.getByRole('textbox', {name: 'Repo name'}).fill(typed);
+};
+
+test('a repo is taken off the Remote once its name is written, held there, and put back on', async ({signedIn: app}) => {
   await app.newRepo.make('hello');
-  await app.rail.go('remote');
+  await app.remote.open('Repos');
+  await expect(app.remote.repo('hello')).toContainText('Also on the Remote');
 
-  const card = app.remote.card('hello');
-  await expect(card).toContainText('Synced');
-  await expect(card.getByRole('button', {name: 'Forge', exact: true})).toBeEnabled();
-  await expect(app.remote.power('hello')).toBeChecked();
-  await expect(app.remote.power('hello')).toHaveAccessibleName('Disable hello');
+  await app.remote.deeds('hello');
+  await app.remote.line('Take off the Remote').click();
+  const name = app.remote.slip.getByRole('textbox', {name: 'Repo name'});
+  await expect(name).toBeFocused();
+  await app.page.keyboard.press('Escape');
+  await expect(app.remote.slip).toBeHidden();
+  await expect(app.remote.repo('hello')).toContainText('Also on the Remote');
+
+  await off(app, 'Take off the Remote', 'Hello');
+  const says = app.remote.slip.getByRole('alert'), go = app.remote.slip.getByRole('button', {name: 'Turn off'});
+  await expect(async () => { await go.click({timeout: 1000}); await expect(says).not.toBeEmpty({timeout: 300}); }).toPass({intervals: [100]});
+  await expect(says).toHaveText('Write “hello” to go on.');
+  await expect(name).toBeFocused();
+
+  await name.fill('hello');
+  await app.answer(go, app.remote.slip);
+  await expect(app.remote.repo('hello')).toContainText('Off the Remote, which holds it until');
+  await app.remote.deeds('hello');
+  await app.remote.line('Keep on the Remote again').click();
+  await expect(app.remote.repo('hello')).toContainText('Also on the Remote');
 });
 
-test('Share shows the repo in a server at a press, and takes it off at the next', async ({signedIn: app}) => {
-  await app.server.make('Trip', `${app.handle}-trip`);
-  await app.server.close();
+test('a repo is shown in a server from its menu, and no longer at the next press', async ({signedIn: app}) => {
   await app.newRepo.make('hello');
-  await app.rail.go('remote');
-  await expect(app.remote.card('hello')).toContainText('Synced');
-
-  const list = await app.remote.share('hello');
-  const trip = list.getByRole('menuitemcheckbox', {name: 'Trip'});
-  await expect(trip).toHaveAttribute('aria-checked', 'false');
+  await app.server.make('Trip');
+  await app.remote.open('Repos');
+  await app.remote.deeds('hello');
+  await app.remote.line('Show in…').click();
+  const trip = app.remote.slip.getByRole('menuitemcheckbox', {name: 'Trip'});
+  await expect(trip).not.toBeChecked();
   await trip.click();
-  await expect(trip).toHaveAttribute('aria-checked', 'true');
-  // The list stays for the next; the server's people now see it.
-  await app.page.keyboard.press('Escape');
-  await expect(list).toBeHidden();
-  await app.server.open();
-  await app.server.manage();
-  const repos = app.server.view.getByRole('tab', {name: /^Repos/});
-  await repos.click();
-  const hello = app.server.view.getByRole('tabpanel', {name: /^Repos/}).locator('.small-card', {hasText: 'hello'});
-  await hello.getByRole('button', {name: 'View', exact: true}).click();
-  await expect(app.server.view.getByRole('heading', {name: 'hello', exact: true})).toBeVisible();
-  await expect(app.server.view.getByRole('button', {name: 'README.md'})).toBeVisible();
-  await app.server.close();
-
-  await app.rail.go('remote');
-  const again = await app.remote.share('hello');
-  await again.getByRole('menuitemcheckbox', {name: 'Trip'}).click();
-  await expect(again.getByRole('menuitemcheckbox', {name: 'Trip'})).toHaveAttribute('aria-checked', 'false');
+  await expect(trip).toBeChecked();
+  await expect(trip).toBeFocused();
+  await trip.click();
+  await expect(trip).not.toBeChecked();
 });
 
-test('Share in no server yet leads on to making one', async ({signedIn: app}) => {
+test('deleted from Storage, a repo the Remote has goes from here and is held there', async ({signedIn: app}) => {
   await app.newRepo.make('hello');
-  await app.rail.go('remote');
-  await expect(app.remote.card('hello')).toContainText('Synced');
-  const list = await app.remote.share('hello');
-  await expect(list).toContainText('Not a member of any server');
-  await list.getByRole('menuitem', {name: 'Create server…'}).click();
-  await expect(app.server.view.getByRole('textbox', {name: 'Name', exact: true})).toBeVisible();
+  await app.newRepo.make('notes');
+  await app.runtime.open('Storage');
+  await expect(app.runtime.room.getByRole('checkbox', {name: 'Free hello'})).toBeVisible();
+  await app.runtime.deeds('hello');
+  await app.runtime.line('Delete').click();
+  await expect(app.runtime.slip).toContainText('Deletes hello here and on the Remote, which keeps it for 30 days.');
+  await app.runtime.slip.getByRole('textbox', {name: 'Repo name'}).fill('hello');
+  await app.answer(app.runtime.slip.getByRole('button', {name: 'Delete', exact: true}), app.runtime.slip);
+  await expect(app.runtime.repo('hello')).toHaveCount(0);
+  await app.remote.open('Repos');
+  await expect(app.remote.repo('hello')).toContainText('Off the Remote, which holds it until');
 });
 
-test('Share in no server yet on the free plan says making one is paid, and leads to the plan', async ({planSignedIn: app}) => {
+test('opened by the app at a repo, the browser asks at its row, and says to go back once it is done', async ({signedIn: app}) => {
   await app.newRepo.make('hello');
-  await app.rail.go('remote');
-  await expect(app.remote.card('hello')).toContainText('Synced');
-  const list = await app.remote.share('hello');
-  await expect(list).toContainText('Server creation requires a paid plan.');
-  await list.getByRole('menuitem', {name: 'View plan'}).click();
-  await expect(app.remote.part('Plan')).toHaveAttribute('aria-selected', 'true');
-});
-
-test('turning a repo off asks in its card first, for its name, and Cancel or Escape leaves it on', async ({signedIn: app}) => {
-  await app.newRepo.make('hello');
-  await app.rail.go('remote');
-  await expect(app.remote.card('hello')).toContainText('Synced');
-
-  await app.remote.power('hello').click();
-  // Its name written out, then a passkey: nothing of the account's to set or keep in mind first.
-  const ask = app.remote.ask('hello');
-  await expect(ask).toContainText('To confirm, enter "hello".');
-  await expect(ask.getByRole('textbox', {name: 'Repo name'})).toBeFocused();
-  await expect(ask.getByRole('textbox')).toHaveCount(1);
-  await expect(app.remote.power('hello')).toBeHidden();
-
-  await ask.getByRole('button', {name: 'Cancel'}).click();
-  await expect(app.remote.power('hello')).toBeChecked();
-
-  // Escape is the way out of an ask as of everything called up: the card as it was, the keyboard on its switch.
-  await app.remote.power('hello').click();
-  await expect(ask.getByRole('textbox', {name: 'Repo name'})).toBeFocused();
-  await expect(ask.getByRole('button', {name: 'Cancel'})).toHaveAttribute('aria-keyshortcuts', 'Escape');
-  await app.page.keyboard.press('Escape');
-  await expect(app.remote.power('hello')).toBeChecked();
-  await expect(app.remote.power('hello')).toBeFocused();
-});
-
-test('a repo is turned off from its card in one ask, kept off, and its switch brings it back', async ({signedIn: app}) => {
-  await app.newRepo.make('hello');
-  await app.rail.go('remote');
-  await expect(app.remote.card('hello')).toContainText('Synced');
-
-  await app.remote.turnOff('hello');
-
-  const card = app.remote.card('hello');
-  await expect(card).toContainText(/Disabled · Recoverable until /);
-  await expect(app.remote.power('hello')).not.toBeChecked();
-  await expect(app.remote.power('hello')).toHaveAccessibleName('Enable hello');
-  // Off, Forge is what frees the copy here, and Discard is beside it.
-  await expect(card.getByRole('button', {name: 'Free space'})).toBeVisible();
-  await expect(card.getByRole('button', {name: 'Delete permanently'})).toBeVisible();
-
-  // On again at once, with no ask.
-  await app.remote.power('hello').click();
-  await expect(app.remote.power('hello')).toBeChecked();
-  await expect(card).toContainText('Synced');
-});
-
-test('opened by the app at a repo, the browser asks at its card, and once it is off says to go back to the app', async ({signedIn: app}) => {
-  await app.newRepo.make('hello');
-  await app.rail.go('remote');
-  await expect(app.remote.card('hello')).toContainText('Synced');
-
-  // The app opens this, where the passkey is (core account::app_page): the ask taken out of the address, Remote's
-  // Repos shown, and the card's own ask pressed for the person.
+  await app.remote.open('Repos');
+  await expect(app.remote.repo('hello')).toContainText('Also on the Remote');
   await app.page.goto('/?account=off&repo=hello');
-  const ask = app.remote.ask('hello');
-  await expect(ask.getByRole('textbox', {name: 'Repo name'})).toBeFocused();
-  expect(new URL(app.page.url()).search).toBe('');
-  await ask.getByRole('textbox', {name: 'Repo name'}).fill('hello');
-  await app.answer(ask.getByRole('button', {name: 'Disable'}), ask);
+  const name = app.remote.slip.getByRole('textbox', {name: 'Repo name'});
+  await expect(name).toBeFocused();
+  expect(new URL(app.page.url()).search, 'what was asked is out of the address').toBe('');
+  await name.fill('hello');
+  await app.answer(app.remote.slip.getByRole('button', {name: 'Turn off'}), app.remote.slip);
+  await expect(app.main.getByRole('status').filter({hasText: 'Done. Back in the app, it shows.'})).toBeVisible();
 
-  await expect(app.remote.power('hello')).not.toBeChecked();
-  await expect(app.main.getByRole('status').filter({hasText: 'Done. Return to the app to view changes.'})).toBeVisible();
-});
-
-test('opened by the app at a repo this account does not have, the browser says so and asks nothing', async ({signedIn: app}) => {
-  await app.newRepo.make('hello');
   await app.page.goto('/?account=off&repo=elsewhere');
-  await expect(app.main.getByRole('status').filter({hasText: 'Cannot disable elsewhere'})).toBeVisible();
-  await expect(app.remote.power('hello')).toBeChecked();
+  await expect(app.main.getByRole('status').filter({hasText: 'elsewhere is not there any more'})).toBeVisible();
+  await expect(app.remote.slip).toBeHidden();
 });
 
-test('a name not written as the repo\'s does not turn it off, and says so in the card, before any passkey', async ({signedIn: app}) => {
-  await app.newRepo.make('hello');
-  await app.rail.go('remote');
-  await expect(app.remote.card('hello')).toContainText('Synced');
-
-  await app.remote.power('hello').click();
-  const ask = app.remote.ask('hello');
-  await ask.getByRole('textbox', {name: 'Repo name'}).fill('Hello');
-  const off = ask.getByRole('button', {name: 'Disable'});
-  await expect(async () => {
-    await off.click({timeout: 1000});
-    await expect(ask.getByRole('alert')).not.toBeEmpty({timeout: 1000});
-  }).toPass({timeout: 15_000});
-  await expect(ask.getByRole('alert')).toHaveText('Enter "hello" exactly as shown.');
-  await expect(ask.getByRole('textbox', {name: 'Repo name'})).toBeFocused();
-
-  await ask.getByRole('button', {name: 'Cancel'}).click();
-  await expect(app.remote.power('hello')).toBeChecked();
-});
-
-test("a device's code is typed in Devices, and the device let in there as on the code's own page", async ({signedIn: app, playwright}) => {
+test('a device is let in by the code it shows, and is among the devices once it comes', async ({signedIn: app, playwright}) => {
   // why asks the Remote to join, as `why remote login` does (a client of its own, no browser's cookies), and shows its code.
   const why = await playwright.request.newContext({baseURL: process.env.SELFTEST_REMOTE});
   const asked = await why.post('/api/auth/device/code', {data: {client_id: 'why'}});
   expect(asked.ok(), await asked.text()).toBe(true);
   const {device_code, user_code} = await asked.json() as {device_code: string; user_code: string};
-  await app.rail.go('remote');
-  await app.remote.part('Devices').click();
-  const devices = app.main.getByRole('tabpanel', {name: /^Devices/});
-  // At the list's foot, room for the next one, and the way to it.
-  await devices.getByRole('button', {name: 'Connect device'}).click();
-  const ask = devices.getByRole('group', {name: 'Connect device'});
-  const code = ask.getByRole('textbox', {name: 'Device pairing code'});
-  await expect(code).toBeFocused();
+  await app.remote.open('Devices');
+  const join = app.main.getByRole('region', {name: 'Another device'}), code = join.getByRole('textbox');
+  await code.fill('WRONG123');
+  await code.press('Enter');
+  await expect(join.getByRole('alert')).toBeVisible();
+  await expect(join).not.toContainText(/invalid_request|expired_token/);
   await code.fill(user_code);
   await code.press('Enter');
-  await expect(ask).toContainText('why (CLI) is requesting access.');
-  await expect(ask.getByRole('button', {name: 'Cancel'})).toBeHidden();
-  await ask.getByRole('button', {name: 'Connect', exact: true}).click();
-  await expect(ask).toContainText('Connected. Return to your device.');
-  // The device takes its session, and comes in among the devices, to be signed out from its row as any other.
+  await expect(join).toContainText('why, in a terminal asks to come in');
+  await join.getByRole('button', {name: 'Let it in'}).click();
+  await expect(join.getByRole('button', {name: 'Let in another'})).toBeVisible();
   const token = await why.post('/api/auth/device/token', {data: {grant_type: 'urn:ietf:params:oauth:grant-type:device_code', device_code, client_id: 'why'}});
   expect(token.ok(), await token.text()).toBe(true);
-  await expect(devices.getByRole('button', {name: /^Sign out /})).toHaveCount(1);
-  await ask.getByRole('button', {name: 'Done'}).click();
-  await expect(devices.getByRole('button', {name: 'Connect device'})).toBeFocused();
+  await expect(app.main.getByRole('button', {name: /^Sign out /})).toHaveCount(1);
   await why.dispose();
 });
 
-test('another device of yours is signed out from Devices, and finds itself signed out', async ({signedIn: app, another}) => {
-  // The same person in a second browser: another device of the same account.
+test('another device of one’s own is signed out from Devices, and finds itself signed out', async ({signedIn: app, another}) => {
   const laptop = await another('Ada');
-  // Its devices are read as Remote is drawn: drawn again, the laptop is among them.
-  await app.rail.go('home');
-  await app.rail.go('remote');
-  await app.remote.part('Devices').click();
-  const devices = app.main.getByRole('tabpanel', {name: /^Devices/});
-  // This device has nothing to press; the other is signed out from its row.
-  const out = devices.getByRole('button', {name: /^Sign out /});
-  await expect(out).toHaveCount(1);
-  const which = (await out.getAttribute('aria-label'))!;
-
+  await app.remote.open('Devices');
+  const out = app.main.getByRole('button', {name: /^Sign out /});
+  await expect(out, 'this one has nothing to press').toHaveCount(1);
   await out.click();
-  const ask = devices.getByRole('group', {name: which, exact: true});
-  await expect(ask).toContainText('Signed out immediately.');
-  await app.answer(ask.getByRole('button', {name: 'Sign out', exact: true}), ask);
-  await expect(devices.getByRole('button', {name: /^Sign out /})).toHaveCount(0);
-
-  await laptop.rail.go('home');
+  await expect(app.remote.slip).toContainText('It is signed out at once.');
+  await app.answer(app.remote.slip.getByRole('button', {name: 'Sign out', exact: true}), app.remote.slip);
+  await expect(out).toHaveCount(0);
+  await laptop.page.reload();
   await laptop.rail.go('remote');
-  await expect(laptop.main.getByRole('region', {name: 'Sign in'})).toBeVisible();
+  await expect(laptop.main.getByRole('region', {name: /^Sign in/})).toBeVisible();
 });

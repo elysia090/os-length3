@@ -245,12 +245,8 @@ export class ServerView {
     this.here.shown = this.threadsOf(s);
     const now = this.here.shown.find((b) => b.id === this.here.board);
     if (this.holds === 'thread' && !now) { if (this.here.shown[0]) this.open(this.here.shown[0].id); else this.makeThread(); }
-    else if (this.holds === 'thread' && on && now && on.guests !== now.guests) this.open(now.id);
-    else {
-      const head = this.holds === 'thread' && now && this.room.querySelector('#thread-name');
-      if (head) head.textContent = now.name;
-      this.rooms.paint(this.making(), this.holds === 'members' || this.holds === 'repo');
-    }
+    else if (this.holds === 'thread' && on && now && (on.guests !== now.guests || on.name !== now.name)) this.open(now.id);
+    else this.rooms.paint(this.making(), this.holds === 'members' || this.holds === 'repo');
   }
 
   // ---- a step away from the thread ----
@@ -280,7 +276,7 @@ export class ServerView {
 
   private makeThread() {
     if (!current(this.here)) return;
-    const it = newThread(this.here, {made: (id) => this.show(this.here.serverId!, id), back: () => { if (this.here.shown.length) this.back(); }});
+    const it = newThread(this.here, {made: (id) => { this.show(this.here.serverId!, id); this.reading?.field?.focus({preventScroll: true}); }, back: () => { if (this.here.shown.length) this.back(); }});
     this.here.board = null;
     this.step('new thread', ...it.nodes);
     queueMicrotask(it.focus);

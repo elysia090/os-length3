@@ -27,7 +27,7 @@ export interface FilePaper extends Piece {
   /** The line `line` (1-based) chosen in it, the caret there (none: the caret at its top). */
   at(line: number): void;
   /** Found by a search: just its words marked, without changing the editing selection. */
-  found(line: number, query: string): void;
+  found(line: number, query: string, keyboard: boolean): void;
   unfind(): void;
   /** The keyboard in it, at an existing character offset (where one left off). */
   toOffset(offset: number): void;
@@ -106,22 +106,27 @@ export function filePaper(repo: string, path: string, actions: PaperActions = {}
   let dropped = false;
   let wanted: {line: number} | {offset: number | 'end'} | null = null;
   let preview: HTMLElement | null = null;
-  let picked: {line: number; query: string} | null = null;
+  let picked: {line: number; query: string; keyboard: boolean} | null = null;
   let exact: ReturnType<typeof searchMark> = null;
   function paintPick() {
     if (!picked || !editor && !preview) return;
-    const {line, query} = picked;
+    const {line, query, keyboard} = picked;
     picked = null;
     exact = editor ? searchMark(editor.area, element, line, query) : searchPreview(preview!, element, line, query);
+    // The caret after it, to write on from there; not by touch, where the keys would come up over what was found.
+    if (!exact || !editor || !keyboard || !matchMedia('(pointer: fine)').matches || !document.activeElement?.contains(element)) return;
+    editor.area.focus({preventScroll: true});
+    editor.area.setSelectionRange(exact.end, exact.end);
+    follow();
   }
   function unfind() {
     exact?.clear();
     exact = null;
     picked = null;
   }
-  function found(line: number, query: string) {
+  function found(line: number, query: string, keyboard: boolean) {
     unfind();
-    picked = {line, query};
+    picked = {line, query, keyboard};
     paintPick();
   }
   /** The keyboard asked for before the text was read: given once it is. */

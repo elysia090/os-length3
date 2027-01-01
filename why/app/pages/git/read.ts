@@ -63,7 +63,7 @@ export interface Progress {
 export function progress(issue: Issue, s: RepoState | null): Progress {
   const change = changeFor(s ?? undefined, issue), path = issuePath(issue), line = s?.lines.find((l) => l.issue === path) ?? null;
   const here = !!s?.work && s.work.line !== 'main' && s.work.issue === path, open = change?.state === 'open', dirty = here ? s!.uncommitted : 0;
-  const unsent = line?.head && line.head !== line.base && !(open && line.head === change!.head) && change?.state !== 'merged' ? line.head : null;
+  const unsent = line?.head && line.head !== line.base && line.head !== change?.head && change?.state !== 'merged' ? line.head : null;
   const approved = !!change && open && hasApproval(change), over = change?.state === 'merged' || issue.closed !== null;
   const next = !s || s.error || over ? null : here ? dirty ? 'commit' : unsent ? 'submit' : open ? approved ? 'merge' : 'approve' : 'write'
     : open ? approved && !unsent ? 'merge' : unsent ? 'resume' : 'approve' : line ? 'resume' : 'start';

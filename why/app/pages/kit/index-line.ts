@@ -51,7 +51,13 @@ export function indexLine(name: string, o: Line): IndexLine {
     if (element.querySelector('.name-in')) return;
     const refused = refusals(element);
     const back = (stay: boolean) => { refused(null); field.replaceWith(key); if (stay) (onward ?? (() => key.focus({preventScroll: true})))(); };
-    const field = nameIn(name, {label, ending: o.ending ? endingOf(name) : '', keep: async (to) => { await keep(to); if (field.isConnected) back(true); }, back, refused});
+    const field = nameIn(name, {label, ending: o.ending ? endingOf(name) : '', keep: async (to) => {
+      await keep(to);
+      // Said at once; the index, drawn again once no name is being written, says it too.
+      word.replaceChildren(...(o.ending ? filed(to) : [to]));
+      element.dataset.name = to;
+      if (field.isConnected) back(true);
+    }, back, refused});
     key.replaceWith(field);
     writeName(field);
   }};

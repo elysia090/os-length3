@@ -199,8 +199,8 @@ class MeMenu extends Slip {
     await expect(this.slip).toBeVisible();
     return this.slip;
   }
-  /** Sign out, asked first (what stays in this browser): answered with Sign out, or Remove from device first. */
-  async signOut(deed: 'Sign out' | 'Remove from device' = 'Sign out') {
+  /** Sign out, asked first (what stays in this browser): answered with Sign out, or Take off and sign out. */
+  async signOut(deed: 'Sign out' | 'Take off and sign out' = 'Sign out') {
     await (await this.open()).locator('[data-deed="sign-out"]').click();
     await this.app.answer(this.slip.getByRole('button', {name: deed, exact: true}), this.slip);
   }
@@ -223,7 +223,8 @@ class Tasks extends Slip {
   async add(...words: string[]) {
     await this.next.click();
     for (const w of words) { await this.page.keyboard.type(w); await this.page.keyboard.press('Enter'); }
-    await expect(this.item(words.at(-1)!)).toBeVisible();
+    // The word before the colon is its kind, and stands apart from what is to be done.
+    await expect(this.items.locator('.task-title').getByText(words.at(-1)!.replace(/^(?:Feat|Fix|Buy): /, ''), {exact: true})).toBeVisible();
   }
 }
 
@@ -236,7 +237,7 @@ class Home extends Tasks {
 
 /** A repo made where it will stand: on the index's last line. */
 class NewRepo extends Part {
-  get line() { return this.main.locator('.home-repos > .index-line:last-child'); }
+  get line() { return this.main.locator('.home-repos > .index-line:last-of-type'); }
   get field() { return this.line.locator('.name-in'); }
   /** What is said when the name cannot be used: under it, or on the line of the one that has it. */
   get problem() { return this.main.locator('.home-repos').getByRole('alert').filter({visible: true}); }
@@ -258,7 +259,8 @@ class NewRepo extends Part {
     await this.app.forge.write('src/main.c', c.get('src/main.c')!);
     await this.app.forge.write('Makefile', c.get('Makefile')!.replaceAll('{name}', name));
   }
-  async openInForge() { await expect(this.app.forge.editor('README.md')).toBeVisible(); }
+  /** Its README on the paper: where it opens, or where it was left. */
+  async openInForge() { await expect(this.app.forge.repoName).toHaveText(/\S/); await this.app.forge.show('README.md'); }
 }
 
 /** Forge: a repo's files down the cover, the one in hand on the paper, the Prompt at its foot. */
@@ -410,7 +412,7 @@ class Git extends Slip {
   get title() { return this.paper.locator('.git-head'); }
   get note() { return this.paper.locator('.git-note'); }
   get diff() { return this.paper.locator('.git-work .diff'); }
-  get foot() { return this.main.locator('.git-foot'); }
+  get foot() { return this.main.locator('.desk-foot'); }
   get write_() { return this.main.locator('.git-room > .write'); }
   /** The key of a step to be done now. */
   step(name: string) { return this.index.locator('.git-step').getByRole('button', {name, exact: true}); }
@@ -424,7 +426,18 @@ class Git extends Slip {
     await this.line(repo).click();
     await expect(this.repoName).toHaveText(repo);
   }
-  async main_() { await this.rows.filter({hasText: /^main$/}).click(); }
+  /** Away from the issue in hand, to `main`. */
+  async main_() {
+    const back = this.foot.getByRole('button', {name: 'Back to main', exact: true});
+    if (await back.isVisible()) await back.click();
+    await expect(this.title).toHaveText('main');
+  }
+  /** `title` in hand: pressed in the index, unless it is on the paper already (its own line is then not there). */
+  async take(title: string) {
+    await expect(this.title).toHaveText(/\S/);
+    if (!(await this.title.textContent())!.includes(title)) await this.row(title).click();
+    await expect(this.title).toContainText(title);
+  }
   get newIssue() { return this.main.locator('.git-index > .index-next'); }
   /** An issue written in `repo`: its name where the heading stands, then its note. */
   async write(repo: string, title: string, note = '') {
@@ -432,7 +445,7 @@ class Git extends Slip {
     await this.newIssue.click();
     await this.title.locator('.name-in').fill(title);
     await this.page.keyboard.press('Enter');
-    await expect(this.row(title)).toHaveAttribute('aria-current', 'true');
+    await expect(this.row(title.replace(/^(?:Feat|Fix|Buy): /, ''))).toHaveAttribute('aria-current', 'true');
     if (!note) return;
     await this.note.fill(note);
     await this.note.press('Tab');
@@ -476,6 +489,22 @@ class Remote extends Slip {
   get room() { return this.main.locator('.place-room'); }
   /** A repo's row on the paper. */
   repo(name: string) { return this.room.locator('.ledger-row', {has: this.page.getByRole('button', {name, exact: true})}).first(); }
+  /** What can be done with `name`, of its row. */
+  async deeds(name: string) { return this.of(this.repo(name)); }
+  /** A plan to be on, by its name. */
+  tier(name: string) { return this.room.locator('.tier').and(this.page.getByLabel(name, {exact: true})); }
+  /** The one the account is on. */
+  get plan() { return this.room.locator('.ledger'); }
+  /** Its name. */
+  get on() { return this.plan.getByRole('heading', {level: 2}); }
+  /** How the last trip to Stripe went. */
+  get told() { return this.plan.getByRole('status'); }
+  /** `name` bought: what it is, then on to Stripe's page. */
+  async subscribe(name: string) {
+    await this.open('Plan');
+    await this.tier(name).getByRole('button', {name: 'Subscribe'}).click();
+    await this.tier(name).getByRole('button', {name: 'Go on to pay'}).click();
+  }
 }
 
 /** Runtime: what this device keeps and runs. */
@@ -487,6 +516,8 @@ class Runtime extends Slip {
     await expect(this.part(name)).toHaveAttribute('aria-current', 'true');
   }
   get room() { return this.main.locator('.place-room'); }
+  repo(name: string) { return this.room.locator('.ledger-row', {has: this.page.getByRole('button', {name, exact: true})}).first(); }
+  async deeds(name: string) { return this.of(this.repo(name)); }
   get running() { return this.main.getByRole('region', {name: 'Running'}); }
   async stopPrompts() {
     await this.open('Storage');

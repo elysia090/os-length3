@@ -84,8 +84,7 @@ export class Rooms {
         const other = names.find((x) => x.name.toLowerCase() === name.toLowerCase());
         if (other) throw new Taken(other.name);
         ref.name = (await servers.setBoard(b.id, {name})).name;
-        this.ways.changed();
-      })},
+      }, () => { this.ways.changed(); this.rows.get(b.id)?.key.focus({preventScroll: true}); })},
       ref.open ? {word: t('Members only'), deed: 'close', stay: true, go: (m) => void this.narrow(m, b, () => set({open: false}))}
         : {word: t('Open to everyone'), deed: 'open', stay: true, go: (m) => m.ask({says: [t('Anyone can read {thread}, signed in or not.', {thread: b.name})], verb: t('Open'), gone: false, act: () => set({open: true})})},
       ref.guests ? {word: t('Guests…'), deed: 'guests', go: () => this.ways.members()}

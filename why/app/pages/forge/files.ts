@@ -5,13 +5,14 @@ import {errorText} from '../../../api/errors.ts';
 import {onChange, shownTree, store, type Entry} from '../../../repo/repos.ts';
 import {changes, putBack} from '../../../repo/history.ts';
 import {shownName} from '../../../repo/issues.ts';
-import {freePath, joined, moveFile, split, takeAway} from '../kit/file-deeds.ts';
+import {freePath, joined, moveFile, newFile, split, takeAway} from '../kit/file-deeds.ts';
 import {indexLine, newLine, type IndexLine} from '../kit/index-line.ts';
 import type {MenuLine} from '../kit/menu.ts';
 import {chooseRepo} from '../kit/repo-choice.ts';
 import {nameIn, writeName} from '../kit/name-in.ts';
 import {strokes, type Strokes} from '../kit/strokes.ts';
 import {toUndo, undone} from '../kit/undone.ts';
+import {makeRepo} from '../kit/make-repo.ts';
 
 // The index on Forge's cover: the repo's name, which chooses among them all, and its files as a listing has them. A
 // folder opens where it stands, its files a step in; a file is laid on the paper. What is made, named, moved and taken
@@ -47,22 +48,28 @@ export class FileIndex {
   private open = new Set<string>();
   private carried: string | null = null;
   private later = 0;
+  /** A line is under the pointer, pressed: it is not drawn anew before it is let go (or taken up, which ends the press). */
+  private pressed = false;
   private readonly offChange: () => void;
   private readonly ways: Ways;
+  private readonly make: HTMLElement;
 
   constructor(ways: Ways) {
     this.ways = ways;
     this.strokes = strokes(t('Open files'), {take: ways.take, line: (path) => this.at(path)?.parentElement, close: (path) => ways.close(path)?.()});
-    const make = newLine(t('New file…'), t('Name of the new file'), async (name) => {
+    this.make = newLine(t('New file…'), t('Name of the new file'), async (name) => {
       const repo = this.repo;
       if (!repo) return;
-      const to = await freePath(repo, name);
-      await store.add(repo, split(to)[0], split(to)[1], '');
+      const to = await newFile(repo, '', name);
       this.unfold(split(to)[0]);
       ways.made(to);
     });
-    this.element = h('nav', {class: 'place-index', 'aria-label': t('Files')}, this.name, this.list, this.said, make);
+    this.element = h('nav', {class: 'place-index', 'aria-label': t('Files')}, this.name, this.list, this.said, this.make);
     arrowKeys(this.element, '.index-row, .index-name');
+    this.list.addEventListener('pointerdown', () => {
+      this.pressed = true;
+      for (const end of ['pointerup', 'pointercancel']) window.addEventListener(end, () => { this.pressed = false; }, {once: true, capture: true});
+    });
     this.name.addEventListener('click', () => void chooseRepo(this.name, this.repo, ways.repo, (why) => this.say(why)));
     this.takes(this.name, '', () => {});
     this.element.addEventListener('keydown', (e) => {
@@ -78,15 +85,15 @@ export class FileIndex {
 
   drop() { this.offChange(); clearTimeout(this.later); }
 
-  /** The repo whose files these are; none, only the way to one. */
+  /** The repo whose files these are; with none at all, the first is made here. */
   show(repo: string | null) {
-    if (this.repo === repo) return;
+    if (this.repo === repo && repo) return;
     this.repo = repo;
     this.changed.clear();
     try { this.open = new Set((JSON.parse(localStorage.getItem(HOLD) ?? '{}') as Record<string, string[]>)[repo ?? ''] ?? []); } catch { this.open = new Set(); }
-    this.name.replaceChildren(h('span', {class: 'index-word'}, repo ?? t('Open a repo')), mark('down'));
-    this.list.replaceChildren();
-    this.element.toggleAttribute('data-none', !repo);
+    this.name.replaceChildren(h('span', {class: 'index-word'}, repo ?? ''), mark('down'));
+    this.name.hidden = this.make.hidden = !repo;
+    this.list.replaceChildren(...(repo ? [] : [newLine(t('New repo…'), t('Name of the new repo'), async (name) => { await makeRepo(name); this.ways.repo(name); })]));
     if (repo) void this.draw();
   }
   renamed(from: string, to: string) {
@@ -123,7 +130,7 @@ export class FileIndex {
   private soon(shape: boolean) {
     clearTimeout(this.later);
     this.later = window.setTimeout(() => {
-      if (this.element.querySelector('.name-in, [aria-expanded="true"], .carried')) { this.soon(shape); return; }
+      if (this.pressed || this.element.querySelector('.name-in, [aria-haspopup][aria-expanded="true"], .carried')) { this.soon(shape); return; }
       if (shape) void this.draw(); else void this.compare();
     }, shape ? 80 : 1200);
   }
@@ -158,6 +165,8 @@ export class FileIndex {
     let lines: HTMLElement[];
     try { lines = await read(''); } catch (e) { if (mine === this.drawn) this.say(errorText(e)); return; }
     if (mine !== this.drawn || repo !== this.repo) return;
+    // Pressed or carried meanwhile, a line stays under the hand.
+    if (this.pressed || this.list.querySelector('.carried')) { this.soon(true); return; }
     this.say('');
     const held = (document.activeElement as HTMLElement | null)?.closest<HTMLElement>('.files .index-line')?.dataset.path;
     // What was just taken away still says so, under the line it stood under.
@@ -215,7 +224,7 @@ export class FileIndex {
     const why = h('p', {class: 'name-taken', role: 'alert'});
     const back = () => { line.remove(); why.remove(); this.at(folder)?.focus({preventScroll: true}); };
     const field = nameIn('', {label: t('Name of the new file'), back, refused: (reason) => { why.textContent = reason ?? ''; if (reason) line.after(why); else why.remove(); },
-      keep: async (name) => { const to = await freePath(repo, joined(folder, name)); await store.add(repo, split(to)[0], split(to)[1], ''); line.remove(); this.ways.made(to); }});
+      keep: async (name) => { const to = await newFile(repo, folder, name); line.remove(); this.ways.made(to); }});
     line.append(field);
     after.after(line);
     writeName(field);
@@ -286,6 +295,8 @@ export class FileIndex {
       if (!ok || !repo || carried === null) return;
       e.preventDefault();
       this.say('');
+      this.carried = null;
+      this.list.querySelector('.carried')?.classList.remove('carried');
       void this.move(repo, carried, joined(folder, split(carried)[1])).catch((err: unknown) => this.say(errorText(err)));
     });
   }

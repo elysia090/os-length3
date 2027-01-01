@@ -31,17 +31,12 @@ export async function moveFile(repo: string, from: string, to: string) {
   }
 }
 
-/**
- * A new file made at once in `into` of `repo`, named as nothing yet is there: untitled, with the ending of `like` (the
- * file it is made beside: none if it has none, or it is the terminal, ''; a note's, beside nothing). Its path in the repo.
- */
-export async function untitled(repo: string, into: string, like?: string): Promise<string> {
-  const names = new Set((await store.tree(repo, into).catch(() => [])).map((x) => x.name));
-  const end = like === undefined ? '.md' : /\.[^.]+$/.exec(like)?.[0] ?? '';
-  let n = `untitled${end}`;
-  for (let i = 2; names.has(n); i++) n = `untitled-${i}${end}`;
-  await store.add(repo, into, n, '');
-  return joined(into, n);
+/** An empty file called `written` in `folder` of `repo`, with the folders on its way; where it is now. */
+export async function newFile(repo: string, folder: string, written: string): Promise<string> {
+  const to = await freePath(repo, joined(folder, written)), [dir, name] = split(to);
+  if (dir) await store.mkdir(repo, dir);
+  await store.add(repo, dir, name, '');
+  return to;
 }
 
 /** `path` of `repo` taken away, a folder with all in it. What comes back puts every file where it was. */

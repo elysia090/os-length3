@@ -18,7 +18,7 @@ export interface Context extends SearchDesk {
    * The thing the page shows now, by the words that name it: it has its own address, and is a step for Back. `show`
    * brings out another of the same page's when Back or Forward comes to it.
    */
-  holds(at: readonly string[], show: (at: string[]) => void): void;
+  holds(at: readonly string[], show: (at: string[]) => void, instead?: boolean): void;
   /** Open a repo in Forge, at `path` inside it if given (at `line` of it); with `write`, the caret goes into that file
    * (forge/file-paper.ts). */
   openRepo(name: string, path?: string, write?: Writing, line?: number): void;

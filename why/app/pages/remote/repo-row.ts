@@ -30,6 +30,6 @@ export function repoRow(ctx: Context, name: string, o: {here: boolean; size: num
     go.replaceWith(field);
     writeName(field);
   };
-  go.after(moreKey(line, name, () => repoLines(ctx, name, {...o, open: true, rename})));
+  go.after(moreKey(row, name, () => repoLines(ctx, name, {...o, open: true, rename}), line));
   return row;
 }

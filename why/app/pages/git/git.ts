@@ -49,6 +49,8 @@ class Git {
   private later = 0;
   /** One closed here, its line saying so until something else is done. */
   private gone = new Map<string, HTMLElement>();
+  /** Those being closed just now: still open as last read. */
+  private readonly closing = new Set<string>();
 
   constructor(ctx: Context) {
     this.ctx = ctx;
@@ -117,7 +119,13 @@ class Git {
   }
 
   private soon() { clearTimeout(this.later); this.later = window.setTimeout(() => void this.read(), 150); }
+  /** Read again. Overtaken by a later reading, it is done when that one is. */
   private async read(asked?: string) {
+    let going = this.going = this.readOnce(asked);
+    for (await going; going !== this.going; await going) going = this.going;
+  }
+  private going: Promise<void> = Promise.resolve();
+  private async readOnce(asked?: string) {
     const repo = this.repo, turn = ++this.turn;
     if (!repo) return;
     let now: Read;
@@ -126,7 +134,9 @@ class Git {
     const first = !this.now;
     this.now = now;
     if (first) this.say('');
-    if (first) this.hold(this.fileOf(asked) ?? this.first());
+    for (const i of now.issues) if (i.closed === null && !this.closing.has(i.file)) this.gone.delete(i.file);
+    // A new one begun while the list was being read: that stays in hand.
+    if (first && this.held !== NEW) this.hold(this.fileOf(asked) ?? this.first());
     else {
       if (this.held !== MAIN && this.held !== NEW && !this.fileOf(this.held)) this.held = this.first();
       this.draw();
@@ -244,9 +254,11 @@ class Git {
     const element = undone(async () => { await going; await setClosed(issueStore, {...i, closed: 'x'}, null); this.gone.delete(i.file); await this.read(); this.hold(i.file); },
       () => { this.gone.delete(i.file); this.draw(); }, t('Closed'));
     this.gone.set(i.file, element);
+    this.closing.add(i.file);
     if (this.held === i.file) this.hold(this.openOnes().find((x) => !this.gone.has(x.file))?.file ?? MAIN); else this.draw();
     toUndo(element);
     try { await going; } catch (e) { this.gone.delete(i.file); this.draw(); this.say(errorText(e)); }
+    this.closing.delete(i.file);
   }
 
   // ---- the paper ----
@@ -262,7 +274,7 @@ class Git {
     this.drawn = from;
     const ways = {ctx: this.ctx, repo, again: () => void this.read(), show: (file: string) => void this.read().then(() => this.hold(this.fileOf(file) ?? MAIN)),
       main: () => { this.hold(MAIN); this.list.querySelector<HTMLElement>('.index-row')?.focus({preventScroll: true}); }};
-    const sheet = this.sheet = this.held === NEW ? newSheet(ways, () => { this.hold(before === NEW ? MAIN : before); this.make.focus({preventScroll: true}); }, Math.max(0, ...issues.map((i) => i.n ?? 0)) + 1)
+    const sheet = this.sheet = this.held === NEW ? newSheet(ways, () => { this.hold(before === NEW ? MAIN : before); this.make.focus({preventScroll: true}); }, () => Math.max(0, ...(this.now?.issues ?? []).map((i) => i.n ?? 0)) + 1)
       : issue ? issueSheet(ways, issue, s, () => this.lines(issue)) : mainSheet(ways, issues, s);
     this.room.replaceChildren(...sheet.nodes);
     // Signed out, an issue is written and waits; the work on it is kept on the Remote.
