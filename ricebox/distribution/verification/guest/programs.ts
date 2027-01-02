@@ -3,7 +3,8 @@
 //
 //   node ricebox/distribution/verification/guest/programs.ts [NAME]...
 //
-// Then lines of a shell, by the same static BusyBox on both (BUSYBOX, else the one on PATH): jobs, traps, pipes.
+// Then lines of a shell, by the same static BusyBox on both (BUSYBOX, else the one on PATH): jobs, traps, pipes. And a
+// flood cut at a terminal, which the machine alone is asked: nothing of it may be said after the cut.
 // CC (musl-gcc, else cc) makes the C ones; the Rust and Go ones run where rustc has the musl target and Go is there.
 import {spawnSync, type SpawnSyncReturns} from 'node:child_process';
 import {mkdirSync, readFileSync, readdirSync, rmSync, symlinkSync} from 'node:fs';
@@ -54,7 +55,8 @@ const LINES: Record<string, string> = {
   'wait for one of two': 'sleep 2 & a=$!; (sleep 1; exit 7) & b=$!; wait $b; echo "b $?"; wait $a; echo "a $?"',
   'timeout kills': 'timeout 1 sleep 5; echo "status $?"',
 };
-const APPLETS = ['sh', 'sleep', 'wc', 'dd', 'sha256sum', 'yes', 'head', 'timeout', 'false', 'true'];
+const FLOOD = 'a flood cut at a terminal';
+const APPLETS = ['sh', 'sleep', 'wc', 'dd', 'sha256sum', 'yes', 'seq', 'head', 'timeout', 'false', 'true'];
 
 const programs: Program[] = [];
 for (const file of readdirSync(HERE).sort()) {
@@ -73,7 +75,7 @@ const chosen = programs.filter(({name}) => !only.length || only.includes(name));
 const busybox = process.env.BUSYBOX ?? has('sh', '-c', 'command -v busybox').trim();
 const lines = busybox ? Object.entries(LINES).filter(([name]) => !only.length || only.includes(name)) : [];
 if (!busybox) console.log('skip the lines of a shell (no busybox here)');
-if (!chosen.length && !lines.length) throw new Error('no such program');
+if (!chosen.length && !lines.length && !only.includes(FLOOD)) throw new Error('no such program');
 const root = new FileTree();
 root.directory('/tmp', 0o1777);
 root.directory('/root', 0o700);
@@ -82,14 +84,17 @@ for (const {name, build} of chosen) {
   root.put(`/bin/${name}`, readFileSync(join(OUT, name)), 0o755);
 }
 const bin = join(OUT, 'applets');
-if (lines.length) {
+if (lines.length || busybox && only.includes(FLOOD)) {
   mkdirSync(bin);
   root.put('/applets/busybox', readFileSync(busybox), 0o755);
   for (const name of APPLETS) { symlinkSync(busybox, join(bin, name)); root.symlink(`/applets/${name}`, 'busybox'); }
 }
 
 let said: Uint8Array[] = [], errors: Uint8Array[] = [];
-const guest = await startGuest(buildMachine(), root, {output(bytes) { said.push(bytes); }, errors(bytes) { errors.push(bytes); }});
+/** What takes the output in place of `said`, and may hold it back. */
+let taken: ((bytes: Uint8Array, epoch: number) => void | Promise<void>) | undefined;
+const guest = await startGuest(buildMachine(), root, {
+  output(bytes, epoch) { if (taken) return taken(bytes, epoch); said.push(bytes); }, errors(bytes) { errors.push(bytes); }});
 const env = ['PATH=/applets:/bin', 'HOME=/root'];
 let failed = 0;
 /** One program's two runs, the native one ended. */
@@ -119,5 +124,39 @@ for (const {name, source} of chosen) {
 for (const [name, line] of lines) {
   await same(name, ['/applets/sh', '-c', line], spawnSync(join(bin, 'sh'), ['-c', line], {env: {PATH: bin, HOME: '/root'}, maxBuffer: 1 << 28}));
 }
+/** `yes` at a terminal, interrupted again and again with its output let go of, as a page does at Ctrl-C: what comes
+ * after each cut is the shell's alone. The page is busy from before each to after it, so all there is between it and
+ * `yes` is full, and the cut's own word has to wait for room. */
+async function floodCut(cuts: number) {
+  const FILLS_MS = 250, LATER_MS = 20;
+  const rest = (ms: number) => new Promise(resolve => setTimeout(resolve, ms));
+  let epoch = 0, text = '', late = 0, heard = Promise.withResolvers<void>(), busy: Promise<void> | undefined;
+  taken = (bytes, of) => {
+    if (of === epoch) text += Buffer.from(bytes).toString('latin1');
+    heard.resolve();
+    return busy;
+  };
+  const until = async (has: string) => { while (!text.includes(has)) { heard = Promise.withResolvers(); await heard.promise; } };
+  const started = performance.now();
+  const run = guest.run({argv: ['/applets/sh', '-c', `trap : INT; for cut in $(seq ${cuts}); do yes; echo CUT; done`], env, cwd: '/tmp', terminal: true});
+  await until('y\r\ny\r\n');
+  for (let cut = 1; cut <= cuts; cut++) {
+    const page = Promise.withResolvers<void>();
+    busy = page.promise;
+    await rest(FILLS_MS);
+    epoch = cut, text = '';
+    guest.signal(constants.signals.SIGINT, cut);
+    await rest(LATER_MS);
+    busy = undefined, page.resolve();
+    await until('CUT\r\n');
+    if (text.slice(0, text.indexOf('CUT')).includes('y')) late++;
+    if (cut < cuts) await until('CUT\r\ny\r\ny\r\n');
+  }
+  await run;
+  taken = undefined;
+  if (late) { failed++; console.log(`FAIL ${FLOOD} (the flood went on after ${late} of ${cuts} cuts)`); }
+  else console.log(`ok   ${FLOOD} (${Math.round(performance.now() - started)} ms)`);
+}
+if (busybox && (!only.length || only.includes(FLOOD))) await floodCut(20);
 await guest.close();
 process.exitCode = failed ? 1 : 0;
