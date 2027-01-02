@@ -162,9 +162,10 @@ RICEBOX_RELEASE_DIR=/path/to/webroot \
 ```
 
 The first runs each program and shell line on this Linux and in the machine
-and compares output and exit status. The second runs muk's own corpus there
-and needs a static BusyBox. The last checks every asset of a prepared web root
-and runs its shell.
+and compares output and exit status. It also interrupts a flood at a terminal
+again and again: nothing of the flood may come after the signal. The second
+runs muk's own corpus there and needs a static BusyBox. The last checks every
+asset of a prepared web root and runs its shell.
 
 ### Native installed-root socket check
 

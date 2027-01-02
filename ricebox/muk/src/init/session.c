@@ -125,19 +125,28 @@ static void give_typed(int input) {
 
 struct session { struct ends e; i64 pid; u8 size[SIZE_BYTES]; int done, status, no_more; };
 
+/* How this process takes turns with the programs. Together: one that writes line by line goes on until it waits or its
+ * turn ends, not only until this process, woken by each line, takes it. Alone: none has a turn until this one waits. */
+enum turns { ALONE = 1 /* SCHED_FIFO */, TOGETHER = 3 /* SCHED_BATCH */ };
+static i64 take_turns(enum turns how) {
+  enum { SCHED_RESET_ON_FORK = 0x40000000 };
+  int priority = how == ALONE;
+  return sys3(SYS_sched_setscheduler, 0, how | SCHED_RESET_ON_FORK, (i64)&priority);
+}
+
 /* A signal by the terminal's own way. What was typed and not taken goes; so, where the host wants it, does the output not
- * read, with word (F) of where it ends. */
+ * read, with word (F) of where it ends. The program has no turn between the two, or it would fill again what was
+ * emptied; the word may have to wait for room, so it is said after them. */
 static void signal_at_terminal(struct ends *e, const u8 *data) {
   typed_at = typed_end = 0;
-  ioctl(e->tty, TCFLSH, 0);
-  if (data[1]) {
-    u8 epoch[sizeof(u32)];
-    memcpy(epoch, data + EPOCH_OFFSET, sizeof epoch);
-    out_size = 0; /* a frame the port refused is output no one wants any more */
-    while (sys3(SYS_read, e->output, (i64)(out + FRAME), CHUNK) > 0) {}
-    send('F', epoch, sizeof epoch);
-  }
+  ioctl(e->tty, TCFLSH, TCIFLUSH);
+  if (!data[1]) { ioctl(e->output, TIOCSIG, data[0]); return; }
+  take_turns(ALONE);
+  ioctl(e->output, TCFLSH, TCIFLUSH); /* the program's output is what this end has to read */
   ioctl(e->output, TIOCSIG, data[0]);
+  out_size = 0; /* a frame the port refused is output no one wants any more */
+  take_turns(TOGETHER);
+  send('F', data + EPOCH_OFFSET, sizeof(u32));
 }
 static void obey(struct session *s, char kind, const u8 *data, u32 n) {
   struct ends *e = &s->e;
@@ -225,10 +234,6 @@ static int main_(int argc, char **argv, char **env) {
   (void)argc; (void)argv;
   if (sys1(SYS_getpid, 0) != 1) return 125;
   build_root();
-  /* A program that writes line by line goes on until it waits or its turn ends, not only until this process, woken by
-   * each line, takes it. */
-  enum { SCHED_BATCH = 3, SCHED_RESET_ON_FORK = 0x40000000 };
-  int priority = 0;
-  check(sys3(SYS_sched_setscheduler, 0, SCHED_BATCH | SCHED_RESET_ON_FORK, (i64)&priority), "the scheduler");
+  check(take_turns(TOGETHER), "the scheduler");
   for (;;) session(env);
 }
