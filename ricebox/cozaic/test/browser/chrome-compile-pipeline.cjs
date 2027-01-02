@@ -423,8 +423,6 @@ async function main(){
    cp.execFileSync(verifyCond);
    results[stem]={sha:h(condBytes),deps,bytes:condBytes.length,actual};
   }
-  results.generatedWords=JSON.parse(cp.execFileSync('python3',[p.join(__dirname,'../abi/words.py'),
-   '--objects',out],{encoding:'utf8'}));
   const verifyPinnedLP64=(artifacts,object,argv,expected)=>{
    const path=p.join(out,'verify-'+p.basename(object,'.o')+'-pinned');
    cp.execFileSync(process.env.CC||'cc',[p.join(artifacts,'driver.o'),object,'-o',path]);

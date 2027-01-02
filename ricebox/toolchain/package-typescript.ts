@@ -47,18 +47,6 @@ export function browserWorkerURLs(source: string, path: string): string[] {
   const urls = [...source.matchAll(direct)].map(match => match[2]);
   let rest = source.replace(direct, '');
 
-  // Allow the existing feature probe, the explicitly guarded Node adapter, and the host's own Worker (sods/runtime/host.ts),
-  // which passes on the literal URL it is given at the one place that uses it.
-  const allowed: Record<string, readonly string[]> = {
-    'distribution/runtime/pretranslate.js': ['if (going || typeof Worker !== \'function\') return;'],
-    'tslinux/kernel/remote.js': ['const NodeWorker = (await nodeThreads())?.Worker ?? null;',
-      'import { Worker, began, canRunApart, mayWait, nodeThreads, steady } from \'../../sods/runtime/host.js\';'],
-    'sods/runtime/host.js': ['export const Worker = class {', 'return new globalThis.Worker(url, options);',
-      'if (!mayWait || globalThis.location?.hostname !== \'tauri.localhost\') return new globalThis.Worker(script, options);'],
-  };
-  const lines = allowed[path];
-  if (lines) rest = rest.split('\n').filter(line => !lines.includes(line.trim())).join('\n');
-
   // Inert multiword diagnostic literals are not constructor references. Do
   // not strip arbitrary strings or exclude code inside template expressions.
   rest = rest.replace(/(\bnew (?:Error\(\s*|AggregateError\(\s*[\w$]+\s*,\s*)|^[\t ]*error:\s*)(['"])([^'"\n]+)\2(?=\s*[,)}])/gm,

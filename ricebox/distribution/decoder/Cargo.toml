@@ -1,0 +1,12 @@
+[package]
+name = "ricebox-decoder"
+version = "0.0.1"
+edition = "2024"
+publish = false
+description = "Expands the files of a root's packs (zstd) for a host without a decoder of its own"
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+ruzstd = { version = "0.9", default-features = false, features = ["std"] }

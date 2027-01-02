@@ -3,7 +3,8 @@ import {test} from 'node:test';
 import {existsSync} from 'node:fs';
 import {CORE_INPUTS} from '../why/build/core-wasm.ts';
 import {references} from './imports.ts';
-import {RICEBOX_UNITS, SODS_RELEASE_ENTRY, SODS_SYSTEM_ENTRY, SODS_USER_ABI, TSLINUX_ENTRY, UNITS, check, dependencyViolations, entryViolations, reaches, unitOf} from './units.ts';
+import {RICEBOX_PLATFORM_ENTRY, RICEBOX_UNITS, SODS_ENTRIES, SODS_MACHINE_ENTRY, SODS_USERSPACE_ENTRY,
+  UNITS, check, dependencyViolations, entryViolations, reaches, unitOf} from './units.ts';
 
 test('every file of code is one unit\'s, or a test, a script or something made (scripts/units.ts)', () => {
   assert.deepEqual(check().homeless, []);
@@ -39,7 +40,7 @@ test('the hosted Remote depends on shared contracts, not product adapters', () =
 test('the distribution owns native and web execution; Why owns its product adapters', () => {
   const unit = (name: string) => UNITS.find((u) => u.name === name)!;
   assert.deepEqual(unit('muk').holds, ['ricebox/muk']);
-  for (const f of ['src/bundle.rs', 'src/run.rs', 'src/held.rs', 'src/unpack.rs', 'terminal/src/main.rs', 'runtime/worker.ts', 'runtime/pretranslate.ts', 'runtime/startup-programs.ts', 'runtime/directory-tree.ts']) {
+  for (const f of ['src/bundle.rs', 'src/run.rs', 'src/held.rs', 'src/unpack.rs', 'terminal/src/main.rs', 'runtime/guest/guest.worker.ts', 'runtime/guest/machine.ts', 'runtime/release/directory-tree.ts']) {
     const path = `ricebox/distribution/${f}`;
     assert.ok(existsSync(new URL(`../${path}`, import.meta.url)), path);
     assert.equal(unitOf(path)?.name, 'ricebox');
@@ -63,17 +64,17 @@ test('Prompt owns the pure shell rule, which is tracked by the browser core buil
 test('the static starter composes the distribution and terminal without a reverse dependency', () => {
   const core = 'ricebox/distribution/runtime/root.ts';
   const adapter = 'ricebox/distribution/starter/shell.ts';
-  const presenter = 'ricebox/everyday/terminal/vt.ts';
+  const presenter = 'ricebox/everyday/terminal/screen.ts';
   for (const file of ['plan.ts', 'shell.ts', 'stage.ts']) {
     assert.equal(unitOf('ricebox/distribution/starter/' + file)?.name, 'starter');
   }
   assert.equal(unitOf(core)?.name, 'ricebox');
   assert.equal(unitOf(presenter)?.name, 'everyday');
   assert.deepEqual(dependencyViolations([
-    [adapter, "import '../runtime/root.ts'; import '../../everyday/terminal/vt.ts';"],
+    [adapter, "import '../runtime/root.ts'; import '../../everyday/terminal/screen.ts';"],
   ]), []);
   assert.deepEqual(dependencyViolations([
-    [core, "import '../starter/shell.ts'; import '../../everyday/terminal/vt.ts';"],
+    [core, "import '../starter/shell.ts'; import '../../everyday/terminal/screen.ts';"],
     [presenter, "import '../../distribution/starter/shell.ts';"],
   ]), [
     ['ricebox', 'starter', core],
@@ -95,10 +96,11 @@ test('muk is a command and sods is imported only through its public entries', ()
   const unit = (name: string) => UNITS.find((u) => u.name === name)!;
   assert.deepEqual(reaches(), []);
   assert.deepEqual(unit('muk').entries, []);
-  assert.deepEqual(unit('sods').entries, [...['translate', 'host', 'targets'].map((name) => `ricebox/sods/runtime/${name}.ts`), ...SODS_USER_ABI, SODS_SYSTEM_ENTRY, SODS_RELEASE_ENTRY]);
+  assert.deepEqual(unit('sods').entries, SODS_ENTRIES);
   // (what reads an image's layers is the distribution's, not the machine's: muk holds no TypeScript that runs)
   assert.equal(unitOf('ricebox/distribution/format/mount.ts')?.name, 'ricebox');
-  assert.equal(unitOf('ricebox/sods/src/cache.rs')?.name, 'sods');
+  // The userspace entry is made from its source, which is one of these, and so is not in a checkout.
+  for (const path of SODS_ENTRIES) if (path !== SODS_USERSPACE_ENTRY) assert.ok(existsSync(new URL('../' + path, import.meta.url)), path);
 });
 
 test('entry checks follow the owner, even outside module/ and under another unit', () => {
@@ -127,9 +129,18 @@ test('the table is one: each name once, each path held by one unit, each unit ta
   assert.equal(new Set(paths).size, paths.length);
   for (const u of UNITS) for (const t of u.takes) assert.ok(names.includes(t), `${u.name} takes ${t}`);
   // A unit's folder is its own; the longest path decides where one unit holds part of another's folder (the hosted Remote inside Why).
-  assert.equal(unitOf('ricebox/sods/runtime/translation/translator.ts')?.name, 'sods');
-  assert.equal(unitOf('ricebox/tslinux/kernel/process.ts')?.name, 'tslinux');
+  assert.equal(unitOf(SODS_MACHINE_ENTRY)?.name, 'sods');
   assert.equal(unitOf('ricebox/distribution/build/package-database.ts')?.name, 'ricebox');
+});
+
+test('platform hosts can be used by Ricebox without reaching back', () => {
+  const root = 'ricebox/distribution/runtime/root.ts';
+  assert.equal(unitOf(RICEBOX_PLATFORM_ENTRY)?.name, 'platform');
+  assert.deepEqual(UNITS.find(unit => unit.name === 'platform')?.entries, [RICEBOX_PLATFORM_ENTRY]);
+  assert.deepEqual(dependencyViolations([[root, "import '../../host/platform.ts'"]]), []);
+  assert.deepEqual(entryViolations([[root, "import '../../sods/src/sdk/mapped.ts'"]]), [[root, 'ricebox/sods/src/sdk/mapped.ts']]);
+  assert.deepEqual(dependencyViolations([[RICEBOX_PLATFORM_ENTRY, "import '../distribution/runtime/root.ts'"]]),
+    [['platform', 'ricebox', RICEBOX_PLATFORM_ENTRY]]);
 });
 
 test('Ricebox can be used without the Why product', () => {
@@ -154,36 +165,17 @@ test('ownership sees side-effect imports, Worker entry points and unresolved mod
   assert.deepEqual(references('`waiting for the new Worker`'), []);
 });
 
-test('kernel-less Linux owns its execution, and Sods cannot import it back', () => {
-  const unit = UNITS.find(u => u.name === 'tslinux')!;
-  const sods = 'ricebox/sods/runtime/translate.ts', adapter = 'ricebox/distribution/runtime/guest-worker.ts';
-  assert.deepEqual(unit.entries, [TSLINUX_ENTRY]);
-  assert.deepEqual(unit.takes, ['sods']);
-  const formerOwner = new URL('../ricebox/sods/runtime/', import.meta.url);
-  assert.ok(!existsSync(new URL('linux.ts', formerOwner)));
-  assert.ok(!existsSync(new URL('linux/', formerOwner)));
-  assert.deepEqual(dependencyViolations([[sods, "import '../../tslinux/index.ts';"]]), [['sods', 'tslinux', sods]]);
-  assert.deepEqual(entryViolations([[adapter, "import '../../tslinux/kernel/process.ts';"]]),
-    [[adapter, 'ricebox/tslinux/kernel/process.ts']]);
-  assert.deepEqual(dependencyViolations([[TSLINUX_ENTRY, "import '../distribution/format/mount.ts';"]]),
-    [['tslinux', 'ricebox', TSLINUX_ENTRY]]);
-});
-
-test('the real system has separate execution and release surfaces; Prompt owns its guest supervisor', () => {
+test('the system overlay takes the machine through its entry; Prompt owns its guest supervisor', () => {
   const starter = 'ricebox/distribution/starter/stage.ts';
-  const launch = 'ricebox/distribution/runtime/prompt-system-session.ts';
-  const deploy = 'ricebox/distribution/deployment/assets.ts';
-  const parser = 'ricebox/sods/system/artifact.mjs';
+  const launch = 'ricebox/distribution/runtime/console/session.ts';
   assert.equal(unitOf('ricebox/prompt/guest/init.c')?.name, 'prompt');
   assert.deepEqual(UNITS.find(u => u.name === 'prompt')?.takes, []);
   assert.deepEqual(dependencyViolations([
-    [deploy, "import '../../sods/system/release.mjs';"],
-    [launch, "import '../../sods/system/index.mjs';"],
-    [starter, "import '../../sods/system/release.mjs';"],
+    [launch, "import '../../../sods/src/sdk/index.ts';"],
+    [starter, "import '../../sods/src/sdk/index.ts';"],
   ]), [['starter', 'sods', starter]]);
   assert.deepEqual(entryViolations([
-    [deploy, "import '../../sods/system/release.mjs';"],
-    [launch, "import '../../sods/system/index.mjs';"],
-    [launch, "import '../../sods/system/artifact.mjs';"],
-  ]), [[launch, parser]]);
+    [launch, "import '../../../sods/src/sdk/index.ts';"],
+    [launch, "import '../../../sods/src/sdk/devices.ts';"],
+  ]), [[launch, 'ricebox/sods/src/sdk/devices.ts']]);
 });

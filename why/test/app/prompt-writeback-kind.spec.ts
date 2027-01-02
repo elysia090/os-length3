@@ -1,4 +1,4 @@
-// Run the guest Mirror and the Prompt's writeback adapter against the product's Rust/Wasm Worker and IndexedDB.
+// Run the guest's TreeMirror and the Prompt's writeback adapter against the product's Rust/Wasm Worker and IndexedDB.
 import {expect, test} from '@playwright/test';
 import {createServer, type ViteDevServer} from 'vite';
 import {fileURLToPath} from 'node:url';
@@ -62,22 +62,23 @@ for (const direction of ['file-to-dir', 'dir-to-file'] as const) for (const abor
       };
       const load = (path: string) => import(path);
       const {store} = await load('/why/repo/repos.ts') as typeof import('../../repo/repos.ts');
-      const {WriteBack} = await load('/why/app/pages/bench/repo-copy.ts') as typeof import('../../app/pages/bench/repo-copy.ts');
-      const {Vfs, Mirror} = await load('/ricebox/tslinux/index.ts') as typeof import('../../../ricebox/tslinux/index.ts');
-      const v = new Vfs(), path = 'nested/item', guest = '/repo/' + path, enc = new TextEncoder();
+      const {WriteBack} = await load('/why/prompt/copy/write-back.ts') as typeof import('../../prompt/copy/write-back.ts');
+      const {FileTree} = await load('/ricebox/sods/src/sdk/tree.ts') as typeof import('../../../ricebox/sods/src/sdk/tree.ts');
+      const {TreeMirror} = await load('/ricebox/distribution/runtime/guest/tree.ts') as typeof import('../../../ricebox/distribution/runtime/guest/tree.ts');
+      const repo = new FileTree(), path = 'nested/item', enc = new TextEncoder();
       const originalPath = direction === 'file-to-dir' ? path : path + '/sub/old';
       await store.create('fixture', 'empty');
       await store.put('fixture', originalPath, enc.encode('original'));
-      v.writeFile('/repo/' + originalPath, 'original');
+      repo.put(originalPath, enc.encode('original'));
       for (const name of ['edit', 'remove']) {
-        await store.put('fixture', name, enc.encode('before')); v.writeFile('/repo/' + name, 'before');
+        await store.put('fixture', name, enc.encode('before')); repo.put(name, enc.encode('before'));
       }
-      const mirror = new Mirror(v, '/repo');
-      v.dir('/repo/nested').entries.delete('item');
-      if (direction === 'file-to-dir') { v.mkdirp(guest + '/empty'); v.writeFile(guest + '/sub/new', new Uint8Array([128, 10, 255])); }
-      else { v.writeFile(guest, 'replacement'); }
-      v.writeFile('/repo/create', 'created'); v.writeFile('/repo/edit', 'edited');
-      v.dir('/repo').entries.delete('remove');
+      const mirror = new TreeMirror(repo);
+      repo.discard(path);
+      if (direction === 'file-to-dir') { repo.directory(path + '/empty'); repo.put(path + '/sub/new', new Uint8Array([128, 10, 255])); }
+      else repo.put(path, enc.encode('replacement'));
+      repo.put('create', enc.encode('created')); repo.put('edit', enc.encode('edited'));
+      repo.discard('remove');
       if (abort) {
         if (!workers.length) throw Error('core Worker was not captured');
         for (const worker of workers) {
@@ -100,7 +101,7 @@ for (const direction of ['file-to-dir', 'dir-to-file'] as const) for (const abor
     await page.reload();
     const after = await page.evaluate(async direction => {
       const load = (path: string) => import(path);
-      const {writeLeftBack} = await load('/why/app/pages/bench/repo-copy.ts') as typeof import('../../app/pages/bench/repo-copy.ts');
+      const {writeLeftBack} = await load('/why/prompt/copy/write-back.ts') as typeof import('../../prompt/copy/write-back.ts');
       const {store} = await load('/why/repo/repos.ts') as typeof import('../../repo/repos.ts');
       await writeLeftBack();
       const root = 'nested/item';
@@ -143,7 +144,7 @@ test.describe('Prompt recovery receipts', () => {
       await page.evaluate(async name => {
         const load = (p: string) => import(p);
         const {store} = await load('/why/repo/repos.ts') as typeof import('../../repo/repos.ts');
-        const {WriteBack} = await load('/why/app/pages/bench/repo-copy.ts') as typeof import('../../app/pages/bench/repo-copy.ts');
+        const {WriteBack} = await load('/why/prompt/copy/write-back.ts') as typeof import('../../prompt/copy/write-back.ts');
         const enc = new TextEncoder();
         await store.create('fixture', 'empty');
         if (name !== 'repo_mkdir') await store.put('fixture', 'hot', enc.encode('before'));
@@ -170,7 +171,7 @@ test.describe('Prompt recovery receipts', () => {
       await peer.close(); await page.reload();
       const result = await page.evaluate(async name => {
         const load = (p: string) => import(p);
-        const {writeLeftBack} = await load('/why/app/pages/bench/repo-copy.ts') as typeof import('../../app/pages/bench/repo-copy.ts');
+        const {writeLeftBack} = await load('/why/prompt/copy/write-back.ts') as typeof import('../../prompt/copy/write-back.ts');
         const {store, completedPromptWrites} = await load('/why/repo/repos.ts') as typeof import('../../repo/repos.ts');
         const keys = () => Object.keys(sessionStorage).filter(k => k.startsWith('why.os.writeback.'));
         const tag = JSON.parse(sessionStorage.getItem(keys()[0])!).journal;
@@ -192,7 +193,7 @@ test.describe('Prompt recovery receipts', () => {
     const initial = await page.evaluate(async () => {
       const load = (p: string) => import(p);
       const {store} = await load('/why/repo/repos.ts') as typeof import('../../repo/repos.ts');
-      const {WriteBack} = await load('/why/app/pages/bench/repo-copy.ts') as typeof import('../../app/pages/bench/repo-copy.ts');
+      const {WriteBack} = await load('/why/prompt/copy/write-back.ts') as typeof import('../../prompt/copy/write-back.ts');
       const enc = new TextEncoder(), val = (path: string) => ({path, bytes: enc.encode('from prompt'), existed: false});
       await store.create('fixture', 'empty');
       for (const p of ['gone', 'failed-remove']) await store.put('fixture', p, enc.encode('before'));
@@ -211,7 +212,7 @@ test.describe('Prompt recovery receipts', () => {
       await page.reload();
       await page.evaluate(async () => {
         const load = (p: string) => import(p);
-        const {writeLeftBack} = await load('/why/app/pages/bench/repo-copy.ts') as typeof import('../../app/pages/bench/repo-copy.ts');
+        const {writeLeftBack} = await load('/why/prompt/copy/write-back.ts') as typeof import('../../prompt/copy/write-back.ts');
         const {afterPromptRecovery} = await load('/why/app/main/prompt-recovery.ts') as typeof import('../../app/main/prompt-recovery.ts');
         await afterPromptRecovery(writeLeftBack, async () => { document.documentElement.dataset.recovered = 'yes'; });
       });
@@ -243,7 +244,7 @@ test.describe('Prompt writeback budget', () => {
     const received = await page.evaluate(async () => {
       const load = (path: string) => import(path);
       const {store} = await load('/why/repo/repos.ts') as typeof import('../../repo/repos.ts');
-      const {WriteBack} = await load('/why/app/pages/bench/repo-copy.ts') as typeof import('../../app/pages/bench/repo-copy.ts');
+      const {WriteBack} = await load('/why/prompt/copy/write-back.ts') as typeof import('../../prompt/copy/write-back.ts');
       await store.create('fixture', 'empty');
       const notes: string[] = [], back = new WriteBack('fixture', 'prompt', n => notes.push(n));
       const burst = Array.from({length:2001}, (_, i) => back.write({dirs:[],removed:[],
@@ -266,7 +267,7 @@ test.describe('Prompt writeback budget', () => {
     await page.evaluate(async () => {
       const load = (path: string) => import(path);
       const {store} = await load('/why/repo/repos.ts') as typeof import('../../repo/repos.ts');
-      const {WriteBack} = await load('/why/app/pages/bench/repo-copy.ts') as typeof import('../../app/pages/bench/repo-copy.ts');
+      const {WriteBack} = await load('/why/prompt/copy/write-back.ts') as typeof import('../../prompt/copy/write-back.ts');
       await store.create('fixture', 'empty');
       const back = new WriteBack('fixture', 'prompt', () => {});
       // One genuine Mirror-shaped batch fills every resident file slot. It is still small enough
@@ -280,7 +281,7 @@ test.describe('Prompt writeback budget', () => {
     const result = await page.evaluate(async () => {
       const load = (path: string) => import(path);
       const {store} = await load('/why/repo/repos.ts') as typeof import('../../repo/repos.ts');
-      const {writeLeftBack} = await load('/why/app/pages/bench/repo-copy.ts') as typeof import('../../app/pages/bench/repo-copy.ts');
+      const {writeLeftBack} = await load('/why/prompt/copy/write-back.ts') as typeof import('../../prompt/copy/write-back.ts');
       await writeLeftBack();
       const files = (await store.tree('fixture', '')).map(e => e.name).sort();
       const expected = ['README.md', ...Array.from({length:2000}, (_, i) => 'f' + i)].sort();
@@ -296,7 +297,7 @@ test.describe('Prompt writeback budget', () => {
     const count = await page.evaluate(async () => {
       const load = (path: string) => import(path);
       const {store} = await load('/why/repo/repos.ts') as typeof import('../../repo/repos.ts');
-      const {WriteBack} = await load('/why/app/pages/bench/repo-copy.ts') as typeof import('../../app/pages/bench/repo-copy.ts');
+      const {WriteBack} = await load('/why/prompt/copy/write-back.ts') as typeof import('../../prompt/copy/write-back.ts');
       await store.create('fixture', 'empty');
       const back = new WriteBack('fixture', 'prompt', () => {}), b = new Uint8Array(1 << 20);
       let saved = 0;

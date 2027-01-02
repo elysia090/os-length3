@@ -2,7 +2,7 @@ import {h} from '../../ui/dom.ts';
 import {t} from '../../../text/i18n.ts';
 import {RemoteError} from '../../../api/errors.ts';
 import * as account from '../../../shipto/connection.ts';
-import {nudge} from '../../ui/glide.ts';
+import {nudge} from '../../ui/motion.ts';
 import {button} from './remote-parts.ts';
 import {signInPlace} from './sign-in.ts';
 
@@ -20,12 +20,12 @@ let tried = 0;
  * again; `again` is called once, on that press or on its own the moment the Remote answers.
  */
 export function unreachedPlace(what: string, again: () => void): HTMLElement {
-  const retry = button(t('Try again'), 'small-button primary');
-  const place = signInPlace(t('Cannot connect to Remote'), h('p', {class: 'muted'}, what), retry);
+  const retry = button(t('Try again'));
+  const place = signInPlace(t('The Remote does not answer'), h('p', {}, what), h('div', {class: 'keys'}, retry));
   let done = false;
   const once = () => { if (done) return; done = true; stop(); again(); };
   const stop = account.onReach(() => { if (!place.isConnected) { stop(); return; } if (!account.remoteAway()) once(); });
   retry.addEventListener('click', () => { retry.disabled = true; tried = Date.now(); once(); });
-  if (Date.now() - tried < 4000) queueMicrotask(() => nudge(place.firstElementChild));
+  if (Date.now() - tried < 4000) queueMicrotask(() => nudge(place));
   return place;
 }

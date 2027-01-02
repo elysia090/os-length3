@@ -23,7 +23,7 @@ pub fn page(_: &Ctx, _: &Call) -> Result<Reply> {
     t.push(ssh_said);
     t.push(String::new());
     t.push(tr!("This device  {} free of {} (the host's figures) · this OS {}", "この端末  空き {} / {}（ホストの値） · この OS {}", bytes(s.host_free), bytes(s.host_total), bytes(s.allocated)));
-    // What runs used of time and space in the last day, by repo (core compute/spec.rs ledger): the most CPU first.
+    // What runs used of time and space in the last day, by repo (why/agent/spec.rs's ledger): the most CPU first.
     let used = why_core::agent::spec::by_repo(&why_core::agent::spec::runs(), crate::say::out::now_ms().saturating_sub(24 * 60 * 60 * 1000));
     if !used.is_empty() {
         t.push(tr!("Compute, the last day", "計算資源（この1日）"));
@@ -260,7 +260,7 @@ pub fn dotfile_rm(_: &Ctx, call: &Call) -> Result<Reply> {
     Ok(Reply::done(tr!("Removed {}", "{} を消しました", name), json!({"name": name})))
 }
 
-/// `why host`: what this machine has for running this OS's VMs (core vm.rs), and for what it lacks, the one fix.
+/// `why host`: what this machine has for running this OS's VMs, and for what it lacks, the one fix.
 /// SSH into the Prompts, said and as data: the listener, when it runs (why address lists where; why address ssh off stops it).
 #[cfg(unix)]
 fn ssh_here() -> (String, serde_json::Value) {

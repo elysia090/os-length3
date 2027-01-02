@@ -1,0 +1,8 @@
+name = "sods-proof"
+defaultTargets = ["Execution"]
+
+[leanOptions]
+warningAsError = true
+
+[[lean_lib]]
+name = "Execution"

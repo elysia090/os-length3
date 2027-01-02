@@ -96,7 +96,7 @@ static uint16_t origin_counts[ORIGIN_BLOCKS];
 static U32 norigin_counts;
 static Macro macros[PP_MACRO_CAP];
 static uint16_t macro_initial[256];
-enum { MAC_BUCKET_BITS=13, MAC_BUCKETS=1u<<MAC_BUCKET_BITS, MAC_BUCKET_MASK=MAC_BUCKETS-1 };
+enum { MAC_BUCKET_BITS=COZAIC_WIDE_HOST?15:13, MAC_BUCKETS=1u<<MAC_BUCKET_BITS, MAC_BUCKET_MASK=MAC_BUCKETS-1 };
 _Static_assert((unsigned)PP_MACRO_CAP<MAC_BUCKETS&&MAC_BUCKETS<=UINT16_MAX,"compact macro index with vacant buckets");
 static uint16_t macro_buckets[MAC_BUCKETS];
 static U32 nfile,nraw,nf,ns,nout,nmac,status,names_low,extended_macros;
@@ -267,6 +267,10 @@ const char *pp_pragma_text(const U8 *p,U32 a,U32 end,U32 file){
         files[file].once=1;
         return 0;
     }
+    /* These change a layout or a symbol, so passing over one would be a
+     * wrong program. Any other foreign pragma has no effect on meaning. */
+    if(token(p,a,b,"pack")||token(p,a,b,"scalar_storage_order"))return "pragmas that change a record's layout are unsupported";
+    if(token(p,a,b,"weak")||token(p,a,b,"redefine_extname"))return "pragmas that change a symbol are unsupported";
     if(!token(p,a,b,"STDC"))return 0;
     a=pp_trivia_end(p,b,end);
     b=name_end(p,a,end);
@@ -837,6 +841,8 @@ static U32 advance(void){
                 line_control(q,p,x,end);put(&newline,1,q->file,sharp,0);
             }else if(target_profile&&token(p,ci,x,"error")){
                 error_directive(p,sharp,end,q->file,ci);
+            }else if(target_profile&&token(p,ci,x,"warning")){
+                put(&newline,1,q->file,sharp,0);
             }else if(token(p,ci,x,"pragma")){
                 const U32 w=pp_trivia_end(p,x,end);
                 const char *why=pp_pragma_text(p,w,end,q->file);
@@ -1236,8 +1242,15 @@ static void line_change(const File *file,LineCursor *at){
         at->remaining=origin_counts[file->origin_first+ ++at->block];
 }
 static U32 count_lines(const U8 *start,U32 n){
-    U32 lines=0;
-    for(U32 i=0;i<n;i++)lines+=(start[i]=='\n');
+    const uint64_t each=UINT64_C(0x0101010101010101),low=each*127u;
+    U32 lines=0,i=0;
+    for(;n-i>=sizeof each;i+=(U32)sizeof each){
+        /* The top bit of every byte that is a newline, then their sum. */
+        const uint64_t other=source_word(start+i)^each*'\n';
+        const uint64_t hits=~(((other&low)+low)|other|low)>>7;
+        lines+=(U32)(hits*each>>56);
+    }
+    for(;i<n;i++)lines+=(start[i]=='\n');
     return lines;
 }
 static void walk_lines(const File *file,U32 size,LineCursor *at,U32 goal,int physical_goal){

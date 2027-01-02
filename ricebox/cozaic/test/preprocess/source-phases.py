@@ -10,11 +10,11 @@ import tempfile
 
 
 parser = argparse.ArgumentParser(description=__doc__)
-for option in ('compiler', 'baseline', 'reference-root', 'results'):
+for option in ('compiler', 'reference-root', 'results'):
     parser.add_argument('--'+option, type=Path, required=True)
 args = parser.parse_args()
-co, old, root, out = (getattr(args, attr).resolve() for attr in
-                      ('compiler', 'baseline', 'reference_root', 'results'))
+co, root, out = (getattr(args, attr).resolve() for attr in
+                      ('compiler', 'reference_root', 'results'))
 out.mkdir(parents=True, exist_ok=True)
 env = {k: v for k, v in os.environ.items() if k not in (
     'CPATH', 'C_INCLUDE_PATH', 'DEPENDENCIES_OUTPUT', 'SUNPRO_DEPENDENCIES')}
@@ -113,14 +113,14 @@ with tempfile.TemporaryDirectory(prefix='cozaic-c1-') as scratch:
     for label, eol in (('lf', b'\n'), ('crlf', b'\r\n')):
         original = canonical.replace(b'\n', eol)
         write(cwd, {'unit.c': original})
-        baseline = run([old, *pp], cwd, settings=strict).stdout
-        run([old, *obj], cwd, settings=strict)
+        plain = run([co, *pp], cwd, settings=strict).stdout
+        run([co, *obj], cwd, settings=strict)
         object_bytes = (cwd/'unit.o').read_bytes()
         raw = encoded.replace(b'\n', eol)
         files = {'unit.c': raw}
         write(cwd, files)
-        assert run([co, *pp], cwd, settings=strict).stdout == baseline
-        assert tokens(run([*ref, *pp], cwd).stdout) == tokens(baseline)
+        assert run([co, *pp], cwd, settings=strict).stdout == plain
+        assert tokens(run([*ref, *pp], cwd).stdout) == tokens(plain)
         run([co, *obj], cwd, settings=strict)
         assert (cwd/'unit.o').read_bytes() == object_bytes
         assert (cwd/'unit.d').read_bytes() == b'unit.o: unit.c\n'
@@ -140,8 +140,8 @@ with tempfile.TemporaryDirectory(prefix='cozaic-c1-') as scratch:
             data = original[:at]+b'??/'+eol+original[at:]
             files = {'unit.c': data}
             write(cwd, files)
-            assert run([co, *pp], cwd, settings=strict).stdout == baseline, (label, at)
-            assert tokens(run([*ref, *pp], cwd).stdout) == tokens(baseline), (label, at)
+            assert run([co, *pp], cwd, settings=strict).stdout == plain, (label, at)
+            assert tokens(run([*ref, *pp], cwd).stdout) == tokens(plain), (label, at)
             run([co, *obj], cwd, settings=strict)
             assert (cwd/'unit.o').read_bytes() == object_bytes, (label, at)
             if at in chosen:
@@ -174,12 +174,12 @@ with tempfile.TemporaryDirectory(prefix='cozaic-c1-') as scratch:
                      b'  /* #undef VALUE\n*/ \t /**/ int front(void){return VALUE;}\n'
                      b'  /* last */  // /* not an open block\n').replace(b'\n', eol)
         write(cwd, {'unit.c': b'int front(void){return 27;}\n'})
-        run([old, *obj], cwd, settings=strict)
+        run([co, *obj], cwd, settings=strict)
         expected = (cwd/'unit.o').read_bytes()
         files = {'unit.c': decorated}
         write(cwd, files)
         text = run([co, *pp], cwd, settings=strict).stdout
-        assert text == run([old, *pp], cwd, settings=strict).stdout
+        assert text == run([co, *pp], cwd, settings=strict).stdout
         run([co, *obj], cwd, settings=strict)
         assert (cwd/'unit.o').read_bytes() == expected
         save_object(label+'-ordinary-leading-trivia', files, cwd)

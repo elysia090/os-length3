@@ -3,6 +3,7 @@ import {after, test} from 'node:test';
 import {sha256} from '../bytes/digest.ts';
 import {bridge, throughBridge} from './bridge.ts';
 import {NO_FILES} from '../bytes/bucket.ts';
+import {PATH as LINK} from '../links/relay.ts';
 import {bearerOf, database, enc} from '../tests/testing.ts';
 import worker, {type Env} from './worker.ts';
 
@@ -54,6 +55,16 @@ test('the Worker with no bucket starts, answers from its database, and refuses o
   for (const [m, p, o] of [['PUT', `/v1/blobs/${sha}`, {token, bytes: enc.encode('# notes\n')}], ['GET', `/v1/blobs/${sha}`, {token}], ['GET', `/v1/os/${sha}`, {}], ['GET', '/v1/desktop/why.deb', {}]] as const) {
     assert.deepEqual(await ask(m, p, o), {status: 503, json: {...NO_FILES}}, `${m} ${p}`);
   }
+});
+
+test('no link out of a box is carried yet, whoever asks', async () => {
+  const entered = await ask('POST', '/v1/enter', {body: {key: env.ENTER_KEY}});
+  const Authorization = `Bearer ${bearerOf(entered.cookies ?? [])!}`;
+  // As any address the Remote does not have: 404, and 401 to who is not signed in.
+  for (const [headers, status] of [[{Authorization, Upgrade: 'websocket'}, 404], [{Authorization}, 404], [{Upgrade: 'websocket'}, 401]] as [Record<string, string>, number][]) {
+    for (const path of [LINK, '/v1/nothing-here']) assert.equal((await worker.fetch(new Request(`${env.BASE_URL}${path}`, {headers}), env, ctx)).status, status);
+  }
+  await Promise.all(waiting.splice(0));
 });
 
 test('the Worker\'s daily sweep runs with no bucket', async () => {

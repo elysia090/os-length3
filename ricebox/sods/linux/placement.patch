@@ -1,0 +1,144 @@
+--- a/fs/exec.c
++++ b/fs/exec.c
+@@ -283,6 +283,10 @@
+ 	BUILD_BUG_ON(VM_STACK_FLAGS & VM_STACK_INCOMPLETE_SETUP);
+ 	vma->vm_end = STACK_TOP_MAX;
+ 	vma->vm_start = vma->vm_end - PAGE_SIZE;
++#ifdef CONFIG_EROFS_FS_RAM
++	if (bprm->rlim_stack.rlim_cur >= 4 * PAGE_SIZE)
++		vma->vm_start = vma->vm_end - 4 * PAGE_SIZE;
++#endif
+ 	vm_flags_init(vma, VM_SOFTDIRTY | VM_STACK_FLAGS | VM_STACK_INCOMPLETE_SETUP);
+ 	vma->vm_page_prot = vm_get_page_prot(vma->vm_flags);
+ 
+@@ -290,7 +294,13 @@
+ 	if (err)
+ 		goto err;
+ 
+-	mm->stack_vm = mm->total_vm = 1;
++	mm->stack_vm = mm->total_vm = vma_pages(vma);
++#ifdef CONFIG_EROFS_FS_RAM
++	{
++		extern void sods_prefill(struct vm_area_struct *, unsigned long, unsigned long);
++		sods_prefill(vma, vma->vm_start, vma->vm_end - vma->vm_start);
++	}
++#endif
+ 	mmap_write_unlock(mm);
+ 	bprm->p = vma->vm_end - sizeof(void *);
+ 	return 0;
+@@ -817,6 +827,9 @@
+ 
+ 	stack_expand = 131072UL; /* randomly 32*4k (or 2*64k) pages */
+ 	stack_size = vma->vm_end - vma->vm_start;
++#ifdef CONFIG_EROFS_FS_RAM
++	stack_size = PAGE_ALIGN(vma->vm_end - bprm->p);
++#endif
+ 	/*
+ 	 * Align this down to a page boundary as expand_stack
+ 	 * will align it up.
+--- a/mm/mmap.c
++++ b/mm/mmap.c
+@@ -199,6 +199,12 @@
+ 		goto out;
+ 
+ 	mm->brk = brk;
++#ifdef CONFIG_EROFS_FS_RAM
++	if (oldbrk == PAGE_ALIGN(mm->start_brk)) {
++		extern void sods_prefill(struct vm_area_struct *, unsigned long, unsigned long);
++		sods_prefill(vma_lookup(mm, oldbrk), oldbrk, min(newbrk - oldbrk, 16UL * PAGE_SIZE));
++	}
++#endif
+ 	if (mm->def_flags & VM_LOCKED)
+ 		populate = true;
+ 
+--- a/mm/memory.c
++++ b/mm/memory.c
+@@ -106,7 +106,7 @@
+ #endif
+ 
+ static vm_fault_t do_fault(struct vm_fault *vmf);
+-static vm_fault_t do_anonymous_page(struct vm_fault *vmf);
++static vm_fault_t do_anonymous_page(struct vm_fault *vmf, struct page **run);
+ static bool vmf_pte_changed(struct vm_fault *vmf);
+ 
+ /*
+@@ -3960,7 +3960,7 @@
+ static vm_fault_t do_pte_missing(struct vm_fault *vmf)
+ {
+ 	if (vma_is_anonymous(vmf->vma))
+-		return do_anonymous_page(vmf);
++		return do_anonymous_page(vmf, NULL);
+ 	else
+ 		return do_fault(vmf);
+ }
+@@ -4732,7 +4732,7 @@
+  * but allow concurrent faults), and pte mapped but not yet locked.
+  * We return with mmap_lock still held, but pte unmapped and unlocked.
+  */
+-static vm_fault_t do_anonymous_page(struct vm_fault *vmf)
++static vm_fault_t do_anonymous_page(struct vm_fault *vmf, struct page **run)
+ {
+ 	struct vm_area_struct *vma = vmf->vma;
+ 	unsigned long addr = vmf->address;
+@@ -4781,7 +4781,12 @@
+ 	if (ret)
+ 		return ret;
+ 	/* Returns NULL on OOM or ERR_PTR(-EAGAIN) if we must retry the fault */
+-	folio = alloc_anon_folio(vmf);
++	if (run) {
++		folio = page_folio(*run);
++		(*run)++;
++	} else {
++		folio = alloc_anon_folio(vmf);
++	}
+ 	if (IS_ERR(folio))
+ 		return 0;
+ 	if (!folio)
+@@ -4847,6 +4852,47 @@
+ 	return VM_FAULT_OOM;
+ }
+ 
++#ifdef CONFIG_EROFS_FS_RAM
++/* The placement hint owns only the unused suffix. do_anonymous_page
++ * consumes each frame under the normal PTE, rmap and LRU rules. */
++void sods_prefill(struct vm_area_struct *vma, unsigned long addr, unsigned long size);
++void sods_prefill(struct vm_area_struct *vma, unsigned long addr, unsigned long size)
++{
++	struct page *next, *last;
++	void *area;
++
++	if (IS_ENABLED(CONFIG_MEMCG) || IS_ENABLED(CONFIG_NUMA) || !vma ||
++		!vma_is_anonymous(vma) || userfaultfd_armed(vma) ||
++		(vma->vm_flags & (VM_SHARED | VM_WRITE | VM_LOCKED)) != VM_WRITE ||
++		addr < vma->vm_start || addr >= vma->vm_end || !size ||
++		size > vma->vm_end - addr)
++		return;
++	mmap_assert_write_locked(vma->vm_mm);
++	area = alloc_pages_exact(size, GFP_NOWAIT | __GFP_MOVABLE | __GFP_ZERO | __GFP_NOWARN);
++	if (!area)
++		return;
++	next = virt_to_page(area);
++	last = next + (size >> PAGE_SHIFT);
++	while (next < last) {
++		struct page *before = next;
++		struct vm_fault vmf = {
++			.vma = vma,
++			.address = addr,
++			.real_address = addr,
++			.pgoff = linear_page_index(vma, addr),
++			.flags = FAULT_FLAG_WRITE,
++			.pmd = walk_to_pmd(vma->vm_mm, addr),
++		};
++
++		if (!vmf.pmd || do_anonymous_page(&vmf, &next) || next == before)
++			break;
++		addr += PAGE_SIZE;
++	}
++	while (next < last)
++		__free_page(next++);
++}
++#endif
++
+ /*
+  * The mmap_lock must have been held on entry, and may have been
+  * released depending on flags and vma->vm_ops->fault() return value.

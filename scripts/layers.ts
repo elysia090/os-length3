@@ -21,9 +21,9 @@ export const TREES: {root: string; order: string[]; skip?: string[]; build?: str
     buildHosts: ['why/app/vite.config.ts', 'why/app/testing/', 'why/test/']},
   // The window: what is drawn with (ui), what a host is asked for a page (host), the pages, and what starts them.
   {root: 'why/app', order: ['ui', 'host', 'pages', 'main', '.'], skip: ['styles', 'shims', 'testing']},
-  // The pages: what they share (kit), the bench Forge and Git work at (with its search), then each page.
-  {root: 'why/app/pages', order: ['kit', 'bench', 'git', 'forge', 'file', 'remote', 'runtime', 'server', 'inbox', 'home', 'new-repo',
-    'me']},
+  // The pages: the Prompts running and the Agent, whatever page is up; what the pages share (kit); then each place,
+  // one that hands to another after it.
+  {root: 'why/app/pages', order: ['prompt', 'agent', 'kit', 'search', 'remote', 'home', 'git', 'forge', 'runtime', 'server', 'inbox']},
 ];
 
 function files(dir: string): string[] {
@@ -76,8 +76,8 @@ export function violations(): [string, string, string, string, string][] {
  * takes from another that takes back from it, however far round), in any of ACYCLIC. None is allowed: within a module
  * too, what a file stands on is under it.
  */
-/** Where no file may reach back to itself: why (its parts, its window, the Remote), these scripts, sods' runtime and ricebox's layers. */
-export const ACYCLIC = [...TREES[0]!.order.map((part) => `why/${part}`), ...(TREES[0]!.build ?? []).map((part) => `why/${part}`), 'scripts', 'ricebox/sods/runtime', 'ricebox/distribution/runtime'];
+/** Where no file may reach back to itself: why (its parts, its window, the Remote), these scripts, sods' host API and ricebox's layers. */
+export const ACYCLIC = [...TREES[0]!.order.map((part) => `why/${part}`), ...(TREES[0]!.build ?? []).map((part) => `why/${part}`), 'scripts', 'ricebox/sods/src/sdk', 'ricebox/distribution/runtime'];
 
 export function cycles(): string[][] {
   const all = ACYCLIC.flatMap((root) => files(join(OS, root)));

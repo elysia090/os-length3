@@ -283,7 +283,7 @@ pub(crate) fn modes_for(tree: &Tree, modes: &Modes) -> Modes {
 }
 
 /// Beside a tree, each file's mode where it has an execute bit: path -> its permission bits (0o755). A path
-/// not in it is a plain file. The Remote keeps the same beside each draft and commit (DESIGN.md §6, "A file's mode").
+/// not in it is a plain file. The Remote keeps the same beside each draft and commit.
 pub type Modes = BTreeMap<String, u32>;
 
 pub type Tree = BTreeMap<String, Option<String>>;

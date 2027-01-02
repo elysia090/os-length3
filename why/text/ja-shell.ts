@@ -1,12 +1,6 @@
 // The shell itself: the rail, the person's menu, words used everywhere.
 export default {
-  'Purposes': '目的',
-  'Me': '自分',
-  'No name': '名前なし',
-  'Edit profile': 'プロフィールを編集',
-  'Saved locally; Remote name unchanged ({message})': 'ローカルに保存しました。Remote の名前は変更されていません（{message}）',
   'Language': '言語',
-  'Account': 'アカウント',
   'just now': 'たった今',
   '{n} min ago': '{n}分前',
   '{n} h ago': '{n}時間前',

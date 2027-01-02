@@ -22,27 +22,15 @@
 //               (test.use({storageState: ({helloC}, use) => use(helloC)})) has
 //               each open the app on that repo in a fresh browser of its own,
 //               as on coming back to it, rather than making it again each time
-//   whyAhead     (an option, false) true: the translation of why made ahead of
-//               time, which a Prompt fetches and compiles for the Prompts after
-//               it 3 s after its prompt line is up (why/prompt/userland.ts warmWebroot), is
-//               served. Otherwise the browser refuses it, as a line that broke,
-//               and the app goes without it: 20 MB unpacked, checked and
-//               compiled, half of what a test that opens Forge spends on its
-//               Prompt, for why in a later Prompt, which only first-prompt.spec.ts
-//               runs. The Prompt itself (BusyBox's sh) starts and runs in every
-//               test, as it does for a person.
 //
 // Nothing is read from outside the repository: no saved browser state, no
 // fixed port (global-setup.ts says where the app is).
 
 import {createHash} from 'node:crypto';
-import {existsSync, readFileSync} from 'node:fs';
-import {join} from 'node:path';
-import {test as base, expect, type Browser, type BrowserContextOptions, type Page, type TestInfo} from '@playwright/test';
+import {test as base, expect, type Browser, type BrowserContextOptions, type TestInfo} from '@playwright/test';
 import {App} from './app.ts';
 export {handleOf} from './app.ts';
-import {BROWSER, OUT} from './paths.ts';
-import {FIRST} from '../../../ricebox/distribution/runtime/startup-programs.ts';
+import {BROWSER} from './paths.ts';
 
 /** What a browser keeps (its localStorage, and IndexedDB, where the repos are), as Playwright reads and restores it. */
 type Kept = Exclude<BrowserContextOptions['storageState'], string | undefined>;
@@ -68,30 +56,6 @@ export function personName(info: TestInfo, who = 'Ada'): string {
 export function addressOf(info: TestInfo, who = 'Ada'): string {
   const [a, b, c] = createHash('sha256').update(`${info.testId} ${who} ${info.retry}`).digest();
   return `10.${a}.${b}.${c}`;
-}
-
-/**
- * The files of what a Prompt is given ahead of time for the Prompts after it (each translation in the build's why but
- * those a Prompt starts with: ricebox/distribution/runtime/startup-programs.ts), as the browser's blocked URLs say them; none in a build without why.
- */
-const AHEAD: string[] = (() => {
-  const about = join(OUT, 'webroot', 'webroot.json');
-  if (!existsSync(about)) return [];
-  const index = JSON.parse(readFileSync(join(OUT, 'webroot', (JSON.parse(readFileSync(about, 'utf8')) as {index: {path: string}}).index.path), 'utf8')) as
-    {translations: {path: string; elf: {path: string}; wasm: {path: string}}[]};
-  return index.translations.filter((t) => !FIRST.includes(t.path)).flatMap((t) => [`*/webroot/${t.elf.path}`, `*/webroot/${t.wasm.path}`]);
-})();
-
-/**
- * In `page`, what a Prompt is given ahead of time does not come (fixtures.ts, whyAhead), unless `ahead`: refused by the
- * browser, which the app takes as a line that broke and, after a few tries, goes without. (Not by a route: a route
- * has every request of the page go through Playwright, and the HTTP cache off.)
- */
-async function holdAhead(page: Page, ahead: boolean) {
-  if (ahead || !AHEAD.length) return;
-  const cdp = await page.context().newCDPSession(page);
-  await cdp.send('Network.enable');
-  await cdp.send('Network.setBlockedURLs', {urls: AHEAD});
 }
 
 /** The run's Remote answers, or the failure says so (and where its log is) rather than timing out in a page. */
@@ -129,12 +93,11 @@ async function signInAt(app: App, url: string, name: string) {
 }
 
 /** A browser of its own (its own storage and cookies, so its own person) at `address`, the app not opened yet. */
-async function browserAt(browser: Browser, url: string, address: string, ahead = false): Promise<{app: App; close(): Promise<void>}> {
+async function browserAt(browser: Browser, url: string, address: string): Promise<{app: App; close(): Promise<void>}> {
   // Empty, whatever the test's own browser starts from (what a spec's test.use gives is every browser's made in its
   // tests, unless said otherwise). The trace records it too.
   const context = await browser.newContext({...BROWSER, baseURL: url, extraHTTPHeaders: {'CF-Connecting-IP': address}, storageState: undefined});
   const app = new App(await context.newPage());
-  await holdAhead(app.page, ahead);
   await app.withPasskeys();
   return {app, close: () => context.close()};
 }
@@ -145,11 +108,10 @@ async function opened(browser: Browser, url: string, address: string): Promise<{
   return o;
 }
 
-export const test = base.extend<{whyAhead: boolean; app: App; signedIn: App; another: (who: string) => Promise<App>; planSignedIn: App}, {helloC: Kept}>({
+export const test = base.extend<{app: App; signedIn: App; another: (who: string) => Promise<App>; planSignedIn: App}, {helloC: Kept}>({
   baseURL: async ({}, use) => {
     await use(appURL());
   },
-  whyAhead: [false, {option: true}],
   helloC: [async ({browser}, use, info) => {
     // Made through the app, as `app.newRepo.make` makes it, by a browser of its own that no test is.
     const [a, b, c] = createHash('sha256').update(`hello in C, worker ${info.workerIndex}`).digest();
@@ -163,40 +125,38 @@ export const test = base.extend<{whyAhead: boolean; app: App; signedIn: App; ano
     await o.close();
     await use(kept);
   }, {scope: 'worker'}],
-  app: async ({page, whyAhead}, use, info) => {
+  app: async ({page}, use, info) => {
     await remoteAnswers();
     await page.context().setExtraHTTPHeaders({'CF-Connecting-IP': addressOf(info)});
-    await holdAhead(page, whyAhead);
     const app = new App(page);
     await app.withPasskeys();
     await app.open();
     await use(app);
   },
   // Opened once, already signed in: not opened signed out first, then signed in.
-  signedIn: async ({page, baseURL, whyAhead}, use, info) => {
+  signedIn: async ({page, baseURL}, use, info) => {
     await remoteAnswers();
     await page.context().setExtraHTTPHeaders({'CF-Connecting-IP': addressOf(info)});
-    await holdAhead(page, whyAhead);
     const app = new App(page);
     await app.withPasskeys();
     await signInAt(app, baseURL!, personName(info));
     await use(app);
   },
-  another: async ({browser, baseURL, whyAhead}, use, info) => {
+  another: async ({browser, baseURL}, use, info) => {
     const opened_: {close(): Promise<void>}[] = [];
     await use(async (who) => {
       // A second device of the same person is somewhere else too.
-      const o = await browserAt(browser, baseURL!, addressOf(info, `${who} ${opened_.length + 1}`), whyAhead);
+      const o = await browserAt(browser, baseURL!, addressOf(info, `${who} ${opened_.length + 1}`));
       opened_.push(o);
       await signInAt(o.app, baseURL!, personName(info, who));
       return o.app;
     });
     for (const o of opened_) await o.close();
   },
-  planSignedIn: async ({browser, whyAhead}, use, info) => {
+  planSignedIn: async ({browser}, use, info) => {
     const url = process.env.SELFTEST_PLAN_APP;
     if (!url) throw new Error('SELFTEST_PLAN_APP is not set: run the selftest with `npm run selftest` (global-setup.ts starts the Remote with the plan)');
-    const o = await browserAt(browser, url, addressOf(info, 'Plan'), whyAhead);
+    const o = await browserAt(browser, url, addressOf(info, 'Plan'));
     await signInAt(o.app, url, personName(info));
     await use(o.app);
     await o.close();

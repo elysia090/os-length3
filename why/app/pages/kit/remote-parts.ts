@@ -5,8 +5,8 @@ import * as account from '../../../shipto/connection.ts';
 
 // The pieces Remote's parts share (sign-in, repos, the Sign-in part, devices, plan).
 
-export function button(text: string, kind = ''): HTMLButtonElement {
-  return h('button', {class: `button ${kind}`.trim(), type: 'button'}, text) as HTMLButtonElement;
+export function button(text: string, kind: '' | 'go' | 'gone' = ''): HTMLButtonElement {
+  return h('button', {class: `key ${kind}`.trim(), type: 'button'}, text) as HTMLButtonElement;
 }
 
 /** Run `f` with `b` pressed down, saying any failure in `error`. */

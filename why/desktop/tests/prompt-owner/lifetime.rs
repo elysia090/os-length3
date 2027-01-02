@@ -25,6 +25,14 @@ fn await_end(owner: &Owner) {
     }
 }
 
+/// Until nothing can read what `pipe` writes. The actor has closed its end, but the child another test is starting
+/// holds a copy of every descriptor here from its fork to its exec.
+fn await_no_reader(pipe: &io::PipeWriter) {
+    let mut fd = [libc::pollfd { fd: pipe.as_raw_fd(), events: 0, revents: 0 }];
+    poll(&mut fd, WAIT.as_millis() as i32).unwrap();
+    assert_ne!(fd[0].revents & libc::POLLERR, 0, "the output's reader was kept");
+}
+
 fn spawn_output(pipe: impl Read + AsRawFd + Send + 'static, reaper: Reaper) -> (mpsc::Receiver<Event>, thread::JoinHandle<()>) {
     let (tx, rx) = mpsc::channel();
     let watcher = thread::spawn(move || output::watch(pipe, reaper, |e| { let _ = tx.send(e); }));
@@ -92,6 +100,7 @@ os._exit(37)
         proceed.send(()).unwrap();
         assert_eq!(transcript(rx, watch, Event::Exit { code: 37, read_error: None }), "�あQ�");
         if let Some(keeper) = &mut other {
+            await_no_reader(keeper);
             assert_eq!(keeper.write(b"!").unwrap_err().kind(), io::ErrorKind::BrokenPipe);
         }
     }

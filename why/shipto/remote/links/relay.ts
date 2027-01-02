@@ -1,3 +1,5 @@
+// Not open yet: the Remote (serve/worker.ts, serve/dev.ts) answers nothing at PATH until links are offered.
+//
 // A link carried: one WebSocket from a box in a page (ricebox/cowboy/host/relay.ts) to one TCP connection from here.
 // The page's first message is where to, as cowboy writes it (`name:port\n`); the first back is one byte: 0, the link
 // is made, else why not, as Linux numbers it. Then nothing but the bytes each way, a message whatever came at a
@@ -11,10 +13,11 @@
 //
 // What opens the connection is the host's own, handed in (`open`): on Workers a socket of the runtime's
 // (relay.worker.ts), on this machine node's (relay.node.ts). No row is written for a link, and none is read but
-// the session's, which is kept a few seconds: a link costs the Remote next to nothing, and when it is over,
-// nothing of it is left.
+// the session's, once: while nothing is written at the Remote (serve/mark.ts) the next link asks the mark alone, so a
+// box at work does not keep the database awake. When a link is over, nothing of it is left.
 
 import {credentialOf, sessionBy, type Auth} from '../people/auth.ts';
+import {tagUntil, type Marks} from '../serve/mark.ts';
 import {clientOf} from '../serve/request.ts';
 import {ERR, asked, where, type Resolve, type Rule} from './where.ts';
 
@@ -59,9 +62,15 @@ export function carry(user: string, near: Near, d: Carries): {message(bytes: Uin
   };
   const refuse = (errno: number): void => { if (state !== 'over') { near.send(Uint8Array.of(errno)); end(); } };
   let timer = setTimeout(end, FIRST_MS);
-  const moved = (): void => { clearTimeout(timer); timer = setTimeout(end, QUIET_MS); };
+  // One timer a link, however many messages: it looks at when something last moved, and waits for what is left.
+  let last = 0;
+  const moved = (): void => { last = Date.now(); };
+  const quiet = (): void => {
+    const left = last + QUIET_MS - Date.now();
+    if (left <= 0) end(); else timer = setTimeout(quiet, left);
+  };
   const heard: Heard = {
-    opened: () => { if (state === 'opening') { state = 'open'; near.send(Uint8Array.of(0)); moved(); } },
+    opened: () => { if (state === 'opening') { state = 'open'; near.send(Uint8Array.of(0)); clearTimeout(timer); moved(); quiet(); } },
     failed: (errno) => { if (state === 'opening') refuse(errno); else end(); },
     bytes: (bytes) => { if (state === 'open' && bytes.length) { near.send(bytes); moved(); } },
     ended: () => { if (state !== 'open' || farDone) return; farDone = true; near.send(new Uint8Array(0)); if (nearDone) end(); },
@@ -104,8 +113,27 @@ export interface Admits {
   origins: string[];
   /** How often one address may ask, counted at the edge (app.ts counts every other request by the same). */
   limiter?: {limit(o: {key: string}): Promise<{success: boolean}>};
-  /** How long a session looked up is taken as still there by this process (ms). */
-  sessionKept?: number;
+  /** The mark: a session looked up here is taken as still there until it moves. Without it, each link looks it up. */
+  marks?: Pick<Marks, 'now'>;
+}
+
+/** Who was admitted by this process: by their credential, at which mark, and until when that is taken. */
+const known = new Map<string, {user: string; mark: string; until: number}>();
+const KNOWN = 1000;
+
+/** The account `cred` is a session of, or null. A session's end, as any write, moves the mark; what ends it otherwise is seen as late as a tag would (serve/mark.ts). */
+async function account(cred: NonNullable<ReturnType<typeof credentialOf>>, {auth, marks}: Admits): Promise<string | null> {
+  const mark = await marks?.now().catch((e: unknown) => { console.error('the mark did not answer', e); return undefined; });
+  const had = mark && known.get(cred.key), now = Date.now();
+  if (had && had.mark === mark && had.until > now) return had.user;
+  known.delete(cred.key);
+  const s = await sessionBy(auth, cred);
+  if (!s) return null;
+  if (mark) {
+    if (known.size >= KNOWN) known.delete(known.keys().next().value!);
+    known.set(cred.key, {user: s.user, mark, until: tagUntil(now, s.ends)});
+  }
+  return s.user;
 }
 
 /**
@@ -123,6 +151,6 @@ export async function admit(req: Request, d: Admits): Promise<{user: string} | R
   if (d.limiter && !(await d.limiter.limit({key: clientOf(req.headers.get('CF-Connecting-IP') ?? '') || 'here'})).success) {
     return no(429, 'too many', {'Retry-After': '60'});
   }
-  const s = await sessionBy(d.auth, cred, d.sessionKept);
-  return s ? {user: s.user} : no(401, 'not signed in');
+  const user = await account(cred, d);
+  return user ? {user} : no(401, 'not signed in');
 }

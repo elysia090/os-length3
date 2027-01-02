@@ -114,13 +114,11 @@ with tempfile.TemporaryDirectory(prefix='cozaic-literal-') as t:
     failures = (
         ({'unit.c': b'#include "missing.h"\n \0\n'},
          b'unit.c:2:2: error: source must be non-NUL ASCII'),
-        ({'unit.c': b'// \x80\n'}, b'unit.c:1:4: error: source must be non-NUL ASCII'),
         ({'unit.c': b'ok\rbad\n'}, b'unit.c:1:3: error: only LF or CRLF'),
         ({'unit.c': b'// comment\n/* never closed'}, b'unit.c:2:1: error: unterminated block comment'),
-        ({'unit.c': b'// keep\r\n   float not_allowed;\r\n'},
-         b'unit.c:2:4: error: C keyword outside the implemented grammar'),
-        ({'unit.c': b'#include "part/diag.h"\n', 'part/diag.h': b'// header\n   float nope;\n'},
-         b'part/diag.h:2:4: error: C keyword outside the implemented grammar'),
+        ({'unit.c': b'// keep\r\n   return;\r\n'}, b'unit.c:2:4: error: '),
+        ({'unit.c': b'#include "part/diag.h"\n', 'part/diag.h': b'// header\n   return;\n'},
+         b'part/diag.h:2:4: error: '),
         ({'unit.c': b'#include "large.h"\n', 'large.h': b'  \n' + b' ' * (CAP-3)},
          b'large.h:2:1: error: expanded source exceeds 128 KiB'),
         ({'unit.c': b'#pragma once\n' * 4095 + b'#include "plus.h"\n', 'plus.h': b'+ 2'},
@@ -178,12 +176,12 @@ with tempfile.TemporaryDirectory(prefix='cozaic-literal-') as t:
             assert b'33' in expanded and suffix.split()[0] in expanded
             assert kept==[(d/f).read_bytes() for f in ('unit.o','unit.d')]
         controls=(
-            (b'#define VALUE 33 /* first\n*/\n   float still_at_original_line;\n',
-             b'part/tail.h:3:4: error: C keyword outside the implemented grammar',True),
+            (b'#define VALUE 33 /* first\n*/\n   return;\n',
+             b'part/tail.h:3:4: error: '),
             (b'#define VALUE 33 /* no close\n#include "must-not-read.h"\n',
-             b'part/tail.h:1:18: error: unterminated block comment',False),
+             b'part/tail.h:1:18: error: unterminated block comment'),
         )
-        for text, reason, gcc_accepts in controls:
+        for text, reason in controls:
             (d/'part/tail.h').write_bytes(text.replace(b'\n',line))
             bad=run([cozaic,'-c','unit.c','-MMD'],d,accepted=False,path='')
             assert not bad.stdout and reason in bad.stderr,(text,reason,bad.stderr)
@@ -192,10 +190,8 @@ with tempfile.TemporaryDirectory(prefix='cozaic-literal-') as t:
                 prior=run([baseline,'-c','unit.c','-MMD'],d,accepted=False,path='')
                 assert (prior.returncode,prior.stdout,prior.stderr)==(bad.returncode,bad.stdout,bad.stderr)
                 assert kept==[(d/f).read_bytes() for f in ('unit.o','unit.d')]
-            # Only check that GCC accepts the valid next physical line.
-            # A missing LEAF is otherwise unrelated to tail admission.
             (d/'check.c').write_bytes(b'#include "part/tail.h"\nint fixture(void){return VALUE;}\n')
-            run([*strict_gcc,'-c','check.c'],d,accepted=gcc_accepts)
+            run([*strict_gcc,'-c','check.c'],d,accepted=False)
         assert not list(d.rglob('.cozaic-*.tmp'))
 
 

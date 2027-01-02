@@ -3,73 +3,46 @@ import {t} from '../../../text/i18n.ts';
 import {errorText} from '../../../api/errors.ts';
 import {agentKey, forgetAgentKey, giveAgentKey, onAgentKey, type Shown} from '../../../device/agent-key.ts';
 import {isNative} from '../../../api/host.ts';
-import {button} from './parts.ts';
+import {wrong} from '../kit/common.ts';
+import {openMenu} from '../kit/menu.ts';
 
-// Runtime's Agent: the one API key the box's Agent answers with, kept on this device alone. One line to give it in,
-// whoever made the model it opens (its form says that); given, it is shown by its start and last four, the model it
-// opens beside, with Remove. Nothing here names a maker: the person has a key, and the Agent answers.
-
-/** The Agent's part: the key's line, or the key kept and Remove. `counted` hears whether there is one (the part's count). */
-export function agentSection(counted: (n: number) => void = () => {}): HTMLElement {
-  const section = h('section', {class: 'section runtime-leaf agent-part', 'aria-label': t('Agent')});
-  const paint = (k: Shown | null) => {
-    counted(k ? 1 : 0);
-    section.replaceChildren(h('h2', {class: 'runtime-lead'}, t('API key')),
-      h('div', {class: 'agent-box'}, ...(k ? kept(k) : given())),
-      h('p', {class: 'muted small agent-note'}, h('span', {}, keptWhere(k)),
-        h('span', {}, t('Used by UI Agent and inherited by local Prompts.'))));
-  };
+/** The one key the Agent answers with, whoever made the model it opens: given in a line, shown by its two ends once it is kept. */
+export function agentKeyPage(): HTMLElement {
+  const slip = h('section', {class: 'slip agent-key', 'aria-labelledby': 'agent-title'});
+  const paint = (k: Shown | null) => slip.replaceChildren(h('h3', {id: 'agent-title'}, t('The Agent’s key')), ...(k ? kept(k) : given()), h('p', {class: 'muted agent-where'}, where(k)));
   void agentKey().then(paint);
-  // Heard while this page's part is there; once it is gone (the page made again), no longer.
-  const stop = onAgentKey((k) => { if (!section.isConnected && section.childElementCount) stop(); else paint(k); });
-  return section;
+  const stop = onAgentKey((k) => { if (!slip.isConnected && slip.childElementCount) stop(); else paint(k); });
+  return slip;
 }
 
-/**
- * Where the key is kept, as it is: in the app, the device's keyring (core device/vault.rs); in a browser, sealed by the
- * person's passkey (device/seal.ts), or, where it could not be, as given in the browser's own keeping.
- */
-function keptWhere(k: Shown | null): string {
-  if (isNative || !k) return t('Stored securely on this device only. Excluded from dotfiles and Remote sync.');
-  return k.sealed ? t('Sealed by your passkey in this browser, opened once a session. Never sent to the Remote.')
-    : t('Kept in this browser as given; with a passkey on your Remote it is sealed. Never sent to the Remote.');
-}
+/** Where it is kept, as it is: the device's keyring, or in a browser sealed by one's passkey, or as given. */
+const where = (k: Shown | null) => isNative || !k ? t('It stays on this device: not in your dotfiles, and never sent to the Remote.')
+  : k.sealed ? t('Sealed by your passkey in this browser and opened once a visit. Never sent to the Remote.')
+    : t('Kept in this browser as you gave it. With a passkey on your Remote it is sealed.');
 
-/** The key kept: shown by its start and last four, the model it opens, and Remove. */
 function kept(k: Shown): Node[] {
-  const remove = button(t('Remove'));
-  const error = h('span', {class: 'error small', role: 'alert'});
-  remove.addEventListener('click', async () => {
-    remove.disabled = true;
-    try { await forgetAgentKey(); } catch (e) { remove.disabled = false; error.textContent = errorText(e); }
-  });
-  return [h('div', {class: 'agent-line'}, h('span', {class: 'agent-stored'},
-    h('span', {class: 'mono agent-shown'}, k.shown), h('span', {class: 'muted small agent-model'}, k.model)), remove), error];
+  const remove = h('button', {type: 'button', class: 'key'}, t('Remove')) as HTMLButtonElement;
+  remove.addEventListener('click', () => openMenu(remove, t('Remove'), []).ask({says: [t('The Agent stops answering, and the key is not shown again. You give it anew from where you got it.')], verb: t('Remove'), act: forgetAgentKey}));
+  return [h('p', {class: 'agent-kept'}, h('span', {class: 'mono'}, k.shown), h('span', {class: 'muted'}, k.model)), h('div', {class: 'keys'}, remove)];
 }
 
-/** No key yet: the line to give one in, Use beside it; while it is tried, the maker is asked which model it opens. */
 function given(): Node[] {
-  const input = h('input', {class: 'line-in mono agent-in', type: 'password', autocomplete: 'off', spellcheck: 'false',
-    'aria-label': t('API key'), placeholder: t('Paste API key')}) as HTMLInputElement;
-  const use = button(t('Use'), 'primary');
-  use.disabled = true;
-  const said = h('p', {class: 'small agent-said', role: 'status'});
-  input.addEventListener('input', () => { use.disabled = !input.value.trim(); said.textContent = ''; said.classList.remove('error'); });
+  const field = h('input', {class: 'line-in mono', type: 'password', autocomplete: 'off', spellcheck: 'false', 'aria-label': t('The Agent’s key'), placeholder: t('Paste the key')}) as HTMLInputElement;
+  const use = h('button', {type: 'button', class: 'key'}, t('Use')) as HTMLButtonElement, said = h('p', {role: 'status'});
   const go = async () => {
     if (use.disabled) return;
-    use.disabled = input.disabled = true;
-    said.classList.remove('error');
-    said.textContent = t('Validating API key…');
-    try { await giveAgentKey(input.value); }
-    catch (e) {
-      use.disabled = input.disabled = false;
-      said.classList.add('error');
-      // The maker not reached at all (offline, or it takes no asking from a page) is said so, not as the browser's words.
-      said.textContent = e instanceof TypeError ? t('Cannot connect to Agent') : errorText(e);
-      input.focus();
-    }
+    if (!field.value.trim()) { field.focus(); return; }
+    use.disabled = field.disabled = true;
+    said.className = 'muted';
+    const slow = setTimeout(() => { said.textContent = t('Trying it…'); }, 300);
+    try { await giveAgentKey(field.value); } catch (e) {
+      use.disabled = field.disabled = false;
+      said.className = 'failed';
+      wrong(field, said.textContent = e instanceof TypeError ? t('The Agent does not answer.') : errorText(e));
+    } finally { clearTimeout(slow); }
   };
   use.addEventListener('click', () => void go());
-  input.addEventListener('keydown', (e) => { if (e.key === 'Enter' && !e.isComposing) { e.preventDefault(); void go(); } });
-  return [h('div', {class: 'agent-line'}, input, use), said];
+  field.addEventListener('input', () => { said.textContent = ''; });
+  field.addEventListener('keydown', (e) => { if (e.key === 'Enter' && !e.isComposing) { e.preventDefault(); void go(); } });
+  return [field, said, h('div', {class: 'keys'}, use)];
 }

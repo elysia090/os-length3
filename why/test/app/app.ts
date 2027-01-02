@@ -1,4 +1,4 @@
-// The app as a person meets it, in its own words: the rail's places, the
+// The app as a person meets it, in its own words: the folders' tabs, the
 // pages' parts, what one does there. Specs say what a person does
 // (`app.rail.go('forge')`, `app.newRepo.make('hello', {template: 'C'})`,
 // `app.forge.editFile('README.md', '…')`) and assert what they see.
@@ -11,12 +11,10 @@
 
 import {expect, type Locator, type Page} from '@playwright/test';
 import TEMPLATES from '../../repo/templates.json' with {type: 'json'};
-import ja from '../../text/ja.ts';
 
-/** The rail's places, as the rail names them (in English). */
+/** The places, as their tabs name them. */
 export const PLACES = {
-  home: 'Home', forge: 'Forge', file: 'File', git: 'Git', runtime: 'Runtime',
-  remote: 'Remote', server: 'Server', inbox: 'Inbox', plugin: 'Plugin', 'new-repo': 'New repo',
+  home: 'Home', forge: 'Forge', git: 'Git', server: 'Server', inbox: 'Inbox', runtime: 'Runtime', remote: 'Remote',
 } as const;
 export type Place = keyof typeof PLACES;
 
@@ -26,9 +24,6 @@ export const handleOf = (name: string) => name.toLowerCase().replace(/[^a-z0-9]+
 /** `text` as a regular expression that matches it literally. */
 export const escape = (text: string) => text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 
-/** An exact label at one of the localized Places entry points. */
-const placeLabel = (label: string) => new RegExp(`^(${escape(label)}|${escape(ja[label] ?? label)})$`);
-
 export class App {
   readonly page: Page;
   readonly rail: Rail;
@@ -36,8 +31,9 @@ export class App {
   readonly home: Home;
   readonly newRepo: NewRepo;
   readonly forge: Forge;
-  readonly file: FileTree;
+  readonly file: Files;
   readonly git: Git;
+  readonly search: Search;
   readonly remote: Remote;
   readonly runtime: Runtime;
   readonly inbox: Inbox;
@@ -51,8 +47,9 @@ export class App {
     this.home = new Home(this);
     this.newRepo = new NewRepo(this);
     this.forge = new Forge(this);
-    this.file = new FileTree(this);
+    this.file = new Files(this);
     this.git = new Git(this);
+    this.search = new Search(this);
     this.remote = new Remote(this);
     this.runtime = new Runtime(this);
     this.inbox = new Inbox(this);
@@ -107,10 +104,9 @@ export class App {
   }
 
   /**
-   * Answer an ask with `yes`: a deed that comes under the pointer holds still a moment (so a double
-   * click cannot answer it), so it is pressed until the ask (`ask`) is gone. Pressed again soon: the
-   * moment is half a second (SETTLE, why/app/pages/kit/common.ts), and a press it takes disables the deed
-   * until it is done, so a press while it is being done waits for it rather than doing it twice.
+   * Answer an ask with `yes`, pressed until the ask (`ask`) is gone: a press that could be the second of a double one is
+   * not taken (`doubled`, why/app/pages/kit/common.ts). One that is taken disables the key until the deed is done, so a
+   * press meanwhile waits for it rather than doing it twice.
    */
   async answer(yes: Locator, ask: Locator) {
     await expect(async () => {
@@ -163,346 +159,197 @@ class Part {
   protected get main() { return this.app.main; }
 }
 
-/** The pages with no icon on the rail, and the place each is the far side of: reached by the door at the head of that
- * place's band, which in the same spot leads back. */
-const FAR: Partial<Record<Place, Place>> = {remote: 'home', inbox: 'server'};
-
-/** The rail at the left: one place at a time; File opens its tree over the page, Server its servers beside the rail. */
+/** The folders' tabs: every place is one press away, from every other. The Remote's comes out while one is there. */
 class Rail extends Part {
-  /** The door at the head of the band: from a place to its far side, and back. */
-  get door(): Locator { return this.page.locator('#door'); }
-
-  button(place: Place): Locator {
-    // Its name says more while something is to be seen there ("Unread messages in Inbox", "New posts in server",
-    // "Cannot connect to Remote"): the place is a word of it. The rail is named in the language spoken; its places
-    // keep their names in both.
-    return this.navigation.getByRole('button', {name: new RegExp(`(^|\\s)${PLACES[place]}(\\s|$)`, 'i'), includeHidden: true});
-  }
-
-  private get navigation() { return this.page.getByRole('navigation', {name: /^(Purposes|目的)$/, includeHidden: true}); }
-
-  private async usesPlaces() {
-    const here = await this.page.locator('#page').getAttribute('data-place');
-    if (here !== 'home' && here !== 'forge' && here !== 'git' && here !== 'inbox' && here !== 'runtime' && here !== 'server' && here !== 'new-repo') return false;
-    // A redraw (e.g. after changing language) can briefly show neither entrance. Do not fall back to a hidden rail.
-    const corner = this.app.forge.placesKey;
-    await expect(this.navigation.or(corner).filter({visible: true}).first()).toBeVisible();
-    return !await this.navigation.isVisible();
-  }
-
-  /** The actual destination is in the rail or the one Places menu, depending on the current desk. */
-  async destination(place: Place) {
-    if (!await this.usesPlaces()) return this.button(place);
-    if (place === 'remote' || place === 'file' || place === 'plugin' || place === 'new-repo')
-      return (await this.app.forge.openTools()).getByRole('menuitem', {name: placeLabel(PLACES[place])});
-    const menu = this.app.forge.places;
-    if (!await menu.isVisible()) await this.app.forge.placesKey.click();
-    const name = placeLabel(PLACES[place]);
-    return menu.getByRole('menuitem', {name}).or(menu.getByRole('menuitemradio', {name}));
-  }
+  get tabs() { return this.main.locator('.place-tab:visible'); }
+  button(place: Place): Locator { return this.main.locator(`.place-tab[data-to="${place}"]`).filter({visible: true}); }
 
   async go(place: Place) {
     const at = this.page.locator('#page');
-    const now = await at.getAttribute('data-place');
-    if (now === 'home' && await this.usesPlaces()) {
-      if (place === 'home') return;
-      if (place === 'new-repo') await this.main.locator('.home-repos-create').click();
-      else await (await this.destination(place)).click();
-      if (place !== 'file' && place !== 'plugin') await expect(at).toHaveAttribute('data-place', place);
-      return;
-    }
-    if (place === 'git' || (place === 'forge' && now === 'git')) {
-      if (now !== place) {
-        if (now !== 'forge' && now !== 'git') await this.go('forge');
-        await this.app.forge.use(place === 'git' ? 'Git' : 'Forge');
-      }
-      await expect(at).toHaveAttribute('data-place', place);
-      return;
-    }
-    const of = FAR[place];
-    if (of) {
-      // A far side: to its place (unless there, or at the far side already), then through the door.
-      if (now !== place) {
-        if (now !== of) await this.go(of);
-        if (await this.usesPlaces()) await (await this.destination(place)).click();
-        else await this.door.click();
-      }
-      await expect(at).toHaveAttribute('data-place', place);
-      return;
-    }
-    if (place !== 'forge' || now !== 'forge') {
-      // Forge offers the repo's Files, not the global filesystem. The latter still starts at Home's File.
-      if (place === 'file' && now !== 'runtime' && await this.usesPlaces()) await this.go('home');
-      await (await this.destination(place)).click();
-    }
-    if (place !== 'file' && place !== 'plugin') {
-      await expect(this.button(place)).toHaveAttribute('aria-current', 'page');
-      await expect(at).toHaveAttribute('data-place', place);
-    }
+    if (await at.getAttribute('data-place') === place) return;
+    if (place === 'remote' && !await this.button(place).count()) {
+      await this.go('home');
+      const menu = await this.app.me.open();
+      await menu.getByRole('menuitem', {name: /^(Remote|Sign in)$/}).first().click();
+    } else await this.button(place).click();
+    await expect(at).toHaveAttribute('data-place', place);
+    await expect(at).not.toHaveAttribute('aria-busy', 'true');
   }
 }
 
-/** The person's own icon at the foot of the rail, and its menu. */
-class MeMenu extends Part {
-  get button() { return this.page.getByRole('button', {name: placeLabel('Me')}); }
-  get menu() { return this.page.getByRole('menu', {name: placeLabel('Me')}); }
-
-  async openMenu() {
-    if (await this.button.isVisible()) await this.button.click();
-    else {
-      await (await this.app.forge.openTools()).getByRole('menuitem', {name: placeLabel('Account')}).click();
-    }
-    await expect(this.menu).toBeVisible();
-  }
-
-  /** Sign out, asked in its row first (what stays in this browser): answered with Sign out, or Remove from device first. */
-  async signOut(deed: 'Sign out' | 'Remove from device' = 'Sign out') {
-    await this.openMenu();
-    await this.menu.getByRole('menuitem', {name: 'Sign out'}).click();
-    const ask = this.menu.getByRole('group', {name: 'Sign out'});
-    await this.app.answer(ask.getByRole('button', {name: deed, exact: true}), ask);
-  }
-
-  /** Language, then the one chosen: the OS speaks it at once. `now` is the language in use, as it names itself. */
-  async language(now: string, to: string) {
-    await this.openMenu();
-    await this.menu.getByRole('menuitem', {name: now}).click();
-    await this.menu.getByRole('menuitemradio', {name: to}).click();
+/** What can be done with a thing, or what a name chooses among: the one slip, wherever it is called from. */
+class Slip extends Part {
+  get slip() { return this.page.locator('.menu'); }
+  line(word: string | RegExp) { return this.slip.locator('.menu-line', {hasText: typeof word === 'string' ? new RegExp(`^${escape(word)}$`) : word}); }
+  /** The slip of `thing`, from its key (the one after its words, shown while it is pointed at or has the keyboard). */
+  async of(thing: Locator) {
+    await thing.click({button: 'right'});
+    await expect(this.slip).toBeVisible();
+    return this.slip;
   }
 }
 
-/** Home: the profile, the TODO, the repos. */
-class Home extends Part {
-  get todo() { return this.main.getByRole('region', {name: /^TODO/}); }
-  /** The TODO's items, one each (the last is always the empty one to write in). */
-  get items() { return this.todo.getByRole('listitem'); }
-  /** An item's first line, its detail, and its ○. */
-  title(item: Locator) { return item.locator('input.todo-title'); }
-  detail(item: Locator) { return item.getByRole('textbox', {name: 'Detail'}); }
-  mark(item: Locator) { return item.getByRole('button', {name: /^Mark as (not )?done$/}); }
+/** One's own name on Home, and what is under it. */
+class MeMenu extends Slip {
+  get name() { return this.main.locator('.person-name'); }
+  async open() {
+    await this.app.rail.go('home');
+    await this.main.locator('.person > .more-key').press('Enter');
+    await expect(this.slip).toBeVisible();
+    return this.slip;
+  }
+  /** Sign out, asked first (what stays in this browser): answered with Sign out, or Take off and sign out. */
+  async signOut(deed: 'Sign out' | 'Take off and sign out' = 'Sign out') {
+    await (await this.open()).locator('[data-deed="sign-out"]').click();
+    await this.app.answer(this.slip.getByRole('button', {name: deed, exact: true}), this.slip);
+  }
+  /** Another language: the app speaks it at once. */
+  async language(to: string) {
+    await (await this.open()).locator('[data-deed="language"]').click();
+    await this.slip.getByRole('menuitemradio', {name: to}).click();
+  }
 }
 
-/** + : a new repo from the one scaffold (C's files), with what it is for written into its README. */
+/** A list of things to do, on Home or beside a thread: a box, its words, a note; the last line is the next one. */
+class Tasks extends Slip {
+  get todo(): Locator { return this.main.locator('.tasks'); }
+  get items() { return this.todo.locator('.task:not(.task-next, .task-gone)'); }
+  item(words: string) { return this.items.filter({has: this.page.getByText(words, {exact: true})}); }
+  get next() { return this.todo.locator('.task-next .task-title'); }
+  title(item: Locator) { return item.locator('.task-title'); }
+  note(item: Locator) { return item.locator('.task-note'); }
+  mark(item: Locator) { return item.locator('.task-box'); }
+  async add(...words: string[]) {
+    await this.next.click();
+    for (const w of words) { await this.page.keyboard.type(w); await this.page.keyboard.press('Enter'); }
+    // The word before the colon is its kind, and stands apart from what is to be done.
+    await expect(this.items.locator('.task-title').getByText(words.at(-1)!.replace(/^(?:Feat|Fix|Buy): /, ''), {exact: true})).toBeVisible();
+  }
+}
+
+/** Home: one's name and repos at the left, what there is to do today, what was lately in hand at the right. */
+class Home extends Tasks {
+  get repos() { return this.main.locator('.home-repos'); }
+  repo(name: string) { return this.repos.locator(`[data-repo="${name}"] .index-row`); }
+  get lately() { return this.main.locator('.lately'); }
+}
+
+/** A repo made where it will stand: on the index's last line. */
 class NewRepo extends Part {
-  get name() { return this.main.getByRole('textbox', {name: 'Name', exact: true}); }
-  get summary() { return this.main.getByRole('textbox', {name: 'Summary'}); }
-  get create() { return this.main.getByRole('button', {name: 'Create'}); }
-  /** What is said under the name when it cannot be used. */
-  get problem() { return this.main.getByRole('alert'); }
-  get made() { return this.main.getByRole('status'); }
-  /** Forge holding `name`'s page: where a repo made is gone into. */
-  madeIn(name: string) { return this.page.getByRole('region', {name: `Files in ${name}`, exact: true}); }
+  get line() { return this.main.locator('.home-repos > .index-line:last-of-type'); }
+  get field() { return this.line.locator('.name-in'); }
+  /** What is said when the name cannot be used: under it, or on the line of the one that has it. */
+  get problem() { return this.main.locator('.home-repos').getByRole('alert').filter({visible: true}); }
 
-  /**
-   * Fill the form and press Create (the outcome is the caller's to check). There is no template to
-   * choose: every repo starts from the one scaffold (a README, docs/ and issue/).
-   */
-  async fill(name: string, o: {template?: 'C'; summary?: string} = {}) {
-    await this.app.rail.go('new-repo');
-    await this.name.fill(name);
-    if (o.summary) await this.summary.fill(o.summary);
-    await this.create.click();
+  /** Write `name` on the line (what comes of it is the caller's to check). */
+  async fill(name: string) {
+    await this.app.rail.go('home');
+    if (!await this.field.count()) await this.line.locator('.index-row').click();
+    await this.field.fill(name);
+    await this.field.press('Enter');
   }
-
-  /**
-   * Create a repo and see it made: Forge opens it. `template: 'C'`: then C's files are written into it from File, as
-   * someone would (src/main.c and its Makefile, as `why repo new -t c` makes them), and Forge shows it.
-   */
-  async make(name: string, o: {template?: 'C'; summary?: string} = {}) {
-    await this.fill(name, o);
-    await expect(this.madeIn(name)).toBeVisible();
+  /** Make a repo: Forge opens its README. `template: 'C'`: C's files are then written into it, as someone would. */
+  async make(name: string, o: {template?: 'C'} = {}) {
+    await this.fill(name);
+    await expect(this.app.forge.editor('README.md')).toBeVisible();
+    await expect(this.app.forge.repoName).toHaveText(name);
     if (o.template !== 'C') return;
     const c = new Map(TEMPLATES.find((t) => t.id === 'c')!.files as [string, string][]);
-    await this.app.file.named(name, '', 'New folder', 'src');
-    await this.app.file.named(name, 'src', 'New file', 'main.c');
-    await this.app.forge.editFile('src/main.c', c.get('src/main.c')!);
-    await this.app.file.named(name, '', 'New file', 'Makefile');
-    await this.app.forge.editFile('Makefile', c.get('Makefile')!.replaceAll('{name}', name));
+    await this.app.forge.write('src/main.c', c.get('src/main.c')!);
+    await this.app.forge.write('Makefile', c.get('Makefile')!.replaceAll('{name}', name));
   }
-
-  /** Made: Forge has it open, its README there to write in. */
-  async openInForge() {
-    await expect(this.app.forge.editor('README.md')).toBeVisible();
-  }
+  /** Its README on the paper: where it opens, or where it was left. */
+  async openInForge() { await expect(this.app.forge.repoName).toHaveText(/\S/); await this.app.forge.show('README.md'); }
 }
 
-/** Forge: the band's keys and the search on the top line; under it the repo's desk, the terminal then the files in a row. */
-class Forge extends Part {
-  get placesKey() { return this.main.locator('button.forge-places-key[aria-haspopup=menu]:visible'); }
-  get places() { return this.main.getByRole('menu', {name: placeLabel('Places')}); }
-
-  async openTools() {
-    const tools = this.main.locator('.forge-places[role="menu"]:visible').filter({has: this.page.getByRole('menuitem')});
-    if (!await tools.isVisible()) await this.placesKey.press('Shift+F10');
-    await expect(tools).toBeVisible();
-    return tools;
-  }
-
-  async use(place: 'Prompt' | 'Forge' | 'Files' | 'Git') {
-    if (place === 'Prompt' || place === 'Files') {
-      await (await this.openTools()).getByRole('menuitem', {name: placeLabel(place)}).click();
-    } else {
-      if (!await this.places.isVisible()) await this.placesKey.click();
-      await this.places.getByRole('menuitemradio', {name: placeLabel(place)}).click();
-    }
-  }
-
-  /** The band's keys on the top line: >_ (the terminal on the desk), the files, the search. */
-  get tools() { return this.main.getByRole('group', {name: 'Tools'}); }
-  /** The repo's desk (the one on screen), and a piece on it by its key (a file's path; 'term', the terminal). */
-  get desk() { return this.main.locator('section.desk:not([hidden])'); }
-  piece(key: string) { return this.desk.locator(`.desk-box[data-key="${key}"]`); }
-  get search() { return this.main.getByRole('searchbox', {name: 'Search this repo'}); }
-  /**
-   * Under the search box while it (or what is under it) has the keyboard, or something is read there: Issue,
-   * diff and Output side by side, and the large box with what was searched and read in a line.
-   */
-  get results() { return this.main.getByRole('region', {name: 'Search results'}); }
-  /** What the center refers to: under the search box (issues, the diff, what was run). */
-  get reference() { return this.results; }
-  /** Issue, diff or Output, side by side under the box. */
-  /** A file's text, which is where it is edited. */
+/** Forge: a repo's files down the cover, the one in hand on the paper, the Prompt at its foot. */
+class Forge extends Slip {
+  get index() { return this.main.getByRole('navigation', {name: 'Files', exact: true}); }
+  /** The repo's name over its files: pressed, the others. */
+  get repoName() { return this.main.locator('.forge-place .index-name'); }
+  get paper() { return this.main.locator('.forge-paper'); }
+  /** The line of a file or a folder. */
+  line(path: string) { return this.index.locator(`.index-line[data-path="${path}"]`); }
+  file(path: string) { return this.line(path).locator('.index-row'); }
+  /** The strokes at the index's foot: what is open. */
+  get strokes() { return this.main.getByRole('group', {name: 'Open files'}).getByRole('button'); }
   editor(path: string) { return this.main.getByRole('textbox', {name: `Edit ${path}`, exact: true}); }
-  /** Take the actual paper mark before trying to press a file that may be clipped out of sight. */
-  async takePaper(path: string) {
-    const paper = this.piece(path);
-    if (await paper.evaluate(el => el.classList.contains('held') && !el.closest('[inert]'))) return;
-    await this.main.locator('.desk-room > .row-map').getByRole('button', {name: path, exact: true}).click();
-    await expect(paper).toHaveClass(/\bheld\b/);
-  }
 
-  /** A file's name in its head (its path in the repo), pressed to write it over. */
-  fileName(path: string) { return this.main.locator(`.desk-box[data-key="${path}"] .desk-name`).locator('visible=true'); }
-
-  /** A file renamed from its head: its name pressed, `written` (a name in its folder) written over it, Enter. */
-  async rename(path: string, written: string) {
-    await this.takePaper(path);
-    await this.fileName(path).click();
-    const field = this.main.getByRole('textbox', {name: 'New name', exact: true});
-    await expect(field).toBeFocused();
-    await field.fill(written);
-    await field.press('Enter');
-  }
-
-  /** Open `repo` in Forge (from its name on Home, as a person would): its desk is the one on screen. */
+  /** Open `repo` from its name on Home. */
   async open(repo: string) {
     await this.app.rail.go('home');
-    await this.main.getByRole('region', {name: 'Repos'}).locator(`.card[data-repo="${repo}"] .card-open`).click();
-    await expect(this.main.getByRole('region', {name: `Files in ${repo}`, exact: true})).toBeVisible();
+    await this.app.home.repo(repo).click();
+    await expect(this.repoName).toHaveText(repo);
   }
-
-  /** What a file's header says: nothing while it is simply saved ('Unsaved', or why it could not be). */
-  fileState(path: string) {
-    // The header is the file's place in "/" (/root/<repo>/<path>), then what it says.
-    return this.main.getByRole('heading', {name: new RegExp(`^/root/[^/]+/${escape(path)}( |$)`)}).getByRole('status');
+  /** Every folder down to `path` opened. */
+  async unfold(path: string) {
+    const parts = path.split('/').slice(0, -1);
+    for (let i = 1; i <= parts.length; i++) {
+      const dir = this.file(parts.slice(0, i).join('/'));
+      await expect(dir).toBeVisible();
+      if (await dir.getAttribute('aria-expanded') !== 'true') await dir.click();
+    }
   }
-
-  /** Write `text` as the whole of `path` and leave it, which saves it; saved, its header says nothing. */
+  /** `path` on the paper. */
+  async show(path: string) {
+    if (!await this.editor(path).isVisible()) { await this.unfold(path); await this.file(path).click(); }
+    await expect(this.editor(path)).toBeVisible();
+  }
+  /** What is said of a file's saving: nothing while it is simply saved. */
+  fileState(path: string) { return this.main.locator(`.file-paper[data-path="${path}"] .file-head`).getByRole('status'); }
+  /** `text` as the whole of `path`, left, which saves it. */
   async editFile(path: string, text: string) {
-    await this.takePaper(path);
+    await this.show(path);
     const editor = this.editor(path);
     await editor.fill(text);
-    // Not waited for as "Unsaved": a pause of 0.7 s saves it, and a slow machine may take longer than
-    // that to look (`writeOn` holds the clock for a step that needs it unsaved). What counts is that it is saved.
-    // Leaving the text saves it at once (as do Ctrl+S and a moment's pause).
-    await editor.press('Escape');
+    await editor.press('Control+s');
     await expect(this.fileState(path)).toBeHidden();
     await expect(editor).toHaveValue(text);
   }
-
-  /** Search the open repo: what is found opens under the box. */
-  async find(query: string) {
-    if (!await this.search.isVisible()) await this.page.keyboard.press('Control+k');
-    await this.search.fill(query);
-    await expect(this.results).toBeVisible();
-    await expect(this.results.getByText('Searching…')).toBeHidden();
+  /** `path` made on the index's last line (its folders with it), and `text` written in it. */
+  async write(path: string, text?: string) {
+    await this.app.file.make(path);
+    if (text !== undefined) await this.editFile(path, text);
   }
 
-  /** A line found by the search, by its text. */
-  hit(text: string | RegExp) { return this.results.getByRole('button', {name: text}); }
-
-  /** The text selected in a file's editor (where a diff opened it, a line number pressed). */
-  selected(path: string) {
-    return this.editor(path).evaluate((el: HTMLTextAreaElement) => el.value.slice(el.selectionStart, el.selectionEnd));
-  }
-
-  /** The line chosen in a file (where the search or a link opened it): the line the caret is on, where its words begin,
-   * nothing selected, and the line washed; else what is otherwise (said, so a failure says it). */
+  selected(path: string) { return this.editor(path).evaluate((el: HTMLTextAreaElement) => el.value.slice(el.selectionStart, el.selectionEnd)); }
+  /** The line the caret stands on, nothing selected; else what is otherwise. */
   lineChosen(path: string) {
     return this.editor(path).evaluate((el: HTMLTextAreaElement) => {
-      const v = el.value, c = el.selectionStart;
-      const from = v.lastIndexOf('\n', c - 1) + 1;
-      let to = v.indexOf('\n', c);
-      if (to < 0) to = v.length;
-      const line = v.slice(from, to);
-      if (el.selectionEnd !== c) return `selected: ${v.slice(c, el.selectionEnd)}`;
-      if (c !== from + (/^[ \t]*/.exec(line)?.[0].length ?? 0)) return `caret at ${c - from} of: ${line}`;
-      if (!el.closest('.desk-file')?.querySelector('.desk-mark')) return `not washed: ${line}`;
-      return line;
+      const v = el.value, c = el.selectionStart, to = v.indexOf('\n', c);
+      return el.selectionEnd !== c ? `selected: ${v.slice(c, el.selectionEnd)}` : v.slice(v.lastIndexOf('\n', c - 1) + 1, to < 0 ? v.length : to);
     });
   }
 
-  /** Reveal the companion when needed. An idle shell can have no visible transcript; the heading still stands. */
-  async openPrompt() {
-    const heading = this.main.getByRole('heading', {name: 'Prompt', exact: true});
-    if (!await heading.isVisible()) await this.use('Prompt');
-    await expect(heading).toBeVisible();
-  }
-
-  /** Return by the same work-bay key the person opened; neither shell is stopped. */
-  async backFromPrompt() {
-    const back = this.main.getByRole('button', {name: 'Back', exact: true}).and(this.main.locator('.forge-prompt-approach'));
-    if (await back.isVisible()) await back.click(); else await this.promptBox.press('Escape');
-    await expect(this.promptBox).toBeHidden();
-  }
-
-  /** The line one types at in the terminal on the desk, and the Prompt (the repo's sh) it writes to. */
-  get promptBox() { return this.main.getByRole('textbox', {name: 'Prompt input', exact: true}); }
-  get prompt() { return this.main.getByRole('region', {name: 'Prompt', exact: true}); }
-
-  /** What is said under the prompt box (the choices Tab found, Starting up……). */
-  promptSays(text: string | RegExp) { return this.main.getByRole('status').filter({hasText: text}); }
-
-  /** Start the open repo's Prompt by writing to it (a letter, taken back), and wait for its prompt line (`hello $ `). */
+  get promptBox() { return this.main.locator('.shell:visible').getByRole('textbox', {name: 'Prompt', exact: true}).first(); }
+  get prompt() { return this.main.locator('.shell:visible').first(); }
+  promptSays(text: string | RegExp) { return this.prompt.getByRole('status').filter({hasText: text}); }
+  async openPrompt() { await this.promptBox.focus(); }
+  async backFromPrompt() { await this.promptBox.press('Escape'); await expect(this.promptBox).not.toBeFocused(); }
+  /** The repo's shell started by writing at its line (a letter, taken back), until its own line shows. */
   async startPrompt(repo: string) {
     await this.openPrompt();
-    // Run, as chosen (the box takes up Edit by itself while a file has the keyboard).
-    await this.promptBox.press('Alt+1');
     await this.promptBox.press(' ');
     await this.promptBox.press('Backspace');
     await expect(this.prompt).toContainText(new RegExp(`${escape(repo)} \\$|Failed to start`), {timeout: 240_000});
     await expect(this.prompt).not.toContainText('Failed to start');
   }
-
-  /** Write `line` in the prompt box and send it (Ctrl+Enter; Enter is a new line). */
+  /** `line` written at the Prompt and run. */
   async run(line: string) {
-    await this.openPrompt();
-    await this.promptBox.press('Alt+1');
     await this.promptBox.fill(line);
-    await this.promptBox.press('Control+Enter');
+    await this.promptBox.press('Enter');
     await expect(this.promptBox).toHaveValue('');
   }
 
-  /**
-   * Write `text` as the whole of `path` and go on writing: it stays unsaved for as long as the
-   * steps after it take. (A pause in writing saves it, 0.7 s on the page's clock, so that clock is
-   * held still from here: only `lookUntil` moves it, a little at a time, and `writingDone` lets it run.)
-   */
+  /** `text` written in `path` and not yet saved: the page's clock is held, and only `lookUntil` moves it on. */
   async writeOn(path: string, text: string) {
-    // Its time starts as this machine's now, and is held a little ahead of it (never behind, however slow the step).
+    await this.show(path);
     await this.page.clock.install();
     await this.page.clock.pauseAt(Date.now() + 2000);
     await this.editor(path).fill(text);
-    await expect(this.fileState(path)).toHaveText('Unsaved');
   }
-
-  /** The page's clock runs again (after `writeOn`). */
   async writingDone() { await this.page.clock.resume(); }
-
-  /**
-   * Look for what the Remote has (as on coming back to the window) until `what` shows, the held
-   * clock stepped on a little each time so what the look schedules runs, never as far as a save.
-   */
+  /** Look for what the Remote has until `what` shows, the held clock stepped on a little, never as far as a save. */
   async lookUntil(what: Locator) {
     await expect(async () => {
       await this.app.comeBack();
@@ -510,438 +357,245 @@ class Forge extends Part {
       await expect(what).toBeVisible({timeout: 500});
     }).toPass({timeout: 15_000});
   }
-
-  /** What Forge asks when a file open here with unsaved words was saved elsewhere. */
-  get changedElsewhere() { return this.main.getByRole('group', {name: 'Modified externally'}); }
-
+  /** What is asked when a file with words not yet saved was saved elsewhere. */
+  get changedElsewhere() { return this.main.getByRole('group', {name: 'Saved elsewhere too'}); }
 }
 
-/** File: the tree of "/" over the page. */
-class FileTree extends Part {
-  get tree() { return this.page.getByRole('tree', {name: '/'}); }
-  /** The tree's row for a repo or a file (its name, which is pressed to choose it), wherever it is. */
-  name(text: string) { return this.tree.getByRole('button', {name: text, exact: true}); }
-
-  async openTree() {
-    // Out is what File's button says, not whether the tree is still seen: put away a moment ago, it fades for a
-    // moment while no longer out.
-    const file = this.app.rail.button('file');
-    if (await file.getAttribute('aria-expanded') !== 'true') {
-      await this.app.rail.go('file');
-    }
-    await expect(file).toHaveAttribute('aria-expanded', 'true');
-    await expect(this.tree).toBeVisible();
+/** A repo's files, as the index has them. */
+class Files extends Slip {
+  /** The line `path` stands on, in `repo`, with its folders open. */
+  async item(repo: string, path: string) {
+    if (await this.page.locator('#page').getAttribute('data-place') !== 'forge' || await this.app.forge.repoName.textContent() !== repo) await this.app.forge.open(repo);
+    await this.app.forge.unfold(path);
+    await expect(this.app.forge.line(path)).toBeVisible();
+    return this.app.forge.line(path);
   }
-
-  /**
-   * The item for `path` in `repo` ('' for the repo itself), with the tree out and every folder
-   * down to it opened (the repo's own too, when `open`).
-   */
-  async item(repo: string, path = '', o: {open?: boolean} = {}): Promise<Locator> {
-    await this.openTree();
-    let at = this.tree.getByRole('treeitem', {name: 'root', exact: true}).getByRole('treeitem', {name: repo, exact: true});
-    let name = repo;
-    for (const part of path ? path.split('/') : []) {
-      await this.expand(at, name);
-      at = at.getByRole('treeitem', {name: part, exact: true});
-      name = part;
-    }
-    if (o.open) await this.expand(at, name);
-    await expect(at).toBeVisible();
-    return at;
+  async open(repo: string, path: string) { await this.item(repo, path); await this.app.forge.show(path); }
+  /** A new file on the index's last line. */
+  async make(path: string) {
+    const last = this.app.forge.index.locator('.index-next');
+    await last.locator('.index-row').click();
+    await last.locator('.name-in').fill(path);
+    await last.locator('.name-in').press('Enter');
+    await expect(this.app.forge.editor(path)).toBeVisible();
   }
-
-  /** Choose `path` of `repo` in the tree: each folder down to it opened, then the file pressed. */
-  async open(repo: string, path: string) {
-    const item = await this.item(repo, path);
-    await item.getByRole('button', {name: path.split('/').at(-1)!, exact: true}).first().click();
-  }
-
-  /** Bring a repo that is only on the Remote here, from its row (it says Remote): Forge then shows it. */
-  async bring(repo: string) {
-    const item = await this.item(repo);
-    await expect(item).toContainText('Remote');
-    await item.getByRole('button', {name: repo, exact: true}).click();
-    await expect(this.app.forge.editor('README.md')).toBeVisible();
-  }
-
-  /** Open a folder of the tree (its triangle), unless it is open. */
-  private async expand(item: Locator, name: string) {
-    const toggle = item.getByRole('button', {name: new RegExp(`^(Open|Close) ${escape(name)}$`)}).first();
-    // The tree may open it by itself meanwhile (a file just made there): read, press, and see again, as a person does.
-    await expect(async () => {
-      if (await toggle.getAttribute('aria-expanded') !== 'true') await toggle.click();
-      await expect(toggle).toHaveAttribute('aria-expanded', 'true', {timeout: 1000});
-    }).toPass({timeout: 15_000});
-  }
-
-  async close() {
-    await this.page.keyboard.press('Escape');
-    await expect(this.tree).toBeHidden();
-  }
-
-  /** A row's menu (its deeds at its right end: New file, New folder, Rename, Delete), by where the row is. */
-  async deeds(repo: string, path = '') {
-    const name = path ? path.split('/').at(-1)! : repo;
-    const item = await this.item(repo, path);
-    await item.getByRole('button', {name: `Actions for ${name}`, exact: true}).first().click();
-    const menu = this.page.getByRole('menu', {name, exact: true});
-    await expect(menu).toBeVisible();
-    return menu;
-  }
-
-  /**
-   * In a row's menu: a deed that asks for a name (New folder, Rename), the name written, Enter. New file asks none: made
-   * at once in the row's folder (untitled.md) and opened in Forge, it is named there, in its head.
-   */
-  async named(repo: string, path: string, deed: 'New file' | 'New folder' | 'Rename', name: string) {
-    const menu = await this.deeds(repo, path);
-    await menu.getByRole('menuitem', {name: deed}).click();
-    if (deed === 'New file') {
-      const made = path ? `${path}/untitled.md` : 'untitled.md';
-      await expect(this.app.forge.fileName(made)).toBeVisible();
-      await this.app.forge.rename(made, name);
-      return;
-    }
-    const field = menu.getByRole('textbox');
+  async deeds(repo: string, path: string) { return this.of(await this.item(repo, path)); }
+  /** `path` renamed on its own line to `name`. */
+  async rename(repo: string, path: string, name: string) {
+    await (await this.deeds(repo, path)).locator('[data-deed="rename"]').click();
+    const field = this.app.forge.line(path).locator('.name-in');
     await field.fill(name);
     await field.press('Enter');
   }
-
-  /**
-   * Put `path` back as it was at the repo's last commit, from its own menu: Revert, last in it once the menu has read
-   * what changed; it asks in its place, saying `says`, and is answered.
-   */
-  async revert(repo: string, path: string, says: string) {
-    const menu = await this.deeds(repo, path);
-    await menu.getByRole('menuitem', {name: 'Revert'}).click();
-    await expect(menu).toContainText(says);
-    await this.app.answer(menu.getByRole('button', {name: 'Revert', exact: true}), menu.getByRole('button', {name: 'Cancel'}));
+  /** Gone at once; where its line stood, the way back. */
+  async remove(repo: string, path: string) {
+    await (await this.deeds(repo, path)).locator('[data-deed="delete"]').click();
+    await expect(this.app.forge.index.getByText('Deleted')).toBeVisible();
   }
-
-  /** Whether `path`'s own menu offers to put it back (it changed since the last commit), as the menu says once read. */
-  async revertable(repo: string, path: string): Promise<boolean> {
-    const menu = await this.deeds(repo, path);
-    await expect(menu).not.toHaveAttribute('aria-busy', 'true');
-    const n = await menu.getByRole('menuitem', {name: 'Revert'}).count();
+  /** As it was at the repo's last commit. */
+  async revert(repo: string, path: string) { await (await this.deeds(repo, path)).locator('[data-deed="put-back"]').click(); }
+  async revertable(repo: string, path: string) {
+    const n = await (await this.deeds(repo, path)).locator('[data-deed="put-back"]').count();
     await this.page.keyboard.press('Escape');
     return n > 0;
   }
-
-  /** Delete a row from its menu, answering its ask (what it says is the caller's to check first, if wanted). */
-  async remove(repo: string, path: string) {
-    const menu = await this.deeds(repo, path);
-    await menu.getByRole('menuitem', {name: 'Delete'}).click();
-    await this.app.answer(menu.getByRole('button', {name: 'Delete', exact: true}), menu);
-  }
 }
 
-/** Git: a paper with the work and review, a history below, and Start, Commit, Submit, Merge beside it. */
-class Git extends Part {
-  /** The issue's box, by its name as it is shown (#1 Fix：title); its neighbours show only their heads. */
-  issue(name: string) { return this.main.getByRole('heading', {name, exact: true, level: 2}); }
-  get review() { return this.main.locator('.git-paper:has(.git-paper-review:visible)'); }
+/** Git: the issues down the cover, the steps of the one in hand under it, and that one on the paper. */
+class Git extends Slip {
+  get index() { return this.main.getByRole('navigation', {name: 'Issues', exact: true}); }
+  get repoName() { return this.main.locator('.git-index .index-name'); }
+  get rows() { return this.index.locator('.index-row[data-at]'); }
+  row(title: string) { return this.rows.filter({hasText: title}); }
+  get paper() { return this.main.locator('.git-paper'); }
+  get title() { return this.paper.locator('.git-head'); }
+  get note() { return this.paper.locator('.git-note'); }
+  get diff() { return this.paper.locator('.git-work .diff'); }
+  get foot() { return this.main.locator('.desk-foot'); }
+  get write_() { return this.main.locator('.git-room > .write'); }
+  /** The key of a step to be done now. */
+  step(name: string) { return this.index.locator('.git-step').getByRole('button', {name, exact: true}); }
+  done(name: string) { return this.index.locator('.git-step.done', {hasText: name}); }
 
-  /**
-   * An issue made in `repo`: its first line, named like a TODO ("Fix: title"), written on the issue not written yet (the
-   * row's last piece) and Enter; then its summary written where the keyboard has gone, in the issue in full, and left
-   * (kept as it is left).
-   */
-  async write(repo: string, first: string, detail = '') {
-    await this.app.rail.go('git');
-    await this.folder(repo);
-    await this.toNew();
-    await expect(this.firstLine).toHaveAccessibleDescription(repo);
-    await this.firstLine.fill(first);
-    if (detail) await this.detailDraft.fill(detail);
-    await this.firstLine.press('Enter');
-    const summary = this.main.getByRole('textbox', {name: 'Summary', exact: true});
-    await expect(summary).toBeFocused();
-    if (detail) await expect(summary).toHaveValue(detail);
-  }
-
-  /** Git's folder before taking up an issue, not a field of the issue. */
   async folder(repo: string) {
-    await expect(this.main.locator('.issue-slot-new')).toHaveCount(1);
-    const key = this.main.locator('button.git-repo-key');
-    if (await key.isVisible()) {
-      if (await key.getAttribute('aria-label') !== `Git folder: ${repo}`) {
-        await key.click();
-        await this.main.getByRole('menu', {name: 'Git folders'}).getByRole('menuitemradio', {name: repo, exact: true}).click();
-        await expect(key).toHaveAccessibleName(`Git folder: ${repo}`);
-      }
-    }
+    await this.app.rail.go('git');
+    await expect(this.repoName).toHaveText(/\S/);
+    if (await this.repoName.textContent() === repo) return;
+    await this.repoName.click();
+    await this.line(repo).click();
+    await expect(this.repoName).toHaveText(repo);
   }
-
-  /** The one named way to the new paper, above the current issue. */
-  async toNew() {
-    await expect(this.main.locator('.issue-slot-new')).toHaveCount(1);
-    if (!(await this.firstLine.isVisible())) await this.newIssue.click();
-    await expect(this.firstLine).toBeVisible();
+  /** Away from the issue in hand, to `main`. */
+  async main_() {
+    const back = this.foot.getByRole('button', {name: 'Back to main', exact: true});
+    if (await back.isVisible()) await back.click();
+    await expect(this.title).toHaveText('main');
   }
-
-  get newIssue() { return this.main.getByRole('button', {name: 'New issue', exact: true}); }
-  /** The paper's title and optional details; the title describes its destination. */
-  get firstLine() { return this.main.locator('.issue-new-card').getByRole('textbox', {name: 'Issue title'}); }
-  get detailDraft() { return this.main.locator('.issue-new-card').getByRole('textbox', {name: 'Details', exact: true}); }
-  get createIssue() { return this.main.locator('.issue-new-card').getByRole('button', {name: 'Create issue', exact: true}); }
-
-  /** A step's button in the issue on screen (Start, Commit, Push, Merge…): only the issue on screen has them. */
-  step(name: string) { return this.main.getByRole('button', {name, exact: true}); }
-
-  /** The issues not done with yet (each a box, one on screen), or what is said in their place. */
-  get issues() { return this.main.getByRole('region', {name: /^Issues/}); }
-  /** Issue `n`'s bar on the row's map at the window's foot (the ones before the issue in full are out of sight, there). */
-  bar(n: number) { return this.main.locator('.issue-column > .row-map').getByRole('button', {name: new RegExp(`^#${n} `)}); }
-
-  /** One of the sections under the issues, by its heading: main (what main has not committed), Merged, Closed. */
-  section(name: 'Merged' | 'Closed') { return this.main.getByRole('region', {name: new RegExp(`^${name}( \\d+)?$`)}); }
-  /** Start the issue, write in Forge, record the commit and explicitly Submit it for review. */
-  async handIn(edit: {path: string; text: string}) {
+  /** `title` in hand: pressed in the index, unless it is on the paper already (its own line is then not there). */
+  async take(title: string) {
+    await expect(this.title).toHaveText(/\S/);
+    if (!(await this.title.textContent())!.includes(title)) await this.row(title).click();
+    await expect(this.title).toContainText(title);
+  }
+  get newIssue() { return this.main.locator('.git-index > .index-next'); }
+  /** An issue written in `repo`: its name where the heading stands, then its note. */
+  async write(repo: string, title: string, note = '') {
+    await this.folder(repo);
+    await this.newIssue.click();
+    await this.title.locator('.name-in').fill(title);
+    await this.page.keyboard.press('Enter');
+    await expect(this.row(title.replace(/^(?:Feat|Fix|Buy): /, ''))).toHaveAttribute('aria-current', 'true');
+    if (!note) return;
+    await this.note.fill(note);
+    await this.note.press('Tab');
+  }
+  /** The issue in hand started, `edit` written in Forge, committed and submitted. */
+  async handIn(...edits: {path: string; text: string}[]) {
     await this.step('Start').click();
-    await expect(this.step('Back to main')).toBeVisible();
-    // The work is done where files are written: in Forge, on the issue's own copy.
+    await expect(this.done('Start')).toBeVisible();
     await this.app.rail.go('forge');
-    await this.app.forge.editFile(edit.path, edit.text);
+    for (const e of edits) await this.app.forge.editFile(e.path, e.text);
     await this.app.rail.go('git');
     await this.step('Commit').click();
     await this.step('Submit').click();
-    await expect(this.review).toBeVisible();
+    await expect(this.foot.getByRole('button', {name: 'Approve', exact: true})).toBeVisible();
   }
 }
 
-/** Remote: the canonical copy; signed in, its parts (Repos, Sign-in, Devices, Plan). */
-class Remote extends Part {
-  /** One of its parts, by the heading that switches to it (a count may follow the word). */
-  part(name: 'Repos' | 'Sign-in' | 'Devices' | 'Plan') { return this.main.getByRole('tab', {name: new RegExp(`^${name}`)}); }
-  /** The Plan part's panel. */
-  get plan() { return this.main.getByRole('tabpanel', {name: /^Plan/}); }
-  /** A tier's card, by its name (Free plan, Go plan, Pro plan, Max plan): under the Plan signed in, under the way in signed out. */
-  tier(name: string) { return this.main.getByRole('region', {name: 'Plans'}).getByRole('group', {name, exact: true}); }
-  /** What the Plan says of the last trip to Stripe, above it. */
-  get told() { return this.plan.getByRole('status').first(); }
-  /** What is bought, asked before payment: Subscribe to Pro. */
-  asking(tier: string) { return this.main.getByRole('group', {name: `Subscribe to ${tier}`}); }
-
-  /** Subscribe to a tier (Go, Pro, Max) from its card on the Plan, then on to Stripe's Checkout. */
-  async subscribe(tier: string) {
-    await this.part('Plan').click();
-    await this.tier(`${tier} Plan`).getByRole('button', {name: 'Subscribe'}).click();
-    await this.asking(tier).getByRole('button', {name: 'Proceed to payment'}).click();
-    await expect(this.page.getByText(`Subscribe to ${tier}`, {exact: true})).toBeVisible();
+/** Search: the desk cleared, a line to write on, and what was found under it. */
+class Search extends Part {
+  get screen() { return this.page.locator('.search'); }
+  get field() { return this.screen.getByRole('combobox'); }
+  get rows() { return this.screen.getByRole('option'); }
+  get said() { return this.screen.locator('.search-head'); }
+  dot(place: Place) { return this.screen.locator(`.search-dot[data-to="${place}"]`); }
+  async open() {
+    if (!await this.screen.isVisible()) await this.page.keyboard.press('Control+k');
+    await expect(this.field).toBeFocused();
   }
-  /** A repo's card, by its name. */
-  card(repo: string) { return this.main.getByRole('tabpanel', {name: /^Repos/}).getByRole('group', {name: repo, exact: true}).first(); }
-  /** What a card asks before its repo is turned off (a group of its own, named by the repo, inside the card). */
-  ask(repo: string) { return this.card(repo).getByRole('group', {name: repo, exact: true}); }
-  /** Its power switch: on while the Remote keeps it on. */
-  power(repo: string) { return this.card(repo).getByRole('switch'); }
-  /**
-   * Turn `repo` off from its card, as its switch asks: with no code yet the code is set first
-   * (a passkey made and confirmed with it), then the names and the code are asked once.
-   */
-  /** Turned off from its card: its name written out, then the passkey (made there and then, the first time). */
-  async turnOff(repo: string) {
-    await this.power(repo).click();
-    const ask = this.ask(repo);
-    const name = ask.getByRole('textbox', {name: 'Repo name'});
-    await expect(name).toBeFocused();
-    await name.fill(repo);
-    await this.app.answer(ask.getByRole('button', {name: 'Disable'}), ask);
-  }
+  async find(words: string) { await this.open(); await this.field.fill(words); }
+  async close() { await this.page.keyboard.press('Escape'); await expect(this.screen).toBeHidden(); }
+}
 
-  /** Who sees it: Share opens the list of one's servers, the ones it is shown in checked. */
-  async share(repo: string) {
-    await this.card(repo).getByRole('button', {name: 'Share'}).click();
-    const list = this.card(repo).getByRole('menu', {name: 'Share'});
-    await expect(list).toBeVisible();
-    return list;
+/** The Remote: what it keeps of one's own, in its parts. */
+class Remote extends Slip {
+  part(name: 'Repos' | 'Sign-in' | 'Devices' | 'Plan') { return this.main.getByRole('navigation', {name: 'Remote'}).getByRole('button', {name, exact: true}); }
+  async open(name: 'Repos' | 'Sign-in' | 'Devices' | 'Plan') {
+    await this.app.rail.go('remote');
+    await this.part(name).click();
+    await expect(this.part(name)).toHaveAttribute('aria-current', 'true');
+  }
+  get room() { return this.main.locator('.place-room'); }
+  /** A repo's row on the paper. */
+  repo(name: string) { return this.room.locator('.ledger-row', {has: this.page.getByRole('button', {name, exact: true})}).first(); }
+  /** What can be done with `name`, of its row. */
+  async deeds(name: string) { return this.of(this.repo(name)); }
+  /** A plan to be on, by its name. */
+  tier(name: string) { return this.room.locator('.tier').and(this.page.getByLabel(name, {exact: true})); }
+  /** The one the account is on. */
+  get plan() { return this.room.locator('.ledger'); }
+  /** Its name. */
+  get on() { return this.plan.getByRole('heading', {level: 2}); }
+  /** How the last trip to Stripe went. */
+  get told() { return this.plan.getByRole('status'); }
+  /** `name` bought: what it is, then on to Stripe's page. */
+  async subscribe(name: string) {
+    await this.open('Plan');
+    await this.tier(name).getByRole('button', {name: 'Subscribe'}).click();
+    await this.tier(name).getByRole('button', {name: 'Go on to pay'}).click();
   }
 }
 
-/** Runtime: this device, the environments, the dotfiles. */
-class Runtime extends Part {
-  /** One of its parts, by the heading that switches to it (a count may follow the word). */
-  part(name: 'This browser' | 'Running Prompts' | 'Environments' | 'Dotfiles' | 'Agent') { return this.main.getByRole('tab', {name: new RegExp(`^${name}`)}); }
-  /** Runtime, at part `name`. */
-  async open(name: 'This browser' | 'Running Prompts' | 'Environments' | 'Dotfiles' | 'Agent') {
+/** Runtime: what this device keeps and runs. */
+class Runtime extends Slip {
+  part(name: 'Storage' | 'Environments' | 'Dotfiles' | 'Agent') { return this.main.locator('.place-index').getByRole('button', {name, exact: true}); }
+  async open(name: 'Storage' | 'Environments' | 'Dotfiles' | 'Agent') {
     await this.app.rail.go('runtime');
     await this.part(name).click();
-    await expect(this.part(name)).toHaveAttribute('aria-selected', 'true');
+    await expect(this.part(name)).toHaveAttribute('aria-current', 'true');
   }
-  get dotfiles() { return this.main.getByRole('tabpanel', {name: /^Dotfiles/}); }
-  /** Stop every Prompt running (Runtime's Running Prompts, each card's Stop): what one had open can then be freed. */
+  get room() { return this.main.locator('.place-room'); }
+  repo(name: string) { return this.room.locator('.ledger-row', {has: this.page.getByRole('button', {name, exact: true})}).first(); }
+  async deeds(name: string) { return this.of(this.repo(name)); }
+  get running() { return this.main.getByRole('list', {name: 'Running', exact: true}); }
   async stopPrompts() {
-    await this.open('Running Prompts');
-    const panel = this.main.getByRole('tabpanel', {name: /^Running Prompts/});
-    const stop = panel.getByRole('button', {name: 'Stop', exact: true});
+    await this.open('Storage');
+    const stop = this.running.getByRole('button', {name: /^Stop/});
     await expect(stop.first()).toBeVisible();
     while (await stop.count()) await stop.first().click();
   }
-  /** A dotfile's row (its name, then its size). */
-  dotfile(name: string) { return this.dotfiles.getByRole('button', {name: new RegExp(`^${escape(name)} `)}); }
-  /** The text of the dotfile open under its row (its field is named by the file). */
-  text(name: string) { return this.dotfiles.getByRole('textbox', {name, exact: true}); }
-
-  /** Remove, under the open dotfile's text: it asks in the box first, and that ask is returned. */
-  async askRemove(name: string) {
-    await this.dotfiles.getByRole('button', {name: 'Remove', exact: true}).click();
-    const ask = this.dotfiles.getByRole('group', {name: `Delete ${name}`, exact: true});
-    await expect(ask).toBeVisible();
-    return ask;
-  }
-
-  /** Make a dotfile and save it. */
-  async makeDotfile(name: string, text: string) {
-    await this.open('Dotfiles');
-    await this.dotfiles.getByRole('button', {name: /New dotfile/}).click();
-    const field = this.dotfiles.getByRole('textbox', {name: 'Name', exact: true});
-    await field.fill(name);
-    // The text's field is named by the name it was offered with (.profile first).
-    await this.dotfiles.getByRole('textbox').nth(1).fill(text);
-    await this.dotfiles.getByRole('button', {name: 'Save', exact: true}).click();
-  }
 }
 
-/** Inbox: the address index, the letter in hand, and the next recipient paper. */
-class Inbox extends Part {
-  get conversations() { return this.main.getByRole('navigation', {name: 'Conversations'}); }
-  conversation(who: string) { return this.conversations.getByRole('button', {name: who}); }
-  get message() { return this.main.getByRole('textbox', {name: 'Message', exact: true}); }
-  get newMessage() { return this.main.getByRole('button', {name: 'New message', exact: true}).and(this.main.getByText('New message →', {exact: true})); }
-  get recipient() { return this.main.getByRole('region', {name: 'New message', exact: true}); }
-  get papers() { return this.main.getByRole('group', {name: 'Open Inbox papers', exact: true}); }
-  thread(who: string) { return this.main.getByRole('region', {name: `Conversation with ${who}`, exact: true}); }
-
-  async names() {
-    await (await this.app.forge.openTools()).getByRole('menuitem', {name: placeLabel('Your usernames')}).click();
-  }
-
-  /** The Inbox has its automatically claimed address and stands ready to write. */
-  async named(name?: string) {
+/** Inbox: the people down the cover, the talk with one of them on slips. */
+class Inbox extends Slip {
+  get index() { return this.main.getByRole('navigation', {name: 'Conversations'}); }
+  conversation(who: string) { return this.index.locator('.index-row', {hasText: who}); }
+  get newMessage() { return this.index.locator('.index-next'); }
+  get recipient() { return this.main.getByRole('textbox', {name: 'To', exact: true}); }
+  get message() { return this.main.locator('.write textarea'); }
+  get head() { return this.main.locator('.letters-head'); }
+  get letters() { return this.main.locator('.letters'); }
+  /** The Inbox with one's own name in it, ready to write. */
+  async named() {
     await this.app.rail.go('inbox');
     await expect(this.newMessage).toBeVisible();
-    if (name) {
-      await this.names();
-      await expect(this.main.getByRole('button', {name, exact: true})).toBeVisible();
-      await this.page.keyboard.press('Escape');
-    }
   }
-
-  /** Write `text` to `to` (a name or a code) and send it. */
-  async writeTo(to: string, text: string) {
-    await this.app.rail.go('inbox');
+  async begin(to: string) {
+    await this.named();
     await this.newMessage.click();
-    await this.recipient.getByRole('textbox', {name: 'Recipient address'}).fill(to);
-    await this.recipient.getByRole('button', {name: 'Open', exact: true}).click();
-    await this.message.fill(text);
-    await this.main.getByRole('button', {name: 'Send', exact: true}).click();
-    await expect(this.message).toHaveValue('');
+    await this.recipient.fill(to);
+    await this.recipient.press('Enter');
+    await expect(this.message).toBeVisible();
   }
+  async send(text: string) {
+    await this.message.fill(text);
+    await this.message.press('Control+Enter');
+    await expect(this.letters.getByText(text)).toBeVisible();
+  }
+  async writeTo(to: string, text: string) { await this.begin(to); await this.send(text); }
 }
 
-/** Server: its page (a press on the rail; a rest lays the same over the page); servers on its top line, boards side by side. */
-class Server extends Part {
-  /** Its page: the servers on its top line, the boards under them, the people at the right. */
-  get view() { return this.page.locator('#page[data-place="server"] > .work:not(.bench)'); }
-  get topics() { return this.view.getByRole('navigation', {name: 'Topics'}); }
-  get paper() { return this.view.locator('.server-paper'); }
-  face(name: 'Talk' | 'TODO') { return this.view.locator('.server-overline').getByRole('button', {name, exact: true}); }
+/** Server: its threads down the cover, the one in hand as days of talk, what is to do beside it. */
+class Server extends Slip {
+  get index() { return this.main.getByRole('navigation', {name: 'Threads', exact: true}); }
+  get name() { return this.main.locator('.server-work .index-name'); }
+  thread(name: string) { return this.index.locator('.index-row', {hasText: new RegExp(`^${escape(name)}`)}); }
+  get head() { return this.main.locator('.room-head'); }
+  get talk() { return this.main.locator('.talk'); }
+  post_(text: string) { return this.talk.locator('.talk-post', {hasText: text}); }
+  get write() { return this.main.locator('.write textarea'); }
+  /** What is to do in the thread. */
+  get toDo() { return this.main.locator('.to-do'); }
+  get beside() { return this.main.locator('.room-beside'); }
 
-  async newRoom() {
-    if (await this.roomKey.getAttribute('aria-expanded') !== 'true') await this.roomKey.click();
-    await this.roomChoices.getByRole('menuitem', {name: 'Create server', exact: true}).click();
-  }
-
-  /** To its page, by the rail or the Places menu on a work desk. */
-  async open() {
-    await this.app.rail.go('server');
-    await expect(this.view).toBeVisible();
-  }
-
-  /** Away from it: its page left for Home. */
-  async close() {
-    await this.app.rail.go('home');
-  }
-
-  /** Create server named `name`, `handle` its name on this Remote (one's own Inbox name is needed first). */
-  async make(name: string, handle: string) {
+  async open() { await this.app.rail.go('server'); await expect(this.index).toBeVisible(); }
+  async make(name: string) {
     await this.open();
-    await this.view.getByRole('textbox', {name: 'Name', exact: true}).fill(name);
-    // Its name on this Remote follows the name unseen; the quiet @ after it shows the field to write it otherwise.
-    await this.view.getByRole('button', {name: 'Username on this Remote', exact: true}).click();
-    await this.view.getByRole('textbox', {name: /^Username on this Remote/}).fill(handle);
-    await this.view.getByRole('button', {name: 'Create', exact: true}).click();
-    await expect(this.room(name)).toHaveAttribute('aria-current', 'true');
-  }
-
-  /** Make a board in the server on screen: its last box makes one (a server starts with #general). */
-  async makeBoard(name: string) {
-    const field = this.view.getByRole('textbox', {name: 'Thread name', exact: true});
-    await this.newBoard();
+    const field = this.head.locator('.name-in');
+    if (!await field.isVisible()) { await this.name.click(); await this.line('New server…').click(); }
     await field.fill(name);
     await field.press('Enter');
-    await expect(this.board(name)).toBeVisible();
+    await expect(this.name).toHaveText(name);
   }
-
-  /** To the board `name`, by its line on the room's own sheet (the row shows the one in the hand alone). */
-  async goBoard(name: string) {
-    await this.topics.getByRole('button', {name: new RegExp(`^${escape(name)}(?: \\(new posts\\))?$`)}).click();
-    await expect(this.board(name)).toBeVisible();
+  async choose(name: string) { await this.name.click(); await this.line(name).click(); await expect(this.name).toHaveText(name); }
+  async go(thread: string) { await this.thread(thread).click(); await expect(this.head).toHaveText(thread); }
+  async makeThread(name: string) {
+    await this.index.locator('.index-next').click();
+    await this.head.locator('.name-in').fill(name);
+    await this.page.keyboard.press('Enter');
+    await expect(this.thread(name)).toHaveAttribute('aria-current', 'true');
   }
-
-  /** To the board not made yet, by its line on the room's own sheet: its name then takes the keyboard. */
-  async newBoard() {
-    const field = this.view.getByRole('textbox', {name: 'Thread name', exact: true});
-    if (!(await field.isVisible())) await this.topics.getByRole('button', {name: 'New thread…', exact: true}).click();
-    await expect(field).toBeVisible();
+  async members() { await this.name.click(); await this.slip.locator('[data-deed="members"]').click(); }
+  async add(who: string) {
+    await this.members();
+    await this.main.getByRole('button', {name: 'Add someone…'}).click();
+    await this.main.getByRole('textbox', {name: 'Username or invite code'}).fill(who);
+    await this.page.keyboard.press('Enter');
   }
-
-  /** A board's box, by its heading. */
-  board(name: string) { return this.view.getByRole('heading', {name, exact: true, level: 2}); }
-  /** Its talk, read as a conversation. */
-  talk(board: string) { return this.view.getByRole('region', {name: board, exact: true}); }
-  /** Its TODO, the part beside its talk (in front once its part is pressed). */
-  get todo() { return this.view.getByRole('region', {name: 'TODO', exact: true}); }
-
-  /** The server in hand (its name says so while a board in it has posts not seen). */
-  room(name: string) { return this.view.getByRole('group', {name: new RegExp(`^${escape(name)}(?: \\(new posts\\))?$`)}); }
-  get roomKey() { return this.view.getByRole('button', {name: 'Server menu', exact: true}); }
-  get roomChoices() { return this.view.getByRole('menu', {name: 'Servers', exact: true}); }
-  async chooseRoom(name: string) {
-    if (await this.roomKey.getAttribute('aria-expanded') !== 'true') await this.roomKey.click();
-    await this.roomChoices.getByRole('menuitemradio', {name: new RegExp(`^${escape(name)}(?: \\(new posts\\))?$`)}).click();
-    await expect(this.room(name)).toHaveAttribute('aria-current', 'true');
-  }
-  async manage() {
-    if (await this.roomKey.getAttribute('aria-expanded') !== 'true') await this.roomKey.click();
-    await this.roomChoices.getByRole('menuitem', {name: /^(Manage…|Members)$/}).click();
-  }
-
-  /** The box at the board's foot that writes in it. */
-  box(board: string) { return this.view.getByRole('textbox', {name: `Post in #${board}`, exact: true}); }
-
-  /**
-   * Add someone to the server on screen by their name or code, from behind its gear (People,
-   * Add contact). What the card then says is returned, to be checked by the caller.
-   */
-  async addSomeone(who: string) {
-    await this.manage();
-    await this.view.getByRole('tab', {name: /^Members/}).click();
-    await this.view.getByRole('button', {name: 'Add contact'}).click();
-    const typed = this.view.getByRole('textbox', {name: 'Enter username or invite code'});
-    await expect(typed).toBeFocused();
-    await typed.fill(who);
-    await this.view.getByRole('button', {name: 'Add', exact: true}).click();
-    return this.view.getByRole('tabpanel', {name: /^Members/}).getByRole('status');
-  }
-
-  /** Post `text` in `board` from the box at the foot (Ctrl+Enter sends). */
-  async post(board: string, text: string) {
-    const box = this.view.getByRole('textbox', {name: `Post in #${board}`, exact: true});
-    await box.fill(text);
-    await box.press('Control+Enter');
-    await expect(box).toHaveValue('');
+  async post(text: string) {
+    await this.write.fill(text);
+    await this.write.press('Control+Enter');
+    await expect(this.post_(text)).toBeVisible();
   }
 }
 

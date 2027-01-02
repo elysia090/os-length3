@@ -105,7 +105,7 @@ function schedule(repo: string, ms = SOON) {
 }
 
 /**
- * A repo made is its first commit (new-repo.ts records it as it is made). Made signed out, nothing could be recorded
+ * A repo made is its first commit (kit/make-repo.ts records it as it is made). Made signed out, nothing could be recorded
  * (commits are kept on the Remote): once it is there, what it holds is recorded then, so that a file put back goes back
  * to how the repo was made, and never out of it (a file the last commit lacks is one Revert takes away). Asked once a
  * repo a session; a repo with a commit already is left as it is.

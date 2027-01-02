@@ -18,8 +18,6 @@
 //   seen.ts     /v1/seen…, /v1/repos/:name/seen, /v1/servers/:id/repos   who sees a repo
 //   news.ts     /v1/news                               what came in, for the rail
 //   ssh.ts      /v1/ssh…                               which devices listen for SSH
-//   (links/relay.ts  /v1/link                          a link out of a box, carried: a WebSocket, answered before
-//                                                        this app by worker.ts and dev.ts, with the same session)
 // and request.ts, what every request passes through (origins, limits, refusals, what fails unforeseen), and
 // budget.ts, what R2 and the database may be asked for (counted before either is asked).
 
@@ -35,6 +33,7 @@ import {inbox} from '../talk/inbox.ts';
 import {keyFor, type Purpose} from './keys.ts';
 import {marked, type Marks} from './mark.ts';
 import {news} from '../talk/news.ts';
+import {search} from '../talk/search.ts';
 import {planRoutes, plans, type Billing, type PlanConfig} from '../plan/plan.ts';
 import {repos} from '../repos/repos.ts';
 import {addressOf, bounded, failed, fromOrigins, slowDown, unkept, type Db, type Vars} from './request.ts';
@@ -160,6 +159,7 @@ export function createApp(d: Deps) {
   servers({db, domain, appOrigin: d.appOrigin, secret: key('invite'), closed, plans: plan, proven: names.proven}, v1, app);
   planRoutes({db, plans: plan, origins: d.origins, appOrigin: d.appOrigin, now: d.now}, v1, app);
   news({db}, v1);
+  search({db}, v1);
   sshRoutes({db, marks: d.marks}, v1);
   seen({db, bucket, domain, closed, edge: d.edge, viewer: async (req) => (await d.auth.api.getSession({headers: req.headers}))?.user.id ?? null}, v1, app);
 

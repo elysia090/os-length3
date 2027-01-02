@@ -8,8 +8,8 @@ import {tmpdir} from 'node:os';
 import {dirname, extname, join, resolve, sep} from 'node:path';
 import test from 'node:test';
 import {fileURLToPath} from 'node:url';
-import {linuxSandboxReport} from '../../../everyday/test/wayland/browser/stock-chrome.ts';
-import type {GuestSurfaceObserver} from '../../../everyday/src/surface.ts';
+import {linuxSandboxReport} from '../../../everyday/surface/test/wayland/browser/stock-chrome.ts';
+import type {GuestSurfaceObserver} from '../../../everyday/surface/surface.ts';
 import {withStarterPreview} from './fixtures/starter-preview.ts';
 
 const build = fileURLToPath(new URL('../../build/npm.ts', import.meta.url));
@@ -90,8 +90,8 @@ test('the installed Ricebox starter previews defaults and embeds its configured 
         page.on('request', request => urls.push(request.url()));
         page.on('worker', worker => workers.push(new URL(worker.url()).pathname));
         const counts = (paths: string[]) => ({
-          checks: paths.filter(path => path.endsWith('/distribution/runtime/check.worker.js')).length,
-          guests: paths.filter(path => path.endsWith('/distribution/runtime/worker.js')).length,
+          checks: paths.filter(path => path.endsWith('/distribution/runtime/release/check.worker.js')).length,
+          guests: paths.filter(path => path.endsWith('/distribution/runtime/guest/guest.worker.js')).length,
         });
         const url = http.origin + '/docs/example/index.html';
         await page.goto(url, {waitUntil: 'domcontentloaded'});
@@ -160,13 +160,13 @@ test('the installed Ricebox starter previews defaults and embeds its configured 
         await expect.poll(() => counts(page.workers().map(worker => worker.url()))).toEqual({checks: 0, guests: 0});
 
         const source = resolve(declaration);
-        const {guest: {directory = 'prepared', webrootSha256, mukSha256}} = JSON.parse(readFileSync(source, 'utf8')) as
-          {guest: {directory?: string; webrootSha256: string; mukSha256: string}};
+        const {guest: {directory = 'prepared', webrootSha256, machineSha256}} = JSON.parse(readFileSync(source, 'utf8')) as
+          {guest: {directory?: string; webrootSha256: string; machineSha256?: string}};
         symlinkSync(resolve(dirname(source), directory), join(consumer, 'prepared'), 'junction');
         const installed = join(consumer, 'node_modules', 'ricebox');
         const {bin} = JSON.parse(readFileSync(join(installed, 'package.json'), 'utf8')) as {bin: Record<string, string>};
         const entry = join(installed, bin['ricebox-stage-shell']);
-        const pins = {guest: {webrootSha256, mukSha256}};
+        const pins = {guest: {webrootSha256, machineSha256}};
         for (const automatic of [true, false]) {
           const config = automatic ? pins : {...pins, terminal: {autoStart: false}};
           writeFileSync(join(consumer, 'ricebox.json'), JSON.stringify(config));

@@ -17,10 +17,12 @@ function hearing(): {said: string[]; heard: Heard} {
 /** The runtime's socket, stood in for: what was written to it, and its other side to speak as the host. */
 function socket(opened: Promise<unknown> = Promise.resolve()) {
   const written: string[] = [];
-  let host!: ReadableStreamDefaultController<Uint8Array>, closed = 0;
-  const readable = new ReadableStream<Uint8Array>({start: (c) => { host = c; }});
+  let host!: ReadableByteStreamController, closed = 0;
+  const readable = new ReadableStream({type: 'bytes', start: (c) => { host = c; }});
   const writable = new WritableStream<Uint8Array>({write: (b) => { written.push(text(b)); }, close: () => { written.push('<end>'); }});
   return {written, host: () => host, closes: () => closed,
+    // (A read that waits is answered by the stream's end only once the stream's own end is told so.)
+    end: () => { host.close(); host.byobRequest?.respond(0); },
     s: {readable, writable, opened, closed: new Promise<void>(() => {}), close: async () => { closed++; }}};
 }
 
@@ -38,7 +40,7 @@ test('a link\'s connection on Workers: made, its bytes both ways, each side\'s e
   assert.deepEqual(k.written, ['hello']);
   assert.deepEqual(h.said, ['opened', 'bytes world']);
   far.finish();
-  k.host().close();
+  k.end();
   await turn();
   assert.deepEqual(k.written, ['hello', '<end>']);
   assert.deepEqual(h.said, ['opened', 'bytes world', 'ended']);
@@ -75,7 +77,7 @@ test('what the page sends and the connection does not take is held so far and no
   // A host that takes nothing: every write waits.
   const h = hearing();
   let closed = 0;
-  const stuck = {readable: new ReadableStream<Uint8Array>(), writable: new WritableStream<Uint8Array>({write: () => new Promise<void>(() => {})}),
+  const stuck = {readable: new ReadableStream({type: 'bytes'}), writable: new WritableStream<Uint8Array>({write: () => new Promise<void>(() => {})}),
     opened: Promise.resolve(), closed: new Promise<void>(() => {}), close: async () => { closed++; }};
   const far = tcp((() => stuck) as Connect)('93.184.216.34', 443, h.heard);
   await turn();

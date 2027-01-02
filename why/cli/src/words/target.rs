@@ -1,6 +1,6 @@
 //! What the words in a call name. A repo is checked to be here; a path is
 //! read from where you are in a repo; an issue is found by its number. A
-//! repo written in full, `owner:repo` (DESIGN.md §5, "Names"), is read only
+//! repo written in full, `owner:repo`, is read only
 //! in a REPO, path or issue slot, never in text: "Docs:readme" as a title
 //! is a title.
 

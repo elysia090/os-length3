@@ -24,35 +24,34 @@ export interface Unit {
   entries?: string[];
 }
 
-/** Leaf interfaces of the compiler output consumed by the kernel-less mode.
- * Not exported by the Sods npm package and not an entry into the guest system. */
-export const SODS_USER_ABI = ['dynamic-load', 'kept', 'mapped', 'share', 'translator', 'x87']
-  .map(name => `ricebox/sods/runtime/translation/${name}.ts`);
-export const TSLINUX_ENTRY = 'ricebox/tslinux/index.ts';
-export const SODS_SYSTEM_ENTRY = 'ricebox/sods/system/index.mjs';
-export const SODS_RELEASE_ENTRY = 'ricebox/sods/system/release.mjs';
+/** The page's end of a staged site: its one Worker is the built file of the site it is given, not a source module. */
+export const STAGED_WORKER_CLIENT = 'ricebox/distribution/runtime/console/client.ts';
+export const RICEBOX_PLATFORM_ENTRY = 'ricebox/host/platform.ts';
+/** The machine and its devices, and the tree of files one of them serves. */
+export const SODS_MACHINE_ENTRY = 'ricebox/sods/src/sdk/index.ts';
+export const SODS_TREE_ENTRY = 'ricebox/sods/src/sdk/tree.ts';
+export const SODS_USERSPACE_SOURCE = 'ricebox/sods/src/sdk/userspace.ts';
+export const SODS_USERSPACE_TYPES = 'ricebox/sods/userspace.d.mts';
+export const SODS_USERSPACE_ENTRY = 'ricebox/sods/userspace.mjs';
+export const SODS_ENTRIES = [SODS_MACHINE_ENTRY, SODS_TREE_ENTRY, SODS_USERSPACE_SOURCE, SODS_USERSPACE_TYPES, SODS_USERSPACE_ENTRY];
 
 export const UNITS: Unit[] = [
   {name: 'toolchain', says: 'Freestanding C headers and a static x86-64 Linux build command',
     holds: ['ricebox/toolchain'], takes: []},
-  {name: 'cozaic', says: 'Compiles limited C to Linux x86-64 ELF without a guest or runtime coupling',
+  {name: 'platform', says: 'Fetches byte ranges and hashes them, in a page and in Node',
+    holds: ['ricebox/host'], takes: [], entries: [RICEBOX_PLATFORM_ENTRY]},
+  {name: 'cozaic', says: 'Compiles C to Linux x86-64 ELF objects without a guest or runtime coupling',
     holds: ['ricebox/cozaic'], takes: [], entries: []},
   {name: 'muk', says: 'Starts and waits for a sandboxed OCI bundle on Linux',
     holds: ['ricebox/muk'], takes: ['toolchain'], entries: []},
-  {name: 'sods', says: 'Translates guest instructions and owns the execution and host machine boundaries',
+  {name: 'sods', says: 'Compiles x86-64 to WebAssembly and runs Linux programs and whole machines with it',
     holds: ['ricebox/sods'], takes: ['toolchain'],
-    entries: [...['translate', 'host', 'targets'].map(name => `ricebox/sods/runtime/${name}.ts`), ...SODS_USER_ABI, SODS_SYSTEM_ENTRY, SODS_RELEASE_ENTRY]},
-  {name: 'tslinux', says: 'Kernel-less Linux services for Sods-translated userspace, selected explicitly by the caller',
-    holds: ['ricebox/tslinux'], takes: ['sods'], entries: [TSLINUX_ENTRY]},
-  {name: 'baremetal', says: 'Starts a freestanding x86-64 platform through UEFI without a host kernel',
-    holds: ['ricebox/baremetal'], takes: []},
-  {name: 'wasmcpu', says: 'Checks and schedules WebAssembly regions for hardware execution',
-    holds: ['ricebox/wasmcpu'], takes: []},
+    entries: SODS_ENTRIES},
   {name: 'ricebox', says: 'Assembles and verifies a pinned Linux distribution, and loads and runs it for an embedding host',
-    holds: ['ricebox/distribution'], takes: ['toolchain', 'muk', 'sods', 'tslinux', 'you', 'otter']},
+    holds: ['ricebox/distribution'], takes: ['platform', 'toolchain', 'muk', 'sods', 'you', 'otter']},
   {name: 'prompt', says: 'Defines default shell arguments and supervises the controlling terminal and command inside an authenticated Linux guest',
     holds: ['ricebox/prompt'], takes: [], entries: []},
-  {name: 'everyday', says: 'Theme values; the independent Wayland display and input foundation is not implemented',
+  {name: 'everyday', says: 'A face a person may change, one guest window on a canvas, and a terminal, each on its own',
     holds: ['ricebox/everyday'], takes: []},
   // The staged site is a consumer of the distribution and Everyday terminal view, not part of either core.
   {name: 'starter', says: 'Stages and owns the plain browser terminal for one selected guest',
@@ -62,7 +61,7 @@ export const UNITS: Unit[] = [
   {name: 'otter', says: 'Command help and acquisition of explicitly pinned package catalogs',
     holds: ['ricebox/otter'], takes: ['toolchain']},
   {name: 'cowboy', says: 'Guest networking and relay protocol, without Why account or service policy',
-    holds: ['ricebox/cowboy'], takes: ['tslinux']},
+    holds: ['ricebox/cowboy'], takes: ['sods']},
   {name: 'remote-contracts', says: 'SSH scope values, pinned review records and release pins shared by Why and its Remote',
     holds: ['why/api/ssh-scope.ts', 'why/api/review-lines.ts', 'why/shipto/release-pins.ts', 'why/shipto/desktop-releases.json'], takes: []},
   {name: 'remote', says: 'The hosted Why service: identity, synchronization, links and release delivery',
@@ -76,7 +75,7 @@ export const UNITS: Unit[] = [
 ];
 
 /** Reusable components that may not depend on the Why product. */
-export const RICEBOX_UNITS = ['toolchain', 'cozaic', 'muk', 'sods', 'tslinux', 'baremetal', 'wasmcpu', 'ricebox', 'prompt', 'everyday', 'starter', 'you', 'otter', 'cowboy'];
+export const RICEBOX_UNITS = ['platform', 'toolchain', 'cozaic', 'muk', 'sods', 'ricebox', 'prompt', 'everyday', 'starter', 'you', 'otter', 'cowboy'];
 
 /** What is no unit's: the tests, the scripts that build and check (the root's own among them), what is made, and notes. */
 export const NOT_UNITS = ['scripts', 'why/test', 'ricebox/sods/test', 'ricebox/muk/test', 'ricebox/sods/examples', 'ricebox/otter/test', 'ricebox/cowboy/test', 'ricebox/cowboy/target',
@@ -115,6 +114,7 @@ export function dependencyViolations(sources: Iterable<readonly [string, string]
     if (!from) continue;
     const seen = new Set<string>();
     for (const reference of references(source)) {
+      if (reference === '<computed worker source>' && file === STAGED_WORKER_CLIENT) continue;
       if (reference.startsWith('<')) {
         crossings.push([from.name, reference, file]);
         continue;

@@ -5,9 +5,9 @@ import {fileURLToPath} from 'node:url';
 import {defineConfig, type Plugin} from 'vite';
 import {bootScript} from '../build/boot.ts';
 import {buildCoreWasm, coreWasmPath} from '../build/core-wasm.ts';
-import {publishedWebroot} from '../build/published-webroot.ts';
 import {systemWebroot} from '../build/system-webroot.ts';
-import {stagePromptMuk} from '../../ricebox/distribution/build/muk-artifact.ts';
+import {completeRoot} from '../../ricebox/distribution/build/machine.ts';
+import {warmRoot} from '../../ricebox/distribution/deployment/warm.ts';
 import {DEFAULT_REMOTE, headersOf, webPolicy} from '../shipto/policy.ts';
 import {shipped} from '../shipto/release-pins.ts';
 
@@ -40,13 +40,9 @@ const WEB_POLICY = webPolicy(REMOTE);
 // Which host a build is for, fixed when it is built: the desktop app's (Tauri's CLI sets TAURI_ENV_PLATFORM for the
 // build it runs) or the web's. host.ts reads it as isNative, so a branch for the other host is dropped from the build.
 const HOST: 'native' | 'web' = process.env.TAURI_ENV_PLATFORM ? 'native' : 'web';
-const indexedSource = process.env.WHY_INDEXED_WEBROOT, indexedPin = process.env.WHY_INDEXED_WEBROOT_SHA256;
 const systemSource = process.env.WHY_SYSTEM_CAPSULE, systemPin = process.env.WHY_SYSTEM_CAPSULE_SHA256;
 const system = systemSource !== undefined || systemPin !== undefined;
-const indexed = indexedSource !== undefined || indexedPin !== undefined;
-if (system && indexed) throw new Error('WHY system and indexed browser profiles are exclusive');
-const guest = system ? systemWebroot(HOST, systemSource, systemPin)
-  : indexed ? publishedWebroot(HOST, indexedSource, indexedPin) : null;
+const guest = system ? systemWebroot(HOST, systemSource, systemPin) : null;
 
 const metaPolicy = (): Plugin => ({
   name: 'why-web-policy',
@@ -98,14 +94,17 @@ const coreWasm = (): Plugin => ({
 });
 
 /**
- * The box's maker beside the web root. A published root already names its Wasm maker.
- * Only older roots need a maker staged from this source tree (the desktop reads the Remote's root).
+ * The machine the root runs in, beside the web root: made from this source tree when the root was released
+ * without one (the desktop runs the root on its own Linux). Then the same machine saved after it ran the Prompt's
+ * shell, which a page goes on from.
  */
-const muk = (): Plugin => ({
-  name: 'why-muk',
-  buildStart() {
+const machine = (): Plugin => ({
+  name: 'why-machine',
+  async buildStart() {
     const web = resolve(TOP, 'why/app/public', 'webroot');
-    if (!system && HOST === 'web' && existsSync(resolve(web, 'webroot.json'))) stagePromptMuk(web);
+    if (system || HOST !== 'web' || !existsSync(resolve(web, 'webroot.json'))) return;
+    completeRoot(web);
+    await warmRoot(web, ['/bin/bash', '--noediting', '--rcfile', '/etc/length3/shrc', '-i']);
   },
 });
 
@@ -140,7 +139,7 @@ const hostOnly = (): Plugin => {
 };
 
 /**
- * The app's code is the import of the page's first script (why/app/start.ts starts the core, then imports main.ts), so it
+ * The app's code is the import of the page's first script (why/app/main/start.ts starts the core, then imports main.ts), so it
  * is named in the page to be fetched at once (modulepreload, with what it imports), beside the first script rather
  * than after it has run.
  */
@@ -179,9 +178,8 @@ const boot = (): Plugin => ({
 });
 
 /**
- * Cross-origin isolation, as why/app/public/_headers gives it in production: the page
- * may share memory, so the Prompt runs each guest thread in a Worker of its
- * own. The development server and the preview (the selftest's) say the same.
+ * Cross-origin isolation, as why/app/public/_headers gives it in production. The development server and the
+ * preview (the selftest's) say the same.
  */
 const ISOLATED = {'Cross-Origin-Opener-Policy': 'same-origin', 'Cross-Origin-Embedder-Policy': 'require-corp'};
 
@@ -206,5 +204,5 @@ export default defineConfig({
   // Most of a build is the core compiled for the browser (coreWasm's buildStart, cargo), which Rolldown would
   // report each time as a plugin's slow callback: it is the build's work, not a plugin's overhead.
   build: {target: 'es2022', outDir: resolve(TOP, ASSETS), emptyOutDir: true, rolldownOptions: {checks: {bundlerTimings: false}}},
-  plugins: [hostOnly(), coreWasm(), guest ?? muk(), boot(), metaPolicy(), buildStamp(), preloadApp()],
+  plugins: [hostOnly(), coreWasm(), guest ?? machine(), boot(), metaPolicy(), buildStamp(), preloadApp()],
 });

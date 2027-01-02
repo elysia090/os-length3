@@ -1,0 +1,47 @@
+name: Provide the machine
+description: >-
+  The Linux machine a page runs a root in: its compiler, pack decoder, unmodified kernel, first program and muk, made
+  once from this tree and kept until one of their sources changes. Needs Node; sets RICEBOX_MACHINE.
+runs:
+  using: composite
+  steps:
+    - id: at
+      shell: bash
+      run: |
+        mkdir -p "$RUNNER_TEMP/machine"
+        echo "directory=$RUNNER_TEMP/machine" >> "$GITHUB_OUTPUT"
+        echo "RICEBOX_MACHINE=$RUNNER_TEMP/machine" >> "$GITHUB_ENV"
+    - id: kept
+      uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: ${{ steps.at.outputs.directory }}
+        key: machine-${{ hashFiles('.cargo/config.toml', 'package-lock.json', 'ricebox/sods/linux/*session.sh', 'ricebox/sods/Makefile', 'ricebox/sods/Cargo.*', 'ricebox/sods/rust-toolchain*', 'ricebox/sods/src/**', 'ricebox/muk/src/**', 'ricebox/toolchain/**', 'ricebox/distribution/decoder/**', 'ricebox/distribution/build/machine.ts', '.github/actions/machine/action.yml') }}
+    # The kernel takes minutes and changes least: kept by its own recipe.
+    - id: kernel
+      if: steps.kept.outputs.cache-hit != 'true'
+      uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: ${{ steps.at.outputs.directory }}/kernel
+        key: machine-kernel-${{ hashFiles('ricebox/sods/linux/session.sh', 'ricebox/sods/linux/build-session.sh') }}
+    - if: steps.kept.outputs.cache-hit != 'true' && steps.kernel.outputs.cache-hit != 'true'
+      shell: bash
+      run: |
+        sudo apt-get update -qq
+        sudo apt-get install -y --no-install-recommends flex bison bc xz-utils libelf-dev
+        sh ricebox/sods/linux/build-session.sh "$RICEBOX_MACHINE/kernel"
+    - if: steps.kept.outputs.cache-hit != 'true' && steps.kernel.outputs.cache-hit != 'true'
+      uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: ${{ steps.at.outputs.directory }}/kernel
+        key: ${{ steps.kernel.outputs.cache-primary-key }}
+    - if: steps.kept.outputs.cache-hit != 'true'
+      shell: bash
+      run: |
+        rustup target add wasm32-unknown-unknown
+        npm ci
+        node ricebox/distribution/build/machine.ts --parts "$RICEBOX_MACHINE"
+    - if: steps.kept.outputs.cache-hit != 'true'
+      uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: ${{ steps.at.outputs.directory }}
+        key: ${{ steps.kept.outputs.cache-primary-key }}

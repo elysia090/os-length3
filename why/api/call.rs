@@ -186,7 +186,6 @@ pub fn call(name: &str, args: &Value) -> crate::Result<Value> {
 
         "history_changes" => to(history::changes(&repos()?, &a.s("repo")?)?),
         "history_changed" => to(history::changed(&repos()?, &a.s("repo")?)?),
-        "history_main_changes" => to(history::changes(&repos()?.on_main(), &a.s("repo")?)?),
         "history_line_diff_at" => to(history::work_diff_at(&a.s("repo")?, &a.s("on")?, &a.s("head")?, DIFF_LIMIT)?),
         "history_line_log" => {
             let line = a.s("on")?;

@@ -1,145 +1,98 @@
-import {searchScreen, type ResultPlace} from '../pages/bench/search-screen.ts';
-import {pageVeil} from '../ui/page-veil.ts';
-import {onRenamed, rekey} from '../../repo/repos.ts';
+import {searchScreen, type SearchState} from '../pages/search/screen.ts';
+import type {Found} from '../pages/search/sources.ts';
+import type {Context} from '../pages/kit/context.ts';
+import {onRenamed} from '../../repo/repos.ts';
 
-/** Search is a real history step of one desk, not a permanent purpose or shared URL. */
-interface Visit {
-  repo: string | null; origin: string | null; place: string; query: string;
-  carry: () => void; seat: ((repo: string) => void) | null; result: ResultPlace | null;
-}
-interface Desk { element: HTMLElement; hidden: string | null }
+/** A search is a step of the window's history, so Back from what it found is the search again, as it was. */
+interface Visit extends SearchState { repo: string | null; place: string; carry(): void }
 interface Trail {
-  surfaces(): HTMLElement[];
+  ctx: Context;
+  page: HTMLElement;
+  /** The files open in Forge, the one in front first. */
   files(repo: string): string[];
-  seat(repo: string): ((name: string) => void) | null;
-  restore(repo: string | null, place: string): void;
-  open(repo: string, path: string, line: number, words: string): void;
-  name(): void;
+  /** A thing found is opened: from the place in hand, a step on from it. */
+  open(found: Found): void;
+  named(): void;
 }
 
-/** Leave an editor in the paper where it is, so its draft's Undo and selection are not reconstructed. */
+/** What had the keyboard, to have it back with the caret where it was. */
 function keep(origin: Element | null, rejoin?: () => HTMLElement | null) {
   const from = origin instanceof HTMLElement && origin !== document.body ? origin : null;
-  const writing = from instanceof HTMLTextAreaElement || from instanceof HTMLInputElement
-    ? {value: from.value, first: from.selectionStart, last: from.selectionEnd, direction: from.selectionDirection}
-    : null;
-  const scroll: [HTMLElement, number, number][] = [];
-  for (let at: HTMLElement | null = from; at; at = at.parentElement) {
-    if (at.scrollTop || at.scrollLeft || at.scrollHeight > at.clientHeight || at.scrollWidth > at.clientWidth)
-      scroll.push([at, at.scrollLeft, at.scrollTop]);
-  }
-  const reachable = (el: HTMLElement | null | undefined): el is HTMLElement =>
-    !!el?.isConnected && !el.closest('[hidden], [inert]') && !!el.getClientRects().length;
+  const written = from instanceof HTMLTextAreaElement || from instanceof HTMLInputElement ? {value: from.value, at: [from.selectionStart, from.selectionEnd, from.selectionDirection] as const} : null;
   return () => {
-    const back = reachable(from) ? from : rejoin?.();
-    if (!reachable(back)) return;
-    back.focus({preventScroll: true});
-    if (writing?.first != null && writing.last != null && (back instanceof HTMLTextAreaElement || back instanceof HTMLInputElement) && writing.value === back.value)
-      back.setSelectionRange(writing.first, writing.last, writing.direction ?? undefined);
-    for (const [at, x, y] of scroll) if (at.isConnected) { at.scrollLeft = x; at.scrollTop = y; }
+    const back = from?.isConnected && !from.closest('[hidden], [inert]') ? from : rejoin?.();
+    back?.focus({preventScroll: true});
+    if (written && written.at[0] !== null && (back instanceof HTMLTextAreaElement || back instanceof HTMLInputElement) && back.value === written.value) back.setSelectionRange(written.at[0], written.at[1], written.at[2] ?? undefined);
   };
 }
 
 export class SearchTrail {
   private next = 0;
   private readonly here = performance.timeOrigin.toString(36);
-  private visits = new Map<string, Visit>();
-  private queries = new Map<string, string>();
-  private opened = new Map<string, string[]>();
-  private live: {screen: ReturnType<typeof searchScreen>; desks: Desk[]; id: string} | null = null;
-  private readonly veil = pageVeil('deep');
+  private readonly visits = new Map<string, Visit>();
+  private opened: {repo: string; path: string}[] = [];
+  private live: {id: string; screen: ReturnType<typeof searchScreen>} | null = null;
   private leaving = false;
-
   private readonly way: Trail;
+
   constructor(way: Trail) {
     this.way = way;
-    this.veil.element.classList.add('search-veil');
     onRenamed((from, to) => {
-      rekey(this.queries, from, to);
-      rekey(this.opened, from, to);
-      for (const visit of this.visits.values()) {
-        if (visit.repo === from) visit.repo = to;
-        if (visit.origin === from) visit.origin = to;
-      }
+      for (const v of this.visits.values()) if (v.repo === from) v.repo = to;
+      for (const o of this.opened) if (o.repo === from) o.repo = to;
     });
   }
   get open() { return this.live !== null; }
 
-  /** Don't store the repo or query in the address, or the browser's saved history. */
+  /** What is looked for is never in the address nor in what the browser keeps: only which search of this window it was. */
   start(repo: string | null, place: string, origin: Element | null, rejoin?: () => HTMLElement | null) {
     if (this.live) return;
     const id = `${this.here}:${++this.next}`;
-    this.visits.set(id, {repo, origin: repo, place, query: (repo && this.queries.get(repo)) || '',
-      carry: keep(origin, rejoin), seat: repo && place === 'forge' ? this.way.seat(repo) : null, result: null});
+    this.visits.set(id, {repo, place, query: '', only: null, lit: null, carry: keep(origin, rejoin)});
     if (this.visits.size > 24) this.visits.delete(this.visits.keys().next().value!);
-    history.pushState({place, search: id}, '');
+    const at = (history.state as {at?: unknown} | null)?.at;
+    history.pushState({place, search: id, ...(at ? {at} : {})}, '');
     this.enter(id);
   }
-
-  step(value: unknown) {
-    return typeof value === 'string' && this.visits.has(value) ? value : null;
-  }
-
-  origin(id: string) { return this.visits.get(id)?.origin ?? null; }
+  step(value: unknown) { return typeof value === 'string' && this.visits.has(value) ? value : null; }
 
   enter(id: string) {
-    if (this.live?.id === id) return;
-    this.leave(false);
     const visit = this.visits.get(id);
-    if (!visit) return;
-    const files = (repo: string | null) => repo ? [...this.way.files(repo), ...(this.opened.get(repo) ?? [])] : [];
-    const screen = searchScreen(visit.repo, visit.query, files(visit.repo), {
-      matchQuery: visit.place === 'home' || visit.place === 'forge',
-      scope: (repo) => { visit.repo = repo; visit.result = null; return files(repo); },
-      back: () => {
-        if (this.leaving) return;
-        this.leaving = true;
-        history.back();
-      },
-      write: (query) => { visit.query = query; visit.result = null; if (visit.repo) this.queries.set(visit.repo, query); },
-      open: (repo, path, line, words, result) => {
-        if (this.leaving || visit.repo !== repo) return;
-        visit.result = result;
-        this.opened.set(repo, [...new Set([path, ...(this.opened.get(repo) ?? [])])].slice(0, 5));
-        this.way.open(repo, path, line, words);
-      },
-    }, visit.result);
-    const desks = this.way.surfaces().filter(el => !el.inert).map(element => ({element, hidden: element.getAttribute('aria-hidden')}));
-    // Leave the work where it was. Home clears the desk; other places keep it behind the veil.
-    for (const {element} of desks) element.inert = true;
-    if (visit.place === 'home') screen.element.classList.add('search-on-home');
-    else {
-      this.veil.element.classList.toggle('search-veil-on-forge', visit.place === 'forge');
-      this.veil.out(true);
-    }
-    if (visit.place === 'forge') screen.element.classList.add('search-on-forge');
+    if (this.live?.id === id || !visit) return;
+    this.leave(false);
+    const screen = searchScreen(visit, {ctx: this.way.ctx, repo: visit.repo, place: visit.place, lately: () => this.lately(visit.repo),
+      back: () => { if (!this.leaving) { this.leaving = true; history.back(); } },
+      open: (found) => {
+        const [kind, repo, path] = found.key.split('\0');
+        if ((kind === 'forge' || kind === 'lately') && repo && path) this.opened = [{repo, path}, ...this.opened.filter((o) => o.repo !== repo || o.path !== path)].slice(0, 5);
+        this.way.open(found);
+      }});
+    // The desk is cleared: what one was at stays as it was, out of sight, with its undo and its scroll.
+    this.way.page.inert = true;
+    document.documentElement.classList.add('searching');
     document.body.append(screen.element);
-    this.live = {screen, desks, id};
-    this.way.name();
+    this.live = {id, screen};
+    this.way.named();
     screen.focus();
-    for (const {element} of desks) element.setAttribute('aria-hidden', 'true');
   }
 
   leave(restore: boolean) {
     this.leaving = false;
     if (!this.live) return;
-    const {screen, desks, id} = this.live;
+    const {screen, id} = this.live;
     this.live = null;
     screen.close();
-    this.veil.out(false);
-    for (const {element, hidden} of desks) {
-      if (hidden === null) element.removeAttribute('aria-hidden'); else element.setAttribute('aria-hidden', hidden);
-      element.inert = false;
-    }
-    this.way.name();
-    const visit = restore ? this.visits.get(id) : null;
-    if (visit) {
-      this.way.restore(visit.origin, visit.place);
-      if (visit.origin) visit.seat?.(visit.origin);
-      visit.carry();
-    }
+    document.documentElement.classList.remove('searching');
+    this.way.page.inert = false;
+    this.way.named();
+    if (restore) this.visits.get(id)?.carry();
   }
 
-  /** Repo history is private to the identity that typed it. */
-  forget() { this.leave(false); this.visits.clear(); this.queries.clear(); this.opened.clear(); }
+  private lately(repo: string | null) {
+    const left = this.way.ctx.leftOff, all = [...this.opened, ...(repo ? this.way.files(repo).map((path) => ({repo, path})) : []), ...(left ? [{repo: left.repo, path: left.path}] : [])];
+    return [...new Map(all.map((o) => [`${o.repo}\0${o.path}`, o])).values()].slice(0, 5);
+  }
+
+  /** What was looked for is its person's own: another in, it is gone. */
+  forget() { this.leave(false); this.visits.clear(); this.opened = []; }
 }

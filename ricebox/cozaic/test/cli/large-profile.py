@@ -100,17 +100,24 @@ with tempfile.TemporaryDirectory(prefix='cozaic-large-profile-') as temp:
     # repeated volatile accesses so the staging buffer cannot elide it.
     code = b'int amount(void){volatile unsigned v=0;\n'
     end = b'return (int)v;}\n'
-    src.write_bytes(code + b'v+=1;\n' * 50_000 + end)
+    src.write_bytes(code + b'v+=1;\n' * 150_000 + end)
     build(d, large)
     assert 512 * 1024 < obj.stat().st_size <= CAP
-    (d / 'driver.c').write_text('int amount(void); int main(void){return amount()!=50000;}\n')
+    (d / 'driver.c').write_text('int amount(void); int main(void){return amount()!=150000;}\n')
     run(d, 'cc', 'driver.c', 'unit.o', '-o', 'witness')
     run(d, './witness')
-    # The current lowering fits staged code for the first case, but
-    # consumes more than 4 MiB after ELF framing. The next case also
-    # exceeds the staged code budget. Neither may replace the files.
-    for repeats in (190_620, 200_000):
-        src.write_bytes(code + b'v+=1;\n' * repeats + end)
+    # Code just within the staging buffer still exceeds the ELF buffer once
+    # framed, and more code exceeds the staging buffer itself. Neither may
+    # replace the files. Each division takes more bytes than its source.
+    code = b'int amount(void){volatile unsigned v=0;\n'
+    src.write_bytes(code + b'v/=7u;\n' * 1000 + end)
+    build(d, large)
+    small = obj.stat().st_size
+    src.write_bytes(code + b'v/=7u;\n' * 2000 + end)
+    build(d, large)
+    size = (obj.stat().st_size - small) // 1000
+    for repeats in (CAP // size - 8, CAP // size + 1000):
+        src.write_bytes(code + b'v/=7u;\n' * repeats + end)
         refuse(large, b'unit.c:1:1: error: module exceeds output capacity\n')
 
 print('PASS hosted large source, mappings, tokens, type IDs, output, and rejection rollback')

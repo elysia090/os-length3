@@ -209,7 +209,7 @@ fn repo_item(repos: &crate::repo::store::Repos, name: &str, copies: &Copies, con
     let (room, why) = if let Some(why) = in_use.repo(name) {
         (Room::Keep, why)
     } else if !connected {
-        (Room::Keep, crate::tr!("Sign in to Remote to delete", "Remote にサインインすると解放できます"))
+        (Room::Keep, crate::tr!("Only on this device", "このデバイスのみ"))
     } else if let Some((path, what)) = s.unsynced.first() {
         (Room::Keep, crate::tr!("Something cannot be sent to the Remote ({}: {})", "Remote に送れないものがあります（{}: {}）", path, what))
     } else if s.changed == 0 && !s.fresh {

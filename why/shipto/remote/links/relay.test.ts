@@ -6,6 +6,7 @@ import type {Auth} from '../people/auth.ts';
 import {FIRST_MS, MOST, OPEN_MS, PATH, QUIET_MS, admit, carry, held, type Far, type Heard} from './relay.ts';
 import {links, tcp} from './relay.node.ts';
 import {ERR, also} from './where.ts';
+import {memoryMarks} from '../serve/mark.ts';
 
 const line = (text: string) => new TextEncoder().encode(text);
 const text = (bytes: Uint8Array) => new TextDecoder().decode(bytes);
@@ -121,7 +122,7 @@ test('an account has so many links at once and no more; one let go makes room', 
 });
 
 test('a link waits so long and no longer: for its first line, for the host, and with nothing moving on it', async (t) => {
-  t.mock.timers.enable({apis: ['setTimeout']});
+  t.mock.timers.enable({apis: ['setTimeout', 'Date']});
   // No first line.
   let l = stood('slow');
   t.mock.timers.tick(FIRST_MS - 1);
@@ -183,6 +184,28 @@ test('a link is admitted to a session, from one of the app\'s own pages or by a 
   const r = await ask({...ws, Authorization: 'Bearer device-token', 'CF-Connecting-IP': '203.0.113.9'}, {limit: async ({key}) => { counted.push(key); return {success: false}; }});
   assert.equal(r instanceof Response && r.status, 429);
   assert.deepEqual(counted, ['203.0.113.9']);
+});
+
+test('the next link of a session asks the mark alone until something is written', async () => {
+  let looked = 0, there = true;
+  const counting = {api: {getSession: async (o: {headers: Headers}) => { looked++; return there ? auth.api.getSession(o as never) : null; }}} as unknown as Auth;
+  const marks = memoryMarks();
+  const ask = async (d: Partial<Parameters<typeof admit>[1]> = {}) => {
+    const r = await admit(new Request(`http://remote.test${PATH}`, {headers: {Upgrade: 'websocket', Authorization: 'Bearer device-token'}}), {auth: counting, origins: [APP], marks, ...d});
+    return r instanceof Response ? r.status : r.user;
+  };
+  for (let i = 0; i < 5; i++) assert.equal(await ask(), 'mio');
+  assert.equal(looked, 1);
+  // The session ended through the Remote: a write, seen by the next link.
+  there = false;
+  await marks.move();
+  assert.equal(await ask(), 401);
+  assert.equal(looked, 2);
+  // No mark, or none that answers: each link looks the session up.
+  there = true;
+  const silent = {now: async () => { throw new Error('away'); }};
+  for (const marks of [undefined, silent, silent]) assert.equal(await ask({marks}), 'mio');
+  assert.equal(looked, 5);
 });
 
 test('a link carried on this machine, end to end: a WebSocket in, a TCP connection out, bytes both ways, each side\'s end told to the other', async () => {

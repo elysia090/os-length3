@@ -1,4 +1,4 @@
-// A page comes whole, at once (DESIGN §8, a cut): what it reads before it is whole (the name it is called by, its lists,
+// A page comes whole, at once: what it reads before it is whole (the name it is called by, its lists,
 // what waits) is in before it is seen, never a piece at a time: a "Loading…" a moment, a name standing in for another,
 // a box with nothing in it yet, a line that comes and pushes what is under it down. Until then the frame is there (the
 // rail, the ground) and the page is not. A read that takes longer than LONGEST comes in where it is once it is in.

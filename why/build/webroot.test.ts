@@ -5,7 +5,6 @@ import {execFile, execFileSync, spawnSync} from 'node:child_process';
 import {createHash} from 'node:crypto';
 import {copyFileSync, cpSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, statSync, writeFileSync} from 'node:fs';
 import {createServer} from 'node:http';
-import {gzipSync} from 'node:zlib';
 import {tmpdir} from 'node:os';
 import {dirname, join} from 'node:path';
 import {after, before, test} from 'node:test';
@@ -13,7 +12,6 @@ import {fileURLToPath,pathToFileURL} from 'node:url';
 import {pinnedRoots} from '../shipto/release-pins.ts';
 import {makeWebroot, standIn} from '../../ricebox/distribution/test/fixtures/distribution.ts';
 import type {Index} from '../../ricebox/distribution/format/manifest.ts';
-import {canonicalExecutableSource} from '../../ricebox/distribution/format/executable-source.ts';
 
 const os = fileURLToPath(new URL('../..', import.meta.url));
 const sha = (b: Uint8Array | string) => createHash('sha256').update(b).digest('hex');
@@ -43,7 +41,7 @@ test('the Why launcher delegates to Ricebox from outside the checkout', () => {
   const output = join(work, 'test output');
   const delegated = spawnSync('sh', [launcher, rootFile, output], {cwd: work, encoding: 'utf8'});
   assert.equal(delegated.status, 0, delegated.stderr);
-  assert.deepEqual(delegated.stdout.trimEnd().split('\n'), [rootFile, output, '--name', 'why', '--deploy', '--framed-aot']);
+  assert.deepEqual(delegated.stdout.trimEnd().split('\n'), [rootFile, output, '--name', 'why']);
 });
 
 test('the Why launcher keeps staging outside public with both app output forms', () => {
@@ -102,7 +100,7 @@ test('the web root is the root: every path, type, mode, link target and sha256',
   assert.deepEqual([about.name, about.version, about.sha256, about.root.profile], ['why', '9.9.9', /-([0-9a-f]{64})\.tar\.zst$/.exec(rootFile)?.[1], 'development-standard-v1']);
 });
 
-test('the same root and translator make the same why, byte for byte', () => {
+test('the same root and machine make the same why, byte for byte', () => {
   const again = join(work, 'again');
   make(rootFile, again);
   assert.deepEqual(files(again), files(out));
@@ -176,7 +174,7 @@ function copyPromptSources(tree: string) {
   for (const d of ['why/prompt/roots', 'why/build', 'why/shipto', 'why/app/public', 'ricebox/distribution/runtime', 'ricebox/distribution/build']) mkdirSync(join(tree, d), {recursive: true});
   // Run the downloader in a minimal checkout with its real import closure.
   for (const f of ['why/prompt/roots/pins.rs', 'why/build/fetch-webroot.ts', 'ricebox/distribution/host/node/tar.ts', 'ricebox/distribution/host/node/hash.ts', 'ricebox/distribution/format/inventory.ts', 'ricebox/distribution/format/manifest.ts', 'why/shipto/release-pins.ts', 'why/shipto/desktop-releases.json',
-    'ricebox/distribution/format/aot-frames.ts', 'ricebox/distribution/format/pack.ts', 'ricebox/distribution/build/publish-tree.ts']) {
+    'ricebox/distribution/format/machine.ts', 'ricebox/distribution/format/pack.ts', 'ricebox/distribution/build/publish-tree.ts']) {
     mkdirSync(dirname(join(tree,f)),{recursive:true});
     copyFileSync(join(os,f),join(tree,f));
   }
@@ -250,39 +248,42 @@ syncBuiltinESMExports();
     assert.deepEqual(files(join(tree, 'why/app/public/webroot')), files(out));
 
 
-    // The release may carry muk beside the indexed root. It is part of the
-    // checked archive, and its descriptor must bind exactly one checked blob.
-    const withMuk = join(work, 'with-muk');
-    cpSync(out, withMuk, {recursive: true});
-    const muk = Buffer.from('stand-in muk');
-    const said = {path: `blobs/${sha(muk)}.bin`, sha256: sha(muk), size: muk.length};
-    writeFileSync(join(withMuk, said.path), muk);
-    const describe = (value: unknown) => writeFileSync(join(withMuk, 'muk.json'), JSON.stringify(value));
-    describe(said);
-    tar = tarOf(withMuk);
-    r = await go();
+    // A root released before its index had a machine: what it was run with then, and the box's maker beside it, are
+    // left behind; its index and packs are taken as they are.
+    const before = join(work, 'before-machines');
+    cpSync(out, before, {recursive: true});
+    const aboutBefore = JSON.parse(readFileSync(join(before, 'webroot.json'), 'utf8'));
+    const {machine: _, ...bare} = JSON.parse(readFileSync(join(before, aboutBefore.index.path), 'utf8'));
+    const bareJson = Buffer.from(JSON.stringify(bare)), bareSha = sha(bareJson), barePath = `index-${bareSha}.json`;
+    rmSync(join(before, aboutBefore.index.path));
+    writeFileSync(join(before, barePath), bareJson);
+    writeFileSync(join(before, 'webroot.json'), JSON.stringify({...aboutBefore, index: {path: barePath, sha256: bareSha, size: bareJson.length}}));
+    writeFileSync(join(before, 'muk.json'), '{}');
+    const pins = join(tree, 'why/prompt/roots/pins.rs'), pinned = readFileSync(pins, 'utf8');
+    writeFileSync(pins, pinned.replace(aboutBefore.index.sha256, bareSha));
+    tar = tarOf(before); r = await go();
     assert.equal(r.status, 0, r.stderr);
-    assert.deepEqual(files(join(tree, 'why/app/public/webroot')), files(withMuk));
-    const accepted = files(join(tree, 'why/app/public/webroot'));
-    for (const broken of [
-      {...said, size: said.size + 1},
-      {...said, size: -1},
-      {...said, path: '../muk'},
-      {...said, path: `blobs/${'0'.repeat(64)}.bin`, sha256: '0'.repeat(64)},
-    ]) {
-      describe(broken); tar = tarOf(withMuk); r = await go();
+    assert.deepEqual(files(installed), files(before).filter(line => !/^(blobs\/|muk\.json)/.test(line)));
+    writeFileSync(pins, pinned);
+
+    // Each part of the machine is there as the index says it, and nothing is there that it does not name.
+    const parts = join(work, 'machine-parts');
+    const accepted = files(installed);
+    const muk = JSON.parse(readFileSync(join(out, aboutBefore.index.path), 'utf8')).machine.muk;
+    for (const [change, said] of [
+      [() => rmSync(join(parts, muk.path)), /missing or not the size its index says/],
+      [() => writeFileSync(join(parts, muk.path), Buffer.alloc(muk.size + 1)), /missing or not the size its index says/],
+      [() => writeFileSync(join(parts, muk.path), Buffer.alloc(muk.size)), /its index says/],
+      [() => writeFileSync(join(parts, `blobs/${'0'.repeat(64)}.bin`), 'more'), /which its index does not name/],
+    ] as const) {
+      rmSync(parts, {recursive: true, force: true});
+      cpSync(out, parts, {recursive: true});
+      change();
+      tar = tarOf(parts); r = await go();
       assert.notEqual(r.status, 0);
-      assert.deepEqual(files(join(tree, 'why/app/public/webroot')), accepted);
+      assert.match(r.stderr, said);
+      assert.deepEqual(files(installed), accepted);
     }
-    describe(said);
-    writeFileSync(join(withMuk, said.path), Buffer.alloc(muk.length));
-    tar = tarOf(withMuk); r = await go();
-    assert.notEqual(r.status, 0);
-    assert.match(r.stderr, /its index says/);
-    assert.deepEqual(files(join(tree, 'why/app/public/webroot')), accepted);
-    // A release with no sidecar remains supported.
-    tar = tarOf(out); r = await go();
-    assert.equal(r.status, 0, r.stderr);
 
     // A release from before the web root had its name: -l3-web.tar, its webroot.json as l3.json. Taken the same.
     const old = join(work, 'old-release');
@@ -322,93 +323,4 @@ syncBuiltinESMExports();
     assert.notEqual(r.status, 0);
     assert.match(r.stderr, /SHA256SUMS of os-length3-linux-v9\.9\.9 says/);
   } finally { server.close(); }
-});
-
-test('a pinned published archive yields only authenticated physical AOT shards and its indexed maker', async () => {
-  const tree = join(work, 'published-checkout'), staged = join(work, 'published-root');
-  copyPromptSources(tree);
-  cpSync(out, staged, {recursive: true});
-  const read = (file: string) => readFileSync(join(staged, file));
-  const about = JSON.parse(read('webroot.json').toString('utf8'));
-  const index: Index = JSON.parse(read(about.index.path).toString('utf8'));
-  const first = index.translations[0]!;
-  const source = canonicalExecutableSource(index, first);
-  const name = (bytes: Buffer) => ({path: 'blobs/' + sha(bytes) + '.bin', sha256: sha(bytes), size: bytes.length});
-  const put = (bytes: Buffer) => { const b = name(bytes); writeFileSync(join(staged, b.path), bytes); return b; };
-
-  const wasmHeader = Buffer.of(0, 97, 115, 109, 1, 0, 0, 0);
-  const raw = [wasmHeader, Buffer.of(0, 2, 1, 120)];
-  const stored = raw.map(bytes => gzipSync(bytes));
-  const shards = stored.map(put).map((asset, i) => ({...asset, at: i === 0 ? 0 : stored[0]!.length}));
-  const logical = name(Buffer.concat(stored));
-  const maker = put(wasmHeader);
-  const aot = {...logical, bytes: raw.reduce((sum, v) => sum + v.length, 0), framing: {
-    version: 'sods-framed-v2' as const, shards, data: [],
-    code: shards.map(({at, size, sha256}, i) => ({at, size, sha256, bytes: raw[i]!.length})),
-  }};
-  index.execution = {maker, programs: [{path: source.path, sha256: source.sha256, wasm: aot,
-    association: {version: 1, sourceSha256: source.sha256, sourceBytes: source.size, origin: source.origin, mode: 'whole'}}]};
-  index.translations = [];
-  const live = new Set([index.translator.path, maker.path, ...shards.map(shard => shard.path)]);
-  for (const b of readdirSync(join(staged, 'blobs')).map(b => 'blobs/' + b)) if (!live.has(b)) rmSync(join(staged, b));
-  rmSync(join(staged, about.index.path));
-  const encoded = Buffer.from(JSON.stringify(index)), sha256 = sha(encoded), path = 'index-' + sha256 + '.json';
-  writeFileSync(join(staged, path), encoded);
-  writeFileSync(join(staged, 'webroot.json'), JSON.stringify({...about, index: {path, sha256, size: encoded.length}}));
-  const makerPath = join(staged, 'muk.json');
-  writeFileSync(makerPath, JSON.stringify(maker));
-  const pin = node([join(os, 'why/build/pin-root.ts'), rootFile, staged, '--rs', join(tree, 'why/prompt/roots/pins.rs')]);
-  assert.equal(pin.status, 0, pin.stderr);
-  assert.throws(() => read(aot.path), /ENOENT/, 'v2 requires shards, not a materialized aggregate');
-
-  const pack = () => execFileSync('tar', ['-C', staged, '--format=pax', '-cf', '-', '.'], {maxBuffer: 1 << 28});
-  let tar = pack();
-  const asset = 'os-length3-linux-9.9.9-webroot.tar';
-  const server = createServer((req, res) => {
-    if (req.url === '/os-length3-linux-v9.9.9/SHA256SUMS') return res.end(sha(tar) + '  ' + asset + '\n');
-    if (req.url === '/os-length3-linux-v9.9.9/' + asset) return res.end(tar);
-    res.statusCode = 404;
-    res.end();
-  });
-  await new Promise<void>(r => server.listen(0, '127.0.0.1', () => r()));
-  const address = server.address();
-  assert.ok(address && typeof address === 'object');
-  const go = () => new Promise<{status: number; stderr: string}>(resolve => {
-    const env = {...process.env, WHY_RELEASES: 'http://127.0.0.1:' + address.port};
-    execFile(process.execPath, [join(tree, 'why/build/fetch-webroot.ts')], {env}, (error, _stdout, stderr) => {
-      resolve({status: error ? 1 : 0, stderr});
-    });
-  });
-  const installed = join(tree, 'why/app/public/webroot');
-  try {
-    const ok = await go();
-    assert.equal(ok.status, 0, ok.stderr);
-    const accepted = files(installed);
-    assert.deepEqual(accepted, files(staged));
-
-    const last = shards.at(-1)!;
-    rmSync(join(staged, last.path));
-    tar = pack();
-    const absent = await go();
-    assert.notEqual(absent.status, 0);
-    assert.match(absent.stderr, /missing or not the size its index says/);
-    assert.deepEqual(files(installed), accepted);
-    writeFileSync(join(staged, last.path), Buffer.alloc(last.size));
-    tar = pack();
-    const altered = await go();
-    assert.notEqual(altered.status, 0);
-    assert.match(altered.stderr, /its index says/);
-    assert.deepEqual(files(installed), accepted);
-    writeFileSync(join(staged, last.path), stored.at(-1)!);
-
-    // Even another fully verified blob isn't the maker named by the index.
-    writeFileSync(makerPath, JSON.stringify(shards[0]));
-    tar = pack();
-    const foreign = await go();
-    assert.notEqual(foreign.status, 0);
-    assert.match(foreign.stderr, /maker disagrees with its published index/);
-    assert.deepEqual(files(installed), accepted);
-  } finally {
-    server.close();
-  }
 });

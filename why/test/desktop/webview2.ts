@@ -45,33 +45,6 @@ function diskText() {
   catch (err) { if ((err as NodeJS.ErrnoException).code === 'ENOENT') return null; throw err; }
 }
 
-/** How the script of the Workers that the guest's Worker makes loads from the page, and from a Worker. */
-async function workerFacts(page: Page, guest: string | undefined) {
-  if (!guest) return 'no guest Worker started';
-  const nested = await page.evaluate(async url => {
-    const name = /cpu-[\w-]+\.js/.exec(await (await fetch(url)).text())?.[0];
-    return name && new URL(name, url).href;
-  }, guest);
-  if (!nested) return 'no nested Worker named in ' + guest;
-  const load = async (url: string) => {
-    const tried = async (what: () => Promise<unknown>) => { try { return await what(); } catch (err) { return String(err); } };
-    const start = (script: string) => new Promise(answer => {
-      const w = new Worker(script, {type: 'module'});
-      const end = (said: unknown) => { w.terminate(); answer(said); };
-      w.onerror = e => end({error: e.constructor.name, message: e.message ?? null});
-      setTimeout(() => end('no error in 5 s'), 5000);
-    });
-    const blob = (text: string) => URL.createObjectURL(new Blob([text], {type: 'text/javascript'}));
-    return {isolated: crossOriginIsolated,
-      fetched: await tried(async () => { const r = await fetch(url); return {status: r.status, headers: [...r.headers].filter(([k]) => k !== 'content-security-policy'), bytes: (await r.text()).length}; }),
-      started: await tried(() => start(url)), blob: await tried(() => start(blob(''))),
-      importedByBlob: await tried(() => start(blob('import ' + JSON.stringify(url))))};
-  };
-  const within = <T>(work: Promise<T>) => Promise.race([work.catch(String), new Promise(r => setTimeout(() => r('no answer in 20 s'), 20_000))]);
-  return {guest, nested, page: await within(page.evaluate(load, nested)),
-    workers: await Promise.all(page.workers().map(async w => ({url: w.url(), facts: await within(w.evaluate(load, nested))})))};
-}
-
 async function stockWindow(name: string, check: (app: App) => Promise<void>) {
   const profile = join(dir, name);
   const launch = join(evidence, name + '-launch.json');
@@ -141,7 +114,7 @@ async function stockWindow(name: string, check: (app: App) => Promise<void>) {
   } catch (err) {
     await page?.screenshot({path: join(evidence, name + '.png'), timeout: 4000}).catch(() => {});
     if (page) facts.console = seen.console;
-    if (page) facts.workers = await workerFacts(page, [...seen.workers].find(u => /\/worker-(?!threads-)[\w-]+\.js$/.test(u))).catch(String);
+    if (page) facts.workers = [...seen.workers];
     throw err;
   } finally {
     if (!closed && child.pid && child.exitCode === null) {
@@ -177,13 +150,13 @@ try {
     await expect(app.forge.editor('README.md')).toHaveValue(saved + '\n');
     done('reopened in a second stock process');
     await app.forge.startPrompt(repo);
-    const archive = [...workers].find(raw => { const u = new URL(raw); return u.origin === origin && /^\/assets\/worker-(?!threads-)[\w-]+\.js$/.test(u.pathname); });
-    assert.ok(archive, 'stock archive Worker, not indexed or native Prompt');
+    const guest = [...workers].find(raw => { const u = new URL(raw); return u.origin === origin && /^\/assets\/guest\.worker-[\w-]+\.js$/.test(u.pathname); });
+    assert.ok(guest, 'the guest Worker, not a native Prompt');
     const output = app.forge.prompt.locator('.term-out');
     await app.forge.run(`why_probe=${cookie}; printf 'Bash=%s\\n' "$BASH_VERSION"; printf 'read:%s\\n' "$(<README.md)"`);
     await expect.poll(() => output.innerText(), {timeout: 45_000}).toMatch(/^Bash=\d+\.\d+\.\d+\(\d+\)-release\r?$/m);
     await expect.poll(() => output.innerText()).toMatch(new RegExp('^read:' + saved + '\\r?$', 'm'));
-    facts.worker = archive;
+    facts.worker = guest;
     done('real translated Bash printed its version and the reopened bytes');
     await app.forge.backFromPrompt();
     await app.forge.editFile('README.md', live + '\n');

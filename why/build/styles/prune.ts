@@ -3,7 +3,7 @@
 //
 //   node why/build/styles/prune.ts [--dry] [--report FILE] [SHEET]
 //
-// SHEET is why/app/styles/index.css unless named; when it is the entry split.ts writes (only @imports), its parts are
+// SHEET is why/app/styles/index.css unless named; when it only @imports others, its parts are
 // pruned each in place. --dry changes nothing and only says what it would take out; --report also writes what it
 // says to FILE. Run it again and it finds nothing more.
 //

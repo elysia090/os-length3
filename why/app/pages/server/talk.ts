@@ -5,7 +5,12 @@ import {shown} from '../../../shipto/inbox.ts';
 import * as servers from '../../../shipto/servers.ts';
 import {coalesced, every} from '../../../api/runs.ts';
 import {errorText} from '../../../api/errors.ts';
-import {readTime} from '../../ui/law.ts';
+import {mark} from '../../ui/icons.ts';
+import {moreKey} from '../kit/menu.ts';
+import {said} from '../kit/said.ts';
+import {toUndo, undone} from '../kit/undone.ts';
+import {news} from '../../../shipto/news.ts';
+import type {Context} from '../kit/context.ts';
 import {connection} from '../../../shipto/connection.ts';
 
 // A board's talk: read as a conversation is, oldest above and newest at the
@@ -72,8 +77,8 @@ interface Shown { page: servers.Page; el: HTMLElement; drawn: boolean; near: boo
  * A board's talk, in `scroller` (the box that scrolls it); `member`: read as one of its people.
  * `saw` hears the newest post read: its foot in view (with the window), so what came is seen.
  */
-export function timeline(scroller: HTMLElement, board: string, member: boolean, saw?: (post: string) => void) {
-  return new Talk(scroller, board, member, saw);
+export function timeline(scroller: HTMLElement, board: string, member: boolean, ways: PostWays, saw?: (post: string) => void) {
+  return new Talk(scroller, board, member, ways, saw);
 }
 
 /** Every post of `board` after post `after`, read a hundred at a time. */
@@ -87,48 +92,65 @@ async function allAfter(board: string, member: boolean, after: string): Promise<
   }
 }
 
-/** Plain attribution and its words, in order. The real deletion affordance remains scoped by Remote. */
-function post(p: servers.Post, day: boolean, down: (art: HTMLElement) => Promise<void>): HTMLElement {
+/** What a post's reader can do with it, and who it is for. */
+export interface PostWays {
+  ctx: Context;
+  /** Its words put among the things to do here; none where one does not write them. */
+  toDo?: (text: string) => void;
+}
+
+/** One post: who, what, when. Pointed at or held by the keyboard, the time gives its place to what can be done with it. */
+function post(p: servers.Post, runs: boolean, ways: PostWays, drop: (art: HTMLElement) => void): HTMLElement {
   const when = new Date(p.at);
   const [name, domain] = shown(p.by).split('@');
-  const where = p.guest ? t('Guest') : domain ? `@${domain}` : '';
-  const time = h('time', {datetime: when.toISOString()}, day ? `${dayName(p.at)}  ${clock(p.at)}` : clock(p.at));
-  const acts = h('div', {class: 'tl-acts'});
-  const art = h('article', {class: 'tl-post', 'data-post': p.id, 'data-time': String(p.at),
-    ...(p.mayTakeDown ? {tabindex: '0'} : {})},
-  h('div', {class: 'tl-who'}, h('b', {}, name), where ? h('span', {class: 'muted small'}, where) : null, time),
-  h('p', {class: 'tl-body'}, p.body), acts);
-  if (p.mayTakeDown) acts.append(takeDown(() => down(art)));
-  art.addEventListener('click', () => {
-    for (const other of art.closest('.timeline')?.querySelectorAll('.tl-post.held') ?? []) if (other !== art) other.classList.remove('held');
-    art.classList.add('held');
-  });
+  const where = p.guest ? t('guest') : domain ? `@${domain}` : '';
+  const art = h('article', {class: `talk-post has-more${runs ? ' runs' : ''}`, 'data-post': p.id, 'data-time': String(p.at), tabindex: '0'},
+    h('b', {class: runs ? 'talk-by sr-only' : 'talk-by'}, name, where ? h('span', {class: 'talk-where'}, ` ${where}`) : null),
+    h('p', {class: 'talk-body'}, ...said(ways.ctx, p.body)),
+    h('time', {class: 'talk-when', datetime: when.toISOString()}, clock(p.at)));
+  const acts = h('span', {class: 'talk-acts'});
+  /** Put among what is to be done, once: from its key or from the menu. */
+  let toDo: HTMLButtonElement | null = null;
+  if (ways.toDo) {
+    const box = h('span', {class: 'task-box'}), word = h('span', {}, t('To do')), key = toDo = h('button', {type: 'button', class: 'talk-todo'}, box, word) as HTMLButtonElement;
+    key.addEventListener('click', (e) => {
+      e.stopPropagation();
+      ways.toDo!(p.body);
+      box.replaceChildren(mark('check'));
+      word.textContent = t('Added');
+      key.disabled = true;
+    });
+    acts.append(key);
+  }
+  acts.append(moreKey(art, t('the post by {who}', {who: name}), () => [
+    ...(toDo && !toDo.disabled ? [{word: t('To do'), deed: 'todo', go: () => toDo!.click()}] : []),
+    {word: t('Copy'), deed: 'copy', go: () => navigator.clipboard?.writeText(p.body)},
+    ...(p.mayTakeDown ? [{word: t('Delete'), deed: 'delete', apart: true, go: () => drop(art)}] : []),
+  ], art));
+  art.append(acts);
   return art;
 }
 
-/** Taking a post down asks once more, briefly: pressed, it asks; pressed again within three seconds, it is done. */
-function takeDown(act: () => Promise<void>): HTMLButtonElement {
-  const down = h('button', {type: 'button', class: 'button small-button tl-act'}, t('Delete post')) as HTMLButtonElement;
-  let armed = 0;
-  down.addEventListener('click', async () => {
-    if (!armed) { down.textContent = t('Delete this post?'); armed = window.setTimeout(() => { armed = 0; down.textContent = t('Delete post'); }, Math.max(3000, readTime(down.textContent ?? ''))); return; }
-    clearTimeout(armed);
-    down.disabled = true;
-    try { await act(); } catch (e) { down.disabled = false; down.textContent = errorText(e); }
-  });
-  return down;
+/** The posts of one day, on one paper: the day, and how many of them are new. */
+function dayPaper(posts: servers.Post[], ways: PostWays & {since: string | null}, before: servers.Post | undefined, drop: (p: servers.Post, art: HTMLElement) => void): HTMLElement {
+  const first = posts[0]!, goesOn = !!before && servers.dayOf(before.at) === servers.dayOf(first.at);
+  const fresh = ways.since === null ? 0 : posts.filter((p) => p.id > ways.since! && !p.mine).length;
+  let prev = goesOn ? before : undefined;
+  const rows = posts.map((p) => { const row = post(p, servers.sameRun(prev, p), ways, (art) => drop(p, art)); prev = p; return row; });
+  return h('section', {class: `talk-day slip${goesOn ? ' goes-on' : ''}${servers.dayOf(first.at) === servers.dayOf(Date.now()) ? '' : ' past'}`, 'data-day': servers.dayOf(first.at)},
+    goesOn ? null : h('h3', {class: 'talk-label'}, h('span', {}, dayName(first.at)), fresh ? h('b', {class: 'talk-new'}, t('{n} new', {n: fresh})) : null), ...rows);
 }
 
 /** The talk while it is on screen: the pages it holds, where the reader is, and reading on. */
 class Talk {
-  readonly root = h('div', {class: 'timeline'});
+  readonly root = h('div', {class: 'talk'});
   readonly stop: () => void;
   /** Newest page first; on screen the other way round, newest at the foot. */
   private readonly pages: Shown[] = [];
-  private readonly list = h('div', {class: 'tl-pages', role: 'region', 'aria-label': t('Posts')});
-  private readonly start = h('div', {class: 'tl-start muted small', 'aria-live': 'polite'});
-  private readonly foot = h('div', {class: 'tl-foot-mark'});
-  private readonly fresh = h('button', {type: 'button', class: 'tl-new', hidden: ''}) as HTMLButtonElement;
+  private readonly list = h('div', {class: 'talk-pages', role: 'region', 'aria-label': t('Posts')});
+  private readonly start = h('div', {class: 'talk-start', 'aria-live': 'polite'});
+  private readonly foot = h('div', {class: 'talk-foot'});
+  private readonly fresh = h('button', {type: 'button', class: 'key', hidden: ''}) as HTMLButtonElement;
   private done = false;
   private reading = false;
   private unseen = 0;
@@ -142,7 +164,9 @@ class Talk {
   private readonly placeKey: string;
   private restore: Spot | null;
   private height = 0;
-  private heldTop: number | null = null;
+  private readonly ways: PostWays;
+  /** How far one had read it on coming to it: what is past that is new, for as long as one stays. */
+  private readonly since: string | null;
   private readonly saw: ((post: string) => void) | undefined;
   /** Pages near the view are drawn; far from it, folded. */
   private readonly watch: IntersectionObserver;
@@ -152,7 +176,9 @@ class Talk {
   // after it, which goes to the foot if any asker had just written.
   private readonly came = coalesced<boolean>((mine) => this.look(mine), (a, b) => a || b);
 
-  constructor(scroller: HTMLElement, board: string, member: boolean, saw?: (post: string) => void) {
+  constructor(scroller: HTMLElement, board: string, member: boolean, ways: PostWays, saw?: (post: string) => void) {
+    this.ways = ways;
+    this.since = member ? news().boards.find((b) => b.id === board)?.seen ?? null : null;
     this.scroller = scroller;
     this.board = board;
     this.member = member;
@@ -163,7 +189,7 @@ class Talk {
     this.saw = saw;
     this.watch = new IntersectionObserver((entries) => this.nearOrFar(entries), {root: scroller, rootMargin: NEAR});
     this.more = new IntersectionObserver((e) => { if (e.some((x) => x.isIntersecting)) void this.older(); }, {root: scroller, rootMargin: '200% 0px 0px 0px'});
-    this.fresh.addEventListener('click', () => { this.unseen = 0; this.tell(); this.toFoot(true); });
+    this.fresh.addEventListener('click', () => { this.unseen = 0; this.tell(); this.toFoot(); });
     scroller.addEventListener('scroll', () => this.keepPlace(), {passive: true});
     // If the composition is being written to, the previous viewport tells
     // whether the reader followed the foot or was reading elsewhere.
@@ -172,7 +198,6 @@ class Talk {
       if (!next) return;
       const wasAtFoot = this.height && scroller.scrollHeight - scroller.scrollTop - this.height < 3;
       this.height = next;
-      this.root.classList.toggle('tl-fits', scroller.scrollHeight <= next + 1);
       if (wasAtFoot && !this.restore) this.toFoot();
     });
     sized.observe(scroller);
@@ -199,24 +224,9 @@ class Talk {
     });
     this.stop = () => { this.keepPlace(); polling.stop(); };
     // The mark floats over the posts at the foot (its holder has no height), so showing it moves nothing.
-    this.root.append(this.start, this.list, this.foot, h('div', {class: 'tl-new-at'}, this.fresh));
+    this.root.append(this.start, this.list, this.foot, h('div', {class: 'talk-fresh'}, this.fresh));
     this.more.observe(this.start);
     seen.observe(this.foot);
-  }
-
-  /** The scrollport's geometry disappears while TODO is in front. Its position does not. */
-  holdFace() {
-    this.keepPlace();
-    this.heldTop = this.scroller.scrollTop;
-  }
-
-  showFace() {
-    if (this.heldTop !== null) {
-      this.scroller.scrollTop = this.heldTop;
-      this.heldTop = null;
-    }
-    if (this.pages.length && this.locatePlace(!this.done)) void this.older();
-    this.read();
   }
 
   /** The foot in view: the newest post held is read. */
@@ -230,7 +240,7 @@ class Talk {
   }
 
   private keepPlace() {
-    if (!this.active() || this.restore || this.heldTop !== null || !this.pages.length) return;
+    if (!this.active() || this.restore || !this.pages.length) return;
     if (this.atFoot()) { places.delete(this.placeKey); return; }
     const top = this.view().top;
     const row = [...this.list.querySelectorAll<HTMLElement>('[data-post]')]
@@ -258,15 +268,11 @@ class Talk {
     return false;
   }
 
-  private report() {
-    this.scroller.dispatchEvent(new CustomEvent('topic-posts', {detail: this.pages.some((page) => page.page.posts === null || page.page.posts.length > 0), bubbles: true}));
-  }
-
   // ---- where the reader is ----
 
   private view() { return this.scroller.getBoundingClientRect(); }
   private atFoot() { return this.scroller.scrollHeight - this.scroller.scrollTop - this.scroller.clientHeight < 32; }
-  private toFoot(_smooth = false) { this.scroller.scrollTo({top: this.scroller.scrollHeight, behavior: 'auto'}); }
+  private toFoot() { this.scroller.scrollTop = this.scroller.scrollHeight; }
 
   /** Change what is above the reader without moving what they read. */
   private steady(change: () => void) {
@@ -279,29 +285,51 @@ class Talk {
 
   // ---- drawing and letting go ----
 
-  /** A page's posts, oldest first, with a line where a day starts and runs drawn as one. */
+  /** A page's posts, oldest first, a paper a day; a day a page breaks in two is drawn as one. */
   private draw(s: Shown) {
     if (s.drawn || !s.page.posts) return;
-    const i = this.pages.indexOf(s);
-    // The post just before this page, if the page before it is held.
-    let prev: servers.Post | undefined = this.pages[i + 1]?.page.posts?.[0];
-    const out: Node[] = [];
+    const at = this.pages.indexOf(s), before = this.pages[at + 1]?.page.posts?.[0];
+    const days: servers.Post[][] = [];
     for (const p of [...s.page.posts].reverse()) {
-      const day = !prev || servers.dayOf(prev.at) !== servers.dayOf(p.at);
-      out.push(post(p, day, (art) => this.takeDown(p, s, art)));
-      prev = p;
+      const day = days.at(-1);
+      if (day && servers.dayOf(day[0]!.at) === servers.dayOf(p.at)) day.push(p); else days.push([p]);
     }
-    s.el.replaceChildren(...out);
+    s.el.replaceChildren(...days.map((day, i) => dayPaper(day, {...this.ways, since: this.since}, i ? undefined : before, (p, art) => this.drop(p, s, art))));
     s.el.style.height = '';
     s.drawn = true;
   }
 
-  /** Post `p` of page `s` taken down: gone from what is held, and from the screen without moving what is read. */
-  private async takeDown(p: servers.Post, s: Shown, art: HTMLElement) {
-    await servers.takeDown(this.board, p.id);
-    if (s.page.posts) s.page.posts = s.page.posts.filter((q) => q.id !== p.id);
-    this.steady(() => art.remove());
-    this.report();
+  /** The page after one just put before it: its first day may be the one that page ends with. */
+  private join(s: Shown | undefined) {
+    if (!s?.drawn) return;
+    s.drawn = false;
+    this.draw(s);
+  }
+
+  /** Taken down at once; where it stood is the way back. */
+  private drop(p: servers.Post, s: Shown, art: HTMLElement) {
+    const held = s.page.posts;
+    s.page.posts = held?.filter((q) => q.id !== p.id) ?? null;
+    const line = h('div', {class: 'talk-post talk-gone'});
+    let refused = false;
+    // One presses Undo before the Remote has answered, too: put back only once it is down.
+    const going = servers.takeDown(this.board, p.id);
+    const back = async () => {
+      if (!refused) { await going; await servers.putPostBack(this.board, p.id); }
+      s.page.posts = held;
+      line.replaceWith(art);
+      art.focus({preventScroll: true});
+    };
+    const element = undone(back, () => this.steady(() => { const day = line.parentElement; line.remove(); if (day && !day.querySelector('.talk-post')) day.remove(); }));
+    line.append(element);
+    art.replaceWith(line);
+    toUndo(line);
+    going.catch((e: unknown) => {
+      // Not taken down: it stands where it did, and says so.
+      refused = true;
+      if (!line.isConnected) return;
+      void back().then(() => art.append(h('p', {class: 'talk-body failed', role: 'alert'}, `${t('Not deleted.')} ${errorText(e)}`)));
+    });
   }
 
   /** An empty box of the height it had: nothing on screen moves. */
@@ -344,7 +372,7 @@ class Talk {
 
   /** A page older than all (above them) or newer than all (at the foot). */
   private add(page: servers.Page, where: 'older' | 'newer') {
-    const s: Shown = {page, el: h('div', {class: 'tl-page'}), drawn: false, near: true, reading: false};
+    const s: Shown = {page, el: h('div', {class: 'talk-page'}), drawn: false, near: true, reading: false};
     if (where === 'older') { this.pages.push(s); this.list.prepend(s.el); } else { this.pages.unshift(s); this.list.append(s.el); }
     this.draw(s);
     this.watch.observe(s.el);
@@ -361,7 +389,6 @@ class Talk {
     this.reading = true;
     let seek = false;
     this.list.setAttribute('aria-busy', 'true');
-    this.start.classList.remove('tl-all');
     // Said only when reading takes a while: a page read at once comes without a word flashing before it (a board just
     // made said No posts yet as it was named, and says it again, not Reading… between).
     const saying = window.setTimeout(() => { this.start.textContent = t('Loading…'); }, SAY_READING);
@@ -371,13 +398,8 @@ class Talk {
       this.addOlder(r.posts, mine);
       this.done = !r.more;
       seek = this.active() && this.locatePlace(r.more);
-      this.report();
-      this.start.textContent = this.done ? (this.pages.length ? t('No more posts') : t('No posts yet')) : '';
-      // Every post said to be there: only worth saying where there is more than the board shows (styles.css).
-      this.start.classList.toggle('tl-all', this.done && this.pages.length > 0);
-      // Empty, the line sits at the talk's foot, where the first post will come; read or loading, at the top as ever.
-      this.root.classList.toggle('tl-empty', this.done && !this.pages.length);
-    } catch (e) { this.start.textContent = errorText(e); this.start.classList.remove('tl-all'); this.root.classList.remove('tl-empty'); this.reading = false; return; } finally { clearTimeout(saying); this.list.setAttribute('aria-busy', 'false'); this.root.dataset.read = ''; }
+        this.start.textContent = this.done && !this.pages.length && !this.member ? t('Nothing said here yet.') : '';
+    } catch (e) { this.start.textContent = errorText(e); this.reading = false; return; } finally { clearTimeout(saying); this.list.setAttribute('aria-busy', 'false'); this.root.dataset.read = ''; }
     this.reading = false;
     // Something came while the first page was being read (one's own post, just sent): read again, so it shows.
     if (this.cameMeanwhile) { this.cameMeanwhile = false; if (!this.pages.length) { this.done = false; void this.older(); } else void this.came(true); return; }
@@ -389,7 +411,7 @@ class Talk {
   private addOlder(posts: servers.Post[], mine: boolean) {
     const page = servers.pageOf(posts);
     if (!page) return;
-    if (this.pages.length) { this.steady(() => this.add(page, 'older')); return; }
+    if (this.pages.length) { const after = this.pages.at(-1); this.steady(() => { this.add(page, 'older'); this.join(after); }); return; }
     this.add(page, 'older');
     if (this.active() && (mine || !this.restore)) this.toFoot();
     this.read();
@@ -397,7 +419,7 @@ class Talk {
 
   private tell() {
     this.fresh.hidden = this.unseen === 0;
-    this.fresh.textContent = `↓ ${this.unseen === 1 ? t('{n} new post', {n: 1}) : t('{n} new posts', {n: this.unseen})}`;
+    this.fresh.textContent = t('{n} new', {n: this.unseen});
   }
 
   /** What came since the newest post held, put at the foot; `mine`: the reader just wrote, so go to it. */
@@ -419,9 +441,7 @@ class Talk {
     const open = this.active();
     const following = open && (mine || (!this.restore && this.atFoot()));
     for (const page of servers.onTop(got).reverse()) this.add(page, 'newer');
-    this.report();
     if (following) { this.restore = null; this.toFoot(); this.read(); }
-    else if (mine) { this.restore = null; this.heldTop = Number.MAX_SAFE_INTEGER; }
     else { this.unseen += got.length; this.tell(); }
   }
 }

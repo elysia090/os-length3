@@ -73,20 +73,20 @@ const char *quoted(void);
 int pasted(void), old_value(void), next_value(void);
 int main(void){printf("%s\n%d %d %d\n",quoted(),pasted(),old_value(),next_value());}
 ''')
-    # Only native wide hosted opts in. The previous limit still governs
-    # a function body or a long definition containing names/paste at any
-    # position. A lexically malformed 161st token still wins over the cap.
+    # Only native wide hosted opts in. A limit still governs a long
+    # definition containing names/paste at any position. A lexically
+    # malformed token still wins over the cap.
     first = replacement(b'LONG', body)
     unit.write_bytes(first)
     for compiler, hosted in [(compact, True), (wide, False)]:
         assert pp(d, compiler, hosted=hosted, status=1).stderr == b'unit.c:1:14: error: ' + cap
     for body in [
-        b'name ' + b'1 ' * 170,
-        b'1 ' * 170 + b'name',
-        b'1 ## 0 ' + b'1 ' * 170,
-        b'1 ' * 170 + b'1 %:%: 0',
-        b'1 ' * 170 + b'__VA_ARGS__',
-        b'1 ' * 170 + b'"unclosed',
+        b'name ' + b'1 ' * 1030,
+        b'1 ' * 1030 + b'name',
+        b'1 ## 0 ' + b'1 ' * 1030,
+        b'1 ' * 1030 + b'1 %:%: 0',
+        b'1 ' * 1030 + b'__VA_ARGS__',
+        b'1 ' * 1030 + b'"unclosed',
     ]:
         unit.write_bytes(replacement(b'L', body))
         assert pp(d, wide, status=1).stderr == b'unit.c:1:11: error: ' + cap
@@ -96,7 +96,7 @@ int main(void){printf("%s\n%d %d %d\n",quoted(),pasted(),old_value(),next_value(
     unit.write_bytes(replacement(b'L', b'1 ' * 160 + b'"unclosed'))
     assert pp(d, wide, status=1).stderr == b'unit.c:1:331: error: unterminated literal in macro tokens\n'
 
-    # EXACT 16,384 planned rows including 33 hosted seed rows. There
+    # EXACT 57,344 planned rows including 33 hosted seed rows. There
     # are two non-adjacent fifty-row holes and no tail room when adding
     # NEW's 100 rows; the allocator must pack live bodies. BORROWED
     # has no plan start to rebase, even when its slot is moved by undef.
@@ -105,7 +105,7 @@ int main(void){printf("%s\n%d %d %d\n",quoted(),pasted(),old_value(),next_value(
 
     full = replacement(b'LEFT', parts(50)) + replacement(b'MIDDLE', parts(160))
     full += replacement(b'BORROWED', chain) + replacement(b'RIGHT', parts(50))
-    left = 16384-33-50-160-50
+    left = 57344-33-50-160-50
     for i in range((left+159)//160):
         full += replacement(f'SEED_{i}'.encode(), parts(min(160,left-i*160)))
     full += replacement(b'AFTERFULL', body2)
@@ -116,21 +116,20 @@ int main(void){printf("%s\n%d %d %d\n",quoted(),pasted(),old_value(),next_value(
                          + b'#undef NEW\n#undef BORROWED\n#define BORROWED 17\nint x=BORROWED;\n')
     assert pp(d, wide).stdout.rstrip().endswith(b'int x=17;')
 
-    # The function body representation still uses one byte for its
-    # row count and for a whole paste run's operand count.
-    rem = b'x'+b'+1'*127
+    # A function body admits 1,024 tokens, and a paste run all of them.
+    rem = b'x 1'+b'+1'*511
     unit.write_bytes(replacement(b'F(x)',rem) + b'F(3)\n')
-    assert pp(d, wide).stdout.rstrip().endswith(b'3'+b'+1'*127)
+    assert pp(d, wide).stdout.rstrip().endswith(b'3 1'+b'+1'*511)
     assert pp(d, wide, hosted=False, status=1).stderr.endswith(b'function macro template capacity exceeded\n')
     unit.write_bytes(replacement(b'F(x)',rem+b' 1'))
     assert pp(d, wide, status=1).stderr.endswith(b'function macro template capacity exceeded\n')
-    unit.write_bytes(replacement(b'F(x)',b'x'+b'##0'*254)+b'F(1)\n')
-    assert pp(d, wide).stdout.rstrip().endswith(b'1'+b'0'*254)
+    unit.write_bytes(replacement(b'F(x)',b'x'+b'##0'*1023)+b'F(1)\n')
+    assert pp(d, wide).stdout.rstrip().endswith(b'1'+b'0'*1023)
     unit.write_bytes(replacement(b'F(x)',b' '.join([b'x##1']*127))+b'F(2)\n')
     assert pp(d, wide).stdout.rstrip().splitlines()[-1].split()==[b'21']*127
 
     longer = replacement(b'RETIRE(x)', b'x'+b'+1'*120)
-    units = 16384-33-241
+    units = 57344-33-241
     for i in range((units+159)//160):
         longer += replacement(f'FILL_{i}'.encode(), parts(min(160,units-i*160)))
     unit.write_bytes(longer + b'#undef RETIRE\n' + replacement(b'REUSE(x)',b'x'+b'+2'*119)

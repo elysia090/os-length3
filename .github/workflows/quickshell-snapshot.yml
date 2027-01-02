@@ -28,7 +28,7 @@ jobs:
         shell: bash
         run: &audit-snapshot |
           set -euo pipefail
-          q=ricebox/everyday/test/wayland/qt/quickshell
+          q=ricebox/everyday/surface/test/wayland/qt/quickshell
           work=$(mktemp -d "$RUNNER_TEMP/quickshell-snapshot.XXXXXXXX")
           trap 'rm -rf -- "$work"' EXIT
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"

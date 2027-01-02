@@ -46,7 +46,7 @@ static void wide_all(int fd, struct iovec *v, u32 k) {
     if (k) v->base = (const u8 *)v->base + r, v->len -= (u64)r;
   }
 }
-/* What flush writes by (lib/io.h IO_WRITEV): standard output, or one frame of output to the one that orders. */
+/* What flush writes by (toolchain/io.h IO_WRITEV): standard output, or one frame of output to the one that orders. */
 static long rg_writev(struct iovec *v, unsigned k) {
   if (!kids) return sys3(SYS_writev, 1, (i64)v, k);
   static struct iovec framed[IOV + 1];

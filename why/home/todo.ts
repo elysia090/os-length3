@@ -21,7 +21,6 @@ export interface Todo {
 export const TEXT_LIMIT = 200;
 export const DETAIL_LIMIT = 4000;
 
-
 let counter = 0;
 const newId = (now: number) => `${now.toString(36)}-${(counter++).toString(36)}`;
 
@@ -30,15 +29,6 @@ export function add(list: readonly Todo[], text: string, repo: string | null = n
   const {kind, title} = kindOf(clipUnits(text, TEXT_LIMIT));
   if (!title.trim() && !kind) return [...list];
   return [...list, {id: newId(now), kind, title: title.trim(), detail: '', done: false, repo, created: now}];
-}
-
-/** Insert an empty item after `id` (or at the end); returns the list and the new id. */
-export function insertAfter(list: readonly Todo[], id: string | null, now = Date.now()): {list: Todo[]; id: string} {
-  const item: Todo = {id: newId(now), kind: null, title: '', detail: '', done: false, repo: null, created: now};
-  const at = id === null ? list.length : list.findIndex((t) => t.id === id) + 1;
-  const next = [...list];
-  next.splice(at <= 0 ? list.length : at, 0, item);
-  return {list: next, id: item.id};
 }
 
 export function edit(list: readonly Todo[], id: string, change: {kind?: string | null; title?: string; detail?: string}): Todo[] {

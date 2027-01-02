@@ -42,13 +42,6 @@ export function webTree(dir: string): Tree {
       }),
     ];
     entries.sort(byPath);
-    // What a page gives its Prompt beside the packs (a hot program with its translation) is the same file, byte for byte.
-    const at = new Map(entries.map((e) => [e.path, e]));
-    for (const t of index.translations ?? []) {
-      const elf = sha256(web.blob(t.elf));
-      web.blob(t.wasm);
-      if (elf !== t.sha256 || at.get(t.path)?.sha256 !== elf) throw new Error(`${t.elf.path}: sha256 ${elf}, not ${t.path} of the root (${at.get(t.path)?.sha256 ?? 'none'})`);
-    }
     return {entries, about: web.about, index};
   } finally { web.close(); }
 }

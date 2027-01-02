@@ -83,9 +83,13 @@ export async function readRepoImage(repo: string, reader: ViewReader): Promise<R
   }
   const read = await inPieces(wanted, f => f.size, f => reader.bytes(f.path, f.size));
   const files: RepoImage['files'] = [];
+  // A file may have been saved again since it was listed: what it holds now counts.
+  total = 0;
   wanted.forEach((f, k) => {
     const bytes = read[k];
-    if (bytes) files.push({path: `${root}/${f.path}`, bytes}); else complete = false;
+    if (!bytes || total + bytes.length > LIMIT_BYTES) { complete = false; return; }
+    total += bytes.length;
+    files.push({path: `${root}/${f.path}`, bytes});
   });
   return {files, dirs, complete};
 }

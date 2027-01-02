@@ -1,5 +1,5 @@
 //! What a running Prompt holds of the host, read from the host's own /proc:
-//! its processes are exactly those in its pid namespace (prompt/launch.rs gives
+//! its processes are exactly those in its pid namespace (ricebox/prompt/shell/launch.rs gives
 //! each Prompt one), and what they hold is their proportional share of
 //! memory (Pss; resident size where Pss cannot be read). Stopping is only
 //! called done once none of them is left, and how long the host took to

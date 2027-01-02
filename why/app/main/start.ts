@@ -8,7 +8,7 @@
 import './carried.ts';
 import {start} from '../../api/client.ts';
 
-/** Which host this build is for (vite.config.ts); run from source, the page says (as app/host.ts reads it). */
+/** Which host this build is for (vite.config.ts); run from source, the page says (as api/host.ts reads it). */
 declare const __WHY_HOST__: 'native' | 'web' | undefined;
 const web = typeof __WHY_HOST__ === 'string' ? __WHY_HOST__ === 'web' : !('__TAURI_INTERNALS__' in globalThis);
 if (web) start();
@@ -22,7 +22,7 @@ async function ready(): Promise<void> {
   })));
 }
 
-// boot.js says the app could not start once the page has loaded with no rail drawn; while the app's code is still
+// boot.js says the app could not start once the page has loaded and the app has not run; while the app's code is still
 // on its way (a slow line), the page is marked so, and boot.js waits for it. Should it fail, boot.js hears why.
 const root = document.documentElement;
 root.classList.add('loading');

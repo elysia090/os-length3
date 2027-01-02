@@ -61,11 +61,11 @@ python3 ricebox/cozaic/test/abi/native-bootstrap.py \
   --results "$out/bootstrap"
 ```
 
-Each stage compiles the unmodified five native source files independently
+Each stage compiles the unmodified native source files independently
 with Cozaic and empty `PATH`. Both stages use the seed profile
 (`-DCOZAIC_WIDE_HOST=1`). GNU ld receives the same ordered objects
 and explicitly named startup/runtime objects each time. Byte checks cover
-the five ELF objects, five Make depfiles, linked compiler and atomic
+the ELF objects, Make depfiles, linked compiler and atomic
 runtime object. The
 seed and both stages also link and run a two-file witness with a 64-bit
 value, tag and string reference beyond the compact token/source-index

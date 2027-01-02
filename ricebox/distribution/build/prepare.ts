@@ -4,6 +4,7 @@ import {mkdtempSync, mkdirSync, readFileSync, readdirSync, writeFileSync, symlin
 import {resolve, join, dirname} from 'node:path';
 import {spawn} from 'node:child_process';
 import {createHash} from 'node:crypto';
+import {PARTS, type MachineAssets} from '../format/machine.ts';
 import {requireStandardFileOwner} from '../format/manifest.ts';
 import {fileURLToPath} from 'node:url';
 import {releaseVersion} from './version.ts';
@@ -15,16 +16,17 @@ export interface PinnedTool { path: string; size: number; sha256: string }
 export interface PrepareOptions {
   packages?: readonly string[]; packageCache: string; output: string;
   toolchain?: string;
-  tools?: Record<'translator' | 'sods' | 'muk', PinnedTool>;
-  version?: string; cache?: string;
-  /** Retained for callers upgrading from selected translation. Web deployment prepares every program. */
-  hot?: string[];
+  /** The machine, already made: every part of it. Without it the machine is made from the source toolchain. */
+  tools?: Record<keyof MachineAssets, PinnedTool>;
+  version?: string;
+  /** A shell of this root, such as ['/bin/sh', '-i']: the machine is saved after it ran, and a page goes on from there. */
+  warm?: readonly string[];
 }
 function verifiedTool(tool: PinnedTool, name: string) {
   if (!tool || !/^[0-9a-f]{64}$/.test(tool.sha256) || !Number.isSafeInteger(tool.size) || tool.size < 0) throw new Error(`ricebox: ${name} requires path, size and sha256`);
-  const path = resolve(tool.path), bytes = readFileSync(path);
+  const bytes = readFileSync(resolve(tool.path));
   if (bytes.length !== tool.size || createHash('sha256').update(bytes).digest('hex') !== tool.sha256) throw new Error(`ricebox: ${name} integrity mismatch`);
-  return {path, bytes};
+  return {bytes};
 }
 
 export function selectPackages(packages: readonly string[], packageCache: string, destination: string) {
@@ -62,10 +64,9 @@ export async function prepareDistribution(options: PrepareOptions) {
   requireStandardFileOwner(options);
   // Do not silently accept the former network-acquiring API in JavaScript callers.
   if ('catalog' in options) throw new Error('ricebox: acquire catalog packages first, then pass packages, packageCache and tools');
-  const {packages = defaultPackages, packageCache, toolchain, tools, output, version = releaseVersion(), cache, hot = []} = options;
+  const {packages = defaultPackages, packageCache, toolchain, tools, output, version = releaseVersion(), warm} = options;
   if (!packageCache || !output) throw new Error('ricebox: packageCache and output are required for package composition');
   if (!toolchain && !tools) throw new Error('ricebox: provide pinned tools, or a source toolchain for development');
-  if (!Array.isArray(hot) || hot.some(p => typeof p !== 'string' || !p.startsWith('/') || /[\s,]/.test(p))) throw new Error('ricebox: hot must contain absolute guest program paths');
   const target = resolve(output), source = toolchain ? resolve(toolchain) : fileURLToPath(new URL('../../../', import.meta.url));
   if (existsSync(target)) throw new Error(`ricebox: output already exists: ${target}`);
   mkdirSync(dirname(target), {recursive: true});
@@ -75,18 +76,21 @@ export async function prepareDistribution(options: PrepareOptions) {
     await run('sh', [join(source, 'ricebox/distribution/build/assemble.sh'), join(work, 'packages'), join(work, 'root'), version, 'ricebox']);
     const archives = readdirSync(join(work, 'root')).filter(n => n.endsWith('.tar.zst'));
     if (archives.length !== 1) throw new Error('ricebox: assembler did not produce exactly one root');
-    const verified = tools && Object.fromEntries((['translator', 'sods', 'muk'] as const).map(n => [n, verifiedTool(tools![n], n)]));
-    const base = join(source, 'ricebox/distribution/build/distribution');
-    const producer = verified ? (existsSync(`${base}.js`) ? `${base}.js` : `${base}.ts`) : `${base}.sh`;
-    const args = [producer, join(work, 'root', archives[0]), join(work, 'layers'), '--name', 'ricebox', '--deploy'];
+    const verified = tools && Object.fromEntries(PARTS.map(n => [n, verifiedTool(tools![n], n)]));
+    // In the npm package a command is JavaScript, in this tree TypeScript.
+    const command = (name: string) => [`${name}.js`, `${name}.ts`].map(file => join(source, 'ricebox/distribution', file)).find(existsSync)!;
+    const producer = verified ? command('build/distribution') : join(source, 'ricebox/distribution/build/distribution.sh');
+    const args = [producer, join(work, 'root', archives[0]), join(work, 'layers'), '--name', 'ricebox'];
     if (verified) {
-      const maker = join(work, 'muk');
-      writeFileSync(maker, verified.muk.bytes);
-      args.push('--translator', verified.translator.path, '--sods', verified.sods.path, '--maker', maker);
+      // The bytes that were checked, not a path that could name others by now.
+      for (const name of PARTS) {
+        const file = join(work, name);
+        writeFileSync(file, verified[name]!.bytes);
+        args.push(`--${name}`, file);
+      }
     }
-    if (cache !== undefined) args.push('--cache', cache === '' ? '' : resolve(cache));
-    if (hot.length) args.push('--hot', hot.join(','));
     await run(verified ? process.execPath : 'sh', args);
+    if (warm) await run(process.execPath, [command('deployment/warm'), join(work, 'layers'), '--shell', ...warm]);
     // Publish only a complete successful generation, never a half-built directory.
     renameSync(join(work, 'layers'), target);
     return target;

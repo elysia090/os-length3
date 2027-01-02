@@ -11,13 +11,11 @@ import subprocess
 import tempfile
 
 p=argparse.ArgumentParser(description=__doc__)
-for key in ('compiler','baseline','reference-root','results'):
+for key in ('compiler','reference-root','results'):
     p.add_argument('--'+key,type=Path,required=True)
 p.add_argument('--trace',type=Path,help='optional CLI linked with include-root-trace.c')
-p.add_argument('--tail-baseline',type=Path,help='C2-I compiler before same-line block tails')
 a=p.parse_args()
-cozaic,old,root,out=map(Path.resolve,(a.compiler,a.baseline,a.reference_root,a.results))
-tail_old=a.tail_baseline.resolve() if a.tail_baseline else None
+cozaic,root,out=map(Path.resolve,(a.compiler,a.reference_root,a.results))
 env={**os.environ,'LC_ALL':'C'}
 for key in ('CPATH','C_INCLUDE_PATH','CPLUS_INCLUDE_PATH','LIBRARY_PATH','COMPILER_PATH','GCC_EXEC_PREFIX',
             'MAKEFLAGS','MFLAGS','MAKEOVERRIDES','GNUMAKEFLAGS','MAKEFILES'):
@@ -95,9 +93,9 @@ def row(name,files,*,include='inc',deps=None,value=None,oracle=True,error=None,s
                 run([local_cc,'check.c','oracle.o','-o','oracle'],w);run(['./oracle'],w)
         if inline:
             twin=case_dir(name+'-inline',{**files,'unit.c':inline})
-            assert run([old,'-E','-P','unit.c'],twin).stdout==p.stdout
+            assert run([cozaic,'-E','-P','unit.c'],twin).stdout==p.stdout
             if value is not None:
-                run([old,'-c','unit.c','-MMD'],twin)
+                run([cozaic,'-c','unit.c','-MMD'],twin)
                 assert (twin/'unit.o').read_bytes()==(w/'unit.o').read_bytes()
     manifest.append(x)
     return w,x
@@ -125,7 +123,6 @@ SPELL(__restrict) SPELL(__inline)
 _,x=row('real-header-spelling',{'unit.c':spell,pinned:features,'features.h':b'#define LOCAL_FEATURE 23\n'},
         deps=['unit.c',pinned],inline=spell.replace(b'<features.h>',b'"inc/features.h"'))
 assert b'"restrict" "inline"' in (out/x['name']/x['pp']).read_bytes()
-assert b'only quoted project-local' in run([old,'-E','-P','unit.c'],out/x['name'],status=1).stderr
 raw=base+b'''#include <features.h>
 #if !defined(__restrict) || !defined(__inline) || defined(LOCAL_FEATURE)
 #error wrong selected file
@@ -172,7 +169,6 @@ assert (w/'unit.d').read_bytes()==b'unit.o: unit.c inc/features.h\n'
 row('inactive',{'unit.c':b'#if 0\n#include <missing.h>\n#endif\nint result(void){return 0;}\n'},value=0)
 row('line-comment-tail',{'unit.c':b'#include <x.h> // kept grammar\nint result(void){return V;}\n',
     'inc/x.h':b'#define V 17\n'},value=17)
-# Retain the exact old refusal input as a positive.
 row('block-comment-tail',{'unit.c':b'#include <x.h> /* still outside this slice */\n','inc/x.h':b''})
 row('missing-angle',{'unit.c':b'#include <missing.h>\n'},error='included file was not found',site=('unit.c',1,1))
 row('missing-both',{'unit.c':b'#include "missing.h"\n','inc/kept.h':b''},
@@ -182,9 +178,9 @@ row('identity-cycle',{'unit.c':b'#include <x.h>\n','inc/x.h':b'#include "x.h"\n'
 for label,d in [('empty-segment','a//b'),('dot','.'),('parent','..'),('absolute','/inc'),
                 ('inner-dot','inc/./sub'),('trailing','inc/'),('non-ascii','inç'),('dash','-')]:
     row('bad-root-'+label,{'unit.c':b'int result(void){return 0;}\n'},include=d,
-        error='-I requires one nonempty project-relative include directory',
+        error='-I requires a nonempty project-relative include directory',
         worker_error={'file':None,'line':1,'column':1,
-                      'reason':'-I requires one nonempty project-relative include directory'})
+                      'reason':'-I requires a nonempty project-relative include directory'})
 for label,name in [('absolute','/x.h'),('parent','../x.h'),('dot','a/./x.h')]:
     row('bad-header-'+label,{'unit.c':f'#include <{name}>\n'.encode()},
         error='include path must stay within the root source directory')
@@ -234,28 +230,19 @@ row('limits',{'unit.c':b'#include <limits.h>\n',pinned:features,
                'inc/limits.h':(root/'usr/include/limits.h').read_bytes(),
                'inc/bits/alltypes.h':alltypes},error=missing_limits,site=limits_pos)
 
-# Same-width blanks are an independent prior-route oracle, not a
-# preprocessor fallback. Only the named, already-proven suffix is changed.
-def tail_twin(name,files,path,comment,*,opts=(),value=None,error=None,former_error=None):
+# A comment and blanks of its width must mean the same.
+def tail_twin(name,files,path,comment,*,opts=(),value=None,error=None):
     assert files[path].count(comment)==1
     twin=case_dir(name+'-blank',{**files,path:files[path].replace(comment,b' '*len(comment))})
-    reference=cozaic if former_error else (tail_old or cozaic)
-    g=run([reference,*opts,'-E','-P','unit.c'],twin,status=bool(error))
+    g=run([cozaic,*opts,'-E','-P','unit.c'],twin,status=bool(error))
     w=out/name
     if error:
         assert g.stderr==run([cozaic,*opts,'-E','-P','unit.c'],w,status=1).stderr
     else:
         assert g.stdout==(w/'unit.i').read_bytes()
         if value is not None:
-            run([reference,*opts,'-c','unit.c','-MMD'],twin)
+            run([cozaic,*opts,'-c','unit.c','-MMD'],twin)
             assert all((w/k).read_bytes()==(twin/k).read_bytes() for k in ('unit.o','unit.d'))
-    if tail_old:
-        original=run([tail_old,*opts,'-E','-P','unit.c'],w,status=1)
-        assert b'invalid quoted include path' in original.stderr or b'invalid angle include path' in original.stderr
-        if former_error:
-            # A later independent token admission moves the downstream
-            # error, not the preceding include-tail boundary.
-            assert run([tail_old,*opts,'-E','-P','unit.c'],twin,status=1).stderr == former_error
 
 limits=(root/'usr/include/limits.h').read_bytes()
 assert hashlib.sha256(limits).hexdigest()=='d6fb743478f7a8dd27f057db844a806165709641b0d0e78fbf0cabf5c88f1e12'
@@ -263,10 +250,7 @@ lim_comment=b'/* __LONG_MAX */'
 assert lim_comment in limits.splitlines()[5]
 limfiles={'unit.c':b'#include <limits.h>\n',pinned:features,'inc/limits.h':limits,
           'inc/bits/alltypes.h':alltypes}
-former_wide_error=(b'inc/bits/alltypes.h:6:20: error: '
-                  b'macro value must be a single integer or identifier token, or empty\n')
-tail_twin('limits',limfiles,'inc/limits.h',lim_comment,opts=('-I','inc'),error=missing_limits,
-          former_error=former_wide_error)
+tail_twin('limits',limfiles,'inc/limits.h',lim_comment,opts=('-I','inc'),error=missing_limits)
 zparent=(root/'usr/include/zstd.h').read_bytes()
 assert hashlib.sha256(zparent).hexdigest()=='9b4bc8245565c98ccfc61c07749928b57e7c0f6fddb0530c4f6aa1971893d88b'
 zline=zparent.splitlines(keepends=True)[17]
@@ -286,8 +270,7 @@ for label,eol in [('lf',b'\n'),('crlf',b'\r\n')]:
     if label=='crlf':
         f=physical(limfiles)
         _,x=row('tail-crlf-limits',f,error=missing_limits,site=limits_pos)
-        tail_twin(x['name'],f,'inc/limits.h',lim_comment,opts=('-I','inc'),error=missing_limits,
-                  former_error=former_wide_error)
+        tail_twin(x['name'],f,'inc/limits.h',lim_comment,opts=('-I','inc'),error=missing_limits)
     for form,dirarg,config,path in [('quote',b'"x.h"',None,'x.h'),('angle',b'<x.h>','inc','inc/x.h')]:
         n='tail-'+label+'-'+form
         prefix=b'#include '+dirarg

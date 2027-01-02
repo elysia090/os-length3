@@ -1,4 +1,4 @@
-// A link carried on this machine (serve/dev.ts): the WebSocket's server side by hand (serve/ws.ts), the connection
+// A link carried on this machine: the WebSocket's server side by hand (serve/ws.ts), the connection
 // node's own. The same link as on Workers (relay.ts carries both); what differs is only whose socket it is.
 
 import type {IncomingMessage, Server} from 'node:http';

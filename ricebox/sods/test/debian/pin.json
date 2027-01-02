@@ -1,0 +1,36 @@
+{
+  "release": "Debian 13.8 trixie amd64, installer 20250803+deb13u8",
+  "snapshot": "https://snapshot.debian.org/archive/debian/20261123T000000Z/dists/trixie",
+  "directory": "main/installer-amd64/20250803+deb13u8/images",
+  "sources": {
+    "InRelease": [140420, "bfacad4ca61899ce20d4a0d439f29339f66541561b67506364efb88e27dee870"],
+    "SHA256SUMS": [80699, "cf5f674acf58a239e6273527cf61aa863e31e5444b048ae6a9ba3dc69a15c4c1"],
+    "linux": [12171200, "14159c607ad9762133db41e479dafecde1d6a5fe715a8d65d292a3262e4b6bed"],
+    "initrd.gz": [40761958, "8931fe75c6fefc90009f833afd6bb52d10e6f30d9723664eeee5f4258a7eabc3"]
+  },
+  "keys": {
+    "archive-key-12.asc": ["B8B80B5B623EAB6AD8775C45B7C5D7D6350947F8", 11861, "c2a9a16fde95e037bafd0fa6b7e31f41b4ff1e85851de5558f19a2a2f0e955e2"],
+    "archive-key-13.asc": ["04B54C3CDCA79751B16BC6B5225629DF75B188BD", 11861, "6f1d277429dd7ffedcc6f8688a7ad9a458859b1139ffa026d1eeaadcbffb0da7"],
+    "release-13.asc": ["41587F7DB8C774BCCF131416762F67A0B2C39DE4", 1384, "4d097bb93f83d731f475c5b92a0c2fcf108cfce1d4932792fca72d00b48d198b"]
+  },
+  "board": {
+    "profile": "ram-uart-pc-v1", "vcpus": 1, "frames": 131072, "physicalBits": 39, "linearBits": 48, "page": 4096,
+    "memoryMap": [[0,655360,1],[655360,393216,2],[1048576,535822336,1]],
+    "gdt": 28672, "zeroPage": 36864, "commandLineAt": 131072,
+    "entry": 16777216, "protectedFileOffset": 20480, "protectedBytes": 12149248, "workspace": 58650624,
+    "initrdAt": 496107520,
+    "uart": {"port":1016,"irq":4,"baud":115200,"data":8,"parity":"none","stop":1}
+  },
+  "commandLine": "console=ttyS0,115200n8 earlycon=uart8250,io,0x3f8,115200n8 BOOT_DEBUG=3 acpi=off noapic nolapic pci=off",
+  "expect": {
+    "firstShell": "This is a debug shell (just booted).",
+    "secondShell": "This is a debug shell (before init).",
+    "pid1Argv": ["/bin/sh", "-e", "/init"],
+    "childValue": 37, "childStatus": 37
+  },
+  "kernelVersion": "6.12.117+deb13-amd64",
+  "initrdMembers": {
+    "init": [33261,456,"b7f6bbee2c44b28ad97b96fb31398929765a683d30884ba0cc2ba4fe228158ff"],
+    "usr/lib/debian-installer/init-debug": [33188,199,"a69952b14a96044876a4a77c741df7652019cd12e630c4946ffb3143c1dfaa92"]
+  }
+}

@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import {test} from 'node:test';
 import {kindOf} from '../repo/text.ts';
-import {add, DETAIL_LIMIT, edit, insertAfter, parse, persisted, remove, TEXT_LIMIT, toggle} from './todo.ts';
+import {add, DETAIL_LIMIT, edit, parse, persisted, remove, TEXT_LIMIT, toggle} from './todo.ts';
 
 test('a kind is the word before a full- or half-width colon', () => {
   assert.deepEqual(kindOf('Fix：再起動すると保存内容が消える'), {kind: 'Fix', title: '再起動すると保存内容が消える'});
@@ -10,16 +10,13 @@ test('a kind is the word before a full- or half-width colon', () => {
   assert.deepEqual(kindOf('12:30 に会議'), {kind: null, title: '12:30 に会議'});
 });
 
-test('lines are inserted after the current one and edited in place', () => {
-  let list = add([], 'Fix：a', null, 1);
-  list = add(list, 'Patch：c', null, 2);
-  const r = insertAfter(list, list[0].id, 3);
-  list = edit(r.list, r.id, {kind: 'RFC', title: 'b'});
+test('lines are added at the end and edited in place', () => {
+  let list = add(add(add([], 'Fix：a', null, 1), 'x', null, 2), 'Patch：c', null, 3);
+  list = edit(list, list[1].id, {kind: 'RFC', title: 'b'});
   assert.deepEqual(list.map((t) => [t.kind, t.title]), [['Fix', 'a'], ['RFC', 'b'], ['Patch', 'c']]);
   // Removing the kind keeps "Fix：" as plain text.
   list = edit(list, list[0].id, {kind: null, title: 'Fix：a'});
   assert.deepEqual([list[0].kind, list[0].title], [null, 'Fix：a']);
-  assert.equal(insertAfter(list, null, 4).list.length, 4);
 });
 
 test('detail lines are kept with the item, trailing blank lines trimmed', () => {
@@ -27,15 +24,16 @@ test('detail lines are kept with the item, trailing blank lines trimmed', () => 
   list = edit(list, list[0].id, {detail: '手順\n\n'});
   assert.equal(persisted(list)[0].detail, '手順');
   // An item with only detail is still an item.
-  const r = insertAfter(list, null, 2);
-  assert.equal(persisted(edit(r.list, r.id, {detail: 'メモ'})).length, 2);
+  list = add(list, 'b', null, 2);
+  assert.equal(persisted(edit(list, list[1].id, {title: '', detail: 'メモ'})).length, 2);
 });
 
 test('done toggles, removal and blank lines are not kept', () => {
   let list = add(add([], 'a', null, 1), 'b', null, 2);
   list = toggle(list, list[0].id);
   assert.equal(list[0].done, true);
-  list = insertAfter(list, null, 3).list;
+  list = add(list, 'c', null, 3);
+  list = edit(list, list[2].id, {title: ''});
   assert.deepEqual(persisted(list).map((t) => t.title), ['a', 'b']);
   assert.deepEqual(remove(list, list[1].id).map((t) => t.title), ['a', '']);
 });
@@ -58,7 +56,6 @@ test('an item cut at its limit keeps every character whole, so why can still rea
 test('two items made at the same moment have ids of their own', () => {
   const list = add(add([], 'a', null, 5), 'b', null, 5);
   assert.notEqual(list[0].id, list[1].id);
-  assert.notEqual(insertAfter(list, null, 5).id, list[1].id);
 });
 
 test('an empty line, or one of spaces, adds nothing; a kind alone is an item', () => {
@@ -72,9 +69,6 @@ test('editing or toggling an id not in the list changes nothing', () => {
   assert.deepEqual(edit(list, 'nope', {title: 'b'}), list);
   assert.deepEqual(toggle(list, 'nope'), list);
   assert.deepEqual(remove(list, 'nope'), list);
-  // Inserting after an id not there puts the new one at the end.
-  const r = insertAfter(list, 'nope', 2);
-  assert.equal(r.list.at(-1)!.id, r.id);
 });
 
 test('stored lists keep well-formed items and read the older single-string form', () => {

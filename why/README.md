@@ -40,6 +40,12 @@ Why chooses which Ricebox distribution release to use, and which storage and
 capabilities to give to a guest. Ricebox supplies the root and execution
 services; it can also be used [without Why](../ricebox/README.md).
 
+## Third-party material
+
+The headings are set in Inter Display (SIL Open Font License, [`app/public/fonts/OFL.txt`](app/public/fonts/OFL.txt)).
+The pin on Home is from [Twemoji](https://github.com/jdecked/twemoji), © Twitter, Inc. and other contributors,
+CC BY 4.0, recoloured.
+
 ## Development
 
 Use Node 22.18 or later and a Rust toolchain with the `wasm32-wasip1` target.

@@ -355,7 +355,7 @@ test('the browser Prompt preserves the selected shell argv and never edits expli
   });
   const request = {
     repo: 'notes', lang: 'ja', screen: [132, 43], dir: '/run/box',
-    lent: {root: '/', written: true, console: '/dev/pts/0'},
+    lent: {root: '/', written: true},
     told: {term: 'xterm-256color', zone: 'Asia/Tokyo', more: [
       ['COLORTERM', 'truecolor'], ['PATH', '/not-the-root-path'], ['SHELL', '/not-the-shell'],
       ['ENV', '/not-the-rcfile'], ['WHY_REPO', 'not-notes'], ['WHY_LANG', 'en'], ['TASK', 'a\0b'],
@@ -404,7 +404,7 @@ test('the browser Prompt preserves the selected shell argv and never edits expli
     'WHY_REPOS=/root', 'WHY_PROMPT=1', 'WHY_REPO=notes', 'WHY_LANG=ja',
     'LENGTH3_REPOS=/root', 'L3_PROMPT=1', 'LENGTH3_REPO=notes', 'LENGTH3_LANG=ja', 'COLORTERM=truecolor', 'TASK=ab',
   ]);
-  assert.deepEqual(words, ['run', '--lend', '/', '--lend', '/dev/pts/0', '--ids', '0-0', '-b', '/run/box', 'box']);
+  assert.deepEqual(words, ['run', '--lend', '/', '--ids', '0-0', '-b', '/run/box', 'box']);
   const home = bundle({repo: '', lang: 'fr', screen: null, told: {term: 'not a term', zone: '../etc'}}).process;
   assert.equal(home.cwd, '/root');
   assert.equal(home.terminal, undefined);

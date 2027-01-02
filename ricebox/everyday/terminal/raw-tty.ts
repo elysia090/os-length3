@@ -1,7 +1,7 @@
 // A DOM/VT attachment for an external TTY. No session, storage, line
 // discipline, OSC host actions or interpretation of application output.
-import {guestScreen} from './vt.ts';
-import {ScreenView} from './vt-view.ts';
+import {guestScreen} from './screen.ts';
+import {ScreenView} from './view.ts';
 
 const cursor: Readonly<Record<string, string>> = {
   ArrowUp: 'A', ArrowDown: 'B', ArrowRight: 'C', ArrowLeft: 'D', Home: 'H', End: 'F',

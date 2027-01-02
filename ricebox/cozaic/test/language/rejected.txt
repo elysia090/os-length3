@@ -1,0 +1,325 @@
+//// 1:31: error: GNU function attributes require a function declaration
+__attribute__((noinline)) int n;
+//// 1:1: error: GNU function attributes require a function declaration
+__attribute__((noinline)) typedef int F(int);
+//// 1:15: error: GNU function attributes require file scope
+int f(void) { __attribute__((noinline)) int v=3; return v; }
+//// 1:38: error: alloc_size must name integer parameters
+__attribute__((alloc_size(2))) void *f(int);
+//// 1:27: error: alloc_size requires a positive parameter index
+__attribute__((alloc_size(0))) void *f(int);
+//// 1:29: error: allocation attributes require a pointer return type
+__attribute__((malloc)) int f(void);
+//// 1:37: error: array type exceeds the target object size
+enum { Name=-1 }; int f(void){int a[Name];return 0;}
+//// 1:21: error: assignment needs a writable lvalue
+void f(int x){(+x)=1;}
+//// 1:28: error: assignment needs a writable lvalue
+int g=1;void f(void){(+g)=1;}
+//// 1:33: error: assignment needs a writable lvalue
+void f(int n){int a[2];(+a[n])=1;}
+//// 1:26: error: automatic object requires a complete type
+int f(void){struct Later p={1,2};return p.a;} struct Later{int a,b;};
+//// 2:20: error: bit count requires an integer argument
+void g(void);
+int f(void){return __builtin_clzll(g());}
+//// 2:29: error: bit count requires an integer argument
+struct Pair {int a,b;};
+int f(struct Pair p){return __builtin_clzll(p);}
+//// 3:27: error: bit count requires an integer argument
+typedef unsigned char u8;
+int sink(const u8 *);
+int f(const u8 *p){return __builtin_clzll(p);}
+//// 1:20: error: bit count requires exactly one argument
+int f(void){return __builtin_ctz();}
+//// 1:20: error: bit count requires exactly one argument
+int f(void){return __builtin_ctzll();}
+//// 1:21: error: bit count requires exactly one argument
+int f(int a){return __builtin_clzll(a,a);}
+//// 1:29: error: call requires a function pointer
+void f(void){int each=0;each();}
+//// 1:31: error: call requires a function pointer
+int f(const char *p){return *p();}
+//// 1:50: error: call requires a function pointer
+int f(int __builtin_clzll){return __builtin_clzll(1);}
+//// 1:2: error: character outside limited-C token grammar
+;@}
+//// 1:1: error: character outside limited-C token grammar
+@;}
+//// 1:1: error: character outside limited-C token grammar
+@}
+//// 2:6: error: conflicting parameter type
+void g(unsigned char *);
+void g(const unsigned char *);
+//// 1:26: error: conflicting record tag kind
+enum Tag { E=1 }; struct Tag{int a,b;};
+//// 1:38: error: conflicting record tag kind
+enum Tag { E=1 }; int f(void){struct Tag p={1,2};return p.a;}
+//// 1:19: error: constant shift count is outside the left operand width
+enum { Name=(0 << 32) };
+//// 1:19: error: constant shift count is outside the left operand width
+enum { Name=(1 << -1) };
+//// 1:24: error: constant shift count is outside the left operand width
+enum { Name=-1 | (1 << 32) };
+//// 1:30: error: definition requires a complete record type
+unsigned long v=0UL;struct Q a;
+//// 1:24: error: enum tag conflicts with an existing tag
+enum Tag { E=1 }; enum Tag { F=1 };
+//// 1:28: error: enum tag conflicts with an existing tag
+struct Tag{int a,b;}; enum Tag { E=1 };
+//// 1:16: error: enumerator conflicts with an ordinary declaration
+enum { Same=1, Same=1 };
+//// 1:22: error: enumerator conflicts with an ordinary declaration
+enum { Name=1 }; int Name=1;
+//// 1:20: error: enumerator conflicts with an ordinary declaration
+int Name=1; enum { Name=1 };
+//// 1:14: error: enumerator value is outside int
+enum { First=-1u };
+//// 1:13: error: enumerator value is outside int
+enum { High=-1 | 0u };
+//// 1:13: error: enumerator value is outside int
+enum { Name=(1u << 31) };
+//// 1:21: error: expected )
+enum { Name=(1 << 1 };
+//// 1:26: error: expected ) after GNU attribute list
+__attribute__((noinline) int f(void);
+//// 1:22: error: expected ) after GNU attributes
+__attribute__((malloc(free))) void *f(void);
+//// 1:30: error: expected ) after alloc_size
+__attribute__((alloc_size(1,2,3))) void *f(int,int,int);
+//// 1:38: error: expected ) after builtin argument
+int f(int a){return __builtin_clzll(a;}
+//// 3:50: error: expected ) after loop
+typedef unsigned char u8;
+int mark(unsigned,unsigned,const u8 *);
+int f(const u8 *p,unsigned n){for(;n;mark(n,2u,p){n-=1u;}return 1;}
+//// 1:14: error: expected ) after nested declarator
+int (((slot));
+//// 1:32: error: expected : in conditional
+long f(int x,long l){return x?l;}
+//// 1:25: error: expected ; after expression
+int f(const char *p){p++}
+//// 1:6: error: expected a complete enum type
+enum Tag;
+//// 1:7: error: expected a complete enum type
+ enum constants; ICMP limits 512 512
+//// 1:37: error: expected a scalar value
+void v(void);int f(void){return !v();}
+//// 1:39: error: expected a scalar value
+void v(void);int f(void){return 0&&v();}
+//// 1:42: error: expected a scalar value
+struct P{int a,b;};int f(struct P x){if(x)return 1;return 0;}
+//// 1:23: error: expected an integer value
+int f(void){return "x";}
+//// 1:23: error: expected an integer value
+void f(void){int x="x";}
+//// 1:31: error: expected an integer value
+int f(void){int p[2]; return p;}
+//// 1:10: error: expected closing parenthesis
+int f(u8 *seed){u8 *p=seed; 
+//// 1:21: error: expected closing parenthesis
+int lp_cmp_sign(i64 x,u64 y){return x<y;}
+//// 1:11: error: expected closing parenthesis
+void f(u8 *p);
+typedef unsigned char u8;
+//// 1:16: error: expected constant array length
+int n=3; int a[n]; a[2]=43; result=a[2]; goto done;
+//// 2:36: error: expected declaration name
+struct A {
+    const struct Named {int value;};
+};
+//// 1:8: error: expected enumerator name
+enum { }; int f(void){return 0;}
+//// 2:33: error: expected hex digits
+unsigned long word_mask(unsigned long);
+int main(void){return word_mask(0x
+//// 2:1: error: expected int, unsigned int, or declared type name
+
+}
+//// 1:1: error: expected int, unsigned int, or declared type name
++;
+//// 1:1: error: expected int, unsigned int, or declared type name
+;}
+//// 3:20: error: expected parameter identifier
+
+_Static_assert(sizeof(int)==4 && sizeof(long)==8,"pinned target LP64");
+int lp_bw_rank(i64,unsigned int),lp_bw_sign(i64,u64);
+u64 lp_bw_high(u64,u64),lp_bw_low7(u64,u64),lp_bw_zeros_tail(u64,u64,u64);
+u64 lp_bw_stamp(u64),lp_bw_once(int,int);
+static int left,right;
+u64 lp_bw_left(int x){++left;return (u64)(unsigned int)x<<32;}
+u64 lp_bw_right(int y){++right;return (u64)(unsigned int)y<<33;}
+int main(int argc,char **argv){
+    (void)argv;
+    if(lp_bw_rank(-0x100000000L,1)!=1)return 71;
+    if(lp_bw_sign(-0x100000000L,1)!=0)return 72;
+    if(lp_bw_high(0,0x100000000UL)!=0x100000000UL)return 73;
+    if(lp_bw_once(1,1)!=0x300000000UL||left!=1||right!=1)return 74;
+    const u64 digit=0x100000000UL;
+    if(lp_bw_stamp(digit)!=(digit^(argc==2?14u:13u)))return 75;
+//// 3:21: error: expected parameter identifier
+
+_Static_assert(sizeof(int)==4 && sizeof(long)==8, "pinned target LP64");
+int lp_cmp_rank(i64,unsigned int),lp_cmp_sign(i64,u64),lp_cmp_high(u64,u64);
+int lp_cmp_word(i64),lp_cmp_stamp(u64),lp_cmp_once(int,int);
+static int left,right;
+i64 lp_cmp_left(int x){++left;return x;}
+u64 lp_cmp_right(int y){++right;return (u64)y;}
+int main(int argc,char **argv){
+    (void)argv;
+    if(lp_cmp_rank(-1L,0xffffffffU)!=1)return 41;
+    if(lp_cmp_sign(-1L,1UL)!=0)return 42;
+    if(lp_cmp_high(0UL,0x100000000UL)!=1)return 43;
+    if(lp_cmp_word(0)!=0||lp_cmp_word(1)!=1||lp_cmp_word(8)!=1||
+       lp_cmp_word(9)!=3||lp_cmp_word(-0x100000000L)!=0)return 44;
+    if(lp_cmp_once(-1,1)!=0||lp_cmp_once(5,6)!=1||left!=2||right!=2)return 45;
+    unsigned int stamp=argc==2?14:13;
+    if(!lp_cmp_stamp(stamp)||lp_cmp_stamp(stamp+1))return 46;
+//// 1:10: error: expected scalar integer initializer
+int x="x";
+//// 2:22: error: identifier lists require a function definition
+
+int signed_order(u32),low_call(u64),guarded(u64,int),post_operand(u32),separate_tag(u32);
+u32 view(u32);
+long extend(u32);
+static int calls;
+static u64 last;
+u64 peer(u64 x){++calls;last=x;return x;}
+int main(void){
+    if(signed_order(0x40000000u)||view(8u)!=3||extend(0x80000000u)!=31||separate_tag(32u)!=5)return 1;
+    if(low_call(0x2233445500000008UL)!=3||calls!=1||last!=0x2233445500000008UL)return 2;
+    if(guarded(0x100000000UL,0)||calls!=1)return 3;
+    if(!guarded(0x100000002UL,1)||calls!=2)return 4;
+    if(guarded(0x100000001UL,1)||calls!=3)return 5;
+    if(post_operand(2u)!=2||post_operand(8u)!=10)return 6;
+    return 0;
+}
+//// 1:25: error: implicit enumerator overflows int
+enum { High=2147483647, Next };
+//// 1:31: error: implicit enumerator overflows int
+enum { High=0x7fffffffu | 0u, Next };
+//// 1:31: error: incompatible operands for pointer operation
+int f(void *p,int *q){return p<q;}
+//// 1:37: error: incompatible operands for pointer operation
+int f(int *p,const void *q){return p>=q;}
+//// 1:46: error: incompatible operands for pointer operation
+int f(int (*p)(void),int (*q)(void)){return p>q;}
+//// 3:35: error: incompatible pointer operands in conditional
+typedef unsigned char u8;
+int sink(const u8 *);
+int f(const u8 *p,long n){return n?n:p;}
+//// 2:28: error: incompatible pointer value
+void g(unsigned char *);
+void f(unsigned long p){g(p);}
+//// 1:54: error: incompatible pointer value
+void take(const unsigned char*);void f(void){take("x");}
+//// 2:36: error: incompatible pointer value
+int sink(const char *);
+int f(const char *p){return sink(*p);}
+//// 1:19: error: increment needs a writable scalar lvalue
+void f(int x){(+x)++;}
+//// 1:33: error: increment needs a writable scalar lvalue
+int f(const char *p){return (*p)++;}
+//// 1:41: error: increment needs a writable scalar lvalue
+enum { Name=1 }; int f(void){return Name++;}
+//// 1:29: error: indirection requires a pointer
+int f(const char *p){return **p;}
+//// 1:29: error: indirection requires a pointer
+int f(const char *p){return *p[0u];}
+//// 1:38: error: indirection requires a pointer
+int f(const char *p){{int p=1;return *p;}}
+//// 1:21: error: invalid digit in octal integer literal
+long f(void){return 08L;}
+//// 1:110: error: invalid floating constant spelling
+ names and both MIB limits from five full raw headers; literal ELF identity, no enum symbols or relocs, Make 4.4.1 numeric macro and derived enum edits, typed OR and shifts, Ricebox consumers, capacity/collision and fail-closed scope boundaries
+//// 1:44: error: invalid integer literal spelling or suffix
+unsigned long f(unsigned long x){return x>>1lL;}
+//// 1:22: error: invalid or conflicting function declaration
+enum { Name=1 }; int Name(void);
+//// 1:37: error: invalid parameter declaration specifier
+int f(__attribute__((noinline)) int value);
+//// 1:12: error: invalid record member declaration specifier
+struct S { __attribute__((noinline)) int value; };
+//// 1:5: error: main supports char ** as its second parameter
+int main(unsigned char *p){return 0;}
+//// 1:32: error: member access requires a complete record
+int f(const char *p){return *p.a;}
+//// 1:26: error: pointer arithmetic requires a complete object type
+void *f(void *p){return p+1;}
+//// 1:39: error: pointer arithmetic requires a complete object type
+long f(void *p,const void *q){return p-q;}
+//// 1:14: error: pointer forwarding requires a visible function declaration
+void f(void){take("x");}void take(const char*);
+//// 1:26: error: pointer forwarding requires a visible function declaration
+void f(unsigned char *p){g(p);}
+void g(unsigned char *p){}
+//// 2:34: error: pointer forwarding requires a visible function declaration
+typedef unsigned char u8;
+int f(const u8 *p,long n){return sink(p+n);}
+int sink(const u8 *);
+//// 1:14: error: signed constant shift is outside the result type
+enum { Name=(-1 << 0) };
+//// 1:14: error: signed constant shift is outside the result type
+enum { Name=(1 << 31u) };
+//// 1:20: error: static inline function is not yet visible
+int f(void){return __builtin_clzll(1);}
+static int __builtin_clzll(int a){return a;}
+//// 1:51: error: static inline function is not yet visible
+int f(unsigned char *q){unsigned char *p=q;return seen((const char *)p);}static int seen(const char *s){return *s;}
+//// 1:30: error: static inline function is not yet visible
+unsigned long f(void){return __builtin_memcpy(1UL);}
+static unsigned long __builtin_memcpy(unsigned long n){return n;}
+//// 1:43: error: subscript requires a pointer and an integer
+int f(unsigned long p,unsigned i){return p[i];}
+//// 1:53: error: subscript requires a pointer and an integer
+void g(void); int f(const unsigned char *p){return p[g()];}
+//// 1:73: error: subscript requires a pointer and an integer
+struct P{int a;int b;};int f(const unsigned char *p,struct P i){return p[i];}
+//// 1:30: error: typedef conflicts with an ordinary declaration
+enum { Name=1 }; typedef int Name;
+//// 2:1: error: unclosed function body
+int g=0; int f(void){
+//// 3:1: error: unclosed function body
+int f(void){
+{return 0;}
+//// 2:1: error: unclosed function body
+int f(void){const int x=9;x
+//// 1:14: error: unknown function
+void f(void){not_declared("x");}
+//// 1:21: error: unknown function
+int f(void){ return memcpy(1); }
+//// 1:20: error: unknown function
+int f(void){return __builtin_ctzlt(4ULL);}
+//// 1:13: error: unknown variable
+enum { Self=Self };
+//// 1:18: error: unknown variable
+unsigned char *p=q;}
+//// 1:16: error: unknown variable
+unsigned int x=e;return -x;
+//// 1:16: error: unsupported GNU declaration attribute
+__attribute__((aligned(16))) int n;
+//// 1:16: error: unsupported GNU declaration attribute
+__attribute__((alias("other"))) void f(void);
+//// 1:26: error: unsupported GNU declaration attribute
+__attribute__((noinline, ms_abi)) int f(int);
+//// 1:17: error: unsupported or missing expression
+enum { Name=1 | };
+//// 1:19: error: unsupported or missing expression
+enum { Name=(1 << ) };
+//// 1:30: error: unsupported or missing expression
+int f(const char *p){return *;}
+//// 1:1: error: unsupported or unterminated ordinary string literal
+");
+//// 2:12: error: unsupported or unterminated ordinary string literal
+)return 3;
+    printf("
+//// 1:30: error: wrong number of call arguments
+void take(void);void f(void){take("x");}
+//// 1:36: error: zero-length arrays are not supported
+enum { Name=0 }; int f(void){int a[Name];return 0;}
+//// 1:9: error: pragmas that change a record's layout are unsupported
+#pragma pack(push,1)
+struct S { char a; int b; };
+//// 1:9: error: pragmas that change a symbol are unsupported
+#pragma weak f
+int f(void){return 0;}

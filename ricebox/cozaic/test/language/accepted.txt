@@ -1,0 +1,1898 @@
+////
+extern unsigned char *from_header(void);
+////
+extern unsigned char *page(const char *, const char *, unsigned long *);
+////
+int from_words(unsigned i) { int v[2]; v[0]=7; v[1]=9; return v[i]; }
+int from_signed_words(int i) { int v[2]; v[0]=7; v[1]=9; return v[i]; }
+void put_byte_ptr(const unsigned char *);
+void forward_only(const unsigned char *p){put_byte_ptr(p);}
+////
+int index_once(int);
+int dword_rhs(int);
+int narrow_index(int i){
+    int a[2]; a[0]=53; a[1]=30;
+    int r=(a[index_once(i)]^=dword_rhs(7));
+    return a[0]+a[1]+r;
+}
+int dword_all(int i){
+    i+=1;i-=2;i*=3;i/=2;i%=17;i|=3;i&=15;i^=2;i<<=2;i>>=1;
+    return i;
+}
+////
+int lp_div_dword_assign(int x,int y){x/=y;return x;}
+unsigned lp_rem_dword_assign(unsigned x,unsigned y){x%=y;return x;}
+////
+int narrow_index(int),dword_all(int);
+static int in,rn;
+int index_once(int i){++in;return i;}
+int dword_rhs(int x){++rn;return x;}
+int main(void){return narrow_index(1)!=103||in!=1||rn!=1||dword_all(7)!=18;}
+////
+int si(int); unsigned int ui(unsigned int); unsigned long ul(unsigned long);
+unsigned long join(unsigned long,unsigned long);
+unsigned long direct(unsigned long x){return x;}
+unsigned long round_width(unsigned long x){return (unsigned long)(unsigned int)x;}
+unsigned long through_unsigned(int x){return (unsigned long)(unsigned int)x;}
+unsigned long through_signed(int x){return (unsigned long)x;}
+long through_pinned(unsigned int x){return (long)(int)x;}
+int re_view(unsigned long x){return (int)(unsigned int)x;}
+int signed_narrow(long x){return (int)x<0;}
+int signed_wide(int x){return (long)x<0;}
+int unsigned_wide(int x){return (unsigned long)x<0;}
+long assign_wide(int x){return (long)(x=7);}
+long choose_wide(int q,int x){return (long)(q?x:1);}
+long call_sign(int x){return (long)si(x);}
+unsigned long call_zero(unsigned int x){return (unsigned long)ui(x);}
+unsigned int call_low(unsigned long x){return (unsigned int)ul(x);}
+unsigned long nested_update(unsigned long x,int y){x^=(unsigned long)si(y);return x;}
+unsigned long transfer(unsigned long x){
+    unsigned int a=(unsigned int)ul(x);
+    unsigned long b; b=(unsigned long)a;
+    return join((unsigned long)ui(a),b);
+}
+int observe(unsigned long x,int enabled){return enabled && (unsigned int)ul(x);}
+////
+int signed_rhs(int);
+unsigned int unsigned_rhs(unsigned int);
+unsigned long long wide_rhs(unsigned long long);
+unsigned long signed_source(unsigned long x,int b){return (x ^= signed_rhs(b));}
+unsigned long unsigned_source(unsigned long x,unsigned int b){return (x *= unsigned_rhs(b));}
+long nested(long x,unsigned long long y,unsigned int b){
+    long r=(x ^= (y *= unsigned_rhs(b)));
+    if(x!=r || y!=6ULL)return 101;
+    return r;
+}
+int signed_result_x(long x,unsigned long long y){return (x ^= y) < -1L;}
+int signed_result_m(long x,unsigned long long y){return (x *= y) < -1L;}
+unsigned long long values_once(unsigned long long x){
+    unsigned long long a=(x ^= wide_rhs(0x100000000ULL));
+    unsigned long long b=(x *= wide_rhs(3ULL));
+    return a ^ b ^ x;
+}
+////
+static char slots[16];
+static unsigned errors,steps,calls,marks;
+int pointer_mark(const char *p){++marks;if(p!=slots+13)++errors;return 9;}
+int wide_marker(unsigned long p){++steps;if(p!=0x100000001UL)++errors;return 0;}
+////
+typedef unsigned long u64;
+typedef unsigned int u32;
+u32 provided_mask(u32);
+u64 and_u32(u64 x,u32 mask){return x &= mask;}
+long long and_i32(long long x,int mask){return (x &= mask);}
+int and_rank(long x,unsigned long long mask,long long probe){
+    return (x &= mask) < probe;
+}
+u64 and_nested(u64 x,u64 y,u32 m){
+    x &= (y ^= provided_mask(m));
+    return x ^ y;
+}
+////
+unsigned int lp_sh_dword_known(unsigned int x){return x>>0 | x<<1 | x>>31;}
+////
+unsigned long direct(unsigned long),round_width(unsigned long);
+unsigned long through_unsigned(int),through_signed(int);
+long through_pinned(unsigned int);
+int re_view(unsigned long),signed_narrow(long),signed_wide(int),unsigned_wide(int);
+long assign_wide(int),choose_wide(int,int),call_sign(int);
+unsigned long call_zero(unsigned int),nested_update(unsigned long,int),transfer(unsigned long);
+unsigned int call_low(unsigned long); int observe(unsigned long,int);
+static int s,u,w,j;
+int si(int x){++s;return x;}
+unsigned int ui(unsigned int x){++u;return x;}
+unsigned long ul(unsigned long x){++w;return x;}
+unsigned long join(unsigned long a,unsigned long b){++j;return a==b?a:17;}
+int main(void){
+    unsigned long a=0x100000000UL,b=0x1ffffffffUL;
+    if(direct(a)!=a||round_width(a)!=0||direct(b)!=b||round_width(b)!=0xffffffffUL)return 1;
+    if(through_signed(-1)!=0xffffffffffffffffUL||through_unsigned(-1)!=0xffffffffUL)return 2;
+    if(through_pinned(0xffffffffu)!=-1L||re_view(0x200000007UL)!=7)return 3;
+    if(!signed_narrow(-5L)||!signed_wide(-1)||unsigned_wide(-1)||signed_wide(1))return 4;
+    if(assign_wide(-19)!=7||choose_wide(1,-9)!=-9||choose_wide(0,-9)!=1)return 5;
+    if(call_sign(-77)!=-77||s!=1||call_zero(0xffffffffu)!=0xffffffffUL||u!=1)return 6;
+    if(call_low(0x133333334UL)!=0x33333334u||w!=1)return 7;
+    if(nested_update(a,-1)!=(a^0xffffffffffffffffUL)||s!=2)return 8;
+    if(transfer(b)!=0xffffffffUL||w!=2||u!=2||j!=1)return 9;
+    if(observe(b,0)||w!=2||observe(a,1)||w!=3||!observe(b,1)||w!=4)return 10;
+    return 0;
+}
+////
+unsigned long signed_source(unsigned long,int),unsigned_source(unsigned long,unsigned int);
+long nested(long,unsigned long long,unsigned int);
+int signed_result_x(long,unsigned long long),signed_result_m(long,unsigned long long);
+unsigned long long values_once(unsigned long long);
+static int sn,un,wn;
+static unsigned long long log[2];
+int signed_rhs(int x){++sn;return x;}
+unsigned int unsigned_rhs(unsigned int x){++un;return x;}
+unsigned long long wide_rhs(unsigned long long x){if(wn<2)log[wn]=x;++wn;return x;}
+int main(void){
+    if(signed_source(0x100000000UL,-3)!=(0x100000000UL^(unsigned long)-3)||sn!=1)return 1;
+    if(unsigned_source(0x100000001UL,0xffffffffu)!=0xffffffffffffffffUL||un!=1)return 2;
+    if(nested(9L,2ULL,3u)!=15L||un!=2)return 3;
+    if(signed_result_x(9L,1ULL)!=0 || signed_result_m(9L,1ULL)!=0)return 4;
+    if(values_once(0UL)!=0x100000000ULL||wn!=2||log[0]!=0x100000000ULL||log[1]!=3ULL)return 5;
+    return 0;
+}
+////
+unsigned use(void (*)(const unsigned char *, unsigned long, unsigned), const unsigned char *);
+void direct(const unsigned char *);
+int last_function(void);
+unsigned global_references(void);
+unsigned cell_000 = 3;
+unsigned cell_095 = 18;
+static unsigned count;
+static unsigned failure;
+static unsigned direct_count;
+static void callback(const unsigned char *p, unsigned long n, unsigned tag) {
+    if (*p != 42 || tag != (count ? 11u : 7u) || n != (count ? 113u : 90u)) failure = 1;
+    ++count;
+}
+void sink(const unsigned char *p, unsigned long n, unsigned tag) {
+    if (*p != 42 || n != 3 || tag != 5) failure = 1;
+    ++direct_count;
+}
+int helper_095(void) { return 37; }
+int main(void) {
+    const unsigned char byte = 42;
+    if (use(callback, &byte) != 113 || count != 2 || failure || direct_count) return 1;
+    direct(&byte);
+    return failure || direct_count != 1 || last_function() != 37 || global_references() != 41;
+}
+////
+/* External C producers; the tested compiler cannot precompute effects. */
+typedef unsigned long u64;
+typedef long i64;
+_Static_assert(sizeof(long)==8 && sizeof(int)==4, "x86-64 Linux LP64");
+
+int lp_not_u(u64), lp_not_s(i64);
+int lp_truth_and(int, int), lp_truth_or(int, int);
+int lp_truth_mixed_and(int, int), lp_truth_mixed_or(int, int);
+int lp_truth_while(u64), lp_truth_for(i64), lp_truth_choice(i64), lp_truth_stamp(u64);
+int lp_truth_not_for(i64), lp_truth_branch(int);
+void lp_truth_void(u64, i64);
+
+static unsigned int trace;
+u64 lp_truth_left(int k) {
+    trace = trace*10 + 1;
+    return k==0 ? 0 : k<0 ? 0x8000000000000000UL : 0x100000000UL;
+}
+int lp_truth_left_word(int k) { trace=trace*10+1; return k; }
+i64 lp_truth_right(int k) {
+    trace = trace*10 + 2;
+    return k==0 ? 0 : k<0 ? -0x100000000L : 0x100000000L;
+}
+int lp_truth_right_word(int k) { trace=trace*10+2; return k; }
+u64 lp_truth_next(void) { trace=trace*10+4; return 0x100000000UL; }
+void lp_truth_note(int tag) { trace=trace*10+(unsigned int)tag; }
+
+int main(int argc, char **argv) {
+    (void)argv;
+    if (lp_not_u(0)!=1 || lp_not_u(0x100000000UL)!=0 || lp_not_u(1)!=0 ||
+        lp_not_s(0)!=1 || lp_not_s(-0x100000000L)!=0 ||
+        lp_not_s(-9223372036854775807L-1L)!=0) return 51;
+    for (int a=-1; a<=1; ++a) {
+        for (int b=-1; b<=1; ++b) {
+            int and_value=a!=0 && b!=0, or_value=a!=0 || b!=0;
+            unsigned int and_trace=a ? 12 : 1, or_trace=a ? 1 : 12;
+            trace=0;
+            if (lp_truth_and(a,b)!=and_value || trace!=and_trace) return 52;
+            trace=0;
+            if (lp_truth_or(a,b)!=or_value || trace!=or_trace) return 53;
+            trace=0;
+            if (lp_truth_mixed_and(a,b)!=and_value || trace!=and_trace) return 54;
+            trace=0;
+            if (lp_truth_mixed_or(a,b)!=or_value || trace!=or_trace) return 55;
+        }
+    }
+    trace=0;
+    if (lp_truth_while(0)!=1 || trace!=4) return 56;
+    trace=0;
+    if (lp_truth_while(0x100000000UL)!=0 || trace!=0) return 57;
+    if (lp_truth_for(-0x100000000L)!=1 || lp_truth_for(0)!=0) return 58;
+    trace=0; lp_truth_void(0x100000000UL,-0x100000000L);
+    if (trace) return 59;
+    lp_truth_void(0,-0x100000000L); lp_truth_void(0,0);
+    if (trace!=23) return 60;
+    trace=0;
+    if (lp_truth_choice(-0x100000000L)!=11 || trace!=1) return 61;
+    if (lp_truth_choice(0)!=12 || trace!=12) return 62;
+    if (lp_truth_stamp(0)!=0 || lp_truth_stamp(0x100000000UL)!=(argc==2?14:13)) return 63;
+    trace=0;
+    if (lp_truth_branch(0)!=17 || trace!=2) return 64;
+    trace=0;
+    if (lp_truth_branch(1)!=31 || trace!=2) return 65;
+    trace=0;
+    if (lp_truth_branch(-1)!=31 || trace!=2) return 66;
+    if (lp_truth_not_for(0)!=1 || lp_truth_not_for(-0x100000000L)!=0) return 67;
+    return 0;
+}
+////
+// physical prefix
+static int f(void){return 1;}
+////
+// preceding line
+long f(int q,long x){return q?x:1;}
+////
+_Alignas(32) struct {int promoted;};
+////
+_Atomic int bad;
+////
+_Atomic int x;
+////
+_Static_assert(sizeof(int)==4&&sizeof(long)==8&&sizeof(long long)==8,"LP64");
+////
+_Static_assert(sizeof(long)==8 && sizeof(long long)==8, "LP64");
+////
+const struct {long protected;};
+////
+const unsigned long v=0UL;
+////
+const volatile struct { struct { long held; }; };
+////
+enum Cell { EMPTY, INITIAL, UPDATED };
+////
+enum Low { low0=-14, low1, low2 };
+enum High { high0=14, high1=low2+32 };
+typedef enum Low Low;
+int main(void){
+    enum { low1=92 };
+    Low v=low1;
+    { enum { high1=-1 }; if(high1!=-1) return 2; }
+    return v!=92 || high1!=20 || low2!=-12;
+}
+////
+enum Negative { MINUS=-1, ZERO=0 };
+////
+enum Positive { NONNEGATIVE=0, ONE=1 };
+////
+enum Tag { E=1 }; enum Tag x=E;
+////
+enum Tag { E=1 }; int f(enum Tag x){return x;}
+////
+enum Tag { E=1 }; typedef enum Tag Alias;
+////
+enum { A=1L };int f(void){return A;}
+////
+enum { Count=4 };
+////
+enum { Count=8 };
+////
+enum { Extra }; int f(void){return 0;}
+////
+enum { Name=((1 << 1)) };
+////
+enum { Name=(1 << 1 << 1) };
+////
+enum { Name=(1 >> 1) };
+////
+enum { Name=(1) };
+////
+enum { Name=1 | (2 | 4) };
+////
+enum { Name=1 || 2 };
+////
+enum { Name=1 } x; int f(void){return Name;}
+////
+enum { Name=1<<2 }; int f(void){return Name;}
+////
+enum { Name=4 }; int f(int Name){int a[Name];return 0;}
+////
+enum { TURNS = 1u << 22 };
+////
+enum {ZERO};
+////
+enum {__builtin_ctz=2}; int host(void){return __builtin_ctz;}
+////
+enum {seed=7};typedef unsigned W;
+static W state=seed;
+unsigned f(void){return state;}
+////
+extern int __builtin_ctz(unsigned int); int host(unsigned int x){return __builtin_ctz(x);}
+////
+extern int add(int);
+extern int tally;
+static int down(int n){if(n)return n+down(n-1);return 7;}
+long wrap(long);
+static void mark(int x){tally=add(x);return;}
+long wrap(long x){mark(down(3));return x+tally;}
+////
+extern int peer(int);
+extern int delta;
+static inline int down(int n){
+    if(n) return n+down(n-1);
+    return delta;
+}
+int call_mixed(int q){
+    if(q) return peer(down(q));
+    return delta;
+}
+static inline int unused(void){return 9;}
+////
+extern int putchar(int);
+unsigned int small_entry(unsigned int);
+static void emit(unsigned int x){
+  unsigned int y=small_entry(x);
+  for(unsigned int s=0;s<32;s+=8)putchar((y>>s)&255u);
+}
+int main(void){
+  _Static_assert(sizeof(unsigned int)==4, "u32 oracle");
+  for(unsigned int i=0;i<65536u;i++)emit(i);
+  unsigned int x=0x71a9c3ebu;
+  for(unsigned int i=0;i<512u;i++){
+    x=1664525u*x+1013904223u;
+    emit(x|0x00010000u);
+  }
+  emit(0xffffu);emit(0x10000u);emit(0x10ffffu);emit(0x110000u);emit(0xffffffffu);
+  return 0;
+}
+////
+extern unsigned char *p;
+////
+extern unsigned g;
+////
+extern void done(int);
+int narrow(int a,unsigned int b) {
+    int r=0;
+    if (a) r=!b;
+    while (b) { b-=1; break; }
+    for (;a;a-=1) { if (b) return a?1:2; break; }
+    return ((a&&b)||(b&&!a))?3:r;
+}
+void narrow_void(int n){if(n)return;else done(n);}
+////
+extern void warn_as(const char *,long,int);
+void warn(const char *path,long e){warn_as(path,e,1);}
+////
+int __builtin_clzll(int,int);
+int f(int x){return __builtin_clzll(x,x);}
+////
+int __builtin_clzllx(int);
+int f(int x){return __builtin_clzllx(x);}
+////
+int __builtin_ctz(unsigned int x){return x+11u;} int host(unsigned int x){return __builtin_ctz(x);}
+////
+int __builtin_ctz=2; int host(void){return __builtin_ctz;}
+////
+int __builtin_ctza(unsigned int x){return x+3u;} int host(unsigned int x){return __builtin_ctza(x);}
+////
+int below_signed(long x){return x < 0x7fffffffffffffffL;}
+int below_unsigned(long x){return x < 0x8000000000000000L;}
+unsigned int low_only(void){return 0x1122334455667788UL;}
+unsigned long hex_peer(unsigned long);
+unsigned long argument(void){return hex_peer(0x8123456789abcdefUL);}
+////
+int call_mixed(int); int delta=13;
+int peer(int x){return x*2;}
+int main(void){return call_mixed(5)!=56 || call_mixed(2)!=32 || call_mixed(0)!=13;}
+////
+int d=1L;
+////
+int f(){return 0;}
+////
+int f(const char *p){(*p);return 0;}
+////
+int f(const char *p){(p)++;return 0;}
+////
+int f(const char *p){(p++);return 0;}
+////
+int f(const char *p){*p;return 0;}
+////
+int f(const char *p){+*p;return 0;}
+////
+int f(const char *p){++p;return 0;}
+////
+int f(const char *p){if(!*p)return 1;return 2;}
+////
+int f(const char *p){if(p++)return 1;return 0;}
+////
+int f(const char *p){p+++1;return 0;}
+////
+int f(const char *p){p++;return *p;}
+////
+int f(const char *p){p++;return 0;}
+////
+int f(const char *p){p--;return 0;}
+////
+int f(const char *p){return &*p==p;}
+////
+int f(const char *p){return (*p)==7;}
+////
+int f(const char *p){return *(p);}
+////
+int f(const char *p){return *p++;}
+////
+int f(const char *p){return *p;}
+////
+int f(const char *p){return *p<0;}
+////
+int f(const char *p){return +*p;}
+////
+int f(const char *p){return p[0u];}
+////
+int f(const char *p){return sizeof *p;}
+////
+int f(const char *p,const char *q){p++,q++;return 0;}
+////
+int f(const char *p,const unsigned char *s){p++,s++;return 0;}
+////
+int f(const char *p,const unsigned char *s){unsigned long v;__builtin_memcpy(&v,s,8),p++;return 0;}
+////
+int f(const char *p,const unsigned char *s){unsigned long v;__builtin_memcpy(&v,s,8);return 1;}
+////
+int f(const char *p,const unsigned char *s){unsigned long v;p++,__builtin_memcpy(&v,s,8);return 0;}
+////
+int f(const char *p,int i){i++,p++;return i;}
+////
+int f(const char *p,int i){p++,i++;return i;}
+////
+int f(const char *p,unsigned i){for(;i;--i,p++){}return 0;}
+////
+int f(const char *p,unsigned i){return p[i];}
+////
+int f(const unsigned char *p,int i){return p[i];}
+////
+int f(const unsigned char *p,unsigned i){for(;i;--i,p+=1){}return 0;}
+////
+int f(const unsigned char *p,unsigned i){p++;return 0;}
+////
+int f(const unsigned char *p,unsigned i){return *p;}
+////
+int f(const unsigned char *p,unsigned i){return p[i];}
+////
+int f(const unsigned char *p,unsigned long i){return p[i];}
+////
+int f(const volatile unsigned char *p,unsigned i){return p[i];}
+////
+int f(int c,int a,int b,int d){return c?a:c?b:d;}
+////
+int f(int c,int x,long n){return c?x:n;}
+////
+int f(int c,unsigned x,long n){return c?n:x;}
+////
+int f(int i){i++;return i;}
+////
+int f(int i,int j){i++,j++;return i;}
+////
+int f(int);
+////
+int f(int); int main(void){return f(-11)!=-11;}
+////
+int f(long);
+////
+int f(unsigned a){return __builtin_ctz(a); }
+////
+int f(unsigned char *p){return *p;}
+////
+int f(unsigned char *p){return p[0u];}
+////
+int f(unsigned int);int main(void){return f(8u)!=3;}
+////
+int f(unsigned int);int main(void){return f(8u)!=8190;}
+////
+int f(unsigned long i){int p[2];return p[i];}
+////
+int f(unsigned long long a){return __builtin_clzl(a);}
+////
+int f(unsigned long long a){return __builtin_clzll(a);}
+////
+int f(unsigned long long a){return __builtin_ctzll(a);}
+////
+int f(unsigned long long);
+int main(void){return f(8ULL)!=3 || f(1ULL<<63)!=63 || f(1ULL<<32)!=32;}
+////
+int f(unsigned short p){return __builtin_clzll(p);}
+////
+int f(void); extern int g; int main(void){return f()!=0 || g!=1;}
+////
+int f(void);int main(void){return f()!=3;}
+////
+int f(void){enum Tag { Name=1 };return Name;}
+////
+int f(void){int Future=7;return Future;}
+typedef short Future;
+////
+int f(void){int a[2L];return 0;}
+////
+int f(void){return *"x";}
+////
+int f(void){return 1+383;}
+////
+int f(void){return 17;}
+////
+int f(void){return __builtin_ctzll(8ULL);}
+////
+int frame(void){int a[2048],b[2048],c[2048],d[2047];const int x=23;return x;}
+////
+int frame(void){int a[2048],b[2048],c[2048],d[2047];unsigned short x,y;return 7;}
+////
+int independent(int x){return x+1;}
+////
+int independent(void){return 19;}
+////
+int independent(void){return 29;}
+////
+int independent(void){return 2;}
+////
+int independent(void){return 79;}
+////
+int independent(void){return 83;}
+////
+int lp_lit_rank(int x){return x+1L<0u;}
+////
+int lp_un_rank(void){return -1L<0u;}
+////
+int memory_model(int);
+
+int external_cells[4] = {2, 4, 13, 20};
+long external_action(int *p) { return 7L * *p; }
+int *external_pointer(int *base, long displacement) { return base + displacement; }
+
+signed char external_narrow(signed char a, unsigned short b, int *c, long d,
+                             int e, short f, unsigned long g) {
+    return (signed char)(a + (int)b + *c + d + e + f + (long)g);
+}
+
+int main(void) {
+    for (int seed = -100; seed <= 100; ++seed) {
+        const int result = memory_model(seed);
+        if (result) return result;
+    }
+    return 0;
+}
+////
+int no_prototype(int value) { return value + 3; }
+int peer(int value) { return value + 16; }
+int only_here(int value) { return value + 7; }
+int prototype_scope(int);
+int main(void) { return prototype_scope(193); }
+////
+int ok(void){return 1;}
+////
+int other(const char *);
+int f(const char *p,long n){return other(p+n);}
+////
+int probe(int u8){return u8;} typedef unsigned char u8;
+////
+int probe(void) { return L'a'; }
+////
+int result(void){return 7;}
+////
+int root=23;
+////
+int rotl(void){return 41;} int f(void){return rotl();}
+////
+int same_record(const char *,const char *,unsigned);
+int read_int(const char *p) { return *p; }
+int read_neg(const char *p) { return *p < 0; }
+long read_long(const char *p) { return *p; }
+unsigned long read_unsigned_view(const char *p) { return (unsigned int)*p; }
+int read_truth(const char *p) { return !!*p; }
+int read_after_step(const char *p) { p++; return *p; }
+int step_if(const char *p,const char *q,unsigned sel) {
+    if(sel) p++, q++;
+    else q++;
+    return same_record(p,q,1u);
+}
+int step_twice(const char *p) {
+    p++, p++;
+    return same_record(p,p,2u);
+}
+int step_loop(const char *p,const char *q,unsigned n,unsigned stop) {
+    while(n) {
+        n-=1u;
+        if(n==2u) continue;
+        if(n==1u&&stop) break;
+        p++, q++;
+    }
+    return same_record(p,q,3u);
+}
+int read_step_slot16(unsigned long a,unsigned long b,unsigned long c,unsigned long d,
+                    unsigned long e,unsigned long f,unsigned long g,unsigned long h,
+                    unsigned long i,unsigned long j,unsigned long k,unsigned long l,
+                    unsigned long m,unsigned long n,unsigned long o,const char *p) {
+    if(a+b+c+d+e+f+g+h+i+j+k+l+m+n+o!=120UL)return 300;
+    p++;
+    return *p;
+}
+////
+int shared = 91;
+////
+int simple(int x){return x+3;}
+////
+int sink(const char *);
+int f(const char *p){p++,p++;return sink(p);}
+////
+int sink(const char *);
+int f(const char *p){return sink(p);}
+////
+int sink(const char *);
+int f(const char *p){return sink(p++);}
+////
+int sink(const char *);
+int f(const char *p){return sink(p+1u);}
+////
+int split(void *,const void *);
+int order(const void *,volatile void *);
+int main(void){
+    unsigned char data[64];
+    for(int i=0;i<=64;i++){
+        if(split(data+32,data+i)!=(i<32?920:128))return 1;
+        for(int j=0;j<=64;j++){
+            int expected=(i<j)+2*(i<=j)+4*(i>j)+8*(i>=j);
+            if(order(data+i,data+j)!=expected)return 2;
+        }
+    }
+    return 0;
+}
+////
+int tag_example(int); int main(void){return tag_example(4)!=26;}
+////
+int tally;
+int add(int x){return x+2;}
+int down(int x){return x+200;}
+long wrap(long);
+int other(int);
+int main(void){int ch=3;return wrap(0x100000000L)!=0x10000000fL||tally!=15||other(ch)!=103||down(ch)!=203;}
+////
+int total=0, shadow=5;
+////
+int unrelated(void){return 7;}
+////
+int untouched(int n){return n+1;}
+////
+int v;
+////
+int value;
+////
+int widths(void); int main(void) { return widths(); }
+////
+long f(const char *p){return *p;}
+////
+long f(const unsigned char *p,unsigned i){return p[i];}
+////
+long f(int x,long l,unsigned short w){return x?l:w;}
+////
+long f(int);
+////
+long f(int,long);
+int main(void){return f(0,-0x100000001L)!=1L || f(1,-0x100000001L)!=-0x100000001L || f(-1,0x300000000L)!=0x300000000L;}
+////
+long f(long c,int a,unsigned b){return c?a:b;}
+////
+long f(long q,long a){return q?a:0;}
+////
+long f(long x){return ++x;}
+////
+long f(long x){return --x;}
+////
+long f(long x){return x--;}
+////
+long f(long x){return x/4294967296LL;}
+////
+long f(long x){x/=2;return x;}
+////
+long f(long x){x/=7;return x;}
+////
+long f(long);int main(void){return f(0x100000003L)!=2||f(0x100000001L)!=0;}
+////
+long f(long,long);
+int main(void){return f(0,0x300000000L)!=0L || f(0x100000000L,-0x100000001L)!=-0x100000001L || f(-1,0x300000000L)!=0x300000000L;}
+////
+long f(unsigned int); int main(void){return f(3)!=8190;}
+////
+long f(void){return -4294967296L;}
+////
+long long f(int);
+////
+long long keep(long long a){return a;}
+////
+long long upper(void),lower(void);
+unsigned long long all(unsigned long long);
+int main(int argc,char **argv){(void)argv;
+    long long max=0x7fffffffffffffffLL-(argc>1);
+    unsigned long long x=0x812345679abcdef0ULL;
+    return upper()!=max || lower()!=(-max-1) || all(x)!=(x^(2ULL*max+1));
+}
+////
+long upper(void),lower(void);
+unsigned long all(unsigned long);
+int main(int argc,char **argv){(void)argv;
+    long max=0x7fffffffffffffffL-(argc>1);
+    unsigned long x=0x812345679abcdef0UL;
+    return upper()!=max || lower()!=(-max-1) || all(x)!=(x^(2UL*max+1UL));
+}
+////
+long v;
+////
+signed f(signed x){signed int y=x;return y;}
+signed long g(signed long int x){return x;}
+////
+static inline int __builtin_clzll(int x){return x;}
+int f(int x){return __builtin_clzll(x);}
+////
+static inline int __builtin_ctz(unsigned int x){return x+13u;} int host(unsigned int x){return __builtin_ctz(x);}
+////
+static inline int alone(void){return 23;}
+////
+static int add(int x){return x+11;}
+static int sub(int x){return x-7;}
+int main(void){
+    int (*table[2])(int)={add,sub};
+    int (*(*view)[2])(int)=&table;
+    return (*view)[0](6)!=17 || (*view)[1](17)!=10;
+}
+////
+static int alone(void){return 23;}
+////
+static int alone;
+static unsigned second=-1;
+////
+static int down(int n){return n+100;} int other(int n){return down(n);}
+////
+static int state;
+int f(void){int state=1;return state;}
+////
+static int x=1;int f(void){return x;}
+////
+static unsigned int trace;
+////
+static unsigned long x;unsigned long f(void){x++;return x;}
+////
+static unsigned row127=4;
+static unsigned row127;
+unsigned f(void){return row127;}
+////
+static void sink(const unsigned char *p){}
+////
+struct A {char lead; _Alignas(32) struct {int promoted;};};
+_Static_assert(_Alignof(struct A)==32,"alignment");
+_Static_assert(__builtin_offsetof(struct A,promoted)==32,"offset");
+int main(void){return sizeof(struct A)!=64;}
+////
+struct A {char lead; const struct {long protected;};};
+static struct A data={.protected=41};
+_Static_assert(_Generic(&data.protected,const long *:1,default:0),"promoted qualifier");
+int main(void){return data.protected!=41;}
+////
+struct A {int lead; volatile union {unsigned long wide; int short_one;}; int tail;};
+static struct A data={.wide=7,.tail=15};
+_Static_assert(_Generic(&data.wide,volatile unsigned long *:1,default:0),"promoted qualifier");
+int main(void){data.wide+=2;return data.wide+data.tail!=24;}
+////
+struct P{int a,b;};void g(struct P);
+////
+struct Q { int a; int b; };
+////
+struct Row { unsigned i,j; unsigned long long want; };
+////
+struct Tagged {int value;};
+struct A {
+    struct Tagged direct;
+    const volatile struct { struct { long held; }; };
+};
+static struct A data={.direct={9},.held=31};
+_Static_assert(_Generic(&data.held,const volatile long *:1,default:0),"nested qualifiers");
+int main(void){return data.direct.value+data.held!=40;}
+////
+struct vesa_blank_mode {int lo,hi;};
+enum Marker { Marker=5, Plus };
+typedef int Units;
+enum Units { Factor=9 };
+int tag_example(Units x) {
+    struct vesa_blank_mode p={x,2};
+    return p.lo + p.hi + Marker + Plus + Factor;
+}
+////
+struct { struct { long held; }; } volatile const;
+////
+struct {int promoted;} _Alignas(32);
+////
+struct {long protected;} const;
+////
+typedef int Function(int);
+static Function hidden;
+extern int no_prototype();
+
+_Static_assert(sizeof(int (([3]))) == 3 * sizeof(int), "grouped array");
+_Static_assert(sizeof(int (*([2]))[3]) == 2 * sizeof(int (*)[3]), "array of pointers to arrays");
+
+static int last_element(int ([static 3]));
+static int last_element(int values[static 3]) {
+    return values[2];
+}
+
+int prototype_scope(int seed) {
+    int peer(int);
+    extern int only_here(int);
+    int (*unprototyped)() = &peer;
+    signed char small = -3;
+    if (unprototyped(small) != 13 || no_prototype((short)seed) != seed + 3)
+        return 1;
+    if ((&peer)(seed) != seed + 16 || only_here(seed) != seed + 7)
+        return 2;
+    {
+        typedef int (*Callback)(int);
+        Callback peer = &hidden;
+        if (peer(seed) != 2 * seed)
+            return 3;
+    }
+    int values[3] = {0, 0, seed};
+    if (last_element(values) != seed) return 4;
+    return peer(seed) != seed + 16;
+}
+
+static int hidden(int value) {
+    return 2 * value;
+}
+////
+typedef int Row[3];
+typedef long (*Action)(int *);
+typedef signed char Narrow(signed char, unsigned short, int *, long, int, short, unsigned long);
+typedef int *MakePointer(int *, long);
+extern int external_cells[4];
+extern long external_action(int *);
+extern Narrow external_narrow;
+extern MakePointer external_pointer;
+
+Row rows[] = {1, 2, 3, [2][1] = 4, 5, 6, 7, 8};
+extern int (*published_row)[];
+Row *published_row = rows;
+static long opposite(int *p) { return -*p; }
+static Action handlers[3] = {external_action, 0, opposite};
+static Action const selected[] = {[2] = external_action, [0] = opposite};
+static Action const replacement[2][2] = {
+    [1][0] = external_action, [1] = {0, opposite}, [0][1] = opposite, [0][1] = 0
+};
+static const int *const picked = &rows[2][1];
+static int *const external = external_cells + 2;
+static const char *const suffix = "begin" + 2;
+static const unsigned short utf16[] = "a\u00e9" u"\U0001f642" "z";
+static const unsigned char utf8[] = u8"\u03b1" "\x00" "z";
+static const unsigned int utf32[] = U"x\U0001f642";
+static const int wide[] = L"\x4321" "g";
+static const char exact[] = "\101" "BC";
+static _Bool addresses = rows;
+
+static signed char local_narrow(signed char a, unsigned short b, int *c, long d,
+                                int e, short f, unsigned long g) {
+    return (signed char)(a + (int)b + *c + d + e + f + (long)g);
+}
+
+static int *local_pointer(int *base, long displacement) {
+    return base + displacement;
+}
+
+static Narrow *get_narrow(int external_choice) {
+    return external_choice ? external_narrow : local_narrow;
+}
+
+int memory_model(int seed) {
+    _Static_assert(sizeof(Row) == 3 * sizeof(int), "row stride");
+    _Static_assert(sizeof(int [0x40000000ULL]) == 0x100000000ULL, "wide type size");
+    _Static_assert(_Alignof(int (* const)[3]) == 8, "pointer alignment");
+    _Static_assert(sizeof("a\u00e9" u"\U0001f642" "z") == 12, "concatenation size");
+    _Static_assert(sizeof rows == 4 * sizeof(Row), "inferred nested bound");
+    int sparse[] = {[4] = seed, [1] = 7, 8};
+    int overwritten[3][2] = {[1][0] = 99, [1] = {8}, [0][1] = 6};
+    char text[3] = "abc";
+    char slices[3][4] = {"a", [2] = "bc"};
+    Row *row = rows;
+    int *near = (*++row) + 1;
+    if (near != &rows[1][1] || (*row++ != rows[1]) || row - rows != 2 ||
+        rows - row != -2 || *picked != 4 || 2[3[rows]] != 8)
+        return 1;
+    if (sparse[0] || sparse[1] != 7 || sparse[2] != 8 || sparse[3] || sparse[4] != seed ||
+        overwritten[0][1] != 6 || overwritten[1][0] != 8 || overwritten[1][1] ||
+        text[2] != 'c' || slices[1][2] || slices[2][1] != 'c')
+        return 2;
+    if (!addresses || selected[1] || replacement[0][1] || replacement[1][0] ||
+        replacement[1][1](external) != -13 || suffix[0] != 'g' || exact[3] ||
+        utf8[0] != 206 || utf8[1] != 177 || utf8[2] || utf8[3] != 'z' || utf8[4] ||
+        utf16[1] != 233 || utf16[2] != 0xd83d || utf16[3] != 0xde42 ||
+        utf32[1] != 0x1f642 || wide[0] != 0x4321 || wide[1] != 'g')
+        return 3;
+    if (handlers[0](external) != 91 || handlers[2](external) != -13)
+        return 4;
+    handlers[1] = selected[seed != 0 ? 0 : 2];
+    if (handlers[1](external) != (seed != 0 ? -13 : 91))
+        return 5;
+    {
+        int Row = 7;
+        typedef int *Address;
+        Address item = rows[2] + 1;
+        Address *home = &item;
+        void *box = item;
+        const volatile int *restrict view = box;
+        *home -= 1;
+        if (Row != 7 || item != &rows[2][0] || *view != 4 || !(_Bool)view ||
+            (seed ? item : (void *)0) != (seed ? &rows[2][0] : 0))
+            return 6;
+    }
+    MakePointer *make = seed ? external_pointer : local_pointer;
+    if (make(external_cells, 2) != external)
+        return 7;
+    const signed char value = get_narrow(seed != 0)(-7, 60001, external, 5, -6, 3, 9);
+    if ((long)value != (long)(signed char)60018)
+        return 8;
+    int (*open_row)[] = rows;
+    void *erased = published_row;
+    if (&(*erased) != rows || sizeof *published_row != sizeof(Row) ||
+        sizeof *(seed ? open_row : published_row) != sizeof(Row))
+        return 9;
+    return 0;
+}
+////
+typedef int __builtin_ctz; int host(void){__builtin_ctz x=4;return x;}
+////
+typedef long i64;
+////
+typedef long long LL; typedef unsigned long long ULL;
+ULL seventh(int, unsigned int, long, unsigned long, LL, ULL, ULL);
+ULL round_trip(ULL);
+LL shift_s(LL); ULL shift_u(ULL);
+LL div_s(LL,LL); ULL rem_u(ULL,ULL);
+ULL gcc_peer(int a,unsigned int b,long c,unsigned long d, LL e, ULL f, ULL last){
+    return seventh(a,b,c,d,e,f,last);
+}
+////
+typedef short int N47;
+////
+typedef signed   char u8;
+////
+typedef signed char N; typedef N M; typedef signed char M;
+struct N {int N, other;};
+int local(void){struct N a={7,9};return a.N;}
+////
+typedef signed char u8;
+void f(u8 *p);
+////
+typedef signed char u8;int f(const u8 *p,unsigned i){return p[i];}
+////
+typedef signed long long int LL; typedef unsigned long long int ULL;
+typedef long long LL; typedef unsigned long long ULL;
+ULL gcc_peer(int, unsigned int, long, unsigned long, LL, ULL, ULL);
+ULL seventh(int, unsigned int, long, unsigned long, LL, ULL, ULL);
+ULL seventh(int a,unsigned int b,long c,unsigned long d, LL e, ULL f, ULL last){
+    ULL x=last;
+    LL y=e;
+    x=x^y;
+    return x^f^d^c^b^a;
+}
+ULL round_trip(ULL high){return gcc_peer(-2,3U,-4L,5UL,-6LL,7ULL,high);}
+LL shift_s(LL x){return x>>1LL;}
+ULL shift_u(ULL x){return x>>1ULL;}
+LL div_s(LL a,LL b){return a/b;}
+ULL rem_u(ULL a,ULL b){return a%b;}
+////
+typedef signed short N0;
+////
+typedef unsigned Scalar;
+static Scalar trace;
+static Scalar trace = 42u;
+static Scalar trace;
+static int step(int x) {return x+1;}
+unsigned private_add(unsigned n){trace+=n;return trace+step(1);}
+extern unsigned externally_visible;
+unsigned with_public(void){return externally_visible+trace;}
+void take_literal(const char *);
+void named_literal(void){trace++; take_literal("view");}
+////
+typedef unsigned U32;
+////
+typedef unsigned char *P;
+////
+typedef unsigned char base;
+typedef base bytes;
+bytes *f(bytes *p);
+extern unsigned char *f(unsigned char *p){return (p);}
+////
+typedef unsigned char byte;
+typedef byte u8;
+typedef unsigned long u64;
+u8 *page(const char *, const char *, u64 *);
+u64 decide(u64);
+void notice(u8 *, u64, u64);
+enum { NONVALUE = 0 };
+
+u8 *reverse_choice(u64 bits, const char *key, u64 tag) {
+  u64 n = 7UL;
+  u8 *p = decide(bits) ? (0ULL) : page(key, "ja", &n);
+  notice(p, n, tag);
+  return p;
+}
+
+u8 *variable_choice(int mode, u8 *source) {
+  u8 *outer = source;
+  unsigned char *p = mode ? (outer) : +((NONVALUE));
+  return p;
+}
+
+u8 *quoted_zero(int mode, u8 *source) {
+  u8 *p = mode ? ('\0') : source;
+  return p;
+}
+////
+typedef unsigned char u8;
+////
+typedef unsigned char u8;
+enum {N=2};
+int f(const u8 *p,unsigned n){for(;n;p+=N){n-=1u;}return 1;}
+////
+typedef unsigned char u8;
+extern int take(const u8 *);
+int c(const u8 *s){const u8 *p=s;return take(p);}
+////
+typedef unsigned char u8;
+int f(const char *p,unsigned n){for(;n;p+=8){n-=1u;}return 1;}
+////
+typedef unsigned char u8;
+int f(const u8 *p,const u8 *q,unsigned n){for(;n;n-=1u,p+=8,q+=8){}return 1;}
+////
+typedef unsigned char u8;
+int f(const u8 *p,unsigned n){--n,++n;return 0;}
+////
+typedef unsigned char u8;
+int f(const u8 *p,unsigned n){for(--n,++n;n;){n-=1u;}return 1;}
+////
+typedef unsigned char u8;
+int f(const u8 *p,unsigned n){for(;n,n;){n-=1u;}return 1;}
+////
+typedef unsigned char u8;
+int f(const u8 *p,unsigned n){for(;n;(--n)){}return 1;}
+////
+typedef unsigned char u8;
+int f(const u8 *p,unsigned n){for(;n;(--n,p+=8)){n-=1u;}return 1;}
+////
+typedef unsigned char u8;
+int f(const u8 *p,unsigned n){for(;n;(p)+=(+127u)){n-=1u;}return 1;}
+////
+typedef unsigned char u8;
+int f(const u8 *p,unsigned n){for(;n;(p+=8)){n-=1u;}return 1;}
+////
+typedef unsigned char u8;
+int f(const u8 *p,unsigned n){for(;n;){n-=1u;}return 1;}
+////
+typedef unsigned char u8;
+int f(const u8 *p,unsigned n){for(;n;--n){if(n==1u)break;else continue;}return 1;}
+////
+typedef unsigned char u8;
+int f(const u8 *p,unsigned n){for(;n;--n){}return 1;}
+////
+typedef unsigned char u8;
+int f(const u8 *p,unsigned n){for(;n;--n,p+=n){n-=1u;}return 1;}
+////
+typedef unsigned char u8;
+int f(const u8 *p,unsigned n){for(;n;n?p+=1:0){n-=1u;}return 1;}
+////
+typedef unsigned char u8;
+int f(const u8 *p,unsigned n){for(;n;p){n-=1u;}return 1;}
+////
+typedef unsigned char u8;
+int f(const u8 *p,unsigned n){for(;n;p++){n-=1u;}return 1;}
+////
+typedef unsigned char u8;
+int f(const u8 *p,unsigned n){for(;n;p+=++n){n-=1u;}return 1;}
+////
+typedef unsigned char u8;
+int f(const u8 *p,unsigned n){for(;n;p+=-1){n-=1u;}return 1;}
+////
+typedef unsigned char u8;
+int f(const u8 *p,unsigned n){for(;n;p+=0){n-=1u;}return 1;}
+////
+typedef unsigned char u8;
+int f(const u8 *p,unsigned n){for(;n;p+=128){n-=1u;}return 1;}
+////
+typedef unsigned char u8;
+int f(const u8 *p,unsigned n){for(;n;p+=128,--n){n-=1u;}return 1;}
+////
+typedef unsigned char u8;
+int f(const u8 *p,unsigned n){for(;n;p+=128u){n-=1u;}return 1;}
+////
+typedef unsigned char u8;
+int f(const u8 *p,unsigned n){for(;n;p+=2,p+=3){n-=1u;}return 1;}
+////
+typedef unsigned char u8;
+int f(const u8 *p,unsigned n){for(;n;p+=4+4){n-=1u;}return 1;}
+////
+typedef unsigned char u8;
+int f(const u8 *p,unsigned n){for(;n;p+=8){n-=1u;}return 1;}
+////
+typedef unsigned char u8;
+int f(const u8 *p,unsigned n){for(;n;p+=8L){n-=1u;}return 1;}
+////
+typedef unsigned char u8;
+int f(const u8 *p,unsigned n){for(;n;p+=n){n-=1u;}return 1;}
+////
+typedef unsigned char u8;
+int f(const u8 *p,unsigned n){for(;n;p-=1){n-=1u;}return 1;}
+////
+typedef unsigned char u8;
+int f(const u8 *p,unsigned n){for(;n;p-p){n-=1u;}return 1;}
+////
+typedef unsigned char u8;
+int f(const u8 *p,unsigned n){for(;n;p=p){n-=1u;}return 1;}
+////
+typedef unsigned char u8;
+int f(const u8 *p,unsigned n){for(;p+=8;){n-=1u;}return 1;}
+////
+typedef unsigned char u8;
+int f(const u8 *p,unsigned n){for(p+=8;n;){n-=1u;}return 1;}
+////
+typedef unsigned char u8;
+int f(const u8 *p,unsigned n){for(unsigned x=0u,y=1u;x<y;++x){}return 1;}
+////
+typedef unsigned char u8;
+int f(const u8 *p,unsigned n){p+=8;return 0;}
+////
+typedef unsigned char u8;
+int f(const u8 *p,unsigned n){return n,1;}
+////
+typedef unsigned char u8;
+int f(const u8 *p,unsigned n){unsigned long t;for(;n;--n,__builtin_memcpy(&t,p,8)){}return 0;}
+////
+typedef unsigned char u8;
+int f(const u8 *p,unsigned n){unsigned long t;for(;n;__builtin_memcpy(&t,p,8))--n;return 0;}
+////
+typedef unsigned char u8;
+int f(u8 *p,unsigned n){for(;n;p+=8){n-=1u;}return 1;}
+////
+typedef unsigned char u8;
+int f(unsigned n,unsigned x){for(;n;--n,++x){}return 1;}
+////
+typedef unsigned char u8;
+int mark(unsigned,unsigned,const u8 *);
+int f(const u8 *p,unsigned n){for(;n;mark(n,2u,p),mark(n,3u,p+1u)){n-=1u;}return 1;}
+////
+typedef unsigned char u8;
+int mark(unsigned,unsigned,const u8 *);
+int f(const u8 *p,unsigned n){for(;n;mark(n,2u,p+1u)){n-=1u;}return 1;}
+////
+typedef unsigned char u8;
+int mark(unsigned,unsigned,const u8 *);
+int f(const u8 *p,unsigned n){for(;n;p+=8,mark(n,3u,p+1u)){n-=1u;}return 1;}
+////
+typedef unsigned char u8;
+int sink(const u8 *);
+int f(const u8 *p,int n){return sink(p+n);}
+////
+typedef unsigned char u8;
+int sink(const u8 *);
+int f(const u8 *p,long long n){return sink(p+n);}
+////
+typedef unsigned char u8;
+int sink(const u8 *);
+int f(const u8 *p,long n){return p?n:n;}
+////
+typedef unsigned char u8;
+int sink(const u8 *);
+int f(const u8 *p,long n){return p[n];}
+////
+typedef unsigned char u8;
+int sink(const u8 *);
+int f(const u8 *p,long n){return sink((p+n));}
+////
+typedef unsigned char u8;
+int sink(const u8 *);
+int f(const u8 *p,long n){return sink(n+p);}
+////
+typedef unsigned char u8;
+int sink(const u8 *);
+int f(const u8 *p,long n){return sink(p+(n+1));}
+////
+typedef unsigned char u8;
+int sink(const u8 *);
+int f(const u8 *p,long n){return sink(p+n);}
+////
+typedef unsigned char u8;
+int sink(const u8 *);
+int f(const u8 *p,long n){return sink(p+n+1);}
+////
+typedef unsigned char u8;
+int sink(const u8 *);
+int f(const u8 *p,long n){return sink(p-n);}
+////
+typedef unsigned char u8;
+int sink(const u8 *);
+int f(const u8 *p,unsigned long n){return sink(p+n);}
+////
+typedef unsigned char u8;
+int sink(const u8 *);
+int f(const u8 *p,unsigned n){return sink(p+n);}
+////
+typedef unsigned char u8;
+int use(const u8 *);
+int f(const u8 *p,unsigned n){for(;n;use(p+=8)){n-=1u;}return 1;}
+////
+typedef unsigned char u8;
+typedef unsigned int u32;
+
+u32 tiny_if(u8 *addr) {
+  u8 *p = addr;
+  if (!p) return 11u;
+  return 31u;
+}
+
+u32 edge8(u8 *addr) {
+  u32 pad[28];
+  u8 *p = addr;
+  if (!p) return 17u;
+  else return 37u;
+}
+
+u32 edge32(u8 *addr) {
+  u32 pad[30];
+  u8 *p = addr;
+  if (!p) return 19u;
+  else return 39u;
+}
+
+u32 else_if_home(u32 mode,u8 *addr,u8 *other) {
+  u8 *p = addr;
+  if (mode) return 25u;
+  else {
+    u8 *p = other;
+    if (!p) return 29u;
+    else return 41u;
+  }
+}
+////
+typedef unsigned char u8;
+typedef unsigned int u32;
+typedef unsigned long u64;
+
+u64 hook_long(void);
+u32 hook_word(void);
+void target(const u8 *,u64,u32);  /* A call through the shadow must not use this. */
+
+void stack_seven(const u8 *s,u64 a,u64 b,u64 c,u64 d,u64 e,
+                 void (*each)(const u8 *,u64,u32)) {
+    if (a+b+c+d+e==15ul) each(s,hook_long(),hook_word());
+}
+void stack_sixteen(const u8 *s,u64 a,u64 b,u64 c,u64 d,u64 e,u64 f,u64 g,
+                   u64 h,u64 i,u64 j,u64 k,u64 l,u64 m,u64 n,
+                   void (*each)(const u8 *,u64,u32)) {
+    if (a+b+c+d+e+f+g+h+i+j+k+l+m+n==105ul) each(s,hook_long(),hook_word());
+}
+void shadow(const u8 *s,void (*target)(const unsigned char *,unsigned long,unsigned int)) {
+    target(s,hook_long(),hook_word());
+}
+void choose(int k,const u8 *s,void (*ranked)(const u8 *,unsigned long long,int),
+            void (*plain)(const u8 *,u64,u32)) {
+    if(k) ranked(s,hook_long(),-1);
+    else plain(s,hook_long(),hook_word());
+}
+static inline void local_shape(const u8 *s,void (*each)(const u8 *,u64,u32)) {
+    each(s,0ul,0u);
+}
+////
+typedef unsigned char u8;
+typedef unsigned int u32;
+typedef unsigned long u64;
+u8 *select_byte(u8 *, u64);
+void observe_byte(u8 *, u64);
+
+u8 *copy_assign(u8 *left, u8 *right) {
+  u8 *p=left;
+  p=right;
+  return p;
+}
+u8 *call_assign(int gate, u8 *before, u64 key) {
+  u8 *p=before;
+  if (gate) p=select_byte(p,key);
+  return p;
+}
+u8 *shadow_assign(u8 *outer, u8 *inner, u8 *right, u64 key) {
+  u8 *p=outer;
+  {
+    u8 *p=inner;
+    p=select_byte(right,key);
+    observe_byte(p,key);
+  }
+  observe_byte(p,key+1u);
+  return p;
+}
+u8 *two_assignments(u8 *from, u8 *mid, u8 *end, u64 key) {
+  u8 *p=from;
+  p=mid;
+  p=select_byte(p,key);
+  observe_byte(end,key);
+  return p;
+}
+u8 *far_assign(u8 *from,u8 *to) {
+  u32 pad[44];
+  u8 *p=from;
+  p=to;
+  return p;
+}
+////
+typedef unsigned char u8;
+typedef unsigned int u32;
+typedef unsigned long u64;
+void say(const char *);
+void say_n(const u8 *,u64);
+////
+typedef unsigned char u8;
+typedef unsigned long u64;
+extern u8 *select_bytes(const u8 *, u64);
+extern u64 observe_slots(u64, u64, u64, u64, u64, u64, u8 *,
+                         u64, u64, u64, u64, u64, u64, u64, u64, u8 *);
+
+u8 *route_slots(u64 a1, u64 a2, u64 a3, u64 a4, u64 a5, u64 a6, u8 *a7,
+                u64 a8, u64 a9, u64 a10, u64 a11, u64 a12, u64 a13,
+                u64 a14, u64 a15, u8 *a16) {
+  observe_slots(a1, a2, a3, a4, a5, a6, a7, a8, a9, a10, a11, a12,
+                a13, a14, a15, a16);
+  return a16;
+}
+
+u64 bridge_slots(const u8 *key, u64 tag) {
+  return observe_slots(0x100000001UL, 0x100000002UL, 0x100000003UL,
+      0x100000004UL, 0x100000005UL, 0x100000006UL, select_bytes(key, tag),
+      0x100000008UL, 0x100000009UL, 0x10000000aUL, 0x10000000bUL,
+      0x10000000cUL, 0x10000000dUL, 0x10000000eUL, 0x10000000fUL,
+      select_bytes(key, tag + 2UL));
+}
+////
+typedef unsigned char u8;
+typedef unsigned long u64;
+u64 choose_wide(u64);
+u64 inspect(u8 *seed,u64 e) {
+    u8 *p=seed;
+    return p[e];
+}
+int promoted(u8 *seed,u64 e) {
+    u8 *p=seed;
+    return p[e]-1 < 0;
+}
+u64 index_effect(u8 *seed,u64 e) {
+    u8 *p=seed;
+    return p[choose_wide(e)];
+}
+int lazy_index(u8 *seed,u64 e,u64 n) {
+    u8 *p=seed;
+    return e<n && p[choose_wide(e)]!='\n';
+}
+u64 rebound_index(u8 *initial,u8 *another,u64 e) {
+    u8 *p=initial;
+    p=another;
+    return p[e];
+}
+u64 shadow_index(u8 *first,u8 *second,u64 e) {
+    u8 *p=first;
+    u64 acc=p[e];
+    {
+        u8 *p=second;
+        acc=3UL*acc+p[e];
+    }
+    return 5UL*acc+p[e];
+}
+////
+typedef unsigned char u8;
+unsigned char *f(unsigned char *q,unsigned char *r){u8 *p=q;p=r;return p;}
+////
+typedef unsigned char u8;
+unsigned long take(const u8 *);
+////
+typedef unsigned char u8; int seen(const char *);
+////
+typedef unsigned char u8; typedef unsigned int u32; typedef unsigned long u64;
+static int ja;
+u8 *page(const char *, const char *, u64 *);
+////
+typedef unsigned char u8; typedef unsigned long u64;
+int observe(const char *,u64);
+int last(u64,u64,u64,u64,u64,u64,const char *);
+int index_first(u8 *aa,u8 *bb,u64 j,int choose) {
+  u8 *p=aa; if(choose) p=bb;
+  const u64 ord=j;
+  return observe((const char *)p+ord,j);
+}
+int index_last(u8 *aa,u64 k) {
+  u8 *q=aa;
+  return last(1UL,2UL,3UL,4UL,5UL,6UL,(const char*)q+k);
+}
+////
+typedef unsigned char u8;typedef unsigned int u32;typedef unsigned long u64;
+////
+typedef unsigned int u32;
+typedef unsigned char u8;
+////
+typedef unsigned int u32;
+typedef unsigned char u8;
+int eq_record(u32 index,u32 stage,const u8 *place);
+int step_trace(const u8 *p,u32 limit,u32 mode) {
+    u32 i=0;
+    for (; i<limit; (p)+=2, eq_record(i,1u,p), ++i, eq_record(i,2u,p+1u)) {
+        if (i==1u) continue;
+        if (i==3u&&mode) break;
+        if (i==2u&&mode==2u) return eq_record(i,4u,p);
+        eq_record(i,0u,p);
+    }
+    return eq_record(i,3u,p);
+}
+int step_cap(const u8 *p,u32 n) {
+    for (;n;n-=1u,p+=+127u) {}
+    return eq_record(n,5u,p);
+}
+int step_single(const u8 *p,u32 n) {
+    for (;n;p+=1) {n-=1u;}
+    return eq_record(n,6u,p);
+}
+int step_shadow(const u8 *p) {
+    u32 s=0;
+    for (u32 p=1u;p<3u;s+=p,p+=1u) {}
+    return eq_record(s,7u,p);
+}
+int step_slot16(unsigned long a, unsigned long b, unsigned long c, unsigned long d,
+                unsigned long e, unsigned long f, unsigned long g, unsigned long h,
+                unsigned long i, unsigned long j, unsigned long k, unsigned long l,
+                unsigned long m, unsigned long n, unsigned long o, const u8 *p) {
+    u32 loops=1u;
+    for (;loops;loops-=1u,p+=127) {}
+    return eq_record((u32)(a+b+c+d+e+f+g+h+i+j+k+l+m+n+o),8u,p);
+}
+////
+typedef unsigned long __builtin_memcpy;
+__builtin_memcpy f(void){__builtin_memcpy v=8UL;return v;}
+////
+typedef unsigned long base;
+typedef base u64;
+extern void observe_alias(u64 *, u64 *, unsigned int);
+extern void inspect_slots(u64, u64, u64, u64, u64, u64, unsigned long *,
+                         u64, u64, u64, u64, u64, u64, u64, u64, u64 *);
+
+u64 alias_shadow(u64 seed) {
+    u64 n = seed;
+    observe_alias(&n, &n, 1u);
+    {
+        u64 n = seed ^ 0x0101010101010101UL;
+        observe_alias(&n, &n, 2u);
+    }
+    return n;
+}
+
+u64 send_slots(u64 seed) {
+    u64 a = seed;
+    unsigned int gap[64];
+    u64 b = seed ^ 0x55aa55aa55aa55aaUL;
+    inspect_slots(0x100000001UL, 0x100000002UL, 0x100000003UL,
+        0x100000004UL, 0x100000005UL, 0x100000006UL, &a,
+        0x100000008UL, 0x100000009UL, 0x10000000aUL, 0x10000000bUL,
+        0x10000000cUL, 0x10000000dUL, 0x10000000eUL, 0x10000000fUL, &b);
+    return a ^ b;
+}
+
+void route_slots(u64 a, u64 b, u64 c, u64 d, u64 e, u64 f, u64 *g, u64 h,
+                 u64 i, u64 j, u64 k, u64 l, u64 m, u64 n, u64 o, u64 *p) {
+    inspect_slots(a,b,c,d,e,f,g,h,i,j,k,l,m,n,o,p);
+}
+////
+typedef unsigned long first;
+typedef first word;
+void write_word(word *);
+extern void write_word(unsigned long int *);
+void relay(word *p){write_word(p);}
+////
+typedef unsigned long size_type;
+__attribute__((malloc,alloc_size(1),noinline)) void *allocate(size_type);
+__attribute__((__malloc__,__alloc_size__(1,2),__noinline__)) void *allocate2(size_type,size_type);
+extern void release(void *);
+__attribute__((noinline,visibility("hidden"))) int use_allocations(void) {
+    unsigned char *p = allocate(8), *q = allocate2(4,2);
+    if (!p || !q) return 1;
+    p[7] = 77;
+    q[7] = 88;
+    int result = p[7] + q[7];
+    release(p);
+    release(q);
+    return result;
+}
+////
+typedef unsigned long u64;
+////
+typedef unsigned long u64;
+typedef long i64;
+////
+typedef unsigned long u64;
+typedef long i64;
+typedef unsigned int u32;
+typedef unsigned char u8;
+u64 slash_gate(u64);
+int slash_i(int);
+u32 slash_u(u32);
+i64 slash_l(i64);
+u64 slash_w(u64);
+int slash_inspect(u32,u32,u32,u32,u32,u32,const u8 *);
+int slash_inspect_mut(u8 *,u32);
+long slash_choose_signed(u64 g,int x,i64 y) { return slash_gate(g) ? slash_i(x) : slash_l(y); }
+long slash_choose_unsigned(u64 g,u32 x,i64 y) { return slash_gate(g) ? slash_u(x) : slash_l(y); }
+u64 slash_choose_mod64(u64 g,int x,unsigned long long y) { return slash_gate(g) ? slash_i(x) : y; }
+u64 slash_choice_chain(u64 g,int c,u64 a,u64 b,u64 z) { return g ? a : c ? b : z; }
+int slash_choose_rank(int g,long long a,u64 b) { return (g ? a : b) < 0; }
+int slash_choose_long(int g,i64 a,u32 b) { return (g ? a : b) < 0; }
+int slash_offset_const(const u8 *p,i64 k) { return slash_inspect(31u,32u,33u,34u,35u,36u,p+slash_l(k)); }
+int slash_offset_mut(u8 *p,i64 k) { return slash_inspect_mut(p+slash_l(k),37u); }
+int slash_clz64(u64 x) { return __builtin_clzll(x); }
+int slash_clz64_signed(int x) { return __builtin_clzll(slash_i(x)); }
+int slash_clz64_unsigned(u32 x) { return __builtin_clzll(slash_u(x)); }
+int slash_clz64_signed_result(u64 x) { return (__builtin_clzll(x)-64)<0; }
+u32 slash_clz64_view(u64 x) { return (u32)__builtin_clzll(x); }
+int slash_clz64_guard(int g,u64 x) { return g ? __builtin_clzll(slash_w(x)) : 9; }
+////
+typedef unsigned long u64;
+typedef unsigned char byte;
+typedef byte u8;
+extern void see_view(u8 *, u64, u64);
+extern void see_stack(u64,u64,u64,u64,u64,u64,u8 *,u64,u64,u64,u64,u64,u64,u64,u64,u8 *);
+
+u8 *shadow_home(u8 *outer, u8 *inner, u64 tag) {
+    u8 *p = outer;
+    see_view(p,0UL,tag);
+    {
+        u8 *p = inner;
+        see_view(p,0UL,tag+1UL);
+    }
+    see_view(p,0UL,tag+2UL);
+    return p;
+}
+
+u8 *slot_home(u64 a,u64 b,u64 c,u64 d,u64 e,u64 f,u8 *g,u64 h,u64 i,
+              u64 j,u64 k,u64 l,u64 m,u64 n,u64 o,u8 *p) {
+    unsigned int gap[64];
+    u8 *out7 = g;
+    u8 *out16 = p;
+    see_stack(a,b,c,d,e,f,out7,h,i,j,k,l,m,n,o,out16);
+    return out16;
+}
+////
+typedef unsigned long u64;
+typedef unsigned char u8;
+u64 observe(const u8 *, unsigned);
+u64 address_once(const char *);
+int order_mark(int);
+
+u64 aligned_view(const char *s) {
+  const u8 *p = (const u8 *)(address_once(s) & ~7ul);
+  return observe(p, 1u) + ((u64)s & 7ul);
+}
+u64 same_address_view(const char *s) {
+  const unsigned char *p = (const unsigned char *)s;
+  return observe(p, 2u);
+}
+long signed_diff(const u8 *a, const char *s) {
+  const u8 *p = a;
+  return p - (const u8 *)s;
+}
+unsigned long unsigned_diff(const u8 *a, const char *s) {
+  const u8 *p = a;
+  return (u64)(p - (const u8 *)s);
+}
+int signed_negative(const u8 *a, const char *s, long zero) {
+  const u8 *p = a;
+  return (p - (const u8 *)s) < zero;
+}
+u64 unsigned_shift(const u8 *a, const char *s) {
+  const u8 *p = a;
+  return (u64)(p - (const u8 *)s) >> 1;
+}
+u64 order_step(const u8 *s, int go) {
+  const u8 *p = s;
+  u64 z = go;
+  while (z) p += 8, z = observe(p, 3u);
+  return observe(p, 4u);
+}
+u64 local_far(const u8 *s, u64 a, u64 b, u64 c, u64 d,
+               u64 e, u64 f, u64 g, u64 h, u64 i, u64 j,
+               u64 k, u64 l, u64 m, u64 n, u64 q) {
+  const u8 *p = s;
+  u64 z = 0;
+  p += 8, z = observe(p, 5u);
+  return z+a+b+c+d+e+f+g+h+i+j+k+l+m+n+q;
+}
+u64 sequential_while(const u8 *s, int go) {
+  const u8 *p = s;
+  u64 z = go;
+  while (z) p += 8, z = order_mark(11);
+  if (!go) p += 8;
+  return observe(p, 6u);
+}
+u64 mode_reuse(const u8 *a, const u8 *b) {
+  u64 z = 0;
+  { const u8 *p = a; p += 1, z = observe(p, 7u); }
+  { int p = 5; p += 2; z = z + (u64)p; }
+  { const u8 *p = b; z = z + observe(p, 8u); }
+  return z;
+}
+u64 shadow_cursor(const u8 *a, const u8 *b) {
+  const u8 *p = a;
+  u64 z = 0;
+  { const u8 *p = b; p += 1, z = observe(p, 7u); }
+  return z + observe(p, 8u);
+}
+int bit64(unsigned long long v) {
+  if (!v) return -1;
+  return __builtin_ctzll(v);
+}
+////
+typedef unsigned long u64;
+typedef unsigned int u32;
+typedef unsigned char u8;
+////
+typedef unsigned long u64;
+unsigned dword(unsigned v) { for(unsigned k=0u; k<3u; v++,k++) ; return v; }
+u64 qword(u64 v) { u64 x=v; x++; return x; }
+int chars(const char *p,const char *q) { p++,q++; return *p-*q; }
+void cursor(const unsigned char *p,unsigned n) { for(;n;--n,p+=1) if(p[0u]) break; }
+////
+typedef unsigned long u64;
+void see_home(u64 *,u64);
+u64 advance(u64 start) { u64 x=start; x++; return x; }
+u64 guarded(u64 start,int yes) { u64 x=start; if(yes) x++; return x; }
+u64 observed(u64 start) {
+  u64 x=start;
+  see_home(&x,start);
+  x++;
+  see_home(&x,start+1UL);
+  return x;
+}
+u64 scoped(u64 start) {
+  unsigned long x=start;
+  { u64 x=start+17UL; x++; if(x!=start+18UL) return x^1UL; }
+  { u64 y=start+31UL; y++; if(y!=start+32UL) return x^1UL; }
+  x++;
+  return x;
+}
+////
+typedef unsigned long u64;
+void step_seen(unsigned,u64 *,u64);
+u64 update_trace(u64 seed,unsigned n,unsigned skip,unsigned stop,unsigned flags) {
+  u64 a=seed;
+  for(unsigned k=0u;k<n;k++, step_seen(3u,&a,a), a++, step_seen(4u,&a,a), a++) {
+    if(k==stop) { if(flags&2u) { step_seen(7u,&a,a); return a; } break; }
+    if(k==skip) continue;
+    step_seen(1u,&a,a);
+    { u64 a=23UL; step_seen(2u,&a,a); }
+  }
+  step_seen(6u,&a,a);
+  return a;
+}
+////
+typedef unsigned long uint64_t;
+typedef unsigned int uint32_t;
+extern uint64_t peer(uint64_t);
+uint64_t shifted(uint64_t x){return peer((x >> 2UL) ^ 17UL);}
+uint32_t high(void){return (0xffffffffu);}
+////
+typedef unsigned short N;
+////
+union {unsigned long wide; int short_one;} volatile;
+////
+unsigned char *f(int a,unsigned char *q,unsigned char *r){unsigned char *p=q;for (;a;) {p=r;break;}return p;}
+////
+unsigned char *f(unsigned char *p){{int p=1;if(p)p++;}return p;}
+////
+unsigned char *f(unsigned char *q){unsigned char *p=q;return p;}
+////
+unsigned char *f(unsigned char *q,unsigned char *r){unsigned char *p=q; if (!p) return r; else p=r;return p;}
+////
+unsigned char *f(unsigned char *q,unsigned char *r){unsigned char *p=q;p=r;return p;}
+////
+unsigned char *f(unsigned char *q,unsigned char *r){unsigned char *p=q;{int p=2;p=3;}return p;}
+////
+unsigned char *f(unsigned char *q,unsigned char *r){unsigned char *p=q;{unsigned char *p=r;p=q;}return p;}
+////
+unsigned char *f(unsigned char *v){unsigned char *x=v;x++;return x;}
+////
+unsigned char *f(void);
+////
+unsigned char *get(const char *);unsigned char *f(unsigned char *q){unsigned char *p=q;{unsigned char *p=get((const char *)p);return p;}}
+////
+unsigned char *get(const char *);unsigned char *f(void){unsigned char *p=get((const char *)p);return p;}
+////
+unsigned char *null(void); void f(unsigned char *q){unsigned char *p=q;p=null();}
+////
+unsigned char *pick(void);
+unsigned char *pick(void);
+////
+unsigned char f(const unsigned char *p,unsigned i){return p[i];}
+////
+unsigned f(void){return __builtin_ctz(8u);}
+static int __builtin_ctz;
+////
+unsigned int project(long x){return +x;}
+unsigned long count(unsigned long x){return x>>(+1L);}
+extern long next(int);
+long effect(int x){return +next(x);}
+////
+unsigned int same(void){return 0xffffffffu;}
+int eq(int x){return x<0100;}
+////
+unsigned int sink(int);
+////
+unsigned long compile_only(unsigned char *seed) {
+    unsigned char *p=seed;
+    return p[0x100000000UL];
+}
+////
+unsigned long f(const char *p){return (unsigned)*p;}
+////
+unsigned long f(const unsigned char *p,unsigned i){return (unsigned)p[i];}
+////
+unsigned long f(const unsigned char *p,unsigned i){return p[i];}
+////
+unsigned long f(const unsigned char *s){unsigned long y;__builtin_memcpy(&y,s,8);return y;}
+////
+unsigned long f(int p,long long a,unsigned long b){return p?a:b;}
+////
+unsigned long f(unsigned char *p){unsigned long v;__builtin_memcpy(&v,p,8);return v;}
+////
+unsigned long f(unsigned char *q,unsigned i){unsigned char *p=q;{unsigned p[2];p[0u]=5;p[1u]=7;return p[i];}}
+////
+unsigned long f(unsigned long v){unsigned long x[2];x[v]++;return v;}
+////
+unsigned long f(unsigned long x){return x*4294967296ULL;}
+////
+unsigned long f(unsigned long x){x%=3;return x;}
+////
+unsigned long f(unsigned long x){x%=7;return x;}
+////
+unsigned long f(unsigned long x){x*=2;return x;}
+////
+unsigned long f(unsigned long x){x-=1;return x;}
+////
+unsigned long f(unsigned long x){x/=7;return x;}
+////
+unsigned long f(unsigned long x){x<<=1;return x;}
+////
+unsigned long f(unsigned long x){x|=1;return x;}
+////
+unsigned long f(unsigned long);int main(void){return f(0x100000000UL)!=0x200000000UL;}
+////
+unsigned long long v;
+////
+unsigned long shifted(unsigned long);
+unsigned int high(void);
+unsigned long peer(unsigned long x){return x ^ 0x8000000000000017UL;}
+int main(int argc,char **argv){(void)argv;unsigned long v=0xf10000000000000cUL;
+return shifted(v) != (((v >> 2) ^ 17UL) ^ 0x8000000000000017UL)
+       || high() != (argc==1 ? 0xffffffffU : 0xfffffffeU);}
+////
+unsigned long v;
+////
+unsigned long v;unsigned n=8;
+////
+unsigned long v=0UL;unsigned a[2];
+////
+unsigned long x;unsigned long f(void){x++;return x;}
+////
+unsigned v;
+////
+void f(const char *q,const char *s){q++,s++;}
+////
+void f(const char *q,const unsigned char *r){const unsigned char *s=r;q++;s+=1;}
+////
+void f(const unsigned char *r){unsigned long u;__builtin_memcpy(&u,r,8);}
+////
+void f(unsigned char **p);
+////
+void f(unsigned char *const p);
+////
+void f(unsigned char *p[2]);
+////
+void f(unsigned char *q){unsigned char *p=q;p=q;}
+////
+void f(unsigned char p);
+////
+void f(void){"x";}
+////
+void f(void){unsigned char *p;}
+////
+void f(void){unsigned long z=0;z=23UL;}
+////
+void g(const char *);
+////
+void g(const char *,...);
+////
+void g(const unsigned char *);
+void f(unsigned char *p){g(p);}
+////
+void g(unsigned char *);
+////
+void g(unsigned char *);
+void f(void){g(0);}
+////
+void g(unsigned long);
+////
+void g(void);
+////
+void observe_both(const unsigned char *,const char *,unsigned long);
+static const unsigned char u[]={0xfa,0};
+static const char c[]="c";
+static int hits,err;
+void observe_byte(const unsigned char *p,unsigned long n){
+  if(p!=u||n!=0xf234abcdef054321UL||hits++!=0)++err;
+}
+void observe_plain(const char *p,unsigned long n){
+  if(p!=c||n!=0xf234abcdef054321UL||hits++!=1)++err;
+}
+int main(void){observe_both(u,c,0xf234abcdef054321UL);return err||hits!=2;}
+////
+void pointer_sink(const char *,unsigned,unsigned long,int,unsigned,unsigned,const char *,unsigned long);
+unsigned next_scalar(unsigned);
+void pointer_stack(const char *a,unsigned a1,unsigned long a2,int a3,unsigned a4,unsigned a5,const char *b,unsigned long a7){
+  pointer_sink((b),next_scalar(a5),a2,a3,a4,a1,((a)),a7);
+}
+////
+void say(const char *);int f(void){say("ok");return "x"[0];}
+////
+void say(const char *p);
+////
+void see(unsigned char *);
+unsigned char *f(unsigned char *q){{unsigned char *p=q;see(p);}{unsigned long n=7UL;n=n+1UL;}unsigned char *p=q;return p;}
+////
+void sink(const unsigned char *);
+////
+void sink(const unsigned char *, unsigned long, unsigned);
+////
+void sink(unsigned char *);
+////
+void sink(unsigned long *);
+////
+void sink(unsigned long);
+////
+void sink(void);
+////
+void take(const unsigned char *);
+////
+void take(int);
+////
+void take(unsigned char *);
+////
+void take(unsigned long *);
+////
+void var(int,...);void f(void){var(1,"x");}
+////
+void warn_as_stack(int a,unsigned b,long c,int d,unsigned long e,int f,const char *path);
+static inline void warn(int a,unsigned b,long c,int d,unsigned long e,int f,const char *path){
+  warn_as_stack(a,b,c,d,e,f,((path)));
+}
+void warn_other(const char *path,long code){
+  warn(113,0xfabc1234u,code,-57,0x9000000000000001UL,31,path);
+}
+////
+void wout(unsigned long *);
+void wout(unsigned long *);
+////
+volatile union {unsigned long wide; int short_one;};
+////
+unsigned declared_and_addressed(unsigned n) {
+    unsigned s = 0;
+    for (unsigned i = 0;; i++)
+        for (unsigned j = 0;; j++) s + &j;
+}
+////
+#warning a header may say something
+#define FIRST(head, rest...) head
+int taken[FIRST(3, 4, 5) == 3 ? 1 : -1];

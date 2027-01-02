@@ -1,5 +1,3 @@
-import {retireRootWorker} from './retire-worker.ts';
-
 /** A host failure is not a guest's ordinary error message: if the module never loaded,
  * no message can come from it. Only the current owner may act, once, on either host event. */
 export function watchRootWorkerFailure(worker: Worker, failed: (error: Error) => void): () => void {
@@ -22,28 +20,24 @@ export function watchRootWorkerFailure(worker: Worker, failed: (error: Error) =>
   return stop;
 }
 
-/** One rehearsed Worker, with no shell yet to tell of its failure. A take removes its spare listeners;
- * a failed or displaced rehearsal is retired and can never be offered to a later shell. */
-export function readyWorkerSlot<T extends {worker: Worker}>(note?: (error: unknown) => void) {
-  let current: T | null = null, detach: (() => void) | null = null;
-  const take = () => { const value = current; current = null; detach?.(); detach = null; return value; };
-  const retire = (worker: Worker) => {
-    void retireRootWorker(worker).then(result => { for (const f of result.failures) note?.(f); }, error => note?.(error));
-  };
-  const put = (next: T, prepare: () => void) => {
-    const old = take();
-    if (old) retire(old.worker);
-    current = next;
-    const {worker} = next;
+/** One Worker made ahead, with no shell yet to tell of its failure. Taken, it is its taker's to watch; one that
+ * failed, or that another took the place of, ends and is never given. */
+export function readyWorkerSlot(note?: (error: unknown) => void) {
+  let current: Worker | null = null, detach: (() => void) | null = null;
+  const take = () => { const worker = current; current = null; detach?.(); detach = null; return worker; };
+  function put(worker: Worker) {
+    take()?.terminate();
+    current = worker;
     const failed = (error: unknown) => {
-      if (current !== next) return;
-      take(); retire(worker); note?.(error);
+      if (current !== worker) return;
+      take();
+      worker.terminate();
+      note?.(error);
     };
     const host = watchRootWorkerFailure(worker, failed);
     const message = ({data}: MessageEvent) => { if (data?.type === 'error') failed(new Error(String(data.message))); };
     worker.onmessage = message;
     detach = () => { host(); if (worker.onmessage === message) worker.onmessage = null; };
-    try { prepare(); } catch (error) { failed(error); throw error; }
-  };
+  }
   return {get current() { return current; }, take, put};
 }

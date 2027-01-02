@@ -1,0 +1,173 @@
+/* The pieces every place uses: a key, words that lead somewhere, the slip of what can be done, a name being written, a
+   box to tick, what was taken away and what did not go through. */
+
+/* A key: paper with its line and its shadow. Pressed, it goes down onto its shadow at once. Green moves the work on, red
+   words take away what cannot come back, everything else is plain. */
+.key {
+  display: inline-block; flex: none; height: 32px; padding: 3px 11px; border: var(--line); border-radius: var(--r-paper); background: var(--paper); color: var(--ink); box-shadow: var(--cast-key);
+  font: 700 var(--t-word)/var(--u) var(--sans); text-decoration: none; white-space: nowrap; -webkit-tap-highlight-color: transparent;
+}
+@media (hover: hover) and (pointer: fine) { .key:hover:not(:disabled) { background: var(--paper-bright); } .key.go:hover:not(:disabled) { background: var(--green-lit); } }
+.key:focus-visible { outline: 2px solid var(--words); outline-offset: 3px; }
+.key.go { background: var(--green); color: var(--paper); }
+.key.gone { color: var(--red); }
+.key:is([data-down]:not(:disabled), [aria-pressed='true']) { translate: 2px 2px; box-shadow: none; background: var(--lit-down); }
+.key.go[data-down]:not(:disabled) { background: var(--green-down); }
+.key:disabled { color: var(--ink-quiet); background: var(--paper); box-shadow: none; }
+.keys { display: flex; flex-wrap: wrap; align-items: center; gap: var(--s2); }
+/* Whatever is pressed goes down: a key its whole height, a mark or words one pixel. */
+:is(.more-key, .index-name, .place-lens, .search-close, .search-dot, .index-strokes > button, button.task-box, .leads, .line-next, .line-pick, .chooser, .room-people)[data-down] { translate: 0 1px; }
+/* Words that lead somewhere are underlined, wherever they stand. */
+.leads {
+  display: inline; padding: 0; border: 0; background: none; color: inherit; font: inherit; text-align: start; text-decoration: underline 1px; text-underline-offset: 4px;
+  cursor: var(--cursor-hand); -webkit-tap-highlight-color: transparent;
+}
+@media (hover: hover) and (pointer: fine) { .leads:hover:not(:disabled) { text-decoration-thickness: 2px; } }
+.leads[data-down]:not(:disabled) { text-decoration-thickness: 2px; }
+/* A thing's own name, bold at the head of what is said of it, leads to it without a line. */
+:is(.diff-name, .ledger-name, .run-head) > .leads { text-decoration-line: none; }
+@media (hover: hover) and (pointer: fine) { :is(.diff-name, .ledger-name, .run-head) > .leads:hover { text-decoration-line: underline; } }
+:is(.diff-name, .ledger-name, .run-head) > .leads:is(:focus-visible, [data-down]) { text-decoration-line: underline; }
+.leads:focus-visible { outline: 2px solid currentColor; outline-offset: 3px; }
+.leads:disabled { text-decoration: none; }
+
+/* What can be done with a thing: a slip beside it, its first line level with the thing's own. */
+.menu {
+  position: fixed; z-index: 40; width: calc(9 * var(--u)); max-height: calc(100dvh - 48px); padding: calc(var(--u) - 1px) 0; overflow: hidden auto; scrollbar-width: none; outline: 0;
+  font: 400 var(--t-word)/var(--u) var(--sans);
+}
+.menu > :is(.menu-line, .menu-said) { padding-inline: calc(var(--s3) - 1px); }
+.menu-line { position: relative; display: block; width: 100%; min-height: var(--u); padding-block: 0; border: 0; outline: 0; background: none; color: var(--words); font: inherit; text-align: start; overflow-wrap: anywhere; }
+@media (hover: hover) and (pointer: fine) { .menu-line:hover:not(:disabled) { background: var(--lit-here); } }
+.menu-line:focus:not(:disabled) { background: var(--lit-here); }
+.menu-line[data-down]:not(:disabled) { background: var(--lit-down-here); }
+.menu-line:disabled { color: var(--quiet); }
+.menu-line.gone { color: var(--warn); }
+.apart { margin-block-start: var(--u); }
+.menu-line[aria-checked='true'] { font-weight: 700; }
+.menu-said { overflow-wrap: anywhere; }
+.slip-in { display: block; width: calc(100% - 2 * (var(--s3) - 1px)); height: var(--u); margin: 0 calc(var(--s3) - 1px); padding: 0; border: 0; border-radius: 0; background: none; box-shadow: 0 1px 0 var(--hair-here); color: var(--words); caret-color: var(--caret-ink); }
+.slip-in:focus { outline: 0; box-shadow: 0 2px 0 var(--words); }
+.slip-in::placeholder { color: var(--quiet); }
+.menu-said.error { color: var(--warn); }
+.menu-keys { display: flex; flex-wrap: wrap; gap: var(--s2); margin-block-start: 20px; padding: 0 calc(var(--s3) - 1px) var(--s1); }
+.menu:has(> .menu-keys) { width: calc(12 * var(--u)); }
+
+/* A name being written, where it stands: the black is just the part one writes, the rest of the line keeps its place. */
+.name-writing { display: inline-flex; min-width: 0; max-width: 100%; }
+.name-in {
+  display: inline-block; flex: 0 1 auto; min-width: 24px; max-width: calc(100% + var(--s1)); height: 20px; margin: 2px 0 2px calc(-1 * var(--s1)); padding: 0 var(--s1); overflow: hidden; outline: 0;
+  background: var(--stamp); color: var(--on-stamp); --caret-ink: var(--on-stamp); caret-color: var(--on-stamp); line-height: 20px; white-space: pre;
+}
+/* All of it chosen is what the black already says. */
+.name-in.whole::selection { background: var(--stamp); color: var(--on-stamp); }
+.name-in:not(.whole)::selection { background: var(--on-stamp); color: var(--stamp); }
+.name-taken { color: var(--warn); overflow-wrap: anywhere; }
+/* A heading is all written, so nothing need say which part: the words as they will stand, and till then what they will name. */
+.head .name-in { min-width: 1ch; height: auto; margin: 0; padding: 0 .06em 0 0; background: none; color: inherit; --caret-ink: inherit; caret-color: currentColor; line-height: inherit; }
+.head .name-in::selection { background: var(--stamp); color: var(--on-stamp); }
+.head .name-in[data-placeholder]:empty::before { color: color-mix(in srgb, var(--words) 46%, var(--face)); }
+
+/* Taken away, and the way back, where it stood; what did not go through, and the way to try again. */
+.undone { color: var(--quiet); }
+.undone > .leads { margin-inline-start: var(--s2); color: var(--words); font-weight: 700; }
+.failed { color: var(--warn); overflow-wrap: anywhere; }
+.failed > .leads { margin-inline-start: 8px; color: var(--words); font-weight: 700; }
+:is(.failed, .index-said, .name-taken):empty { display: none; }
+
+/* A line to write in: on paper a line under it, on navy only the navy. */
+.line-in { display: block; width: 100%; height: var(--u); padding: 0; border: 0; border-radius: 0; background: none; box-shadow: 0 1px 0 var(--hair-here); color: var(--words); caret-color: var(--caret-ink); }
+.line-in:focus { box-shadow: 0 2px 0 var(--words); }
+.line-in::placeholder { color: var(--quiet); }
+.mine .line-in, .mine .line-in:focus { box-shadow: none; }
+.field { display: block; }
+.field > span:first-child { display: block; color: var(--quiet); }
+.field + .field { margin-block-start: var(--u); }
+
+/* Things to do: a box, and what is to be done. Small ones here; Home has them large. */
+.task { position: relative; display: grid; grid-template-columns: var(--u) minmax(0, 1fr) auto; align-items: start; min-height: var(--u); }
+.task-box { position: relative; display: grid; place-items: center; width: 16px; height: 16px; margin-block-start: 3px; padding: 0; border: 2px solid currentColor; border-radius: var(--r-box); background: none; color: inherit; }
+button.task-box::before { content: ''; position: absolute; inset: -7px; }
+@media (hover: hover) and (pointer: fine) { button.task-box:hover { background: var(--lit-soft-here); } }
+button.task-box:focus-visible { background: var(--lit-soft-here); }
+button.task-box[data-down] { background: var(--lit-down-here); }
+.task-box > .mark { width: 12px; height: 12px; stroke-width: 4; }
+.task-words { display: flex; min-width: 0; }
+.task-words > .task-title { flex: 0 1 auto; min-width: 12px; }
+.task-title, .task-note { outline: 0; overflow-wrap: anywhere; caret-color: var(--caret-ink); }
+.task-kind { flex: none; color: var(--quiet); }
+.task-note { grid-column: 2; max-width: 600px; color: var(--quiet); white-space: pre-wrap; }
+.task-beside:not(:empty) { margin-inline-start: 18px; }
+.task-beside { display: flex; gap: var(--s2); color: var(--quiet); white-space: nowrap; }
+.task.done { color: var(--quiet); }
+/* Not one yet: the same box, its line broken. */
+.task-next > .task-box { border-style: dashed; color: var(--quiet); }
+.task-next .task-title { flex: 1; }
+.task-gone { display: block; padding-inline-start: var(--u); }
+
+/* What the agent brings: a slip each. */
+.agent-cards { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--s2); }
+.agent-card h3 { font-weight: 700; }
+.agent-where { color: var(--quiet); }
+.agent-acts { display: flex; flex-wrap: wrap; align-items: center; gap: var(--s2); margin-block-start: 20px; padding-block-end: var(--s1); }
+.agent-reply { flex: 1 1 100%; height: var(--u); padding: 0; border: 0; background: none; box-shadow: 0 1px 0 var(--hair-here); }
+
+/* On or off: a switch, its word beside it. */
+.switch { position: relative; flex: none; width: 48px; height: 24px; padding: 0; border: var(--line); border-radius: var(--r-paper); background: var(--lit-down-here, var(--lit-down)); }
+.switch::after { content: ''; position: absolute; inset: 2px auto 2px 2px; width: 20px; border: var(--line); border-radius: var(--r-box); background: var(--paper); }
+.switch[aria-checked='true'] { background: var(--green); }
+.switch[aria-checked='true']::after { inset-inline-start: 24px; }
+@media (hover: hover) and (pointer: fine) { .switch:hover::after { background: var(--paper-bright); } }
+.switch:focus-visible { outline-offset: 3px; }
+@media (pointer: coarse) { .menu-line { min-height: 48px; } .menu-line.apart { margin-block-start: 0; } }
+
+/* A slip's own lines: what it is, what is said of it at the right, and under it anything more. */
+.line { position: relative; display: flex; flex-wrap: wrap; align-items: start; min-height: var(--u); }
+.line-name { min-width: 0; overflow-wrap: anywhere; }
+.line-said { margin-inline-start: auto; padding-inline-start: var(--s3); color: var(--quiet); }
+.line-under { flex: 1 0 100%; color: var(--quiet); overflow-wrap: anywhere; }
+.line-under:empty { display: none; }
+.line-under.failed { color: var(--warn); }
+.line-next, .line-pick, .chooser { padding: 0; border: 0; background: none; color: inherit; font: inherit; text-align: start; }
+.line-next { color: var(--quiet); }
+.line-pick { display: block; max-width: 100%; }
+.chooser > .mark { width: 12px; height: 12px; margin-inline-start: 8px; stroke-width: 4; }
+@media (hover: hover) and (pointer: fine) { :is(.line-next, .line-pick, .chooser):hover { color: var(--words); text-decoration: underline 1px; text-underline-offset: 4px; } }
+:is(.line-next, .line-pick, .chooser):is(:focus-visible, [data-down], [aria-expanded='true']) { outline: 0; color: var(--words); text-decoration: underline 2px; text-underline-offset: 4px; }
+.line-pick[aria-current='true'] { font-weight: 700; }
+.sign-in { display: grid; gap: var(--u); width: calc(18 * var(--u)); }
+.sign-in h2 { font-weight: 700; }
+.sign-in .keys { padding-block-end: var(--s1); }
+
+/* A ledger: how much there is, large, and a row for each thing with its share of it as the rule under it. What can be
+   ticked has its box out at the left, so that every name stands under the large word. */
+.ledger { min-width: 0; padding: 8px var(--s3) var(--foot-lead) var(--s4); }
+.ledger-head { overflow-x: clip; text-overflow: ellipsis; white-space: nowrap; }
+.ledger-under { min-height: var(--u); margin-block: 7px var(--u); color: var(--quiet); }
+.ledger-under > b { color: var(--words); }
+.ledger-row { position: relative; height: calc(3 * var(--u)); }
+.ledger-row > .task-box { position: absolute; inset: 2px auto auto -30px; width: 18px; height: 18px; margin: 0; }
+.ledger-line { display: flex; align-items: start; }
+.ledger-name { display: flex; align-items: start; min-width: 0; line-height: var(--u); overflow-wrap: anywhere; }
+.ledger-end { margin-inline-start: auto; padding-inline-start: var(--s2); font-family: var(--mono); white-space: nowrap; }
+.ledger-end.muted { font-family: inherit; }
+.ledger-row > p { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ledger-row.shared::before, .ledger-row.shared::after { content: ''; position: absolute; inset: 53px 0 auto; height: 1px; background: var(--hair-here); }
+.ledger-row.shared::after { inset-block-start: 51px; inset-inline-end: auto; width: max(2px, 100% * var(--share)); height: 5px; background: var(--words); }
+.ledger-line > .key { margin: -4px 0 -4px auto; }
+.ledger-note { padding-block-end: var(--u); }
+.ledger-foot { display: flex; flex-wrap: wrap; align-items: start; gap: var(--s2); min-height: var(--u); }
+.ledger-foot > .key { margin-block: -4px 4px; }
+.ledger-foot:not(:has(> :not(:empty, [hidden]))) { display: none; }
+.ledger-said { overflow-wrap: anywhere; }
+.ledger-said:empty { display: none; }
+/* Beside it, from the first thing's line on: what is one's own on navy, the rest straight on the paper. */
+.ledger-beside { min-width: 0; margin: 116px var(--s3) var(--s3) 0; display: flex; flex-direction: column; gap: var(--s3); }
+.ledger-beside > * { flex: none; }
+.file-sheet .slip:not(.mine) { padding-block: 0; background: none; box-shadow: none; }
+.ledger-beside > .slip:not(.mine):first-child { margin-block-start: var(--lead); }
+.ledger-beside h3 { font-weight: 700; }
+.ledger-beside .keys { margin-block-start: var(--s2); padding-block-end: var(--s1); }
+.file-sheet > .sign-in { margin: 18px 0 30px var(--s3); }
+[data-copied]::after { content: ' ' attr(data-copied); color: var(--quiet); font-family: var(--sans); }
+.copied-line { max-width: 100%; overflow-wrap: anywhere; }

@@ -1,5 +1,9 @@
 # Native compilation of upstream projects
 
+These records were taken before the present code generator and are kept as
+dated measurements. [Generated code](generated-code.md) has current compile
+times of three of these libraries.
+
 These are **source to x86-64 ELF object** times, not generated program
 execution times, full link times, or browser/native ratios. The measured
 sections run each compiler in a fresh local process for each original

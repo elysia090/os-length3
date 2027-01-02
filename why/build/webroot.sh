@@ -1,7 +1,7 @@
 #!/bin/sh
 # The web root this tree's app is built with (why/app/public/webroot): the root why pins newest (why/prompt/roots/pins.rs,
 # fetched by why/build/fetch-root.ts when it is not given), made into layers by ricebox itself
-# (ricebox/distribution/build/distribution.sh: its index, packs and blobs, and the box's maker beside them).
+# (ricebox/distribution/build/distribution.sh: its index, its packs and the machine that runs it).
 #
 #   sh why/build/webroot.sh [ROOT.tar.zst [OUT]]
 set -eu
@@ -9,7 +9,6 @@ here=$(cd "$(dirname "$0")/../.." && pwd -P)
 root=${1:-}
 out=${2:-$here/why/app/public/webroot}
 if [ -z "$root" ]; then root=$(node "$here/why/build/fetch-root.ts" "$here/target/root"); fi
-# The shipped Prompt runs indexed whole programs; no hot list or subsequent translation inventory.
 # The default app root sits inside Vite's public directory. Its staging and
 # any recovery copy belong beside public, not where Vite could serve them.
 parent=$(dirname "$out")
@@ -17,4 +16,4 @@ if [ "$out" = "$here/why/app/public/webroot" ] ||
    { [ -d "$parent" ] && [ "$(cd "$parent" && pwd -P)" = "$here/why/app/public" ]; }; then
   export RICEBOX_STAGE_PARENT="$here/why/app"
 fi
-sh "$here/ricebox/distribution/build/distribution.sh" "$root" "$out" --name why --deploy --framed-aot
+sh "$here/ricebox/distribution/build/distribution.sh" "$root" "$out" --name why

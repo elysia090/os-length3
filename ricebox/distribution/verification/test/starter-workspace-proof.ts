@@ -1,14 +1,14 @@
 import assert from 'node:assert/strict';
 import {randomBytes, randomUUID} from 'node:crypto';
 import {expect, type Page, type Worker} from '@playwright/test';
-import {publishedWorkerPath} from '../../format/worker-route.ts';
+import {systemWorkerPath} from '../../format/system-prompt-route.ts';
 
 export type DurabilityTrial = 'abrupt' | 'held-error';
 
 function productionWorker(page: Page): Worker {
   const instances = page.workers();
   assert.equal(instances.length, 1);
-  assert(new URL(instances[0]!.url()).pathname.endsWith('/' + publishedWorkerPath));
+  assert(new URL(instances[0]!.url()).pathname.endsWith('/' + systemWorkerPath));
   return instances[0]!;
 }
 

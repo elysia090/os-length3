@@ -1,10 +1,12 @@
-// A staged site has one published Worker URL regardless of who embeds Prompt.
-// A system capsule fills that slot with the system-only owner at build time.
+// Where a staged site has its Linux capsule and the Worker that runs it.
 export const systemManifestPath = 'ricebox/system/release.json';
 export const packedSystemWorker = 'distribution/runtime/prompt-system-worker.bundle.js';
 export const packedSystemWorkerPin = 'distribution/runtime/prompt-system-worker.bundle.sha256';
+/** Where every staged site has the browser's modules, and the one Worker of a system site. */
+export const workerAssets = 'ricebox-js/';
+export const systemWorkerPath = workerAssets + 'distribution/runtime/system-worker.js';
 export const systemActivationElement = 'ricebox-system-activation';
-export const systemProfile = 'linux-system-v1';
+export const systemProfile = 'linux-system-v2';
 
 /** Final Linux wait values within the unsigned 16-bit wire domain. */
 export function waitStatus(status: number): boolean {
