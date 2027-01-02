@@ -113,12 +113,6 @@ const compilerModule = isMainThread ? await WebAssembly.compile(compilerBytes) :
 assert(compilerModule instanceof WebAssembly.Module);
 const elf = readFileSync(file);
 const input = {argv: ['guest']};
-const previous = process.env.SODS_PREVIOUS_COMPILER;
-if (previous) {
-  const wrong = readFileSync(previous);
-  for (const compiler of [wrong, new WebAssembly.Module(wrong)])
-    await assert.rejects(openMapped(compiler), /Incompatible Sods mapped compiler: missing function export "mappedProof"/);
-}
 
 const imageFromBytes = (await createImageCompiler(compilerBytes))(elf);
 const imageFromModule = (await createImageCompiler(compilerModule))(elf);

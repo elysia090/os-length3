@@ -38,7 +38,7 @@ export const SODS_ENTRIES = [SODS_MACHINE_ENTRY, SODS_TREE_ENTRY, SODS_USERSPACE
 export const UNITS: Unit[] = [
   {name: 'toolchain', says: 'Freestanding C headers and a static x86-64 Linux build command',
     holds: ['ricebox/toolchain'], takes: []},
-  {name: 'platform', says: 'Provides host clocks, workers, storage and byte transport without guest execution',
+  {name: 'platform', says: 'Fetches byte ranges and hashes them, in a page and in Node',
     holds: ['ricebox/host'], takes: [], entries: [RICEBOX_PLATFORM_ENTRY]},
   {name: 'cozaic', says: 'Compiles C to Linux x86-64 ELF objects without a guest or runtime coupling',
     holds: ['ricebox/cozaic'], takes: [], entries: []},

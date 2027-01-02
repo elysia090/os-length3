@@ -27,7 +27,7 @@ Python 3.11+, zstd, GNU as/ld, Node and native x86-64 Linux are required for thi
 optional artifact test, not for product execution.
 
 ```sh
-python3 tools/prepare-inputs.py /path/to/archive.tar.zst /new/input-directory
+python3 test/runtime/prepare-inputs.py /path/to/archive.tar.zst /new/input-directory
 SODS_INPUT_GRANTS=/new/input-directory/grants.json \
 SODS_BUSYBOX_ELF=/new/input-directory/busybox make namespace-check
 ```

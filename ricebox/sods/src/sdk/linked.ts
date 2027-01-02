@@ -19,7 +19,7 @@ export function linkedBody(module: WebAssembly.Module) { return bodies.get(modul
 /** A region without links numbers its imports its own way, so it stays a module by itself. */
 const ALONE = 'sods.alone.v1';
 const whole = new WeakMap<WebAssembly.Module, Bytes>();
-export function rememberAlone(module: WebAssembly.Module, bytes: Bytes) { whole.set(module, bytes.slice()); }
+export function rememberAlone(module: WebAssembly.Module, bytes: Bytes) { whole.set(module, bytes); }
 export function aloneBytes(module: WebAssembly.Module) { return whole.get(module); }
 /** The modules `linkedModule` carried along. */
 export function carriedAlone(module: WebAssembly.Module): Bytes[] {

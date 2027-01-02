@@ -47,7 +47,6 @@ const hostImports: Record<string, readonly string[]> = {
   'ricebox/distribution/build/prepare.ts': ['node:fs','node:path','node:child_process','node:crypto','node:url'],
   'ricebox/distribution/build/version.ts': ['node:fs'],
   'ricebox/distribution/deployment/assets.ts': ['node:crypto','node:fs','node:path'],
-  [RICEBOX_PLATFORM_ENTRY]: ['node:worker_threads', 'node:os', 'node:fs'],
 };
 
 export function allowed(from: string, specifier: string): boolean {

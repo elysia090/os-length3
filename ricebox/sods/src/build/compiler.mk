@@ -21,7 +21,7 @@ build: sdk-source
 .PHONY: origin-test-fixture
 origin-test-fixture: build test-fixtures
 	@set -eu; dest="$(ORIGIN_FIXTURES)/cold"; \
-	  if test -s "$$dest"; then \
+	  if test -s "$$dest" && test -s "$(ORIGIN_FIXTURES)/direct"; then \
 	    stale=0; for input in test/runtime/catalog-raw.test.mjs test/runtime/catalog-raw-cases.mjs test/runtime/support.mjs; do \
 	      if test "$$input" -nt "$$dest"; then stale=1; fi; \
 	    done; \
@@ -30,12 +30,12 @@ origin-test-fixture: build test-fixtures
 	  mkdir -p "$(ORIGIN_FIXTURES)"; scratch=$$(mktemp -d "$(ORIGIN_FIXTURES)/prepare.XXXXXX"); \
 	  trap 'rm -rf "$$scratch"' 0; \
 	  SODS_WASM="$(WASM)" CATALOG_FIXTURES="$$scratch" "$(NODE)" --test "$(ROOT)test/runtime/catalog-raw.test.mjs"; \
-	  mv "$$scratch/cold" "$$dest"
+	  mv "$$scratch/direct" "$(ORIGIN_FIXTURES)/direct"; mv "$$scratch/cold" "$$dest"
 check: origin-test-fixture
 	SODS_WASM="$(WASM)" "$(NODE)" --test "$(ROOT)test/runtime/repeated-calls.test.mjs"
 	"$(NODE)" "$(ROOT)test/runtime/build-meter.mjs" "$(CARGO)" "$(BUILD)"
 	"$(CARGO)" test --manifest-path "$(ROOT)Cargo.toml" --frozen --offline --target-dir "$(BUILD)"
-	SODS_WASM="$(WASM)" SODS_SYSCALL_METER="$(BUILD)/access-meter.json" SODS_LOADER_METER="$(BUILD)/loader-meter.json" SODS_CLOCK_METER="$(BUILD)/clock-meter.json" CATALOG_FIXTURES="$(ORIGIN_FIXTURES)" "$(NODE)" --test "$(ROOT)test/runtime/wasm.test.ts" "$(ROOT)test/runtime/origin.test.mjs"
+	SODS_WASM="$(WASM)" SODS_SYSCALL_METER="$(BUILD)/access-meter.json" SODS_LOADER_METER="$(BUILD)/loader-meter.json" SODS_CLOCK_METER="$(BUILD)/clock-meter.json" CATALOG_FIXTURES="$(ORIGIN_FIXTURES)" "$(NODE)" --test "$(ROOT)test/runtime/wasm.test.ts" "$(ROOT)test/runtime/origin.test.mjs" "$(ROOT)test/runtime/catalog-raw-worker.test.mjs"
 	SODS_WASM="$(WASM)" "$(NODE)" --test "$(ROOT)test/runtime/forward-copy.test.mjs"
 	SODS_WASM="$(WASM)" "$(NODE)" --test "$(ROOT)test/runtime/scoped-read.test.mjs"
 clean:
@@ -78,7 +78,7 @@ transport-check: package test-fixtures
 	SODS_WASM="$(WASM)" SODS_PACKAGE_DIR="$(BUILD)" CHROMIUM="$(CHROMIUM)" "$(NODE)" --test "$(ROOT)test/runtime/transport-runtime.test.mjs"
 
 browser-check: origin-test-fixture
-	SODS_WASM="$(WASM)" CHROMIUM="$(CHROMIUM)" CATALOG_FIXTURES="$(ORIGIN_FIXTURES)" "$(NODE)" --test --test-concurrency=1 "$(ROOT)test/browser-worker.test.mjs" "$(ROOT)test/runtime/origin-worker.test.mjs"
+	SODS_WASM="$(WASM)" CHROMIUM="$(CHROMIUM)" CATALOG_FIXTURES="$(ORIGIN_FIXTURES)" "$(NODE)" --test --test-concurrency=1 "$(ROOT)test/browser-worker.test.mjs" "$(ROOT)test/runtime/origin-worker.test.mjs" "$(ROOT)test/runtime/catalog-raw-browser.test.mjs"
 
 .PHONY: cooperative-check
 cooperative-check: package test-fixtures

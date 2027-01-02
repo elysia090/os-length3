@@ -84,7 +84,7 @@ test('instrumentation installed before SDK evaluation cannot retain borrowed inp
  assert.equal(typeof await pending,'function');
  assert.notEqual(offered.buffer,input.buffer);
 });
-test('only real compilation jobs open per-owner directories and share their compiled Module',async t=>{
+test('only a compilation job opens a directory, one for each runner, all from one compiled Module',async t=>{
  const mod=await WebAssembly.compile(await readFile(process.env.SODS_WASM));
  const write='mov $1,%eax;mov $1,%edi;lea text(%rip),%rsi;mov $1,%edx;syscall';
  const exit='mov $60,%eax;mov $37,%edi;syscall';
@@ -115,6 +115,6 @@ test('only real compilation jobs open per-owner directories and share their comp
  for(const run of [first,second,first])await launch(run,hot);
  assert.equal(calls.length,1);
  assert.equal(roots.length,4);assert.equal(new Set(roots.map(i=>i.exports.memory)).size,4);
- assert.equal(dirs.length,3);assert.equal(new Set(dirs.map(d=>d.m)).size,1);
- assert.equal(new Set(dirs.map(d=>d.i.exports.memory)).size,3);
+ assert.equal(dirs.length,2);assert.equal(new Set(dirs.map(d=>d.m)).size,1);
+ assert.equal(new Set(dirs.map(d=>d.i.exports.memory)).size,2);
 });

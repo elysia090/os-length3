@@ -65,8 +65,13 @@ const selected = await acquirePackages({
 const distribution = await prepareDistribution({
   ...selected,
   output: newOutputDirectory,
+  warm: ['/bin/sh', '-i'],
 });
 ```
+
+With `warm`, the machine starts once while it is built, runs that shell and is
+saved beside the root. A later visit to the page goes on from there instead of
+starting Linux. Without it each visit starts its own.
 
 The selected value supplies `packages`, `packageCache` and, when available,
 pinned `tools`. If it supplies no tools, add them or a source `toolchain` explicitly.
