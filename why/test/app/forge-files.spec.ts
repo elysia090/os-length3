@@ -53,6 +53,16 @@ test('a file is carried onto a folder, and onto the repo’s name back to its to
   await expect(app.forge.file('notes/summer')).toBeVisible();
 });
 
+test('a line that says the same stays under the hand when files come and go around it', async ({app}) => {
+  const line = await app.forge.line('README.md').elementHandle();
+  await app.forge.write('notes/packing.md', '- tent\n');
+  await app.file.rename('hello', 'notes/packing.md', 'aside.md');
+  await expect(app.forge.file('notes/aside.md')).toBeVisible();
+  expect(await line!.evaluate((el) => el.isConnected)).toBe(true);
+  expect(await app.forge.index.locator('.index-line[data-path]').evaluateAll((all) => all.map((l) => (l as HTMLElement).dataset.path)))
+    .toEqual(['docs', 'notes', 'notes/aside.md', 'src', 'src/main.c', 'Makefile', 'README.md']);
+});
+
 test('a file dropped from outside goes beside the one in hand, never over one already there', async ({app}) => {
   await app.forge.show('src/main.c');
   const drop = () => app.forge.paper.evaluate((el) => {

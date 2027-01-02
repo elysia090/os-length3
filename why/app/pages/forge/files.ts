@@ -169,14 +169,26 @@ export class FileIndex {
     if (this.pressed || this.list.querySelector('.carried')) { this.soon(true); return; }
     this.say('');
     const held = (document.activeElement as HTMLElement | null)?.closest<HTMLElement>('.files .index-line')?.dataset.path;
-    // What was just taken away still says so, under the line it stood under.
-    const gone = this.list.querySelector<HTMLElement>('.index-line.gone'), before = gone?.previousElementSibling as HTMLElement | null;
-    this.list.replaceChildren(...lines);
-    if (gone) { const by = before && this.at(before.dataset.path ?? '')?.parentElement; if (by) by.after(gone); else this.list.prepend(gone); }
+    this.place(lines);
     this.mark(this.current);
     this.sign();
     if (held !== undefined) this.at(held)?.focus({preventScroll: true});
     void this.compare();
+  }
+
+  /** The lines now, in order. One that says the same stays in the page, under the hand and with the keyboard on it. */
+  private place(lines: HTMLElement[]) {
+    const is = (line: HTMLElement) => [line.dataset.path, line.dataset.folder, line.querySelector('.index-row')?.getAttribute('aria-expanded')].join('\n');
+    const old = new Map([...this.list.querySelectorAll<HTMLElement>('.index-line[data-path]')].filter((l) => l.querySelector('.index-row')).map((l) => [is(l), l]));
+    const now = lines.map((line) => old.get(is(line)) ?? line), kept = new Set<Element>(now);
+    // What was just taken away still says so, where its line stood.
+    const gone = this.list.querySelector('.index-line.gone');
+    for (const line of [...this.list.children]) if (line !== gone && !kept.has(line)) line.remove();
+    let at = this.list.firstElementChild;
+    for (const line of now) {
+      if (at === gone) at = at?.nextElementSibling ?? null;
+      if (at === line) at = at.nextElementSibling; else this.list.insertBefore(line, at);
+    }
   }
 
   private line(repo: string, path: string, e: Entry): HTMLElement {
