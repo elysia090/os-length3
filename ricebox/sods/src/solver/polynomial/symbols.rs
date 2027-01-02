@@ -1,7 +1,7 @@
 //! Interpret the same register effects symbolically for every branch.
 use super::{
     Alu, Divergence, FlagTest, Form, ONE, ObservedForm, OrderTest, Register, Op, Operand, Step,
-    Width, ZF, forms,
+    Shift, Width, ZF, forms,
 };
 
 // The ring stores untruncated words. A 32-bit test shifts its operands
@@ -50,6 +50,7 @@ impl Symbols {
             match step.effect {
                 Op::Address(w, d, _)
                 | Op::Move(w, d, _)
+                | Op::Shift(_, w, d, _)
                 | Op::Product(w, d, ..) => s.width(d, w),
                 Op::Arithmetic(op, w, d, _) if !matches!(op, Alu::Compare | Alu::Test) => {
                     s.width(d, w)
@@ -88,6 +89,11 @@ impl Symbols {
             }
         }
         s
+    }
+    /// These registers, which the lap does not write, are themselves and
+    /// not their words.
+    pub(super) fn name(&mut self, registers: u16) {
+        for i in (0..16).filter(|i| registers & !self.written & 1 << i != 0) { self.forms[i] = Form::variable(i); }
     }
     pub(super) fn output_masks(&self) -> Option<&[u64; 16]> {
         (self.cleared == self.projected).then_some(&self.masks)
@@ -168,6 +174,13 @@ impl Symbols {
             }
             Op::Move(w, dst, src) => (w, dst, read(w, src)),
             Op::Product(w, dst, a, b) => (w, dst, read(w, a).multiply(&read(w, b))?),
+            // A multiplication by a power of two. What is shifted out goes
+            // to CF, so only the result can be tested.
+            Op::Shift(Shift::Left, w, dst, n) if n != 0 && u32::from(n) < w.bits() && step.count == 1 => {
+                let form = read(w, Operand::Register(dst)).scale(1 << n);
+                self.last_zero = Some(form.scale(1 << (64 - w.bits())));
+                (w, dst, form)
+            }
             Op::Arithmetic(op, w, dst, src) => {
                 let mut lhs = read(w, Operand::Register(dst));
                 let mut rhs = read(w, src);

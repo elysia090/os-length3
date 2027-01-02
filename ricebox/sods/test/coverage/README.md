@@ -64,12 +64,15 @@ The case of area `open` runs lap by lap; it is exact. Measured at
 
 | Case | Per lap | What it needs |
 |---|---|---|
-| inner count from a multiply | 168 ns | the inner count is the high bits of a linear congruential generator, so it changes every lap and no polynomial or period gives their sum |
+| inner count from a multiply | 4.4 ns | the inner count is the high bits of a linear congruential generator, so it changes every lap and no polynomial or period gives their sum |
 
-One step per outer lap remains. This runner declines hot compilation.
-Where it is on (`open` and `run`), generated code closes the inner laps in
-place, without an offer to the engine: 2^22 outer laps with 33 inner laps
-on average took 0.35 s, 2.5 ns an inner lap, against 0.72 s before.
+One step per outer lap remains. The engine used to answer each inner loop
+itself, at 2 µs a time and 70 ns a lap. A loop that keeps gaining less than
+its answer costs is now [left to translation](../../src/jit/entry/register_span.rs),
+where 2^24 laps take 73 ms instead of 1,170. The same holds for two nests whose outer
+lap changes a word by a product and an XOR. With a limit moved outside, 2^28
+laps took 9.0 s and take 0.15. With a shift inside they take 0.78 s, 2.9 ns a lap
+of six instructions.
 
 Every other register loop is solved, the triangular nest with its outer
 laps: 2^28 inner laps take 2.5 ms.

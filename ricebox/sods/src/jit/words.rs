@@ -1054,7 +1054,7 @@ impl Bytes {
 
 // (frame, address, width, access, grant slot) -> pointer or zero.
 // Publish only whole-page permissions after the complete check.
-// The layout assertions live beside the fields in memory/pages.rs.
+// The layout assertions live beside the fields in mem/pages.rs.
 pub(super) fn lookup(lookup: u64) -> Bytes {
     const FRAME: u32 = 0;
     const VA: u32 = 1;

@@ -106,8 +106,11 @@ and checks every executable source page before it grants authority.
 
 [Symbolic execution](src/solver/polynomial/symbols.rs) records each
 condition at its actual position within the lap. A register with no writes
-in the selected lap acts as a scalar. On each arrival the model checks those
-inputs and rebuilds its equations if they changed. Failed reconstruction
+in the selected lap acts as a scalar. If the lap only copies, adds,
+subtracts or compares it, it is an identity coordinate and the equations
+hold for all its values. Otherwise its value is part of them: on each
+arrival the model checks those inputs and rebuilds if they changed.
+A shift to the left by a constant is a multiplication by a power of two. Failed reconstruction
 permits only the real witnessed steps. No cached answer depends on
 unexamined register values.
 

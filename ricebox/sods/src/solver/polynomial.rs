@@ -10,7 +10,7 @@ use crate::{
     },
     support::inline_storage::InlineBuf,
     exec::rules::EntryDecode,
-    arch::x86::decode::{Alu, Instruction, Operand, Register, Width},
+    arch::x86::decode::{Alu, Instruction, Operand, Register, Shift, Width},
 };
 use std::cell::{Cell, Ref, RefCell};
 mod forms;
@@ -88,14 +88,24 @@ impl Lap {
             let symbols = |isolated| { let mut s = Symbols::new(path, state); s.isolated = isolated; s };
             let first = symbols(linear);
             let inputs = path.iter().fold(0, |mask, s| mask | s.effect.registers()) & !first.written;
-            let constants = (0..16).filter(|i| inputs & (1 << i) != 0)
+            let constants = |named: u16| (0..16).filter(|i| inputs & !named & (1 << i) != 0)
                 .map(|i| (i, state[i])).collect();
             let build = |s| Model::build(path, self.length, state, s, self.omit.is_empty(), self.dead.get());
-            // A group iterated to its cycle only where the forms do not close.
-            let model = build(first).or_else(|| {
-                let cyclic = independent::Cyclic::of(path, linear)?.members;
-                build(symbols(linear | cyclic))
-            });
+            // A word that is only added or compared keeps its name, so the
+            // model serves every value: a bound that an outer loop moves,
+            // for one. A model with a short arm may need the word.
+            let named = if first.projected == 0 { named(path, linear) & inputs } else { 0 };
+            let general = (named != 0).then(|| { let mut s = symbols(linear); s.name(named); build(s) }).flatten();
+            let arm = |m: &Model| m.discount.is_some();
+            let (constants, model) = match general {
+                Some(m) if arm(&m) || m.orbit.guards.len() != 2 => (constants(named), Some(m)),
+                general => match build(first) {
+                    Some(m) if general.is_none() || arm(&m) => (constants(0), Some(m)),
+                    _ if general.is_some() => (constants(named), general),
+                    // A group iterated to its cycle only where the forms do not close.
+                    _ => (constants(0), independent::Cyclic::of(path, linear).and_then(|c| build(symbols(linear | c.members)))),
+                },
+            };
             self.model.replace(Some(Binding { constants, model }));
         }
         Ref::map(self.model.borrow(), |slot| &slot.as_ref().unwrap().model)
@@ -523,6 +533,23 @@ impl Model {
     }
 }
 
+/// The registers that every step of a path only copies, adds, subtracts or
+/// compares. None where a step works on bits, other than those of the group
+/// `isolated`, which has its own transfer.
+fn named(path: &[Step], isolated: u16) -> u16 {
+    let mut others = 0;
+    for step in path {
+        others |= match step.effect {
+            e if e.registers() & isolated != 0 => e.registers(),
+            Op::Nop | Op::Branch { .. } | Op::Address(..) | Op::Move(..) | Op::Shift(..) => 0,
+            Op::Arithmetic(Alu::Add | Alu::Sub | Alu::Inc | Alu::Dec | Alu::Compare | Alu::Neg | Alu::Not, ..) => 0,
+            Op::Jump(_) | Op::Product(..) | Op::Exchange(..) => step.effect.registers(),
+            _ => return 0,
+        };
+    }
+    !others
+}
+
 /// The dead registers whose start of the grant may stand for their word at
 /// the last lap. That lap still computes from it: the flags it leaves, and
 /// every live register. Where a word is part of such a value, the part must
@@ -675,7 +702,7 @@ pub(crate) fn normalize(instruction: Instruction) -> Option<Op> {
         Op::Arithmetic(_, Width::Qword | Width::Dword, dst, src) => low_word(dst) && plain(src),
         Op::Product(Width::Qword | Width::Dword, dst, a, b) => low_word(dst) && plain(a) && plain(b),
         Op::Exchange(Width::Qword | Width::Dword, a, b) => low_word(a) && low_word(b),
-        // Only a GF(2) group gives a shift meaning; Symbols refuses it alone.
+        // Symbols takes a shift to the left, a GF(2) group the others.
         Op::Shift(_, Width::Qword | Width::Dword, dst, _) => low_word(dst),
         Op::Branch { cc: None, .. } => true,
         Op::Branch { cc: Some(cc), .. } => {

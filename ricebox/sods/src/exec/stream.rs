@@ -630,9 +630,12 @@ pub(crate) struct SpanCopy {
 /// What one look of the owner at a lap costs, in instructions the loop
 /// could have run in its own code instead: the call out of the region with
 /// its live registers, the binding of the operands and the page checks.
-const LOOK: u32 = 256;
-/// The same where the lap has to be proved from its live operands.
-const PROOF: u32 = 2048;
+pub(crate) const LOOK: u32 = 256;
+/// The same where the lap has to be proved from its live operands. Neither is
+/// sharp: over the loops of `test/coverage/scaling.ts` a quarter of `LOOK` and
+/// four times `PROOF` change no sum beyond its noise. At 16 times `PROOF`,
+/// nests and short buffers fall back to running lap by lap.
+pub(crate) const PROOF: u32 = 2048;
 
 /// Whether to run on or to ask the owner is the question of renting or
 /// buying. A latch asks once its loop has run for the price of a look. No

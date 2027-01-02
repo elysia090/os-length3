@@ -149,6 +149,8 @@ registers and flags. A partial lap remains ordinary scalar work.
   An inner return ends outer discovery. An ordinary tape checks the current bytes and stops at
   the next protected start. A [checked tape](solver/cut.rs) also holds
   the owner's live code subscriptions. Both use [one executor](exec/checked_cut.rs).
+  A checked loop that keeps ending before it gained what its answer costs is
+  left to translation.
 - [One lap](solver/polynomial.rs) gives [updates and observations](solver/polynomial/symbols.rs).
   [Independent updates](solver/polynomial/independent.rs) can be repeated
   separately only after checking their data and flag dependencies.

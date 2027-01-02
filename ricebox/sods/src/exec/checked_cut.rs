@@ -180,8 +180,14 @@ mod tests {
                     if op != Alu::Compare { cpu.write(reg, width, word); }
                     next
                 }
-                Instruction::Mov(Width::Qword, Operand::Register(dst), Operand::Register(src)) => {
-                    cpu.write(dst, Width::Qword, cpu.read(src, Width::Qword));
+                Instruction::Shift(op, width, Operand::Register(reg), Operand::Immediate(n)) => {
+                    let (word, flags) = Cpu::shift_result(cpu.flags, op, width, cpu.read(reg, width), n);
+                    cpu.write(reg, width, word);
+                    cpu.flags = flags;
+                    next
+                }
+                Instruction::Mov(width, Operand::Register(dst), Operand::Register(src)) => {
+                    cpu.write(dst, width, cpu.read(src, width));
                     next
                 }
                 Instruction::Multiply(Width::Qword, dst, Operand::Register(a), Operand::Register(b)) => {
@@ -540,7 +546,6 @@ mod tests {
         }
     }
 
-
     #[test]
     fn both_direct_returns_rebind_constants_at_every_start_and_split() {
         // cmp rcx,rax / je end / jb second / sub rcx,rax / jmp head
@@ -578,6 +583,33 @@ mod tests {
                         assert_eq!(result.paid, reference(&memory, &mut expected, end, budget));
                         assert_eq!(actual, expected, "pc={pc:x} a={a} b={b} split={split}");
                     }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_word_that_is_only_added_or_compared_may_take_any_value() {
+        for cc in [2, 3, 5, 7, 12, 15] {
+            // mov edx,ecx / shl edx,3 / add rax,rdx / add rax,rbx / inc rcx / cmp rcx,r9 / jcc head
+            let bytes = vec![0x89, 0xca, 0xc1, 0xe2, 3, 0x48, 1, 0xd0, 0x48, 1, 0xd8, 0x48, 0xff, 0xc1,
+                0x4c, 0x39, 0xc9, 0x70 + cc, 237];
+            let end = HEAD + bytes.len() as u64;
+            let (memory, mut index, _) = install(&bytes);
+            let mut work = Work::default();
+            let body = [0, 2, 5, 8, 11, 14, 17].map(|d| HEAD + d).iter()
+                .map(|&pc| WitnessedRun { first: EntryDecode::read(&memory, pc, &mut work).unwrap(), count: 1 })
+                .collect();
+            let mut trace = Trace { body, bytes };
+            let mut cpu = Cpu { pc: HEAD, flags: 0x203, ..Cpu::default() };
+            let cut = trace.take_verified(&cpu.registers).unwrap().unwrap().bind(&memory, &mut index).unwrap();
+            for (addend, first, bound) in [(7, 0, 9), (u64::MAX, 0x1fff_fffc, 0x2000_0005), (1 << 63, 5, 2), (3, u64::MAX - 4, 3)] {
+                for budget in [1, 6, 7, 20, 41, 64, 300] {
+                    (cpu.registers[3], cpu.registers[1], cpu.registers[9]) = (addend, first, bound);
+                    let (mut actual, mut expected) = (cpu.clone(), cpu.clone());
+                    let paid = publish(cut.authorize(&memory, &index, &actual).unwrap(), &mut actual, budget).unwrap().paid;
+                    assert_eq!(paid, reference(&memory, &mut expected, end, budget));
+                    assert_eq!(actual, expected, "cc={cc} addend={addend:x} first={first:x} bound={bound:x} budget={budget}");
                 }
             }
         }
