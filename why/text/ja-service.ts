@@ -1,6 +1,6 @@
 // Japanese for what the Remote says when it refuses (remote/*.ts): each
 // error is a short English sentence, shown through t() as it comes. Those
-// another part already says are in that part's file; src/i18n.test.ts
+// another part already says are in that part's file; why/text/i18n.test.ts
 // checks that every one has its Japanese.
 export default {
   // Repos, their lines and history.

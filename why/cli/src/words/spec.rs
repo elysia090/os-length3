@@ -25,7 +25,7 @@ pub enum Group { Home, Forge, File, Git, Runtime, Remote, Server, Inbox, Other, 
 
 impl Group {
     pub const ALL: [Group; 9] = [Group::Home, Group::Forge, Group::File, Group::Git, Group::Runtime, Group::Remote, Group::Server, Group::Inbox, Group::Other];
-    /// The rail, top to bottom, as the menu shows it (purposes.ts RAIL).
+    /// The rail, top to bottom, as the menu shows it.
     pub const RAIL: [Group; 9] = [Group::Home, Group::Forge, Group::File, Group::Git, Group::Runtime, Group::Remote, Group::Server, Group::Inbox, Group::New];
 
     pub fn name(self) -> &'static str {
@@ -35,7 +35,7 @@ impl Group {
         }
     }
 
-    /// What the place is for, in one phrase: the rail's role line (purposes.ts, its Japanese the app's).
+    /// What the place is for, in one phrase: the rail's role line.
     pub fn role(self) -> Words {
         match self {
             Group::Home => ["Profile", "プロフィール"],

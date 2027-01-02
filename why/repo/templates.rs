@@ -7,7 +7,6 @@ use serde::Deserialize;
 #[derive(Deserialize, Debug, Clone)]
 pub struct Template {
     pub id: String,
-    pub label: String,
     pub dirs: Vec<String>,
     /// [path, text] with `{name}` standing for the repo's name.
     pub files: Vec<(String, String)>,
@@ -22,7 +21,7 @@ pub fn all() -> Vec<Template> {
 /// `id`'s template; "" is none at all: a repo whose files all come from elsewhere (the Remote, a Prompt).
 pub fn find(id: &str) -> Option<Template> {
     if id.is_empty() {
-        return Some(Template { id: String::new(), label: String::new(), dirs: Vec::new(), files: Vec::new() });
+        return Some(Template { id: String::new(), dirs: Vec::new(), files: Vec::new() });
     }
     all().into_iter().find(|t| t.id == id)
 }

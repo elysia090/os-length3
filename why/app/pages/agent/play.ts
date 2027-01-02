@@ -63,7 +63,7 @@ const editors = new Map<string, Editing>();
  * opened on it meanwhile starts empty, and the file is typed into it). */
 const held = new Map<string, {count: number; text: string | null; made: boolean}>();
 
-/** An editor open on `path` of `repo` (forge/desk-file.ts): the player types into it through `take`. */
+/** An editor open on `path` of `repo` (forge/file-paper.ts): the player types into it through `take`. */
 export function editorOn(repo: string, path: string, editor: Editing) {
   const name = key(repo, path);
   editors.set(name, editor);

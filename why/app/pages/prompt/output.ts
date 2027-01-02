@@ -8,8 +8,8 @@ import {ScreenView, styled} from '../../../../ricebox/everyday/terminal/view.ts'
 // What a Prompt shows of what its shell wrote (session.ts), as a terminal shows it: lines at the foot of its screen,
 // drawn once a frame, in the colours the programs give them, the prompt lines it waited at told apart from what the lines run printed. The line under way is its own, drawn again as it
 // changes, so a carriage return or an erase rewrites it (a counter, a progress bar). A program that reads each key as it
-// comes (vi, less, top) is shown on a terminal's whole screen (vt.ts) in place of the last lines, until it gives the
-// terminal back. What the box does that is not the shell's is the pane's (rows.ts), not the Prompt's.
+// comes (vi, less, top) is shown on a terminal's whole screen (ricebox/everyday/terminal) in place of the last lines, until it gives the
+// terminal back.
 
 /** What clears a terminal's screen (clear, Ctrl+L): the output before it goes. */
 const CLEARS = /\x1b\[H\x1b\[[23]?J|\x1b\[[23]J|\x1bc/g;
@@ -66,7 +66,7 @@ export class Output {
   #fresh = '';
   #freshSpans: Span[] = [];
   #whole = false;
-  /** The line under way, read a letter at a time (vt.ts), and where it is drawn: always the last of the lines. */
+  /** The line under way, read a letter at a time, and where it is drawn: always the last of the lines. */
   readonly #line = new LineState((rs) => this.#ended(rs), (text, st) => this.#endedLines(text, st));
   readonly #live = h('span', {class: 'term-live'});
   #liveDrawn = '';
@@ -262,7 +262,7 @@ export class Output {
   /**
    * Put back into the box, the Prompt is read afresh from its line: what it printed so far is folded away (`.earlier`),
    * so up next time the screen holds the prompt line it waits at and what comes after it. The pane, the same lines
-   * seen there, still lists every line run; pressed, one is read there with all it printed (forge/reference.ts).
+   * seen there, still lists every line run; pressed, one is read there with all it printed.
    */
   fold() {
     for (let n = this.element.firstChild; n; n = n.nextSibling) {

@@ -11,7 +11,7 @@ import {diff} from '../kit/diff.ts';
 import {shownPath} from '../../../repo/issues.ts';
 import {errorText} from '../../../api/errors.ts';
 
-// A file in Forge's center is a plain text editor in its own box (reader.ts reads the page they make). Typing saves
+// A file in Forge's center is a plain text editor in its own box. Typing saves
 // on its own, on leaving the file, or with Ctrl+S. A text saved elsewhere while this one has unsaved edits is asked
 // in the file's box: take the other, or save yours over it, with what differs to be seen. A text grown past what
 // Forge edits (EDIT_LIMIT) is not saved on its own: the box says so and offers to save it whole, which makes it a

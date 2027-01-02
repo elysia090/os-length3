@@ -17,9 +17,6 @@ import {getState, reloadState} from './state.ts';
 /** A name that may be written into /root: a dot, then letters, digits and . _ -. */
 export const validName = (name: string) => /^\.[A-Za-z0-9._-]{1,63}$/.test(name) && !name.includes('..');
 
-/** Names a person commonly keeps, offered when making a new one. */
-export const COMMON = ['.profile', '.shrc', '.gitconfig', '.nanorc', '.inputrc', '.editorconfig'] as const;
-
 /** The dotfiles kept under `key`, those with a name that may be written. */
 function kept(key: 'dotfiles' | 'trusted'): Record<string, string> {
   try {

@@ -23,8 +23,6 @@ export async function agentKey(): Promise<Shown | null> {
   if (known === undefined) known = await core<Shown | null>('agent_key', {}).catch(() => undefined);
   return known ?? null;
 }
-/** Whether a key is kept here, as last read (false before it is). */
-export const hasAgentKey = (): boolean => !!known;
 /** Hear the key kept, changed or taken away; returns how to stop. */
 export function onAgentKey(f: (k: Shown | null) => void): () => void { heard.add(f); return () => heard.delete(f); }
 

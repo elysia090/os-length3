@@ -1,8 +1,6 @@
 // The shell itself: the rail, the person's menu, words used everywhere.
 export default {
-  'Me': '自分',
   'Language': '言語',
-  'Account': 'アカウント',
   'just now': 'たった今',
   '{n} min ago': '{n}分前',
   '{n} h ago': '{n}時間前',

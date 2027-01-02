@@ -8,7 +8,7 @@
 import './carried.ts';
 import {start} from '../../api/client.ts';
 
-/** Which host this build is for (vite.config.ts); run from source, the page says (as app/host.ts reads it). */
+/** Which host this build is for (vite.config.ts); run from source, the page says (as api/host.ts reads it). */
 declare const __WHY_HOST__: 'native' | 'web' | undefined;
 const web = typeof __WHY_HOST__ === 'string' ? __WHY_HOST__ === 'web' : !('__TAURI_INTERNALS__' in globalThis);
 if (web) start();

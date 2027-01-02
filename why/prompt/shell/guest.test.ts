@@ -44,6 +44,9 @@ function release(correct: boolean) {
 type Frame = {type: string; rehearsal?: {config: string}; path?: string; what?: Uint8Array; root?: {url: string}; machine?: Record<string, unknown>;
   box?: {config: string; words: string[]}; files?: {path: string; bytes: Uint8Array}[]; mirror?: string; cols?: number; rows?: number; drawsInput?: boolean; saves?: boolean; sig?: number; flush?: number};
 
+// Built outside the test: after a change to the core this takes longer than the test may.
+const core = readFileSync(buildCoreWasm({quiet: true}));
+
 test('the shell in the page: its root checked, its copy whole, what is saved on either side in the other, its end', {timeout: 20_000}, async t => {
   globalFor(t, 'window', globalThis);
   globalFor(t, '__TAURI_INTERNALS__', {});
@@ -56,7 +59,7 @@ test('the shell in the page: its root checked, its copy whole, what is saved on 
     removeItem: {value: (k: string) => { delete memory[k]; }}});
   globalFor(t, 'sessionStorage', memory);
 
-  const rust = await Core.start(new WebAssembly.Module(readFileSync(buildCoreWasm({quiet: true}))), new WASI({fs: new MemoryFS(), env: {WHY_HOME: '/data'}}),
+  const rust = await Core.start(new WebAssembly.Module(core), new WASI({fs: new MemoryFS(), env: {WHY_HOME: '/data'}}),
     () => assert.fail('the core reaches no network here'));
   const repo = 'in-the-page', readme = `/root/${repo}/README.md`;
   assert.ok('ok' in rust.call('repo_create', {name: repo, template: 'empty'}));
