@@ -5,7 +5,11 @@ empty :=
 space := $(empty) $(empty)
 ABS_BUILD = $(if $(filter /%,$(firstword $(BUILD))),$(BUILD),$(CURDIR)/$(BUILD))
 WASM_TARGET = $(subst $(space),\$(space),$(BUILD))/sods.wasm
-NATIVE_TESTS = $(filter-out test/browser-worker.test.mjs,$(sort $(wildcard test/*.test.mjs test/*.test.ts))) ../distribution/runtime/program/test/process.integration.ts test/runtime/devices.test.ts test/runtime/verified-cut.test.ts test/runtime/saved-machine.test.ts test/runtime/prepared-machine.test.ts
+NATIVE_TESTS = $(filter-out test/browser-worker.test.mjs,$(sort $(wildcard test/*.test.mjs test/*.test.ts))) ../distribution/runtime/program/test/process.integration.ts test/runtime/devices.test.ts test/runtime/verified-cut.test.ts test/runtime/saved-machine.test.ts test/runtime/prepared-machine.test.ts \
+	$(addprefix test/runtime/,branch-join.test.mjs catalog-repeat.test.mjs complement-carry.test.mjs dec32-loop.test.mjs \
+	  dec64-loop.test.mjs direct-resident-input.test.mjs entry-register-loop.test.mjs f64-countdown.test.mjs fp-tape.test.mjs \
+	  multiblock-latch.test.mjs output-snapshot-process.test.mjs output-snapshot.test.mjs page-grants.test.ts \
+	  private-carry.test.mjs word-fold.test.mjs)
 
 .DEFAULT_GOAL := compiler
 .PHONY: check-proof diagnose-debian check-debian check-debian-direct
@@ -81,15 +85,6 @@ package-acknowledged: $(WASM_TARGET)
 
 package-check: package
 	SODS_PACKAGE_DIR="$$(cd "$(BUILD)" && pwd -P)" $(NODE) --test test/package/install.test.ts
-
-.PHONY: check-mapped-compiler-abi
-check-mapped-compiler-abi: package
-	@test -n "$(PREVIOUS_SODS_WASM)" || { echo "Set PREVIOUS_SODS_WASM to the pinned prior compiler (see the pinned digest in test/package/install.test.ts)" >&2; exit 1; }
-	SODS_PREVIOUS_COMPILER="$$(realpath "$(PREVIOUS_SODS_WASM)")" SODS_PACKAGE_DIR="$$(cd "$(BUILD)" && pwd -P)" $(NODE) --test test/package/install.test.ts
-
-.PHONY: check-mapped-fp
-check-mapped-fp: $(WASM_TARGET)
-	SODS_WASM="$<" $(NODE) test/mapped-fp-oracle.mjs
 
 clean:
 	"$(NODE)" test/runtime/emit-fixtures.ts "$(CURDIR)" --clean

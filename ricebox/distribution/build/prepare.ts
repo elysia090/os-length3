@@ -19,6 +19,8 @@ export interface PrepareOptions {
   /** The machine, already made: every part of it. Without it the machine is made from the source toolchain. */
   tools?: Record<keyof MachineAssets, PinnedTool>;
   version?: string;
+  /** A shell of this root, such as ['/bin/sh', '-i']: the machine is saved after it ran, and a page goes on from there. */
+  warm?: readonly string[];
 }
 function verifiedTool(tool: PinnedTool, name: string) {
   if (!tool || !/^[0-9a-f]{64}$/.test(tool.sha256) || !Number.isSafeInteger(tool.size) || tool.size < 0) throw new Error(`ricebox: ${name} requires path, size and sha256`);
@@ -62,7 +64,7 @@ export async function prepareDistribution(options: PrepareOptions) {
   requireStandardFileOwner(options);
   // Do not silently accept the former network-acquiring API in JavaScript callers.
   if ('catalog' in options) throw new Error('ricebox: acquire catalog packages first, then pass packages, packageCache and tools');
-  const {packages = defaultPackages, packageCache, toolchain, tools, output, version = releaseVersion()} = options;
+  const {packages = defaultPackages, packageCache, toolchain, tools, output, version = releaseVersion(), warm} = options;
   if (!packageCache || !output) throw new Error('ricebox: packageCache and output are required for package composition');
   if (!toolchain && !tools) throw new Error('ricebox: provide pinned tools, or a source toolchain for development');
   const target = resolve(output), source = toolchain ? resolve(toolchain) : fileURLToPath(new URL('../../../', import.meta.url));
@@ -75,8 +77,9 @@ export async function prepareDistribution(options: PrepareOptions) {
     const archives = readdirSync(join(work, 'root')).filter(n => n.endsWith('.tar.zst'));
     if (archives.length !== 1) throw new Error('ricebox: assembler did not produce exactly one root');
     const verified = tools && Object.fromEntries(PARTS.map(n => [n, verifiedTool(tools![n], n)]));
-    const base = join(source, 'ricebox/distribution/build/distribution');
-    const producer = verified ? (existsSync(`${base}.js`) ? `${base}.js` : `${base}.ts`) : `${base}.sh`;
+    // In the npm package a command is JavaScript, in this tree TypeScript.
+    const command = (name: string) => [`${name}.js`, `${name}.ts`].map(file => join(source, 'ricebox/distribution', file)).find(existsSync)!;
+    const producer = verified ? command('build/distribution') : join(source, 'ricebox/distribution/build/distribution.sh');
     const args = [producer, join(work, 'root', archives[0]), join(work, 'layers'), '--name', 'ricebox'];
     if (verified) {
       // The bytes that were checked, not a path that could name others by now.
@@ -87,6 +90,7 @@ export async function prepareDistribution(options: PrepareOptions) {
       }
     }
     await run(verified ? process.execPath : 'sh', args);
+    if (warm) await run(process.execPath, [command('deployment/warm'), join(work, 'layers'), '--shell', ...warm]);
     // Publish only a complete successful generation, never a half-built directory.
     renameSync(join(work, 'layers'), target);
     return target;

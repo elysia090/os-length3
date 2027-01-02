@@ -48,9 +48,9 @@ test('computed imports cannot bypass the allowlist; Node facilities stay in the 
   for (const source of ['import(name)', 'import("./a" + name)', 'import(`./${name}.ts`)', 'require(name)']) {
     assert.ok(violations({'ricebox/distribution/runtime/root.ts': source}).length, source);
   }
-  assert.equal(allowed('ricebox/host/platform.ts', 'node:worker_threads'), true);
+  assert.equal(allowed('ricebox/distribution/build/compression-pool.ts', 'node:worker_threads'), true);
   assert.equal(allowed('ricebox/distribution/runtime/program/files.ts', 'node:worker_threads'), false);
-  assert.equal(allowed('ricebox/host/platform.ts', 'node:child_process'), false);
+  assert.equal(allowed('ricebox/host/platform.ts', 'node:fs'), false);
   assert.equal(allowed('ricebox/distribution/runtime/root.ts', '../../host/platform.ts'), true);
   assert.equal(allowed('ricebox/distribution/format/manifest.ts', '../../host/platform.ts'), false);
   assert.equal(allowed('ricebox/host/platform.ts', '../distribution/runtime/root.ts'), false);

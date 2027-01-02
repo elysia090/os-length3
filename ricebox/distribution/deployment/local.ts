@@ -63,7 +63,7 @@ export function openDistribution(dir: string) {
     return Object.fromEntries(PARTS.map(name => [name, blob(assets[name])])) as unknown as MachineBytes;
   };
   const close = () => { for (const f of fds.values()) closeSync(f); fds.clear(); };
-  /** Every pack whole: its table, each file it stores, and nothing besides (distribution/pack.ts checkPacks). */
+  /** Every pack whole: its table, each file it stores, and nothing besides (format/pack.ts checkPacks). */
   const checkAll = () => checkPacks(index, range, (name) => statSync(join(dir, 'packs', name)).size, digest);
   return {about, index, dir, packs: join(dir, 'packs'), read, readRange, unzstd, stored, blob, machine, checkAll, close};
 }

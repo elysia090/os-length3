@@ -31,7 +31,7 @@ it takes from the others.
 | [`cowboy/`](cowboy/) | The guest's network adapters and the relay protocol | Types of Sods |
 | [`prompt/`](prompt/) | Which shell to start when no command was asked for, and the system console's first program | |
 | [`toolchain/`](toolchain/) | Headers and the build script of the freestanding C programs | |
-| [`host/`](host/platform.ts) | What a page and Node offer under different names | |
+| [`host/`](host/platform.ts) | What a page and Node both offer: byte ranges and a hash | |
 
 [`docs/STRUCTURE.md`](../docs/STRUCTURE.md) says who may depend on whom, and
 [`docs/runtime-foundation.md`](../docs/runtime-foundation.md) what happens

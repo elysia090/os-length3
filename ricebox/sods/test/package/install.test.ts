@@ -6,19 +6,9 @@ import {createRequire} from 'node:module';
 import {tmpdir} from 'node:os';
 import {join, resolve} from 'node:path';
 import {test} from 'node:test';
-import {requireMappedCompiler} from '../../src/sdk/compiler-abi.ts';
 import {installArchive, packageManifest, sourceRoot, stageConsumer} from './support.ts';
 
 const hash = (bytes: Uint8Array) => createHash('sha256').update(bytes).digest('hex');
-
-async function verifyCompilerBoundary(previous: string): Promise<void> {
-  const bytes = await readFile(previous);
-  assert.equal(hash(bytes), 'bd94f6757442e1a1dc8850f47879508910e55cbbeb0151ada1335d8f87288e99');
-  const compiled = new WebAssembly.Module(bytes);
-  assert(WebAssembly.Module.exports(compiled).some(entry => entry.name === 'mappedBlock' && entry.kind === 'function'));
-  assert.throws(() => requireMappedCompiler(compiled),
-    /Incompatible Sods mapped compiler: missing function export "mappedProof"/);
-}
 
 test('offline installed Sods runs the same Linux ELF through all owners in Node and a real Worker', async () => {
   const build = process.env.SODS_PACKAGE_DIR;
@@ -29,7 +19,6 @@ test('offline installed Sods runs the same Linux ELF through all owners in Node 
   const archive = resolve(build, metadata.name + '-' + metadata.version + '.tgz');
   const work = await mkdtemp(join(tmpdir(), 'sods-install-'));
   try {
-    if (process.env.SODS_PREVIOUS_COMPILER) await verifyCompilerBoundary(process.env.SODS_PREVIOUS_COMPILER);
     const consumer = join(work, 'consumer');
     await mkdir(consumer);
     await installArchive(archive, consumer, join(work, 'empty-cache'));

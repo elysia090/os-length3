@@ -309,10 +309,11 @@ export function attach(e: EngineExports, {realtimeMilliseconds = Date.now, priva
     // Keep a promise boundary before callbacks and binding.
     const privateRegion = !learning;
     const produce = async (source: Bytes) => {
-      const body = readLinked(source);
+      // Copied before the wait: memory that grows meanwhile takes the view away.
+      const body = readLinked(source), alone = !body && privateRegion ? source.slice() : undefined;
       const module = await new WebAssembly.Module(source);
       if (body) rememberLinked(module, body);
-      else if (privateRegion) rememberAlone(module, source);
+      else if (alone) rememberAlone(module, alone);
       compilations++;
       onCompiled?.();
       return module;

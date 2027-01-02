@@ -27,7 +27,7 @@ async function buildPackage(out: string, bundled: boolean) {
     'ricebox/distribution/runtime/program/packed-file.ts',
     // CLI roots invoked by prepare.ts and assemble.sh, not static imports.
     'ricebox/distribution/build/distribution.ts', 'ricebox/distribution/build/package-database.ts',
-    'ricebox/distribution/build/script-interpreters.ts',
+    'ricebox/distribution/build/script-interpreters.ts', 'ricebox/distribution/deployment/warm.ts',
   ], path => {
     if (path !== 'ricebox/host/platform.ts' && (!/^ricebox\/(distribution\/(?:runtime|format|build|deployment|integrations|starter|host\/node)|sods\/src\/sdk|everyday\/(?:surface|terminal))\//.test(path) || !path.endsWith('.ts') || /\/(?:test|verification|site|demos?|examples?|playground)\/|\.(?:test|spec)\.ts$/.test(path))) {
       throw new Error(`Unexpected dependency outside ricebox and sods: ${path}`);

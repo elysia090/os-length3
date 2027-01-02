@@ -1,7 +1,7 @@
 #!/bin/sh
 # What the root's Rust and Go programs are made of, against the advisories published of it: each one's lockfile
 # (Cargo.lock; go.mod), taken from the very archive its pin names and checked against the pin's digest, with what its
-# recipe lifts past advisories taken as the builder takes it (lift.sh: cargo update, go get), asked of OSV
+# recipe lifts past advisories taken as the builder takes it (lift-dependencies.sh: cargo update, go get), asked of OSV
 # (osv-scanner: RustSec's advisories and Go's vulnerability database among them). A Go program's standard library is
 # the one it is built with, the build machine's Go (Alpine's, at the version ricebox/distribution/build/packages.sh's Alpine has: ricebox/distribution/maintenance/updates.py
 # finds it), not the version its go.mod asks for at least: that Go is asked of OSV itself, by its version (osv-scanner
