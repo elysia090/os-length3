@@ -28,7 +28,7 @@ it takes from the others.
 | [`everyday/`](everyday/) | The look, the window and the terminal a person sees | |
 | [`you/`](you/) | Commands of the root: directory history and tree search | `toolchain/` |
 | [`otter/`](otter/) | A command of the root that shows help, the catalog of pinned packages, and a workload meter | `toolchain/` |
-| [`cowboy/`](cowboy/) | The guest's network adapters and the relay protocol | Types of Sods |
+| [`cowboy/`](cowboy/) | The guest's network adapters and the relay protocol (not offered yet) | Types of Sods |
 | [`prompt/`](prompt/) | Which shell to start when no command was asked for, and the system console's first program | |
 | [`toolchain/`](toolchain/) | Headers and the build script of the freestanding C programs | |
 | [`host/`](host/platform.ts) | What a page and Node both offer: byte ranges and a hash | |

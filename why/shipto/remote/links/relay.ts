@@ -1,3 +1,5 @@
+// Not open yet: the Remote (serve/worker.ts, serve/dev.ts) answers nothing at PATH until links are offered.
+//
 // A link carried: one WebSocket from a box in a page (ricebox/cowboy/host/relay.ts) to one TCP connection from here.
 // The page's first message is where to, as cowboy writes it (`name:port\n`); the first back is one byte: 0, the link
 // is made, else why not, as Linux numbers it. Then nothing but the bytes each way, a message whatever came at a

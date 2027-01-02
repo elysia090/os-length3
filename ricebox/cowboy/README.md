@@ -1,5 +1,8 @@
 # cowboy — what is on its way
 
+**Not offered yet.** No page gives a box its network through cowboy, and why's Remote serves no relay. What is here
+runs in its own tests alone.
+
 Links out of a box and between boxes, decided where the box runs, so that almost all of it is done on the device
 and what a service is left to do costs next to nothing. Rust, with no library and nothing allocated; as wasm where
 a box runs in a page (6.5 kB, importing nothing).
@@ -55,8 +58,8 @@ Counted by hand, held by its tests.
 
 ## Not yet
 
-- A page is not given it: the Worker that runs the root takes no outside yet. shipto already serves the relay
-  on Node and Workers, with admission and destination checks.
+- A page is not given it: the Worker that runs the root takes no outside yet. The relay's other end is
+  written and tested (`why/shipto/remote/links`), and why's Remote does not serve it.
 - End-to-end backpressure: the current relay protocol has no receive credit. The outside bridge can retain
   incoming bytes while the guest is full; this is not a bounded network-memory guarantee.
 - A link between boxes on two devices (a channel between them, the Remote saying only where each is).
