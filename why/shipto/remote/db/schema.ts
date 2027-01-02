@@ -43,7 +43,7 @@ export * from './schema.auth.ts';
 /**
  * Beside a tree, each file's mode where it is not a plain file's: path -> its permission bits (0o755 is 493),
  * only for a file its tree names with an execute bit. A path not in it is a plain file. Old clients send none
- * and read past it (OS.md §6, "A file's mode").
+ * and read past it (OS.md, "A file's mode").
  */
 export type Modes = Record<string, number>;
 
@@ -578,9 +578,12 @@ export const talk = pgTable('board_post', {
   guestId: text('guest_id').references(() => guest.id, {onDelete: 'set null'}),
   by: text('by').notNull(),
   body: text('body').notNull(),
+  /** Taken down then: held a day, answering nothing, so whoever took it down can put it back (sweep.ts lets it go). */
+  goneAt: moment('gone_at'),
 }, (t) => [index('board_post_board_idx').on(t.boardId, t.id),
   index('board_post_user_idx').on(t.userId, t.id).where(sql`${t.userId} is not null`),
   index('board_post_guest_idx').on(t.guestId, t.id).where(sql`${t.guestId} is not null`),
+  index('board_post_gone_idx').on(t.goneAt).where(sql`${t.goneAt} is not null`),
   check('board_post_id', matches('id', re.post)), check('board_post_body', sql`char_length(${t.body}) between 1 and 2000`),
   check('board_post_whose', sql`num_nonnulls(${t.userId}, ${t.guestId}) <= 1`)]);
 

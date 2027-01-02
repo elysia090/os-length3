@@ -139,7 +139,7 @@ const hostOnly = (): Plugin => {
 };
 
 /**
- * The app's code is the import of the page's first script (why/app/start.ts starts the core, then imports main.ts), so it
+ * The app's code is the import of the page's first script (why/app/main/start.ts starts the core, then imports main.ts), so it
  * is named in the page to be fetched at once (modulepreload, with what it imports), beside the first script rather
  * than after it has run.
  */

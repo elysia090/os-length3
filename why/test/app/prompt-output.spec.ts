@@ -3,7 +3,7 @@ import {expect, test} from '@playwright/test';
 import {build} from 'esbuild';
 
 test('the last lines are painted before the Prompt shows its exit status', async ({page}) => {
-  const source = fileURLToPath(new URL('../../app/pages/bench/prompt/output.ts', import.meta.url));
+  const source = fileURLToPath(new URL('../../app/pages/prompt/output.ts', import.meta.url));
   const script = await build({
     stdin: {contents: `
       import {Output} from ${JSON.stringify(source)};

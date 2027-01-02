@@ -29,7 +29,7 @@ for (const mode of ['missing-script', 'throw', 'messageerror', 'caught'] as cons
   await page.goto(origin + '/fixture.html');
   const result = await page.evaluate(async mode => {
     const load = (p: string) => import(p);
-    const {Session} = await load('/why/app/pages/bench/prompt/session.ts') as typeof import('../../app/pages/bench/prompt/session.ts');
+    const {Session} = await load('/why/app/pages/prompt/session.ts') as typeof import('../../app/pages/prompt/session.ts');
     const {root} = await load('/why/prompt/userland.ts') as typeof import('../../prompt/userland.ts');
     const {useCore} = await load('/why/api/host.ts') as typeof import('../../api/host.ts');
     useCore(async name => ({ok: name === 'repo_tree' ? [] : name === 'prompt_bundle' ? {config: '{}', words: []} : null}));

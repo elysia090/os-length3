@@ -47,3 +47,10 @@ export function dateFormat(how: Intl.DateTimeFormatOptions): Intl.DateTimeFormat
 }
 const DAY: Intl.DateTimeFormatOptions = {year: 'numeric', month: 'short', day: 'numeric'};
 const SHORT_DAY: Intl.DateTimeFormatOptions = {month: 'short', day: 'numeric'};
+
+/** When something was, as short as it can be said: today a clock's time, this past week its day's name, before that its date. */
+export function whenShort(at: number, now = new Date()): string {
+  const day = (back: number) => new Date(now.getFullYear(), now.getMonth(), now.getDate() - back).getTime();
+  if (at >= day(0)) return new Intl.DateTimeFormat(currentLang(), {hour: '2-digit', minute: '2-digit', hourCycle: 'h23'}).format(at);
+  return at >= day(6) ? new Intl.DateTimeFormat(currentLang(), {weekday: 'short'}).format(at) : shortDay(at);
+}

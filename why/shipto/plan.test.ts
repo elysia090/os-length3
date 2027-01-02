@@ -77,7 +77,7 @@ test('the Plan part, paid: the tier marked, its use against what it keeps, Upgra
   assert.match(plan.planView({plan: 'paid', tier: 'go', status: 'active', ends: now + DAY, allowance: go, free, tiers, buy: true, manage: true}, now).line, /^Expires on /);
   // A payment that failed is put right first (Manage): no tier is changed to meanwhile.
   const owed = plan.planView({plan: 'paid', tier: 'go', status: 'past_due', graceUntil: now + 10 * DAY, allowance: go, free, tiers, buy: true, manage: true}, now);
-  assert.match(owed.line, /Payment failed · Paid access valid until/);
+  assert.match(owed.line, /Payment failed. Paid access valid until/);
   assert.deepEqual([owed.tiers.every((c) => !c.deed), owed.action?.kind], [true, 'portal']);
 });
 

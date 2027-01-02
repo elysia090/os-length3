@@ -1,147 +1,89 @@
-/* The chooser occupies just the room's place on the band. Its local cut does not reflow the desk. */
-.server-band-content { min-width: 0; min-height: var(--h-control); }
-.server-room-status { display: inline-block; line-height: var(--h-control); }
-.server-chooser { --hinge: calc(var(--s4) + 2px); --seam: calc((var(--h-control) + var(--hinge)) / 2 - 1px);
-  position: relative; z-index: 2; width: fit-content; max-width: 100%; }
-.server-held { display: flex; align-items: center; min-width: 0; min-height: var(--h-control); }
-.server-held > :is(.server-display-name, .server-display-label, .server-display-edit) {
-  min-width: 0; max-width: calc(7 * var(--u)); padding: 0; border: 0; border-radius: 0; background: var(--ground);
-  color: var(--ink); font: 700 var(--t-word)/var(--u) var(--sans); white-space: nowrap;
-}
-.server-held > :is(.server-display-name, .server-display-label) { overflow: hidden; text-overflow: ellipsis; text-align: start; }
-.server-display-name { cursor: var(--cursor-hand); }
-.server-held > .server-display-edit { field-sizing: content; min-width: 4ch; border-bottom: 1px solid var(--ink); }
-.server-display-edit:focus { outline: none; }
-.server-display-error { position: absolute; inset-block-start: 100%; inset-inline-start: 0; width: max-content;
-  max-width: min(calc(9 * var(--u)), var(--server-choices-fit, 100vw)); padding: var(--s1); background: var(--ground); color: var(--nighthawks-paper); }
-.server-display-error:empty, .server-chooser:has(.server-disclosure[aria-expanded='true']) > .server-display-error { display: none; }
-.server-disclosure { width: var(--h-control); height: var(--h-control); flex: none; display: grid; place-items: center;
-  padding: 0; border: 0; border-radius: var(--r-key); background: var(--ground); color: var(--ink); cursor: var(--cursor-hand); }
-.server-disclosure > .server-hinge { display: grid; place-items: center; width: var(--hinge); height: var(--hinge); border-radius: var(--r-key); }
-.server-hinge > svg { width: var(--s4); height: var(--s4); }
-.server-disclosure[aria-expanded='true'] > .server-hinge { background: var(--nighthawks-shadow); color: var(--ink); }
-.server-disclosure[aria-expanded='true'] svg { transform: rotate(180deg); }
-.server-disclosure:active > .server-hinge { background: var(--ink); color: var(--ground); }
-.server-choices { position: absolute; inset-block-start: var(--seam); inset-inline-start: 0;
-  width: min(calc(8 * var(--u)), var(--server-choices-fit, 100vw)); max-height: calc(100dvh - 4 * var(--u)); overflow: auto;
-  overscroll-behavior: contain; display: grid; align-content: start; padding-block: var(--s1);
-  background: var(--ground); }
-.server-chooser:has(.server-disclosure[aria-expanded='true'])::after {
-  position: absolute; content: ''; inset-block-start: var(--seam); inset-inline-start: 0;
-  width: calc(100% - (var(--h-control) - var(--hinge)) / 2); height: 1px; background: var(--nighthawks-desk-disabled); pointer-events: none;
-}
-.server-choice { position: relative; display: grid; grid-template-columns: var(--s4) minmax(0, 1fr); align-items: center;
-  min-height: var(--u); padding: 0 var(--s1) 0 0; border: 0; background: var(--ground); color: var(--sub);
-  font: var(--t-word)/var(--u) var(--sans); text-align: start; cursor: var(--cursor-hand); }
-.server-choice[role='menuitem'] { margin-block-start: var(--s3); }
-.server-choice[aria-checked='true'] { color: var(--ink); font-weight: 700; }
-.server-choice:is(:focus-visible, :hover) { color: var(--ink); text-decoration: underline; text-underline-offset: 2px; outline-offset: -1px; }
-.server-choice-name { overflow-wrap: anywhere; }
-:is(.server-held, .server-choice).news { position: relative; }
-:is(.server-held, .server-choice).news::before { content: ''; position: absolute; width: var(--s1); height: var(--s1); border-radius: 50%;
-  background: var(--ink); inset-inline-start: calc(-1 * var(--s2)); inset-block-start: calc(50% - var(--s1) / 2); }
-.server-choice.news::before { inset-inline-start: var(--s1); }
-.server-choice.news[aria-checked='true']::before { inset-inline-start: auto; inset-inline-end: var(--s1); }
-.server-said { padding-block: var(--s1); }
-.server-said:empty, .server-said:has(> .server-ask:empty) { display: none; }
-/* A server being named: its chip is the field, where it will stand once made, dashed until it has a name, and says
-   one name; Make beside it. Wider than the row (a phone's width, its address written), Make goes under it. */
-.server-making { display: inline-flex; flex-wrap: wrap; align-items: center; gap: var(--s2); min-width: 0; }
-.server-making-at > .server-making { max-width: 100%; }
-.chip.server-naming { display: inline-flex; align-items: center; gap: var(--s2); border-style: dashed; cursor: var(--cursor-text); }
-.chip.server-naming.named, .chip.server-naming:focus-within { border-style: solid; border-color: var(--ink); }
-.server-name-in, .server-handle-in { min-width: 0; padding: 0; border: 0; background: transparent; color: var(--ink); font: inherit; }
-.server-name-in { font-weight: 700; }
-.server-handle-in { color: var(--sub); font-family: var(--mono); }
-.server-name-in:focus, .server-handle-in:focus { outline: none; }
-.server-ask { display: flex; flex-wrap: wrap; align-items: center; gap: var(--s1) var(--s2); color: var(--sub); font-size: var(--t-word); }
-.server-ask:empty { display: none; }
-/* The quiet @ at the chip's end: the address it follows unseen, to be written otherwise; shown, the @ stays where it
-   was, as the address's first letter. */
-.server-at { margin: 0 calc(-1 * var(--s1)); padding: 0 var(--s1); border: 0; border-radius: var(--r-round); background: transparent;
-  color: var(--sub); font: inherit; font-family: var(--mono); line-height: inherit; cursor: var(--cursor-hand); }
-.server-at:hover { color: var(--ink); }
-.server-address { display: inline-flex; align-items: baseline; font-family: var(--mono); }
-.server-back { display: flex; flex-wrap: wrap; gap: var(--s2); }
-.server-back:empty { display: none; }
-.your-row { display: flex; flex-wrap: wrap; align-items: center; gap: var(--s2); min-height: var(--h-row); padding: 0 var(--s3); }
-.your-row > .mono { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
-.server-say { flex-wrap: wrap; align-items: center; gap: var(--s2); }
-.server-say .line-in { flex: 1; min-width: 10em; }
-/* In the boards' place: behind the gear, or a repo shown. */
-/* Behind the gear, and a repo shown: a head as a page's, then what it holds
-   on the ground itself (cards, or one box in two panes), never a box around
-   boxes. */
-.server-sheet { margin: 0 var(--s5) var(--s5) var(--body-left); display: grid; grid-template-columns: minmax(0, 1fr); grid-template-rows: auto auto minmax(0, 1fr); align-content: start; min-height: 0; }
-.server-sheet[hidden] { display: none; }
-/* Its name the first row's, its parts the second's, and what the part chosen holds from the third. */
-.sheet-head { display: flex; align-items: center; gap: var(--s3); min-width: 0; min-height: var(--row); }
-.sheet-title { display: flex; align-items: baseline; gap: var(--s1) var(--s3); min-width: 0; }
-.sheet-title h2 { min-width: 0; font-size: var(--t-word); font-weight: 700; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.sheet-title p { flex-shrink: 4; min-width: 0; color: var(--sub); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.sheet-head .grow { flex: 1; }
-.sheet-head > .button { flex: none; }
-.sheet-body { min-height: 0; overflow-y: auto; }
-/* Behind the gear, Done is the sheet's answer: at its bottom right, under what scrolls, so it stays where it is found. */
-.server-sheet:has(> .sheet-foot) { grid-template-rows: auto minmax(0, 1fr) auto; }
-.sheet-foot { display: flex; align-items: center; gap: var(--s2); padding-top: var(--s4); }
-.sheet-foot > .grow { flex: 1; }
-.sheet-body > .parts { min-height: var(--row); margin-top: var(--row-step); align-items: center; }
-.sheet-body .part-panel { margin-top: var(--row-step); }
-.sheet-sub { margin-top: var(--s1); }
-/* A setting in a small card: its word, and the switch at the right. */
-.card-row { display: flex; align-items: center; gap: var(--s3); min-height: var(--h-control); }
-.card-row .grow { flex: 1; min-width: 0; }
-/* A board's guests and invitations out; an invitation's link, said once, copied by a press. */
-.guest-rows { display: grid; gap: var(--s1); }
-/* A guest or an invitation: who or what, and under it, quietly, what more; its deed at the right, by the first line. */
-.guest-row { align-items: flex-start; }
-.guest-row > .grow { display: grid; padding-block: var(--s1); }
-.guest-row > .grow > * { overflow-wrap: anywhere; }
-.guest-row > .button { margin-top: 2px; }
-.guest-link { display: grid; gap: var(--s1); }
-.guest-link:empty { display: none; }
-.guest-link-text { max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; justify-content: flex-start; }
-.small-card > .small-button { align-self: flex-start; }
-.small-card.new { justify-content: center; align-items: flex-start; }
-/* Add someone you know: its word where its neighbours' names start, at the card's own padding. */
-.small-card.new.add-someone { justify-content: flex-start; align-items: flex-start; text-align: left; }
-.grid > .empty { grid-column: 1 / -1; margin-top: 0; }
-/* The parts' › (common.ts parts): held at the row's end as it slides, on the sheet's paper, cutting what goes on under it;
-   shown only while there is more along (below). */
-.parts-on {
-  display: none; position: sticky; right: 0; z-index: 1; flex: none; place-items: center end;
-  width: calc(var(--s6) + var(--s2)); margin-left: calc(-1 * (var(--s6) + var(--s2))); padding: 0; border: 0;
-  background: var(--paper); color: var(--sub); cursor: var(--cursor-hand);
-}
-.parts-on .mark { box-sizing: content-box; width: var(--s4); height: var(--s4); padding: var(--s1); border: 1px solid var(--edge); border-radius: var(--r-round); background: var(--paper); }
-.parts-on:hover .mark { color: var(--ink); }
-/* Narrow: the parts slide rather than stack, and the server's name and code are left to its own part. */
-@media (max-width: 760px) {
-  /* Every page's parts (Remote's too, not only the gear's): room round them so a focus ring is not cut by the slide. */
-  .parts { flex-wrap: nowrap; overflow-x: auto; padding: var(--s1); margin: calc(-1 * var(--s1)); }
-  /* More along than fits: while there is more to slide to (.more), the › stands at the row's end, so a part cut there
-     reads as more, and an edge falling between two parts says so too; slid to its end, it goes. A part brought into
-     view stands clear of it. */
-  .parts { scroll-padding-inline: var(--s5) calc(var(--s6) + var(--s2)); }
-  .parts .part { flex: none; }
-  .parts.more > .parts-on { display: grid; }
-  /* Behind the gear that room is the row's step: the parts stay in the second row, what they hold on the third. */
-  .sheet-body > .parts { margin-top: calc(var(--row-step) - var(--s1)); }
-  .sheet-title > p { display: none; }
-}
-.seen-body { min-height: 0; margin-top: var(--s4); display: grid; grid-template-columns: minmax(10em, 1fr) minmax(0, 3fr); border: 1px solid var(--rule); border-radius: var(--r-place); overflow: hidden; }
-.seen-files { margin: 0; padding: var(--s2); list-style: none; overflow-y: auto; border-right: 1px solid var(--rule); }
-.seen-file { display: block; width: 100%; padding: var(--s1) var(--s2); border: 0; border-radius: var(--r-key); background: transparent; color: var(--sub); text-align: left; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; cursor: var(--cursor-hand); }
-.seen-file[aria-current='true'] { background: var(--raised); color: var(--ink); }
-.seen-file:hover { color: var(--ink); }
-.seen-text { margin: 0; padding: var(--s3) var(--s4); overflow: auto; white-space: pre; font: var(--t-word)/var(--u) var(--mono); }
-@media (max-width: 760px) { .seen-body { grid-template-columns: minmax(0, 1fr); grid-template-rows: auto minmax(0, 1fr); } .seen-files { max-height: 30vh; border-right: 0; border-bottom: 1px solid var(--rule); } }
+/* A server: its threads at the file's left, and the one in hand in the file: a paper a day, what one writes at their foot,
+   and beside the talk what is to be done and what is new in the other threads. */
+.room-head { position: absolute; inset: -6px auto auto 0; max-width: calc(100% - var(--beside)); text-transform: uppercase; letter-spacing: var(--close-caps); }
+.room-people { position: absolute; inset: -5px 0 auto auto; max-width: var(--beside); overflow: hidden; padding: 0; border: 0; background: none; color: inherit; font: inherit; text-align: end; text-overflow: ellipsis; white-space: nowrap; }
+p.room-people { display: flex; gap: var(--s3); }
+@media (hover: hover) and (pointer: fine) { button.room-people:hover { text-decoration: underline 1px; text-underline-offset: 4px; } }
+button.room-people:is(:focus-visible, [data-down]) { text-decoration: underline 2px; text-underline-offset: 4px; }
 
-/* What scrolls inside the page keeps its own turning: past its end, the page behind it does not go on in its place. */
- .flow, .term-out, .inbox-messages, .board-talk, .inbox-rows, .tree { overscroll-behavior: contain; }
-
-/* Asked for less motion, nothing travels or fades: each thing is where it ends at once. */
-@media (prefers-reduced-motion: reduce) {
-  *, ::before, ::after { animation-duration: 0s !important; transition-duration: 0s !important; transition-delay: 0s !important; }
+/* The talk begins at the top, level with what stands beside it, and the slip one writes on follows it. */
+.room-talk { position: absolute; inset: calc(2 * var(--u) - 8px) auto 0 0; display: flex; flex-direction: column; width: calc(100% - var(--beside-here) - var(--s3) + 8px); }
+.talk-scroll { position: relative; display: flex; flex: 0 1 auto; flex-direction: column; min-height: 0; padding: 8px 8px 8px 0; margin-block-end: 16px; overflow: hidden auto; overflow-anchor: none; outline: 0; }
+.talk-day { position: relative; }
+.talk-page + .talk-page > .talk-day:first-child, .talk-day + .talk-day { margin-block-start: var(--s3); }
+/* A day the reading broke in two is one paper: the later half lies over the earlier one's foot. */
+.talk-page > .talk-day.goes-on:first-child:first-child { margin-block-start: -17px; padding-block-start: var(--u); border-start-start-radius: 0; border-start-end-radius: 0; }
+.talk-page > .talk-day.goes-on:first-child:has(> .runs:first-child) { padding-block-start: 0; }
+.talk-day.past { --words: var(--read); --quiet: var(--read); }
+.talk-post, .talk-label { position: relative; display: grid; grid-template-columns: 80px minmax(0, 1fr) auto; column-gap: var(--s3); margin-inline: calc(-1 * var(--s3)); padding-inline: var(--s3); color: var(--words); outline: 0; }
+.talk-post + .talk-post:not(.runs) { margin-block-start: var(--u); }
+/* A longer name, or a longer day, comes out over the paper's own edge before it is cut. */
+.talk-label > span { display: flex; justify-content: flex-end; color: var(--quiet); white-space: nowrap; }
+.talk-new { color: var(--warn); }
+.talk-label > .talk-new { grid-column: 3; }
+.talk-by, .talk-where { overflow: hidden; text-align: end; text-overflow: ellipsis; white-space: nowrap; }
+.talk-by { margin-inline-start: calc(-1 * var(--s2)); }
+.talk-where { display: block; color: var(--quiet); font-weight: 400; }
+.talk-post.runs > .talk-by { position: absolute; }
+.talk-body { grid-column: 2; max-width: 600px; white-space: pre-wrap; }
+.talk-when { grid-column: 3; color: var(--quiet); font-family: var(--mono); }
+.talk-acts { grid-column: 3; display: none; align-items: start; gap: var(--s1); margin-inline-start: calc(-1 * var(--u)); }
+.talk-todo { display: flex; gap: var(--s2); padding: 0; border: 0; background: none; color: inherit; font: inherit; }
+.talk-todo > .task-box { background: var(--face); }
+.talk-todo:focus-visible { outline-offset: 2px; }
+/* The one pointed at, or with the keyboard: what can be done with it is where its time was. */
+@media (hover: hover) and (pointer: fine) {
+  .talk-post[data-post]:hover { background: var(--lit-here); }
+  .talk-post[data-post]:hover > .talk-acts { display: flex; }
+  .talk-post[data-post]:hover:has(> .talk-acts) > .talk-when { display: none; }
 }
+.talk-post[data-post]:is(:focus-visible, :focus-within:has(:focus-visible), :has([aria-expanded='true'])) { background: var(--lit-here); }
+.talk-post[data-post]:is(:focus-visible, :focus-within:has(:focus-visible), :has([aria-expanded='true'])) > .talk-acts { display: flex; }
+.talk-post[data-post]:is(:focus-visible, :focus-within:has(:focus-visible), :has([aria-expanded='true'])) > .talk-when { display: none; }
+.talk-gone > .undone { grid-column: 2; }
+/* Seen, it has what is above it read: it always has a place, empty too. */
+.talk-start { padding-inline-start: var(--s3); color: var(--words); }
+/* Nothing said yet: the first slip to write on is where the first paper will be. Until that is known, nothing stands there. */
+.room-talk:has(.talk-pages:empty):has(.talk-start:empty) > .talk-scroll { padding-block-end: 0; margin: 0; }
+.room-talk:has(> .talk-scroll > .talk:not([data-read])) > .write { opacity: 0; }
+.talk-foot { height: 1px; margin-block-start: -1px; }
+.talk-fresh { position: sticky; z-index: 2; inset-block-end: 0; display: grid; justify-items: center; height: 0; }
+.talk-fresh > .key { position: absolute; inset-block-end: var(--s2); }
+
+/* What one writes: at the foot, its words where the talk's words are. */
+.to-do-key { display: none; }
+.write { display: grid; grid-template-columns: minmax(0, 1fr) auto; column-gap: var(--s3); align-items: end; flex: none; width: calc(23 * var(--u)); max-width: 100%; min-height: calc(2.5 * var(--u)); }
+.room-talk > .write { width: calc(100% - 80px - var(--s3) - 8px); margin-inline-start: calc(80px + var(--s3)); }
+.write-in { display: block; width: 100%; height: var(--u); max-height: calc(8 * var(--u)); padding: 0; overflow: hidden auto; border: 0; outline: 0; background: none; caret-color: var(--caret-ink); }
+.write > .key { margin-block: -4px; }
+.write-said { grid-column: 1 / -1; color: var(--quiet); }
+.write-said:empty { display: none; }
+.write.join > .failed { grid-column: 1 / -1; }
+
+.room-beside { position: absolute; inset: calc(2 * var(--u)) -8px -8px auto; width: calc(var(--beside-here) + 8px); display: flex; flex-direction: column; gap: var(--s3); overflow: hidden auto; padding: 0 8px 8px 0; }
+.room-beside > * { flex: none; }
+.to-do > h3, .room-column h3 { font-weight: 700; }
+.room-column h3 { margin-block-end: var(--u); }
+.elsewhere { display: block; width: 100%; text-align: start; }
+.elsewhere > span { display: flex; justify-content: space-between; gap: var(--s2); }
+.elsewhere-words { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+@media (hover: hover) and (pointer: fine) { .elsewhere:hover { --face: var(--paper-bright); --grain: var(--paper-bright); } }
+.elsewhere[data-down] { --face: var(--lit-down); --grain: var(--lit-down); }
+
+/* The “…” hangs in the slip's edge: the words have the whole of it. */
+.to-do .task-words > .more-key { margin-inline-end: calc(4px - var(--s3)); }
+
+/* A step away from the talk: what is being made, the people and repos, a repo as it is shown. */
+.room-making { position: absolute; inset: calc(2 * var(--u)) auto auto 0; display: grid; gap: var(--s3); max-width: 600px; }
+.room-held { display: grid; gap: var(--u); }
+.room-said:empty { display: none; }
+.room-columns { position: absolute; inset: calc(2 * var(--u)) -8px -8px 0; display: flex; gap: var(--s3); overflow: hidden auto; }
+.room-column { display: grid; grid-template-columns: minmax(0, 1fr); flex: 0 1 calc(23 * var(--u)); gap: var(--s3); align-content: start; min-width: 0; padding-block-end: 8px; }
+.room-column:last-child { padding-inline-end: 8px; }
+.room-column .keys { margin-block-start: 20px; padding-block-end: var(--s1); }
+.guest-link:not(:empty) { margin-block-start: var(--u); }
+.guest-url { overflow-wrap: anywhere; user-select: all; }
+.seen { position: absolute; inset: calc(2 * var(--u)) 0 0; display: grid; grid-template: auto minmax(0, 1fr) / calc(8 * var(--u)) minmax(0, 1fr); gap: var(--u) var(--s3); }
+.seen-said { grid-column: 1 / -1; color: var(--quiet); }
+.seen-files { overflow: hidden auto; }
+.seen-text { overflow: auto; outline-offset: -2px; }

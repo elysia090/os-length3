@@ -12,22 +12,22 @@ import {THINGS} from './look-things.ts';
 export const NAME = '.everyday';
 
 /** The words that must stay read on their grounds, whatever is changed (each holds as the sheets have them: look.test.ts). */
-export const PAIRS: readonly Pair[] = [
-  // Active/leaving Prompt screens and held/leaving desk terminals use ordinary
-  // text (green) and quiet text (slot) on ink. Both need normal-text contrast.
-  {on: 'green', under: 'ink', least: 4.5}, {on: 'slot', under: 'ink', least: 4.5},
-  {on: 'ink', under: 'ground', least: 4.5}, {on: 'ink', under: 'paper', least: 4.5}, {on: 'ink', under: 'raised', least: 4.5},
-  {on: 'sub', under: 'ground', least: 4.5}, {on: 'sub', under: 'paper', least: 4.5}, {on: 'sub', under: 'raised', least: 4.5},
-  {on: 'edge', under: 'ground', least: 3}, {on: 'ground', under: 'off', least: 4.5}, {on: 'ground', under: 'done', least: 3},
-  {on: 'add', under: 'add-tint', least: 4.5}, {on: 'del', under: 'del-tint', least: 4.5},
-  {on: 'ink', under: 'marker', least: 4.5}, {on: 'ink', under: 'marker-soft', least: 4.5}, {on: 'agent', under: 'paper', least: 4.5},
-];
+export const PAIRS: readonly Pair[] = ([
+  // What is read, and what says less, on every surface it is on.
+  ['paper', 'ink', 'ink-quiet', 'same', 'read', 'red', 'green', 'add', 'del'],
+  ['navy', 'on-navy', 'on-navy-quiet', 'navy-number', 'navy-sign', 'red-on-navy', ...Array.from({length: 16}, (_, i) => `ansi-${i}`)],
+  ['navy-foot', 'on-navy', 'on-navy-quiet', 'navy-sign'], ['navy-lit', 'on-navy', 'navy-number'],
+  ['desk', 'on-desk', 'on-desk-quiet', 'on-desk-done', 'red-on-navy'], ['band', 'home', 'red-on-navy'],
+  ['home', 'ink', 'home-quiet'], ['git', 'ink', 'git-quiet'], ['server', 'ink', 'server-quiet'],
+  ['inbox', 'ink', 'inbox-quiet'], ['runtime', 'ink', 'runtime-quiet'], ['loose', 'ink', 'loose-quiet'],
+  ['green', 'paper'], ['add-tint', 'add'], ['add-deep', 'add'], ['del-tint', 'del'], ['del-deep', 'del'], ['found', 'ink'],
+] as const).flatMap(([under, ...on]) => on.map((word) => ({on: word, under, least: 4.5})));
 
 /** A person's changes held to the look: the rule that makes them so, and each line left out with why. */
 export const worn = (text: string): Changed => change(THINGS, text, PAIRS);
 
 // Only properties written by this owner are removed when its next file changes.
-// Other root CSSOM state (for example optical.ts's --box-drop) stays untouched.
+// Other root CSSOM state stays untouched.
 let managed = new Set<string>();
 
 /** Put validated changes over the sheets without an inline stylesheet (desktop CSP forbids those). */

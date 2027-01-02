@@ -79,7 +79,7 @@ export async function persisted(): Promise<boolean | null> {
   try { return await navigator.storage?.persisted?.() ?? null; } catch { return null; }
 }
 
-// ---- the distribution's root on this machine (app only; why/prompt/roots/, prompt/launch.rs) ----
+// ---- the distribution's root on this machine (app only; why/prompt/roots/, ricebox/prompt/shell/launch.rs) ----
 
 interface Installed { name: string; version: string; sha256: string; files: number; bytes: number; distro?: string }
 export interface RootStatus {

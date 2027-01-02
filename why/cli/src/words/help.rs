@@ -100,7 +100,7 @@ pub fn overview() -> String {
         (["ISSUE", "ISSUE"], ["N or #N in its repo, REPO#N elsewhere, or words of its title (\"restart\")", "repo の中なら N か #N、外なら REPO#N、件名の言葉（「再起動」など）も"]),
         (["More", "ほか"], ["why help COMMAND · why help all (every form)", "why help COMMAND · why help all（すべて）"]),
         (["", ""], ["why completion bash|zsh|fish", "why completion bash|zsh|fish"]),
-        // The one way from here to the GUI, said in a line of its own (DESIGN.md §6).
+        // The one way from here to the GUI, said in a line of its own.
         (["App", "アプリ"], ["why app opens it (or brings it forward); why app close closes it", "why app で開く（開いていれば前に出す）。why app close で閉じる"]),
         (["Menu", "メニュー"], ["why alone at a terminal: the app's rail; after a command: next deeds", "ターミナルで why だけならアプリのレール。コマンドのあとに次の操作"]),
         (["", ""], ["through a pipe, --json, TERM=dumb, WHY_PLAIN=1: nothing offered", "パイプ、--json、TERM=dumb、WHY_PLAIN=1 では何も出さず、尋ねない"]),

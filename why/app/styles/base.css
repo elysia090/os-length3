@@ -1,17 +1,13 @@
-/* The page and its elements as the OS has them everywhere: boxes, fields, the pointer, scrollbars, focus, words said
-   quietly or small. */
-/* The name's face (Home's profile): Inter Display Black, its Latin letters, kept with the app (why/app/public/fonts, OFL);
-   any other letters are the system's at the same weight. Not drawn until it is here (it is small and local), so the
-   name never jumps from one face to the other. */
+/* The page and its elements, as the OS has them everywhere. */
+/* Inter Display Black, its Latin letters, kept with the app (why/app/public/fonts, OFL): every heading. Not drawn until
+   it is here (it is small and local), so a heading never jumps from one face to the other. */
 @font-face {
   font-family: 'Inter Display'; font-weight: 900; font-style: normal; font-display: block;
   src: url('/fonts/inter-display-black.woff2') format('woff2');
   unicode-range: U+0020-007E, U+00A0-017F, U+2010-2027, U+2030-203A, U+20AC;
 }
-/* A name in Japanese: the heaviest gothic the system has, drawn smaller so that a kanji's face (which fills .92 of its
-   square, where a capital of the display face is .727 of its size) is a cell tall as a capital is: 30 px at the name's
-   size becomes 24 (measured). So a name stands a cell tall on the grid in either writing, and a name of both is one
-   height. No such face on the system, the name is in the words' own (styles/tokens.css --display). */
+/* A heading in Japanese: the heaviest gothic the system has, drawn smaller, so that a kanji's face (.92 of its square,
+   where a capital of the display face is .727 of its size) is a cell tall as a capital is. */
 @font-face {
   font-family: 'Display JP'; font-weight: 900; font-style: normal; size-adjust: 80%;
   src: local('Hiragino Sans W8'), local('HiraginoSans-W8'), local('Hiragino Kaku Gothic ProN W6'), local('Noto Sans JP Black'), local('NotoSansJP-Black'),
@@ -21,93 +17,57 @@
 }
 
 * { box-sizing: border-box; }
-p { text-wrap: pretty; }
-html { height: 100%; }
-/* min-height, not height: a body only as tall as the window would end the rail's sticky run there. */
-body { min-height: 100%; box-sizing: border-box; }
+html { height: 100%; cursor: var(--cursor-arrow); -webkit-text-size-adjust: 100%; text-size-adjust: 100%; }
 body {
-  margin: 0;
-  padding: var(--outer-top) var(--outer) calc(var(--outer-bottom) + var(--foot));
-  display: grid;
-  grid-template-columns: var(--rail) minmax(0, 1fr);
-  /* The ground is the desk's, everywhere: one world, its dots a cell apart, under every place and under the rail and
-     the band (which are the window's, and stand over it). Going to another place it goes by, whole cells at a time. */
-  background: var(--ground) var(--dots) 0 0 / var(--u) var(--u);
-  color: var(--ink);
-  font: var(--t-word)/var(--u) var(--sans);
+  margin: 0; min-height: 100%; overflow-x: clip;
+  background: var(--desk) var(--dots) 6px 6px / var(--u) var(--u);
+  color: var(--words); font: 400 var(--t-word)/var(--u) var(--sans);
 }
-/* Before the first desk has been selected, do not flash the older light ground. A
-   selected desk is free to supply its own material, even while its contents are being read. */
-html.opening > body:not(:has(> #page[data-place])) {
-  background: var(--nighthawks-ground) var(--nighthawks-dots) 0 0 / var(--u) var(--u);
-  color: var(--nighthawks-paper);
-}
-/* The place left, kept in sight as it was while the world goes to another (ui/glide.ts travel): over the page, under
-   the rail and the band, and nothing to press. */
-/* During a sideways move the off-screen parts of both pages are outside the camera, not another document width. */
-:root:has(> body > .place-left), body:has(> .place-left) { overflow-x: clip; }
-.place-left { position: fixed; z-index: 5; pointer-events: none; }
-.place-left > .page { width: 100%; height: 100%; margin: 0; }
-button, input, textarea { font: inherit; color: inherit; }
-/* The OS's pointer wherever one is, never the browser's: the arrow unless a place says otherwise (over words one only
-   reads too, as a desktop has it), the I-beam where one writes, the hand on a link. Of no weight, so a place's own
-   pointer below always wins. */
-html { cursor: var(--cursor-arrow); }
-:where(input:not([type='checkbox'], [type='radio'], [type='range'], [type='button'], [type='submit'], [type='reset'], [type='file'], [type='color']), textarea, [contenteditable]:not([contenteditable='false'])) { cursor: var(--cursor-text); }
-:where(input:disabled, textarea:disabled) { cursor: var(--cursor-arrow); }
-:where(a[href]) { cursor: var(--cursor-hand); }
-/* What goes in a field is said in `sub`, as every quiet word is: the browser's own grey is too pale on `raised`. */
-::placeholder { color: var(--sub); opacity: 1; }
-/* Japanese breaks where a phrase does, not in the middle of a word, where the browser can tell. */
-:root:lang(ja) { word-break: auto-phrase; }
-/* A box to tick is a circle, the green one when ticked, as a switch on is: never the browser's blue. */
-/* A line too long for its field (a TODO's title on a phone, a placeholder) ends in … while it is not written in, not
-   cut through a letter; written in, it scrolls as a field does. */
-input:not([type='checkbox'], [type='radio'], [type='range']) { text-overflow: ellipsis; }
-input[type='checkbox'] { appearance: none; display: inline-grid; place-content: center; flex: none; width: 20px; height: 20px; margin: 0; border: 1.5px solid var(--edge); border-radius: var(--r-key); background: transparent; cursor: var(--cursor-hand); transition: none; }
-input[type='checkbox']::after { content: ''; width: 9px; height: 5px; margin-top: -2px; border: 2px solid var(--ground); border-top: 0; border-right: 0; transform: rotate(-45deg); opacity: 0; }
-input[type='checkbox']:hover { border-color: var(--ink); }
-input[type='checkbox']:checked { background: var(--done); border-color: var(--done); }
-input[type='checkbox']:checked::after { opacity: 1; }
-input[type='checkbox']:focus-visible { outline: 2px solid var(--ink); outline-offset: 2px; }
-/* A press begun on what is pressed and moved off is a press taken back, never a selection of the page's words. */
-:is(button, [role=button], [role=tab], [role=switch], [role=menuitem], .chip, .pill) { -webkit-user-select: none; user-select: none; }
-h1, h2, p { margin: 0; }
-a { color: var(--ink); }
+#page { display: block; outline: 0; }
+:is(h1, h2, h3, p, pre, ul, ol) { margin: 0; padding: 0; font-size: inherit; font-weight: inherit; }
+p { text-wrap: pretty; overflow-wrap: anywhere; }
+:is(ul, ol) { list-style: none; }
+button, input, textarea, select { margin: 0; font: inherit; letter-spacing: inherit; color: inherit; }
+button { -webkit-user-select: none; user-select: none; }
+:is(button, a) { touch-action: manipulation; }
+textarea { resize: none; }
+a { color: inherit; }
+time { font-variant-numeric: tabular-nums; }
+.mono, code, pre { font-family: var(--mono); }
 [hidden] { display: none !important; }
-/* Every box that scrolls, and the page, has the one bar, in the OS's colours and not the browser's: thin, its thumb a
-   thing one drags (edge), its track the ground under it. It shows only while its own box is scrolled, and a moment
-   after (ui/scrollbars.ts): at rest nothing edges a box but its words (each box sets its own, so one inside a box
-   being scrolled stays at rest). Forced colours draw the system's own, always there. WebKit (the desktop's on Linux),
-   which knows no scrollbar-color, is given the same in its own parts. */
-* { scrollbar-width: thin; scrollbar-color: transparent transparent; }
-.scrolling { scrollbar-color: var(--edge) transparent; }
-@supports not (scrollbar-color: auto) {
-  ::-webkit-scrollbar { width: 8px; height: 8px; }
-  ::-webkit-scrollbar-track, ::-webkit-scrollbar-corner { background: transparent; }
-  ::-webkit-scrollbar-thumb { border: 2px solid transparent; border-radius: var(--r-key); background: transparent padding-box; }
-  .scrolling::-webkit-scrollbar-thumb { background: var(--edge) padding-box; }
-}
-@media (forced-colors: active) { * { scrollbar-width: auto; scrollbar-color: auto; } }
-:focus-visible { outline: 2px solid var(--ink); outline-offset: 2px; }
-/* A place the keyboard was left on when what had it went (focus.ts): held, not framed, until a key is pressed there. */
-[tabindex].kept:focus-visible { outline: none; }
-::selection { background: var(--ink); color: var(--ground); }
-.muted { color: var(--sub); }
-/* (No element is set smaller or larger by the browser's own sheet: a heading or a small is its words' size until a rule
-   here says one of the three, DESIGN §3.) */
-:is(h1, h2, h3, h4, h5, h6, small, big) { font-size: inherit; }
-.small { font-size: var(--t-word); }
-.icon {
-  width: var(--icon); height: var(--icon); flex: none;
-  fill: none; stroke: currentColor; stroke-width: var(--stroke); stroke-linecap: round; stroke-linejoin: round;
-}
-/* What a place's icon encloses is what lies under its key (--under: the ground, the slot of the place one is in, paper
-   under the hand), whole: the desk's dots do not show through it as a part of it, and no grey is made between. */
-.icon > .icon-in { stroke: none; fill: var(--under, var(--ground)); }
+::placeholder { color: var(--unwritten); opacity: 1; }
+[data-placeholder]:empty::before { content: attr(data-placeholder); color: var(--unwritten); }
+::selection { background: var(--stamp); color: var(--on-stamp); }
+:root:lang(ja) { word-break: auto-phrase; }
+/* The OS's pointer wherever one is, never the browser's. Of no weight, so a place's own always wins. */
+:where(input:not([type='checkbox'], [type='radio'], [type='range'], [type='button'], [type='submit'], [type='file']), textarea, [contenteditable]:not([contenteditable='false'])) { cursor: var(--cursor-text); outline: 0; }
+:where(button:not(:disabled), a[href], [role='button']) { cursor: var(--cursor-hand); }
+:focus-visible { outline: 2px solid var(--words); outline-offset: 2px; }
+/* A place the keyboard was left on when what had it went (ui/focus.ts): held, not framed, until a key is pressed. */
+[tabindex='-1']:focus-visible, .kept:focus-visible { outline: 0; }
+.sr-only { position: absolute; width: 1px; height: 1px; margin: -1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+.muted { color: var(--quiet); }
+.mark { width: 18px; height: 18px; flex: none; fill: none; stroke: currentColor; stroke-width: calc(2 * 24 / 18); }
 
-/* Only when the previous Prompt could not be saved. Do not cover or replace the desk. */
-.prompt-recovery { position: fixed; z-index: 40; inset-inline-end: var(--u); bottom: var(--u); max-width: min(34rem, 90vw);
-  display: flex; align-items: center; gap: var(--u); padding: .65rem .9rem; border: 1px solid var(--edge);
-  border-radius: var(--r-key); background: var(--raised); color: var(--ink); overflow-wrap: anywhere; }
-.prompt-recovery button { flex: none; }
+/* A box's bar shows only while it is scrolled, and a moment after (ui/scrollbars.ts). Forced colours have the system's. */
+* { scrollbar-width: thin; scrollbar-color: transparent transparent; }
+.scrolling { scrollbar-color: var(--quiet) transparent; }
+@media (forced-colors: active) { * { scrollbar-width: auto; scrollbar-color: auto; } }
+@media (prefers-reduced-motion: reduce) { *, *::before, *::after { transition: none !important; animation: none !important; scroll-behavior: auto !important; } }
+
+/* The OS's caret (ui/caret.ts): a stroke going from where it was to where it is, the browser's own hidden in the field
+   it stands for; still while it moves, blinking once it rests. */
+.os-caret-field { caret-color: transparent; }
+.os-caret { position: fixed; inset: 0 auto auto 0; z-index: 30; width: 2px; background: var(--caret-ink); pointer-events: none; opacity: 0; transition: transform var(--motion) var(--spring); }
+.os-caret.on { opacity: 1; }
+.os-caret.jump { transition: none; }
+.os-caret.on.resting { animation: caret-blink 1.06s steps(1) infinite; }
+@keyframes caret-blink { 50% { opacity: 0; } }
+.caret-copy { position: absolute; left: -9999px; top: 0; visibility: hidden; overflow: hidden; }
+
+/* Said only when no script of the page runs at all (boot.js marks the page as it starts). */
+.scripted .boot-static { display: none; }
+.boot-static { max-width: 34rem; margin: 15vh auto 0; padding: 0 var(--s3); }
+.boot-static h1 { font: 900 var(--t-head)/36px var(--display); margin-block-end: var(--s3); }
+.boot-static p + p { margin-block-start: var(--s3); }
+.prompt-recovery { position: fixed; z-index: 41; inset: auto var(--s3) var(--s3) auto; display: flex; align-items: center; gap: var(--s3); max-width: min(34rem, calc(100vw - 48px)); }

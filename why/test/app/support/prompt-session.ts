@@ -29,13 +29,13 @@ export async function promptFixtureServer(): Promise<{server: ViteDevServer; ori
 
 async function setup() {
   const load = (p:string) => import(p);
+  const {look} = await load('/why/shipto/lifecycle.ts') as typeof import('../../../shipto/lifecycle.ts');
   const {store} = await load('/why/repo/repos.ts') as typeof import('../../../repo/repos.ts');
-  const owner = await load('/why/app/pages/bench/prompt/sessions.ts') as typeof import('../../../app/pages/bench/prompt/sessions.ts');
-  const term = await load('/why/app/pages/bench/prompt/session.ts') as typeof import('../../../app/pages/bench/prompt/session.ts');
-  const {prompts} = await load('/why/app/pages/runtime/prompts.ts') as typeof import('../../../app/pages/runtime/prompts.ts');
+  const owner = await load('/why/app/pages/prompt/sessions.ts') as typeof import('../../../app/pages/prompt/sessions.ts');
+  const term = await load('/why/app/pages/prompt/session.ts') as typeof import('../../../app/pages/prompt/session.ts');
+  const {running} = await load('/why/app/pages/runtime/running.ts') as typeof import('../../../app/pages/runtime/running.ts');
   const {free} = await load('/why/device/space.ts') as typeof import('../../../device/space.ts');
-  const {repoCard} = await load('/why/app/pages/remote/repo-card.ts') as typeof import('../../../app/pages/remote/repo-card.ts');
-  const {repoGear} = await load('/why/app/pages/remote/repo-gear.ts') as typeof import('../../../app/pages/remote/repo-gear.ts');
+  const {repoRow} = await load('/why/app/pages/remote/repo-row.ts') as typeof import('../../../app/pages/remote/repo-row.ts');
   const {loadState} = await load('/why/home/state.ts') as typeof import('../../../home/state.ts');
   const {core} = await load('/why/api/host.ts') as typeof import('../../../api/host.ts');
   const {setEnvironment} = await load('/why/api/client.ts') as typeof import('../../../api/client.ts');
@@ -44,7 +44,6 @@ async function setup() {
     await core('remote_connect',{url:location.origin});
     await loadState(['remote','sync']);
   };
-  const {SETTLE} = await load('/why/app/pages/kit/common.ts') as typeof import('../../../app/pages/kit/common.ts');
   const {root} = await load('/why/prompt/userland.ts') as typeof import('../../../prompt/userland.ts');
   root.load = async () => ({about:{},root:{index:{},url:location.href},machine:{}} as unknown as Awaited<ReturnType<typeof root.load>>);
   const guests:Worker[]=[], inputs:string[][]=[], clipboard:string[]=[];
@@ -59,9 +58,12 @@ async function setup() {
     }
   };
   await store.create('fixture','empty'); await store.put('fixture','kept.bin',new Uint8Array([6,2,1]));
-  let running=0; document.body.append(prompts(n=>{running=n;}));
+  const ctx={openRepo(){},openPrompt(){},go:async()=>{}} as unknown as import('../../../app/pages/kit/context.ts').Context;
+  const runs=running(ctx); document.body.append(runs);
+  /** The repo's row as the Remote's page lists it. */
+  const row=(o:{remote?:boolean}={})=>{ document.body.append(repoRow(ctx,'fixture',{here:true,size:3,note:'',changed(){},...o})); };
   const start=(role:'left'|'agent')=>{ const shell=role==='left'?term.sessionFor('fixture'):term.agentSessionFor('fixture'); shell.begin(); return shell; };
-  const f={store,owner,term,free,repoGear,repoCard,connectLocal,settle:SETTLE,guests,inputs,clipboard,start,count:()=>running};
+  const f={store,look,owner,term,free,row,connectLocal,guests,inputs,clipboard,start,count:()=>runs.querySelectorAll('[data-run]').length};
   window.ownerFixture=f;
   return f;
 }

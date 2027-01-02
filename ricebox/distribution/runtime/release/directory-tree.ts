@@ -28,11 +28,5 @@ export function treeOf(index: Index): Map<string, TreeEntry[]> {
   return under;
 }
 
-/** What a directory at the top is made by, whatever the root has there. */
-export type Made = 'distribution' | 'kernel' | 'empty';
-const KERNEL = new Set(['dev', 'proc', 'sys']);
-const EMPTY = new Set(['tmp', 'run']);
-export const madeBy = (top: string): Made => (KERNEL.has(top) ? 'kernel' : EMPTY.has(top) ? 'empty' : 'distribution');
-
 /** The devices every box has in its /dev (muk makes them), as a tree shows them. */
 export const devices = (): TreeEntry[] => ['null', 'random', 'urandom', 'zero'].map((name) => ({name, kind: 'device', path: `/dev/${name}`}));

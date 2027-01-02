@@ -16,7 +16,7 @@
 //! What no store here stops, and nothing on the device can: a program running as the person reading the keyring as
 //! the app does (Linux and Windows give any of them each secret of an unlocked keyring; macOS asks the person first
 //! for a program that did not keep it). What limits that is elsewhere: a session is seen and ended from any other
-//! device, and Prompts never see this folder (prompt/launch.rs).
+//! device, and Prompts never see this folder (ricebox/prompt/shell/launch.rs).
 
 use crate::Result;
 use std::path::{Path, PathBuf};

@@ -45,9 +45,9 @@ fn only_this_oss_dead_old_temporaries_are_reclaimed() {
     found.sort();
     assert_eq!(found, [setting.clone(), dead.clone()]);
     assert!(u.freeable >= 50_000 / 4096 * 4096, "{}", u.freeable);
-    // Without a Remote, a repo stays, and says how it could go.
+    // Without a Remote, a repo stays, and says why.
     let a = u.items.iter().find(|i| i.id == "repo:a").unwrap();
-    assert!(a.allocated >= 10_000 && a.room == Room::Keep && a.why.contains("Remote"), "{a:?}");
+    assert!(a.allocated >= 10_000 && a.room == Room::Keep && a.why == "Only on this device", "{a:?}");
     // Largest first.
     assert!(u.items.windows(2).all(|w| w[0].allocated >= w[1].allocated));
     let ids: Vec<String> = all_freeable(&u);

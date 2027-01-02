@@ -9,6 +9,7 @@
 //   a repo gone 90 days ago           the memory of it
 //   a line merged 30 days ago         its draft (its commits stay: main's history names them)
 //   a server or a board held 30 days  with all that hangs from it (boards, talk, TODO, guests, invitations, shares, name)
+//   a post taken down a day ago
 //   a name held 30 days               (let go, past its term, or lapsed 30 days and then held 30)
 //   a public name held 30 days        or one whose face its owner no longer has
 //   a message read, 90 days after it was sent (one unread waits for its reader)
@@ -23,7 +24,7 @@
 
 import {sql, type SQL} from 'drizzle-orm';
 import {blobKey, type Bucket} from '../bytes/bucket.ts';
-import {HOLD} from '../people/names.ts';
+import {HOLD, POST_HOLD} from '../people/names.ts';
 import {KEEP_EVENTS} from '../plan/plan.ts';
 import {recount} from '../plan/budget.ts';
 import {ago, lock, rows, type Db} from '../serve/request.ts';
@@ -78,6 +79,7 @@ export async function sweep(db: Db, bucket: Bucket | null): Promise<Record<strin
 
   await run('server', sql`delete from server where gone_at < ${ago(HOLD)}`);
   await run('board', sql`delete from board where gone_at < ${ago(HOLD)}`);
+  await run('board_post', sql`delete from board_post where gone_at < ${ago(POST_HOLD)}`);
   // A name on a domain whose DNS has not named this Remote for HOLD is let go then, and held HOLD more.
   await run('lapsed', sql`update address set released_at = lapsed_at + make_interval(secs => ${HOLD / 1000})
     where released_at is null and lapsed_at < ${ago(HOLD)}`);

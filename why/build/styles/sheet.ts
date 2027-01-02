@@ -1,5 +1,5 @@
-// The stylesheet as the scripts that prune it and split it read it (prune.ts, split.ts,
-// check.ts): its rules in order, each with the comments written over it, and each rule's selectors (and
+// The stylesheet as what prunes it and checks it reads it (prune.ts,
+// design.test.ts): its rules in order, each with the comments written over it, and each rule's selectors (and
 // what they weigh) and declarations.
 //
 // Read as the browser reads it, but only as far as these need: a rule is a selector and a body of declarations; an
@@ -28,9 +28,8 @@ export interface Complex { text: string; compounds: Compound[] }
 /** [ids, classes, types]. */
 export type Spec = [number, number, number];
 export interface Decl { prop: string; value: string; important: boolean }
-export type ReadLeaf = {kind: 'rule'; sels: Complex[]; decls: Decl[]} | {kind: 'at'; name: string; prelude: string};
 /** A rule (or an at-rule that holds none) with the groups it stands in, outermost first. */
-export interface Leaf { node: RuleNode | AtNode; parents: GroupNode[]; read?: ReadLeaf }
+export interface Leaf { node: RuleNode | AtNode; parents: GroupNode[] }
 
 /** At-rules whose block holds rules, read as the sheet is: conditions on them. */
 const GROUPS = new Set(['media', 'supports', 'container', 'starting-style']);
@@ -351,15 +350,4 @@ function partSpec(p: Part): Spec {
       if (p.list) return maxSpec(p.list.map((a) => specificity(a.complex)));
       return [0, 1, 0];
   }
-}
-
-// ---- A rule, read ----
-
-/** What a leaf is, read once: its complex selectors and its declarations; or the at-rule it is. */
-export function readLeaf(leaf: Leaf): ReadLeaf {
-  if (leaf.read) return leaf.read;
-  const n = leaf.node;
-  leaf.read = n.kind === 'rule' ? {kind: 'rule', sels: selectorList(n.selector).map((s) => s.complex), decls: declarations(n.body)}
-    : {kind: 'at', name: n.name, prelude: n.prelude.replace(/\s+/g, ' ')};
-  return leaf.read;
 }

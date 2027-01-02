@@ -5,7 +5,7 @@ import {createServer, type ViteDevServer} from 'vite';
 import {spawnSync} from 'node:child_process';
 import {randomUUID} from 'node:crypto';
 import {fileURLToPath} from 'node:url';
-import type {Session} from '../../app/pages/bench/prompt/session.ts';
+import type {Session} from '../../app/pages/prompt/session.ts';
 import type {InputRefusal} from '../../api/tauri.ts';
 
 let server: ViteDevServer;
@@ -112,17 +112,17 @@ async function launch(page: import('@playwright/test').Page, holdOpen = false, f
       unregistered = true;
       callbacks.delete(listener);
     }}});
-    const path = '/why/app/pages/bench/prompt/session.ts';
-    const {sessionFor} = await import(path) as typeof import('../../app/pages/bench/prompt/session.ts');
-    const owners = '/why/app/pages/bench/prompt/sessions.ts', runtime = '/why/app/pages/runtime/prompts.ts';
-    const {promptHolds} = await import(owners) as typeof import('../../app/pages/bench/prompt/sessions.ts');
-    const {prompts} = await import(runtime) as typeof import('../../app/pages/runtime/prompts.ts');
+    const path = '/why/app/pages/prompt/session.ts';
+    const {sessionFor} = await import(path) as typeof import('../../app/pages/prompt/session.ts');
+    const owners = '/why/app/pages/prompt/sessions.ts', runtime = '/why/app/pages/runtime/running.ts';
+    const {promptHolds} = await import(owners) as typeof import('../../app/pages/prompt/sessions.ts');
+    const {running} = await import(runtime) as typeof import('../../app/pages/runtime/running.ts');
     const current = () => sessionFor('fixture'), session = current();
     const f: Fixture = {session, current, holds: () => promptHolds('fixture'), commands, inputs, holdReply: false, autoExit: true, left: 0, responded: false, emit,
       report: () => ({ended: session.ended, running: session.running, gone, unregistered, text: session.element.textContent ?? ''})};
     window.nativeFixture = f;
     session.element.addEventListener('term-gone', () => gone++);
-    document.body.append(session.element, prompts());
+    document.body.append(session.element, running({openPrompt() {}} as unknown as import('../../app/pages/kit/context.ts').Context));
     session.begin();
   }, {holdOpen, firstPrompt});
   if (holdOpen) await expect.poll(() => page.evaluate(() => !!window.nativeFixture.releaseOpen)).toBe(true);
@@ -305,7 +305,7 @@ test('Stop fences input during open and preserves Busy until actual retirement; 
   expect(await page.evaluate(() => window.nativeFixture.stop)).toBe('ok');
   expect(await page.evaluate(() => window.nativeFixture.holds())).toBeNull();
 
-  await page.getByRole('switch', {name:'Restart'}).click();
+  await page.getByRole('button', {name:'Restart'}).click();
   await expect.poll(() => page.evaluate(() => window.nativeFixture.current().promptLine)).toBe('fixture> ');
   const nonce = randomUUID(), command = `printf 'fresh:%s\\n' '${nonce}'; exit 37`;
   // Pass only the fixed command actually sent by this renderer to Bash. No network shell endpoint:

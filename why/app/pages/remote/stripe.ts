@@ -3,7 +3,6 @@ import {isNative} from '../../../api/host.ts';
 import {t} from '../../../text/i18n.ts';
 import {flush} from '../../../shipto/lifecycle.ts';
 import {changedWords, leftFor, openPlan, takeLeft, takeStripeReturn, tierName, type Back, type Left, type PaidTier, type Plan} from '../../../shipto/plan.ts';
-import {answers} from '../kit/common.ts';
 import {button} from '../kit/remote-parts.ts';
 
 // Trips to Stripe's pages and back: what goes to the Remote before one, and how it went, said once back.
@@ -13,18 +12,15 @@ import {button} from '../kit/remote-parts.ts';
  * went, and where to go on, rather than a sign-in card nobody came for. Signed in, Remote's Plan says it instead.
  */
 export function checkoutBackPage(how: 'paid' | 'cancelled' | 'managed', tier: PaidTier | null, goOn: () => void): HTMLElement {
-  const on = button(t('Open web app'));
+  const on = button(t('Go on here'));
   on.addEventListener('click', goOn);
   const [title, line] = how === 'paid'
     ? [t('Payment successful'), tier ? t('App status will reflect {tier} as soon as Stripe confirms.', {tier: tierName(tier)})
       : t('Plan status will update to Paid as soon as Stripe confirms payment.')]
     : how === 'cancelled' ? [t('Payment cancelled'), t('No charge was made; plan remains unchanged.')]
     : [t('Returned from Stripe'), t('Changes will reflect in app once confirmed by Stripe.')];
-  return h('main', {class: 'device-page sign-in-place'},
-    h('section', {class: 'sign-in-card', 'aria-labelledby': 'checkout-back'},
-      h('h1', {id: 'checkout-back'}, title), h('p', {}, line),
-      h('p', {class: 'muted'}, t('Return to the app; you may close this tab.')),
-      answers(null, on)));
+  return h('main', {class: 'alone'}, h('section', {class: 'slip sign-in', 'aria-labelledby': 'checkout-back'},
+    h('h1', {id: 'checkout-back'}, title), h('p', {}, line), h('p', {class: 'muted'}, t('Go back to the app. You can close this tab.')), h('div', {class: 'keys'}, on)));
 }
 
 /** A trip to Stripe as Remote's Plan makes it and hears of it (stripeTrip). */
@@ -43,8 +39,8 @@ interface StripeTrip {
  * not heard yet, `again` reads the plan again in a moment.
  */
 export function stripeTrip(again: () => void): StripeTrip {
-  const told = h('p', {class: 'plan-told', role: 'status', hidden: ''});
-  const tell = (text: string, kind: '' | 'done' = '') => { told.textContent = text; told.hidden = !text; told.classList.toggle('done', kind === 'done'); };
+  const told = h('p', {class: 'ledger-said', role: 'status', hidden: ''});
+  const tell = (text: string) => { told.textContent = text; told.hidden = !text; };
   let came = stripeReturn();
   /** When the person came back from Stripe's page: the web, as this page loads again; the app, as its window comes back (null till then). */
   let since: number | null = Date.now();
@@ -55,7 +51,7 @@ export function stripeTrip(again: () => void): StripeTrip {
   }
   /** Back from Checkout: paid now, said once, and nothing more is waited for. */
   const paid = (p: Plan) => {
-    if (p.plan === 'paid') { tell(t('Payment successful: you are now on {tier}.', {tier: tierName(p.tier ?? 'free')}), 'done'); came = null; }
+    if (p.plan === 'paid') { tell(t('Payment successful: you are now on {tier}.', {tier: tierName(p.tier ?? 'free')})); came = null; }
     // Not heard yet: asked again in a moment, for a minute; then said where to look (the payment itself went through).
     else if (Date.now() - (since ?? Date.now()) < 60_000) setTimeout(again, 3000);
     else { came = null; tell(t('Awaiting confirmation from Stripe. Paid status applies once verified (no duplicate charge).')); }
@@ -65,7 +61,7 @@ export function stripeTrip(again: () => void): StripeTrip {
     const said = left ? changedWords(left, p) : null;
     // The app's window back (the browser had the person meanwhile): from now on, as the web's page loaded again.
     if (since === null && document.hasFocus()) since = Date.now();
-    if (said) { tell(said, 'done'); came = null; }
+    if (said) { tell(said); came = null; }
     // Not heard yet: asked again a few times once back, then left to the next time the plan is read.
     else if (since !== null && Date.now() - since > 20_000) came = null;
     else if (since !== null) setTimeout(again, 3000);

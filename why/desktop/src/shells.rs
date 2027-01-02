@@ -1,4 +1,4 @@
-// Prompts on the distribution's root (why prompt, why/prompt/launch.rs). Each
+// Prompts on the distribution's root (why prompt, ricebox/prompt/shell/launch.rs). Each
 // is an `why prompt REPO` process beside the app; what it prints comes to the
 // webview as `prompt` events, what is typed goes to its standard input.
 // Closing kills its supervisor, and with it (PDEATHSIG, then the pid

@@ -1,42 +1,51 @@
 import assert from 'node:assert/strict';
 import {test} from 'node:test';
-import {findInText, nameFirst, nameMatches, stillAt} from './search.ts';
+import {apart, fold, hit, holds, linesWith, marksIn, putRight, stillAt, wordsIn, wordsOf} from './search.ts';
 
-test('lines are found without regard to case, with where the match sits', () => {
-  const hits = findInText('#include <stdio.h>\n\nint main(void) {\n    PUTS("hello");\n}\n', 'puts');
-  assert.deepEqual(hits, [{line: 4, text: 'PUTS("hello");', from: 0, to: 4}]);
-  assert.deepEqual(findInText('a\na\na', 'a', 2).map((h) => h.line), [1, 2]);
-  assert.deepEqual(findInText('abc', ''), []);
-  // Each line once, however often it says it; the last line without its newline; the counting carried from hit to hit.
-  assert.deepEqual(findInText('aa\nb\naXa\n\nxa', 'a').map((h) => [h.line, h.from]), [[1, 0], [3, 0], [5, 1]]);
-  // A letter longer lowercased than as written: found line by line, at the place in the line as written.
-  assert.deepEqual(findInText('İx\nab', 'b'), [{line: 2, text: 'ab', from: 1, to: 2}]);
+const text = (h: {text: string; marks: [number, number][]}) => h.marks.map(([a, b]) => h.text.slice(a, b));
+
+test('words are found whatever their case and width, each letter where it was', () => {
+  assert.equal(fold('Ｆｏｏ　BAR'), 'foo bar');
+  // A letter longer lowercased than as written would move all that is after it.
+  assert.equal(fold('İx').length, 2);
+  assert.deepEqual(wordsOf('  Main main  PUTS '), ['main', 'puts']);
+  assert.deepEqual(marksIn('ab abab', ['ab']), [[0, 2], [3, 7]]);
+  assert.equal(holds('int main(void)', ['void', 'main']), true);
+  assert.equal(holds('int main', ['void', 'main']), false);
+  assert.equal(holds('int main', []), false);
 });
 
-test('a long line is cut to a window around the match', () => {
-  const line = 'x'.repeat(500) + 'needle' + 'y'.repeat(500);
-  const [hit] = findInText(line, 'needle');
-  assert.equal(hit.text.slice(hit.from, hit.to), 'needle');
-  assert.ok(hit.text.length <= 160);
+test('a line has every word, in any order, and is counted from one', () => {
+  const src = '#include <stdio.h>\n\nint main(void) {\n    PUTS("hello");\n}\n';
+  const [found] = linesWith(src, ['hello', 'puts'], 5);
+  assert.deepEqual([found!.line, found!.text, text(found!)], [4, 'PUTS("hello");', ['PUTS', 'hello']]);
+  assert.deepEqual(linesWith('a\na\na', ['a'], 2).map((h) => h.line), [1, 2]);
+  assert.deepEqual(linesWith('aa\nb\naXa\n\nxa', ['a'], 9).map((h) => h.line), [1, 3, 5]);
+  // A word the file's own name has may be missing from its lines; not all of them.
+  assert.deepEqual(linesWith('puts\nmain\nx', ['main', 'puts'], 9, 'src/main.c').map((h) => h.line), [1]);
+  assert.deepEqual(linesWith('x\nmain\ny', ['main'], 9, 'src/main.c').map((h) => h.line), [2]);
 });
 
-test('names match on any part of the path', () => {
-  assert.ok(nameMatches('src/main.c', 'MAIN'));
-  assert.ok(!nameMatches('src/main.c', ''));
+test('a long line is cut to what was found in it', () => {
+  const found = hit(1, 'x'.repeat(500) + 'needle' + 'y'.repeat(500), ['needle']);
+  assert.deepEqual(text(found), ['needle']);
+  assert.ok(found.text.length <= 161 && found.text.startsWith('…'));
 });
 
-test('a file whose name holds the query comes before those that only say it', () => {
-  const groups = [{path: 'Makefile'}, {path: 'README.md'}, {path: 'src/main.c'}];
-  assert.deepEqual(nameFirst(groups, 'main.c').map((g) => g.path), ['src/main.c', 'Makefile', 'README.md']);
-  assert.deepEqual(nameFirst(groups, 'zzz').map((g) => g.path), ['Makefile', 'README.md', 'src/main.c']);
+test('a word misspelled is put right by the nearest that is written, the one most written of those as near', () => {
+  assert.equal(apart('serach', 'search', 2), 1);
+  assert.equal(apart('abc', 'xyzabc', 2), 3);
+  const known = wordsIn(['search searches', 'search start', 'state']);
+  assert.equal(known.get('search'), 2);
+  assert.deepEqual(putRight(['serach'], known), ['search']);
+  assert.equal(putRight(['search'], known), null, 'nothing to put right');
+  assert.equal(putRight(['zzzzzz'], known), null, 'near nothing');
+  assert.equal(putRight(['stt'], known), null, 'too short to be told from another word');
 });
 
 test('a line found before is looked for again in the text as saved: there, moved, or gone', () => {
   assert.equal(stillAt('a\nWritten\nc', 'written', 2), 2);
-  // Lines added above it: the same words, further down.
   assert.equal(stillAt('a\none\ntwo\nWritten\nc', 'written', 2), 4);
-  // The nearest of several, when it moved.
   assert.equal(stillAt('Written\nx\nx\nx\nx\nx\nWritten', 'written', 5), 7);
-  // The word changed or deleted: nowhere to go.
   assert.equal(stillAt('a\nWrote\nc', 'written', 2), null);
 });

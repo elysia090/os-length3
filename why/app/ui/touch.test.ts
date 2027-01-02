@@ -2,54 +2,41 @@ import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {touch} from './touch.ts';
 
-test('a press is down at once and up at once, with less motion asked for too: being held is a state, not a move', (t) => {
+test('a control is down from the press until it is let go, by hand or by key', (t) => {
   const document = new EventTarget(), window = new EventTarget();
-  const animations: {target: Button; cancelled: boolean; frames: Keyframe[]; options: KeyframeAnimationOptions}[] = [];
   class Button extends EventTarget {
-    face: Button | null = null;
+    readonly marks = new Set<string>();
+    off = false;
     closest(selector: string) { return selector.startsWith('button') ? this : null; }
-    matches() { return false; }
-    querySelector(selector: string) { return selector === ':scope > [data-press-face]' ? this.face : null; }
-    getBoundingClientRect() { return {width: 40, height: 40}; }
-    animate(frames: Keyframe[], options: KeyframeAnimationOptions) {
-      const animation = {target: this, cancelled: false, frames, options};
-      animations.push(animation);
-      return {cancel() { animation.cancelled = true; }};
-    }
+    matches(selector: string) { return selector.startsWith('button') || this.off; }
+    setAttribute(name: string) { this.marks.add(name); }
+    removeAttribute(name: string) { this.marks.delete(name); }
   }
-  const values = {
-    document, window, Element: Button,
-    matchMedia: () => ({matches: true, addEventListener: () => {}}),
-    addEventListener: window.addEventListener.bind(window),
-  };
+  const values = {document, window, Element: Button, addEventListener: window.addEventListener.bind(window)};
   for (const [key, value] of Object.entries(values)) {
     const old = Object.getOwnPropertyDescriptor(globalThis, key);
     Object.defineProperty(globalThis, key, {configurable: true, writable: true, value});
     t.after(() => { if (old) Object.defineProperty(globalThis, key, old); else Reflect.deleteProperty(globalThis, key); });
   }
-  const button = new Button();
-  const press = () => {
+  const press = (button: Button) => {
     const event = new Event('pointerdown');
     Object.defineProperties(event, {target: {value: button}, button: {value: 0}});
     document.dispatchEvent(event);
   };
   touch();
-  press();
-  assert.equal(animations.length, 1, 'held down, motion reduced or not');
-  assert.equal(animations[0]!.options.duration, 0, 'down at once, never drawn going down');
-  assert.equal(animations[0]!.options.fill, 'forwards', 'held for as long as the press is');
-  assert.equal((animations[0]!.frames[0] as {scale: number}).scale, .92, 'a few pixels, never more than 8 %');
+  const one = new Button(), other = new Button(), off = new Button();
+  off.off = true;
+  press(one);
+  assert.ok(one.marks.has('data-down'));
+  press(other);
+  assert.ok(!one.marks.has('data-down') && other.marks.has('data-down'), 'one at a time');
   window.dispatchEvent(new Event('pointerup'));
-  assert.equal(animations[0]!.cancelled, true, 'up the moment it is let go');
-  assert.equal(animations.length, 1, 'and nothing drawn coming home');
-  assert.equal(animations[0]!.target, button, 'the whole control gives if it has no separate face');
-
-  button.face = new Button();
-  press();
-  assert.equal(animations.length, 2);
-  assert.equal(animations[1]!.target, button.face, 'a separate face gives without shrinking the hit target');
-  window.dispatchEvent(new Event('pointerup'));
-  assert.equal(animations[1]!.cancelled, true, 'the face comes up immediately too');
+  assert.ok(!other.marks.has('data-down'), 'up the moment it is let go');
+  press(one);
+  window.dispatchEvent(new Event('pointercancel'));
+  assert.ok(!one.marks.has('data-down'), 'and when the press becomes a scroll');
+  press(off);
+  assert.ok(!off.marks.has('data-down'), 'what cannot be done does not give');
 });
 
 test('a stroke typed is a key as any other, Enter and Backspace too, and Space the space bar; held, with a command key, or out of a text, it is not typing', async () => {
@@ -83,7 +70,8 @@ test('release cleanup from an earlier press cannot make the next press sound twi
     matches(selector: string) { return selector.startsWith('button'); }
     querySelector() { return null; }
     getBoundingClientRect() { return {width: 40, height: 40}; }
-    animate() { return {cancel() {}}; }
+    setAttribute() {}
+    removeAttribute() {}
   }
   class Mouse {}
   const values = {

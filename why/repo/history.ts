@@ -22,8 +22,6 @@ export type {DiffLine} from './linediff.ts';
 export interface FileDiff { path: string; status: FileChange['status']; binary: boolean; lines: DiffLine[]; more: number; added?: number; removed?: number; approximate?: boolean }
 
 export const changes = (repo: string) => core<Changes>('history_changes', {repo});
-/** How many files `changes` would list, none of them read for their lines. */
-export const mainChanges = (repo: string) => core<Changes>('history_main_changes', {repo});
 export const workDiffAt = (repo: string, on: string, head: string) => core<FileDiff[]>('history_line_diff_at', {repo, on, head});
 export const logOf = (repo: string, on: string) => core<Cut[]>('history_line_log', {repo, on});
 export const changed = (repo: string) => core<number>('history_changed', {repo});
@@ -92,9 +90,6 @@ export const review = (repo: string, c: Change, verdict: Review['verdict'], note
   core<Change>('change_review', {repo, id: c.id, verdict, note, marks});
 export const merge = (repo: string, c: Change): Promise<Change> => core<Change>('change_merge', {repo, id: c.id});
 export const reject = (repo: string, c: Change, note = ''): Promise<Change> => core<Change>('change_reject', {repo, id: c.id, note});
-
-/** A change's diff against where it began. */
-export const changeDiff = (repo: string, c: Change): Promise<FileDiff[]> => changeDiffAt(repo, c.id, c);
 
 const revisionOf = ({version, head}: Revision): Revision => ({version, head});
 export const reviewAt = (repo: string, c: Change, verdict: 'approve' | 'comment', request: string, note = '', lines: ReviewLine[] = []): Promise<Change> =>

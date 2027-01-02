@@ -1,0 +1,2 @@
+ALTER TABLE "board_post" ADD COLUMN "gone_at" timestamp with time zone;--> statement-breakpoint
+CREATE INDEX "board_post_gone_idx" ON "board_post" USING btree ("gone_at") WHERE "board_post"."gone_at" is not null;

@@ -1,11 +1,10 @@
 # What the OS is under the places
 
-The first principles a new feature asks before it asks anything else (§5), and the one OS the window and the command
-line both reach (§6). How the OS looks and moves is `DESIGN.md`; what each place does is `PLACES.md`. (This was Part
-II of the design document until the design was written again; it is as it was, its sections numbered as they were, so
-what refers to them by number still finds them.)
+The first principles a new feature asks before it asks anything else, and the one OS that the window and the command
+line both reach. How the app looks and moves is in [DESIGN.md](DESIGN.md); what each place does is in
+[PLACES.md](PLACES.md).
 
-## 5. First principles
+## First principles
 
 The ideas a language like Rust makes a programmer state about memory
 (whose a value is, how long it lives, what still reaches it, what refers to
@@ -504,7 +503,7 @@ by repo.
    (fanotify, FSEvents) say which paths changed; a whole walk only at
    start and now and then as a check.
 
-## 6. One OS, two ways in
+## One OS, two ways in
 
 The GUI and the command line are two ways into the same things. `why`'s
 nouns and order are the rail's: Home (`todo`, `profile`, `lang`), Forge
@@ -550,7 +549,7 @@ at a terminal is used the same way, and stays a command line:
   first as the command it is (`→ why git`), then **its things with their
   deeds**: each issue, TODO item, repo, conversation, board or thing by size
   is a row, and the focused row's deeds are under it, what the thing is for
-  first, what goes against it or leaves it last (§3, Where a deed sits); the
+  first, what goes against it or leaves it last; the
   page's own deeds (Write an issue, Add a TODO, Sign in) are rows of their
   own. The deeds are where the thing stands: an issue not started offers
   Start; changed, Commit; committed and not in, Submit; handed in, Approve and Merge (Merge
@@ -584,7 +583,7 @@ at a terminal is used the same way, and stays a command line:
 - **Every deed says the command it is** before it runs (`→ why start
   notes#1`), so the words are learned by seeing them and never needed. Its
   answer is why's own, and then the page's rows again, read anew, with the
-  focus on what was just done or made (§1, What one was doing stays).
+  focus on what was just done or made.
 - **After a command typed by hand**, its next deeds are said in one line
   (`Next for notes#1  Submit · Open · Back to main`), and asked nothing: why
   reads no key, so all the person types next is the shell's (a row that

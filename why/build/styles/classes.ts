@@ -67,7 +67,7 @@ export function appSources(os: string): string[] {
   const out: string[] = [];
   // Tooling and data may mention selectors, but cannot make them appear on a page.
   const outside = new Set(['app/public', 'app/testing', 'app/vite.config.ts', 'build', 'cli', 'desktop', 'docs', 'shipto/remote', 'test', 'text']
-    .map((path) => join(os, 'why', path)));
+    .map((path) => join(os, 'why', path)).concat(join(os, 'ricebox/everyday/node_modules')));
   const walk = (dir: string) => {
     for (const e of readdirSync(dir, {withFileTypes: true})) {
       const p = join(dir, e.name);
@@ -77,6 +77,9 @@ export function appSources(os: string): string[] {
     }
   };
   walk(join(os, 'why'));
+  // What a terminal shows is drawn by everyday (terminal/view.ts).
+  const everyday = join(os, 'ricebox/everyday');
+  if (existsSync(everyday)) walk(everyday);
   const pub = join(os, 'why/app/public');
   if (existsSync(pub)) for (const e of readdirSync(pub, {withFileTypes: true})) if (e.isFile() && /\.m?js$/.test(e.name)) out.push(join(pub, e.name));
   return out.sort();

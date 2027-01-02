@@ -21,9 +21,9 @@ export const TREES: {root: string; order: string[]; skip?: string[]; build?: str
     buildHosts: ['why/app/vite.config.ts', 'why/app/testing/', 'why/test/']},
   // The window: what is drawn with (ui), what a host is asked for a page (host), the pages, and what starts them.
   {root: 'why/app', order: ['ui', 'host', 'pages', 'main', '.'], skip: ['styles', 'shims', 'testing']},
-  // The pages: what they share (kit), the bench Forge and Git work at (with its search), then each page.
-  {root: 'why/app/pages', order: ['kit', 'bench', 'git', 'forge', 'file', 'remote', 'runtime', 'server', 'inbox', 'home', 'new-repo',
-    'me']},
+  // The pages: the Prompts running and the Agent, whatever page is up; what the pages share (kit); then each place,
+  // one that hands to another after it.
+  {root: 'why/app/pages', order: ['prompt', 'agent', 'kit', 'search', 'remote', 'home', 'git', 'forge', 'runtime', 'server', 'inbox']},
 ];
 
 function files(dir: string): string[] {

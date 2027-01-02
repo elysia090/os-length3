@@ -176,6 +176,13 @@
       "when": 1793414772429,
       "tag": "0024_contract_draft_as_rows",
       "breakpoints": true
+    },
+    {
+      "idx": 25,
+      "version": "7",
+      "when": 1798774866465,
+      "tag": "0025_posts_held_a_day",
+      "breakpoints": true
     }
   ]
 }

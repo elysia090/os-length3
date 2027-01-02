@@ -6,7 +6,7 @@ A Forge Prompt is a shell for one repository. The WHY core prepares its
 [`shell/`](shell/shell.ts) starts it, on this machine or in the page, gives
 it input and says once how it ended; [`copy/`](copy/) keeps the repository's
 files the same in a shell of the page and in the store. The
-[Forge session](../app/pages/bench/prompt/session.ts) shows what it says and
+[Forge session](../app/pages/prompt/session.ts) shows what it says and
 keeps the lines run in it.
 
 | Entry | Where the shell runs |
