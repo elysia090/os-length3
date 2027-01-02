@@ -1,11 +1,13 @@
 [
   {
     "id": "standard",
+    "label": "Standard",
     "dirs": ["docs"],
     "files": [["README.md", "# {name}\n"]]
   },
   {
     "id": "c",
+    "label": "C",
     "dirs": ["docs"],
     "files": [
       ["README.md", "# {name}\n"],
@@ -15,6 +17,7 @@
   },
   {
     "id": "empty",
+    "label": "Minimal",
     "dirs": [],
     "files": [["README.md", "# {name}\n"]]
   }

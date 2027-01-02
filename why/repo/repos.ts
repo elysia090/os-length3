@@ -82,7 +82,7 @@ export interface RepoStore {
   bytes(repo: string, path: string): Promise<Uint8Array>;
 }
 
-interface SharedTemplate { id: string; dirs: string[]; files: [string, string][] }
+interface SharedTemplate { id: string; label: string; dirs: string[]; files: [string, string][] }
 
 
 /** Whether `name` can name a new file or folder, or a renamed one, as core's add does: one plain part, not hidden, not .git. */
