@@ -1,6 +1,6 @@
 // A WebSocket's server side on this machine, by hand (node has a client of its own and no server): the handshake
 // answered, frames written and read. For what stands in here for what Workers has of its own: the bridge to a
-// Postgres (bridge.ts) and a link carried in development (../links/relay.node.ts).
+// Postgres (bridge.ts) and a link carried (../links/relay.node.ts).
 
 import {createHash} from 'node:crypto';
 import type {IncomingMessage} from 'node:http';

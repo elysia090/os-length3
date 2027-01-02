@@ -15,7 +15,7 @@ do not require a session.
 The folders are the parts by what each holds: `serve/` (the one HTTP app, the Worker and the Remote on this machine,
 what every request shares and the mark), `people/` (who someone is and what they are called), `repos/` (repos kept,
 who sees them, Home's settings, SSH per device, the sweep), `bytes/` (what is at rest: the bucket, file contents, trees,
-the releases' files), `talk/` (Inbox, servers, news), `plan/` (the plan, the budget, Stripe and its stand-in), `links/` (a link out of a box carried: who, to where, how much), `db/`
+the releases' files), `talk/` (Inbox, servers, news), `plan/` (the plan, the budget, Stripe and its stand-in), `links/` (a link out of a box carried: who, to where, how much; not open yet), `db/`
 (the schema, the migrations' stages, the database as the deploy reaches it), `ship/` (the deploy and the releases
 pinned), `tests/` (the Remote as a whole, and what the tests share); `migrations/` is drizzle-kit's, as it writes it.
 
@@ -110,14 +110,17 @@ main has made it Cloudflare refuses another branch's `versions upload`.
 | News | `talk/news.ts` | `GET /v1/news` | reads `message`, `contact`, `board_post`, `board_seen` | page |
 | SSH, per device | `repos/ssh.ts` | `GET /v1/ssh`, `POST /v1/ssh/:device/off` (any session); `PUT/DELETE /v1/ssh/this`, `POST /v1/ssh/this/beat` (the device itself: refused with an Origin; with the tag its last answer gave, answered by the mark) | `ssh` (one row a session: its scope, `device` or `network`, and when; never an address, port or repo) | core (the listener), page (see, stop) |
 | What moved, without the database | `serve/mark.ts` (`MarkObject`, `serve/worker.ts` exports it) | (none of its own: it answers `GET /v1/moved`, `/v1/news`, `/v1/inbox/threads`, `/v1/boards/:id/posts`, `/v1/boards/:id/todos` and the beat, given their tags, and every other write moves it) | (none: the Durable Object's own storage, its mark and the beats it heard) | page, core |
-| A link carried | `links/relay.ts` (who is admitted, the link itself), `links/where.ts` (to where), `links/relay.worker.ts` and `links/relay.node.ts` (whose socket: the runtime's, node's) | `GET /v1/link`, a WebSocket (no route of the app's: `serve/worker.ts` and `serve/dev.ts` answer it before the app) | reads `session` and nothing else; nothing is written | page (a box's programs, through cowboy: `ricebox/cowboy/host/relay.ts`) |
+| A link carried | `links/relay.ts` (who is admitted, the link itself), `links/where.ts` (to where), `links/relay.worker.ts` and `links/relay.node.ts` (whose socket: the runtime's, node's) | none yet: `GET /v1/link` is a 404 | reads `session` and nothing else; nothing is written | nobody yet |
 | The sweep | `repos/sweep.ts`, `serve/worker.ts` `scheduled` | (none: once a day, and when `serve/dev.ts` starts) | every table above (Stripe's events 30 days old; each changed room counted again from its rows); the bucket's unnamed blobs; then the mark moves, and lets go of beats heard a day ago | |
 
 `GET /v1/repos/gone` is asked by no client today (a device learns a repo
 went from `GET /v1/repos/:name`'s `gone` and `PATCH draft`'s 410); the tests
 read the sweep through it.
 
-### A link carried
+### A link carried (not open yet)
+
+Nothing serves this: neither `serve/worker.ts` nor `serve/dev.ts` takes it, no page asks for it, and no setting
+turns it on. What follows is how it works in its own tests.
 
 A box in a page has no network of its own: a browser gives a page no TCP. What its programs connect to is decided
 on the device (cowboy, `ricebox/cowboy`: a name is answered there, a link is known by the name it was meant for),
@@ -147,8 +150,8 @@ does nothing: one timer, which looks at when something last moved.
 | messages for 16 MiB from a host (workerd on loopback) | 4,227 | 260–262 |
 
 What it does not reach: IPv6, and from Workers any address that is Cloudflare's own (the runtime opens no TCP
-connection to them: a host served through Cloudflare reads as `ENETUNREACH`). `serve/dev.ts` takes `WHY_LINK_ALSO`
-(`name=a.b.c.d:port …`) for a test's own server on this machine; the Worker has no such word.
+connection to them: a host served through Cloudflare reads as `ENETUNREACH`). The tests let it
+reach their own server on this machine (`also`, `links/where.ts`).
 
 ## What native and why need that the web does not
 
