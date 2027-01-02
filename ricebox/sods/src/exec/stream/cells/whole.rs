@@ -16,6 +16,7 @@
 //! value is claimed (`Execution.claimed_run`), and what follows from the
 //! claims is computed once.
 use super::{*, count::{Counted, body}};
+use crate::exec::stream::PROOF;
 use crate::arch::x86::{ARITHMETIC, decode::Alu};
 use std::collections::{HashMap, HashSet};
 
@@ -23,13 +24,14 @@ use std::collections::{HashMap, HashSet};
 /// can see, by its number.
 pub(crate) type Call<'a> = &'a dyn Fn(u32) -> Option<i64>;
 
+// The longest period, in laps, that is tried. Over the loops of
+// `test/coverage/scaling.ts` the longest that advanced had five.
 const LAPS: usize = 8;
 // The longest period of a lap with many instructions.
 const LONG: usize = 2;
 // What stays for ordinary execution: the first of these laps rewrites
 // every flag, the second every register saved from the flags.
 const KEPT: u32 = 2;
-
 
 /// One operation of a lap, after renaming.
 #[derive(Clone, Copy)]
@@ -160,9 +162,16 @@ impl Whole {
     ) -> Option<(u32, u64)> {
         if cpu.pc != self.head || left <= self.short.get() { return None; }
         self.wanted.set(0);
-        let ready = self.built.borrow().iter().find_map(|b| b.apply(cpu, memory, index, left).map(|d| (d, b.last)));
-        // Only new proofs wait. A loop that ends often, inside another, is
-        // proved already, and its end is no reason to prove it again.
+        let mut ends = false;
+        let ready = self.built.borrow().iter().find_map(|b| {
+            let done = b.apply(cpu, memory, index, left)?;
+            ends |= done == (0, 0);
+            (done != (0, 0)).then_some((done, b.last))
+        });
+        // The few laps before the end, or before another path, run as they
+        // are. A new proof is due only once this one has no lap left.
+        if ready.is_none() && ends { return None; }
+        // Only new proofs wait.
         if ready.is_none() && self.rest.get() != 0 {
             self.rest.set(self.rest.get() - 1);
             return None;
@@ -178,7 +187,7 @@ impl Whole {
                 let after = laps[period..].iter().take(period).flatten();
                 let (built, done) = [false, true].into_iter().find_map(|all| {
                     let built = Built::new(&path, after.clone(), cpu, memory, all)?;
-                    let done = built.apply(cpu, memory, index, left)?;
+                    let done = built.apply(cpu, memory, index, left).filter(|d| *d != (0, 0))?;
                     Some((built, done))
                 })?;
                 let mut kept = self.built.borrow_mut();
@@ -188,12 +197,12 @@ impl Whole {
                 Some((done, last))
             })
         }));
-        // Each failure in a row doubles the arrivals until the next try.
-        if !proved { self.failed.set(if done.is_some() { 0 } else { (self.failed.get() + 1).min(24) }); }
-        let Some(((paid, wanted), last)) = done else {
-            self.rest.set((1 << self.failed.get()) - 1);
-            return None;
-        };
+        // Each proof in a row that failed, or gained less than it cost,
+        // doubles the arrivals until the next.
+        let worth = proved || done.as_ref().is_some_and(|((paid, wanted), _)| paid.max(wanted) >= &PROOF);
+        self.failed.set(if worth { 0 } else { (self.failed.get() + 1).min(24) });
+        if !worth { self.rest.set((1 << self.failed.get()) - 1); }
+        let ((paid, wanted), last) = done?;
         // Proved, but the grant ends first: a longer one can follow.
         self.wanted.set(wanted);
         self.short.set(if paid == 0 { left } else { 0 });
@@ -202,6 +211,9 @@ impl Whole {
 
     /// The grant that the last proved lap would use, if it was longer.
     pub(crate) fn wanted(&self) -> u32 { self.wanted.get() }
+
+    /// Whether a proved lap ended with a grant, and this one goes further.
+    pub(crate) fn waited(&self, left: u32) -> bool { self.wanted.get() != 0 && left > self.short.get() }
 }
 
 /// Up to `laps` laps from `cpu.pc` back to it.
@@ -471,6 +483,7 @@ impl Built {
 
     /// The work paid, or none if the grant holds too few laps, and the
     /// work up to where the lap departs, if that is more than the grant.
+    /// Both are zero where the few laps before that are all there is.
     fn apply(&self, cpu: &mut Cpu, memory: &mut crate::mem::Memory, index: &mut SpanIndex, left: u32) -> Option<(u32, u32)> {
         let bound = bind(&self.cells, &self.targets, &self.claims, cpu, memory)?;
         if !self.holds(&bound, memory) { return None; }
@@ -488,7 +501,8 @@ impl Built {
         self.expect(&mut state)?;
         let (paid, _) = self.tape.prefix(&mut state.clone(), most * unit, |_| None)?;
         let ahead = paid / unit;
-        if ahead <= KEPT { return None; }
+        if ahead == 0 { return None; }
+        if ahead <= KEPT { return Some((0, 0)); }
         // The work of some laps grows with each: no sum of it wraps, since
         // every count is bounded.
         let cost = |laps: u32| {
@@ -505,6 +519,7 @@ impl Built {
             // The laps that fit, or some fewer: any number of complete laps
             // is right. A guess is on the line between the bounds or, for a
             // cost that bends, at their geometric mean.
+            // The bounds met after seven at most in those loops.
             const GUESSES: usize = 12;
             let (mut low, mut high) = ((0, 0), (ahead, all));
             for k in 0..if self.work.is_some() { GUESSES } else { 0 } {
@@ -572,7 +587,7 @@ impl Built {
     }
 }
 
-// Passes that settle the claims of one lap.
+// Passes that settle the claims of one lap. Four were the most needed.
 const PASSES: usize = 24;
 
 fn narrow(i: Instruction) -> bool {

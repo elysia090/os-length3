@@ -894,7 +894,9 @@ impl Binding {
         binding: &mut Option<Box<Self>>, memory: &Memory, index: &mut crate::mem::index::SpanIndex, pc: u64,
         instruction: Instruction, work: &mut Work, known: Option<(&RuleStore, u32)>, checked: bool, state: &[u64;16],
     ) -> Result<bool, crate::exec::CutRefusal> {
-        if binding.as_ref().is_some_and(|entry| !entry.enabled) { return Ok(false); }
+        if binding.as_ref().is_some_and(|entry| !entry.enabled || entry.spans.as_ref().is_some_and(|s| !s.open(pc))) {
+            return Ok(false);
+        }
         let Some(draft) = register_span::Draft::discover(memory, pc, instruction, work, known, checked)
             else { return Ok(false); };
         let binding = binding.get_or_insert_with(|| Box::new(Self { enabled: true, ..Self::default() }));
@@ -956,6 +958,7 @@ impl Binding {
                 // A selected cut is never passed to a resident or region evaluator.
                 // Even an invalidated cut keeps its named stop at the exact PC.
                 let checked = cut.authorize(memory, index, cpu)?;
+                let pc = cpu.pc;
                 let applied = crate::exec::checked_cut::publish(checked, cpu, left)?;
                 if applied.returned {
                     hot.leave();
@@ -965,6 +968,7 @@ impl Binding {
                 self.checked_calls += 1;
                 self.checked_retired += u64::from(applied.paid);
                 self.checked_exits += u64::from(applied.exit);
+                if applied.paid < left { self.spans.as_mut().unwrap().settle(pc, applied.paid); }
                 return Ok(Some((left - applied.paid, 0)));
             }
             _ => {}

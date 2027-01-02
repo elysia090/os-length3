@@ -96,7 +96,7 @@ impl Outputs {
             return;
         }
         let (w, r) = match step.effect {
-            Address(w,r,_) | Move(w,r,_) | Product(w,r,..) => (w, r),
+            Address(w,r,_) | Move(w,r,_) | Product(w,r,..) | Shift(_,w,r,_) => (w, r),
             Arithmetic(op,w,r,_) if super::writes_destination(op) => (w, r),
             Exchange(w, a, b) => {
                 for r in [a, b] {

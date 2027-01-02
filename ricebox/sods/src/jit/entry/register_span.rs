@@ -30,6 +30,10 @@ pub(super) struct RegisterSpans {
     starts: Starts,
     pub(super) revision: u64,
     refused: BTreeMap<u64, CutRefusal>,
+    // Loops left to translation, as half-open intervals, and what the
+    // checked ones have cost beyond what they gained.
+    released: Vec<(u64, u64)>,
+    losses: BTreeMap<u64, u32>,
     refused_owner: Option<(CodeOwner, CodeIndexOwner)>,
     other: BTreeMap<u64, Box<Span>>,
 }
@@ -201,6 +205,32 @@ impl RegisterSpans {
         self.checked.insert(pc, Box::new(cut));
         self.changed();
         Ok(())
+    }
+
+    /// One visit of a checked loop cost about `PROOF` instructions of
+    /// translated code and ran `paid`. A loop inside another one may end
+    /// each time before it gained that. Once the losses would have paid for
+    /// a translation, the loop is left to it. True if it was.
+    pub(super) fn settle(&mut self, pc: u64, paid: u32) -> bool {
+        use crate::exec::{profile::COLD_WORK, stream::{LOOK, PROOF}};
+        let Some((&head, cut)) = self.checked.range(..=pc).next_back() else { return false };
+        let loss = self.losses.entry(head).or_default();
+        *loss = (*loss + PROOF).saturating_sub(paid);
+        if *loss < COLD_WORK as u32 * LOOK { return false; }
+        self.released.push((head, cut.end()));
+        self.checked.remove(&head);
+        self.starts = Starts::default();
+        for cut in self.checked.values() {
+            for (base, width, count) in cut.starts() { self.starts.insert(base, width, count); }
+        }
+        for &pc in self.refused.keys() { self.starts.insert(pc, 1, 1); }
+        self.changed();
+        true
+    }
+
+    /// May a start here be grouped or checked?
+    pub(super) fn open(&self, pc: u64) -> bool {
+        !self.released.iter().any(|&(head, end)| head <= pc && pc < end)
     }
 
     fn refuse(&mut self, pc: u64, reason: CutRefusal, memory: &Memory, index: &mut SpanIndex) -> CutRefusal {

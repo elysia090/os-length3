@@ -493,6 +493,30 @@ fn the_local_seed_eliminates_one_decode_but_cannot_authorize_changed_bytes() {
 }
 
 #[test]
+fn a_loop_that_never_gains_its_price_is_left_to_translation() {
+    use crate::exec::{profile::COLD_WORK, stream::{LOOK, PROOF}};
+    let code = &[0x83, 0xc0, 3][..];
+    let (memory, span, _) = closed_payload(&[code, code], Width::Dword, true);
+    let head = span.head;
+    let mut index = SpanIndex::new(8);
+    let mut registry = RegisterSpans::default();
+    let mut work = Work::default();
+    let first = decode_for_entry(&memory, head, &mut work).unwrap().rule.instruction;
+    registry.admit(Draft::discover(&memory, head, first, &mut work, None, true).unwrap(), &memory, &mut index).unwrap();
+    let revision = registry.revision;
+    // Visits that gain their price cost nothing, and repay earlier losses.
+    for _ in 0..COLD_WORK * 2 { assert!(!registry.settle(head, PROOF)); }
+    for _ in 0..COLD_WORK * 2 { assert!(!registry.settle(head + 3, 0) && !registry.settle(head, 2 * PROOF)); }
+    assert!(registry.protects(head) && registry.open(head));
+    let visits = (COLD_WORK as u32 * LOOK).div_ceil(PROOF);
+    for _ in 1..visits { assert!(!registry.settle(head, 0)); }
+    assert!(registry.settle(head, 0));
+    assert!(!registry.has_protected() && registry.first_protected_on(head, head + 64, 1).is_none());
+    assert!(!registry.open(head) && !registry.open(head + 3) && registry.revision != revision);
+    assert!(!registry.settle(head, 0));
+}
+
+#[test]
 fn overlapping_checked_streams_refuse_without_shadowing_or_subscribing() {
     // Two independently valid instruction streams with intersecting byte
     // intervals and different actual starts. Their state is register-only.

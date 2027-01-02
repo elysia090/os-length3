@@ -77,6 +77,8 @@ struct Head {
     /// How often its laps advanced. A loop that keeps ending may lie
     /// inside another.
     wins: u32,
+    /// The head of a loop around it, once known.
+    around: Option<u64>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -98,7 +100,6 @@ impl Engine {
     // this address or another, means what it did.
     fn may_recur(&self) -> bool {
         self.can_group() && self.entry_proof == crate::exec::EntryProofState::Off
-
     }
 
     #[cold]
@@ -122,10 +123,18 @@ impl Engine {
             }
             None if self.recur.heads.iter().any(|h| h.pc == pc) => {
                 self.recur.from = pc;
+                // The loop around it is solved and waited only for a grant.
+                let limit = self.execution_limit(*left);
+                let around = self.recur.heads.iter().find(|h| h.pc == pc).and_then(|h| h.around);
+                if let Some(around) = around && self.recur.heads.iter().any(|h| h.pc == around && h.laps.waited(limit)) {
+                    self.recur.seek = Some((around, STEPS as u32));
+                    return Step::Seeking;
+                }
                 let head = self.recur.heads.iter_mut().find(|h| h.pc == pc).unwrap();
                 if head.wins >= 4 && head.wins.is_power_of_two() {
                     head.wins += 1;
                     if let Some(outside) = Whole::outside(&self.cpu, &self.memory, &call, STEPS) {
+                        head.around = Some(outside);
                         self.recur.seek = Some((outside, STEPS as u32));
                         return Step::Seeking;
                     }
@@ -150,7 +159,7 @@ impl Engine {
             Some(at) => at,
             None => {
                 if self.recur.heads.len() == HEADS { self.recur.heads.remove(0); }
-                self.recur.heads.push(Head { pc, laps: Whole::new(pc, STEPS), wins: 0 });
+                self.recur.heads.push(Head { pc, laps: Whole::new(pc, STEPS), wins: 0, around: None });
                 self.recur.heads.len() - 1
             }
         };
